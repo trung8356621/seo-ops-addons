@@ -250,6 +250,11 @@ final class SectionedFreeHookOrchestrator
                     ->planFromRows($rows);
                 $articleContext['structured_outline_rows'] = $rows;
                 $articleContext['writing_multiple_pass_plan'] = $planPreview;
+                $articleContext['_generation_context_fingerprint'] = $this->buildGenerationContextFingerprint(
+                    $prompt,
+                    $variables,
+                    $articleContext,
+                );
                 $compiler = app(\Omnichannel\Addons\AiPrompt\Services\WritingSectionPromptCompiler::class);
                 $articleContext['section_prompt_factory'] = static function (
                     SectionedFreeSectionUnit $unit,
@@ -756,20 +761,87 @@ final class SectionedFreeHookOrchestrator
      */
     private function resolveStructuredRowsForWriting(int $articleId, string $outlineMarkdown): array
     {
+        $normalizer = new \Omnichannel\Addons\Content\Services\OutlineStructuredRowsNormalizer();
+        $normalizedFromOutline = trim($outlineMarkdown) !== ''
+            ? $normalizer->normalize($outlineMarkdown)
+            : [];
+
         $resolver = app(\Omnichannel\Addons\Content\Services\ArticleOutlineResolver::class);
 
         if ($articleId > 0) {
             $article = \Omnichannel\Addons\Content\Models\SeoArticle::query()->find($articleId);
             if ($article instanceof \Omnichannel\Addons\Content\Models\SeoArticle) {
-                $rows = $resolver->ensureStructuredRows($article);
+                $rows = $resolver->resolveStructuredRows($article);
                 if ($rows !== []) {
-                    return $rows;
+                    if ($normalizedFromOutline === [] || $this->structuredRowsMatchOutline($rows, $normalizedFromOutline)) {
+                        return $rows;
+                    }
+                } elseif ($normalizedFromOutline === []) {
+                    $ensured = $resolver->ensureStructuredRows($article);
+                    if ($ensured !== []) {
+                        return $ensured;
+                    }
                 }
             }
         }
 
-        // No article persist available — normalize in-memory only (no silent markdown authority on retry).
-        return (new \Omnichannel\Addons\Content\Services\OutlineStructuredRowsNormalizer())
-            ->normalize($outlineMarkdown);
+        // Current outline differs from stale persisted rows or no article persist available:
+        // normalize the current run's outline markdown directly.
+        return $normalizedFromOutline;
+    }
+
+    /**
+     * @param  list<array<string, mixed>>  $stored
+     * @param  list<array<string, mixed>>  $current
+     */
+    private function structuredRowsMatchOutline(array $stored, array $current): bool
+    {
+        $signature = static function (array $rows): array {
+            $sig = [];
+            foreach ($rows as $row) {
+                $sig[] = [
+                    'level' => (int) ($row['level'] ?? 0),
+                    'title' => mb_strtolower(trim((string) ($row['title'] ?? ''))),
+                    'kind' => (string) ($row['kind'] ?? ''),
+                ];
+            }
+
+            return $sig;
+        };
+
+        return $signature($stored) === $signature($current);
+    }
+
+    /**
+     * @param  array<string, mixed>  $variables
+     * @param  array<string, mixed>  $articleContext
+     */
+    private function buildGenerationContextFingerprint(
+        SeoPrompt $prompt,
+        array $variables,
+        array $articleContext,
+    ): string {
+        $promptParts = [];
+        foreach ($prompt->resolvedParts() as $part) {
+            $meta = is_array($part->meta ?? null) ? $part->meta : [];
+            $promptParts[] = [
+                'role' => (string) ($part->role ?? ''),
+                'content' => (string) ($part->content ?? ''),
+                'rules' => (string) ($meta['rules'] ?? ''),
+                'specific_constraints' => (string) ($meta['specific_constraints'] ?? ''),
+            ];
+        }
+
+        return hash('sha256', (string) json_encode([
+            'prompt_id' => (int) ($prompt->id ?? 0),
+            'prompt_parts' => $promptParts,
+            'source_type' => (string) ($variables['article_writing_source_type'] ?? $variables['source_type'] ?? ''),
+            'title' => (string) ($articleContext['title'] ?? ''),
+            'primary_keyword' => (string) ($articleContext['primary_keyword'] ?? ''),
+            'intent' => (string) ($articleContext['intent'] ?? ''),
+            'language' => (string) ($articleContext['language'] ?? ''),
+            'vocabulary' => (string) ($articleContext['article_vocabulary'] ?? ''),
+            'secondary_description' => (string) ($variables['secondary_description'] ?? ''),
+        ], JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES));
     }
 }

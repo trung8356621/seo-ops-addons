@@ -99,12 +99,13 @@ final class SectionedFreeSectionUnit
         return implode("\n\n", $parts);
     }
 
-    public function inputHash(): string
+    public function inputHash(string $contextFingerprint = ''): string
     {
         return hash('sha256', (string) json_encode([
             'row_ids' => $this->sourceRowIds,
             'scope' => $this->scopeMarkdown(),
             'preferred_words' => $this->preferredTargetWords,
+            'context_fingerprint' => $contextFingerprint,
         ], JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES));
     }
 

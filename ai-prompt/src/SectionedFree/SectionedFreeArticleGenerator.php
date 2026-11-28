@@ -117,8 +117,19 @@ final class SectionedFreeArticleGenerator
             $state->invalidateSection($rerunId);
         }
 
+        $contextFingerprint = trim((string) ($articleContext['_generation_context_fingerprint'] ?? ''));
+        if ($contextFingerprint === '') {
+            $contextFingerprint = hash('sha256', (string) json_encode([
+                'title' => (string) ($articleContext['title'] ?? ''),
+                'primary_keyword' => (string) ($articleContext['primary_keyword'] ?? ''),
+                'intent' => (string) ($articleContext['intent'] ?? ''),
+                'language' => $articleLanguage,
+                'vocabulary' => $vocabularyRaw,
+            ], JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES));
+        }
+
         foreach ($units as $unit) {
-            $state->planSection($unit);
+            $state->planSection($unit, $contextFingerprint);
         }
 
         $providerCalls = 0;

@@ -77,22 +77,40 @@ TXT;
         unset($vars['generation_strategy_override']);
 
         $vars['writing_scope'] = WritingSectionScopeInstructions::SCOPE_SECTION;
-        $vars['writing_scope_instructions'] = WritingSectionScopeInstructions::forSection(
-            $kind,
-            $assemblerOwnsStructuralHeadings,
-            $canonicalTitle !== '' ? $canonicalTitle : null,
-        );
         $vars['writing_section_kind'] = $kind;
         $vars['writing_section_id'] = $unit->sectionId;
         $vars['writing_parent_h2_title'] = $unit->parentH2;
         $vars['pass_mode'] = 'multiple_pass';
 
-        // Force slice into every common Writing placeholder — scope block is inside.
-        $vars['input'] = $scoped;
-        $vars['article_outline'] = $scoped;
-        $vars['outline'] = $scoped;
-        $vars['article_writing_raw_input'] = $slice;
-        $vars['section_outline'] = $slice;
+        // Single-owner payload: render $scoped (which already embeds writing_scope_instructions
+        // + article context + current outline slice) in ONE referenced placeholder only.
+        $referenced = $this->referencedPromptPlaceholders($prompt);
+        $primaryAlias = $this->resolvePrimarySectionPlaceholder($referenced);
+
+        $allOutlineAliases = [
+            'input',
+            'article_outline',
+            'outline',
+            'article_writing_raw_input',
+            'section_outline',
+            'outline_markdown',
+            'direct_publish_outline_markdown',
+            'reused_outline_markdown',
+            'original_outline',
+            'full_outline',
+            'article_outline_full',
+        ];
+        foreach ($allOutlineAliases as $alias) {
+            if ($alias === $primaryAlias) {
+                $vars[$alias] = $scoped;
+            } elseif (array_key_exists($alias, $vars) || isset($referenced[$alias])) {
+                $vars[$alias] = '';
+            }
+        }
+
+        // Scope instructions are already embedded in $scoped; clear standalone placeholder
+        // when $primaryAlias carries $scoped so scope block is never rendered twice.
+        $vars['writing_scope_instructions'] = '';
 
         // Section budget — never whole-article length in section child.
         $sectionWords = max(1, (int) $unit->preferredTargetWords);
@@ -100,20 +118,6 @@ TXT;
         $vars['target_article_length'] = (string) $sectionWords;
         $vars['resolved_article_length'] = (string) $sectionWords;
         $vars['target_words'] = (string) $sectionWords;
-
-        // Drop aliases that could still carry the full Outline into obscure placeholders.
-        foreach ([
-            'outline_markdown',
-            'direct_publish_outline_markdown',
-            'reused_outline_markdown',
-            'original_outline',
-            'full_outline',
-            'article_outline_full',
-        ] as $alias) {
-            if (array_key_exists($alias, $vars)) {
-                $vars[$alias] = $scoped;
-            }
-        }
 
         $language = SectionedFreeSectionPromptBuilder::resolveCanonicalLanguage($vars);
         $languageLabel = SectionedFreeSectionPromptBuilder::formatLanguageLabel($language);
@@ -282,5 +286,59 @@ TXT;
         }
 
         return $out;
+    }
+
+    /**
+     * @return array<string, true>
+     */
+    private function referencedPromptPlaceholders(SeoPrompt $prompt): array
+    {
+        $found = [];
+        foreach ($prompt->resolvedParts() as $part) {
+            $meta = is_array($part->meta ?? null) ? $part->meta : [];
+            $texts = [
+                (string) ($part->content ?? ''),
+                (string) ($meta['rules'] ?? ''),
+                (string) ($meta['specific_constraints'] ?? ''),
+            ];
+            foreach ($texts as $text) {
+                if ($text === '') {
+                    continue;
+                }
+                if (preg_match_all('/\{\{\s*([a-zA-Z0-9_]+)\s*\}\}/', $text, $matches) > 0) {
+                    foreach ($matches[1] as $key) {
+                        $found[$key] = true;
+                    }
+                }
+            }
+        }
+
+        return $found;
+    }
+
+    /**
+     * @param  array<string, true>  $referenced
+     */
+    private function resolvePrimarySectionPlaceholder(array $referenced): string
+    {
+        foreach ([
+            'input',
+            'article_outline',
+            'outline',
+            'section_outline',
+            'article_writing_raw_input',
+            'outline_markdown',
+            'direct_publish_outline_markdown',
+            'reused_outline_markdown',
+            'original_outline',
+            'full_outline',
+            'article_outline_full',
+        ] as $candidate) {
+            if (isset($referenced[$candidate])) {
+                return $candidate;
+            }
+        }
+
+        return 'input';
     }
 }

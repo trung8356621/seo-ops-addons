@@ -44,18 +44,20 @@ final class SeoPromptPartsCompiler
 
     /**
      * @param  array<string, string>  $variables
+     * @param  list<string>  $deduplicateKeys
      */
-    public function compile(SeoPrompt $prompt, array $variables = []): CompiledPromptInstructions
+    public function compile(SeoPrompt $prompt, array $variables = [], array $deduplicateKeys = []): CompiledPromptInstructions
     {
         $systemBlocks = [];
         $userBlocks = [];
         $ordered = [];
+        $seenKeys = [];
 
         foreach ($prompt->resolvedParts() as $part) {
             if (! $part instanceof SeoPromptPart) {
                 continue;
             }
-            $block = $this->formatPartBlock($part, $variables);
+            $block = $this->formatPartBlock($part, $variables, $deduplicateKeys, $seenKeys);
             if ($block === '') {
                 continue;
             }
@@ -130,11 +132,22 @@ final class SeoPromptPartsCompiler
 
     /**
      * @param  array<string, string>  $variables
+     * @param  list<string>  $deduplicateKeys
+     * @param  array<string, true>  $seenKeys
      */
-    public function formatPartBlock(SeoPromptPart $part, array $variables): string
-    {
+    public function formatPartBlock(
+        SeoPromptPart $part,
+        array $variables,
+        array $deduplicateKeys = [],
+        array &$seenKeys = [],
+    ): string {
         // Lossless: global_constraints is formatted like other roles (never dropped).
-        $content = trim($this->substituteVariables(Utf8Sanitizer::string((string) $part->content), $variables));
+        $content = trim($this->substituteVariables(
+            Utf8Sanitizer::string((string) $part->content),
+            $variables,
+            $deduplicateKeys,
+            $seenKeys,
+        ));
         if ($content === '') {
             return '';
         }
@@ -152,7 +165,7 @@ final class SeoPromptPartsCompiler
         if ($rules !== '') {
             $lines[] = '';
             $lines[] = 'Quy tắc:';
-            $lines[] = $this->substituteVariables($rules, $variables);
+            $lines[] = $this->substituteVariables($rules, $variables, $deduplicateKeys, $seenKeys);
         }
 
         if ($role === 'sub_task') {
@@ -160,7 +173,7 @@ final class SeoPromptPartsCompiler
             if ($specific !== '') {
                 $lines[] = '';
                 $lines[] = 'Ràng buộc riêng (sub-prompt):';
-                $lines[] = $this->substituteVariables($specific, $variables);
+                $lines[] = $this->substituteVariables($specific, $variables, $deduplicateKeys, $seenKeys);
             }
         }
 
@@ -169,17 +182,35 @@ final class SeoPromptPartsCompiler
 
     /**
      * @param  array<string, string>  $variables
+     * @param  list<string>  $deduplicateKeys
+     * @param  array<string, true>  $seenKeys
      */
-    private function substituteVariables(string $text, array $variables): string
-    {
+    private function substituteVariables(
+        string $text,
+        array $variables,
+        array $deduplicateKeys = [],
+        array &$seenKeys = [],
+    ): string {
+        $dedupMap = $deduplicateKeys !== [] ? array_flip($deduplicateKeys) : [];
+
         return (string) preg_replace_callback(
             '/\{\{\s*([a-zA-Z0-9_]+)\s*\}\}/',
-            static function (array $matches) use ($variables): string {
+            static function (array $matches) use ($variables, $dedupMap, &$seenKeys): string {
                 $key = $matches[1];
 
-                return array_key_exists($key, $variables)
-                    ? (string) $variables[$key]
-                    : $matches[0];
+                if (! array_key_exists($key, $variables)) {
+                    return $matches[0];
+                }
+
+                $value = (string) $variables[$key];
+                if ($value !== '' && isset($dedupMap[$key])) {
+                    if (isset($seenKeys[$key])) {
+                        return '';
+                    }
+                    $seenKeys[$key] = true;
+                }
+
+                return $value;
             },
             $text,
         );

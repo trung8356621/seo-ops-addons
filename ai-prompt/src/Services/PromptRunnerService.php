@@ -1425,7 +1425,78 @@ class PromptRunnerService
     {
         $variables = app(PromptLanguageVariableService::class)->mergeInto($variables);
 
+        $hookKey = strtolower(trim((string) ($prompt->hook_key ?? '')));
+        if ($hookKey === 'article.content.generate') {
+            $compileVars = $this->prepareArticleWritingCompileVariables($prompt, $variables);
+
+            return $this->partsCompiler()->compile(
+                $prompt,
+                $compileVars,
+                [
+                    'input',
+                    'article_outline',
+                    'outline',
+                    'article_writing_raw_input',
+                    'article_vocabulary',
+                    'writing_scope_instructions',
+                    'section_outline',
+                ],
+            );
+        }
+
         return $this->partsCompiler()->compile($prompt, $variables);
+    }
+
+    /**
+     * Deduplicate overlapping outline / vocabulary / raw-input aliases for article.content.generate
+     * without mutating caller variables.
+     *
+     * @param  array<string, string>  $variables
+     * @return array<string, string>
+     */
+    private function prepareArticleWritingCompileVariables(SeoPrompt $prompt, array $variables): array
+    {
+        $referenced = [];
+        foreach ($prompt->resolvedParts() as $part) {
+            $meta = is_array($part->meta ?? null) ? $part->meta : [];
+            foreach ([
+                (string) ($part->content ?? ''),
+                (string) ($meta['rules'] ?? ''),
+                (string) ($meta['specific_constraints'] ?? ''),
+            ] as $text) {
+                if ($text !== '' && preg_match_all('/\{\{\s*([a-zA-Z0-9_]+)\s*\}\}/', $text, $matches) > 0) {
+                    foreach ($matches[1] as $key) {
+                        $referenced[$key] = true;
+                    }
+                }
+            }
+        }
+
+        $inputVal = trim((string) ($variables['input'] ?? ''));
+        if (isset($referenced['input']) && $inputVal !== '') {
+            // If {{input}} already carries the outline / raw source, clear secondary aliases
+            // so the same Full Outline or Vocabulary is not rendered twice in Paid Single.
+            $hasOutlineInInput = str_contains($inputVal, '[START_TASK_1_OUTLINE]')
+                || str_contains($inputVal, 'Nội dung đầu vào:');
+            if ($hasOutlineInInput) {
+                foreach (['article_outline', 'outline', 'section_outline', 'article_writing_raw_input'] as $alias) {
+                    if (array_key_exists($alias, $variables)) {
+                        $variables[$alias] = '';
+                    }
+                }
+            }
+
+            if (str_contains($inputVal, '[START_TASK_2_VOCABULARY]')) {
+                $variables['article_vocabulary'] = '';
+            }
+        } elseif (isset($referenced['article_outline']) && isset($referenced['outline'])) {
+            $articleOutline = trim((string) ($variables['article_outline'] ?? ''));
+            if ($articleOutline !== '') {
+                $variables['outline'] = '';
+            }
+        }
+
+        return $variables;
     }
 
     /**

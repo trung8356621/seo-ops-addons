@@ -87,20 +87,21 @@ final class SectionedFreeRunState
         );
     }
 
-    public function planSection(SectionedFreeSectionUnit $unit): void
+    public function planSection(SectionedFreeSectionUnit $unit, string $contextFingerprint = ''): void
     {
+        $expectedHash = $unit->inputHash($contextFingerprint);
         $existing = $this->state['sections'][$unit->sectionId] ?? null;
         if (
             is_array($existing)
             && ($existing['status'] ?? '') === self::STATUS_COMPLETED
-            && hash_equals((string) ($existing['input_hash'] ?? ''), $unit->inputHash())
+            && hash_equals((string) ($existing['input_hash'] ?? ''), $expectedHash)
         ) {
             // Keep successful output; refresh metadata that does not wipe output.
             $this->state['sections'][$unit->sectionId] = array_merge($existing, [
                 'section_order' => $unit->order,
                 'label' => $unit->label,
                 'role' => $unit->role,
-                'input_hash' => $unit->inputHash(),
+                'input_hash' => $expectedHash,
                 'requested_scope' => $unit->scopeMarkdown(),
                 'source_row_ids' => $unit->sourceRowIds,
             ]);
@@ -122,7 +123,7 @@ final class SectionedFreeRunState
             'attempt_count' => 0,
             'first_attempt_success' => false,
             'fallback_count' => 0,
-            'input_hash' => $unit->inputHash(),
+            'input_hash' => $expectedHash,
             'requested_scope' => $unit->scopeMarkdown(),
             'source_row_ids' => $unit->sourceRowIds,
             'error' => null,

@@ -24,6 +24,7 @@ final class WritingSectionScopeInstructions
         string $sectionKind,
         bool $assemblerRendersHeading = true,
         ?string $articleTitle = null,
+        bool $includeArticleContext = true,
     ): string {
         $kind = strtolower(trim($sectionKind));
         $lines = [
@@ -38,7 +39,7 @@ final class WritingSectionScopeInstructions
         ];
 
         $title = trim((string) $articleTitle);
-        if ($title !== '') {
+        if ($includeArticleContext && $title !== '') {
             $lines[] = 'ARTICLE CONTEXT (input only — không output H1/title): Article title: '.$title;
         }
 
@@ -79,7 +80,7 @@ final class WritingSectionScopeInstructions
         bool $assemblerRendersHeading = true,
         ?string $articleTitle = null,
     ): string {
-        $scope = self::forSection($sectionKind, $assemblerRendersHeading, $articleTitle);
+        $scope = self::forSection($sectionKind, $assemblerRendersHeading, $articleTitle, includeArticleContext: false);
         $slice = trim($sliceMarkdown);
         $title = trim((string) $articleTitle);
         $context = $title !== ''
