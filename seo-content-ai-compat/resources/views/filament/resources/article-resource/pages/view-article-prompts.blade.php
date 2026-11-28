@@ -406,8 +406,9 @@
                             }
                             $showStrategyTag = in_array($strategyResolved, ['single_pass', 'multiple_pass', 'sectioned'], true);
                             $tierTag = null;
-                            if (array_key_exists('primary_is_free', $promptItem) || array_key_exists('is_free_candidate', $promptItem)) {
-                                $isFree = (bool) ($promptItem['primary_is_free'] ?? $promptItem['is_free_candidate'] ?? false);
+                            $providerCostFlag = $promptItem['primary_is_free'] ?? $promptItem['is_free_candidate'] ?? null;
+                            if (is_bool($providerCostFlag)) {
+                                $isFree = $providerCostFlag;
                                 $tierTag = $isFree ? 'free' : 'paid';
                             }
                             $strategySource = trim((string) ($promptItem['strategy_source'] ?? ''));
@@ -517,9 +518,8 @@
                                                         $strategyResolved === 'single_pass' ? 'SINGLE' : strtoupper($strategyResolved)
                                                     );
                                                     $shapeSource = trim((string) ($promptItem['generation_shape_source'] ?? $strategySource));
-                                                    if ($shapeSource === '') {
-                                                        $shapeSource = 'route_cost_auto';
-                                                    }
+                                                    $requestedMode = trim((string) ($promptItem['requested_generation_mode'] ?? ''));
+                                                    $effectivePolicy = trim((string) ($promptItem['effective_cost_policy'] ?? ''));
                                                     $decisionRoute = trim(implode(' / ', array_values(array_filter([
                                                         $shapeDecisionConn !== '' ? $shapeDecisionConn : $shapeDecisionProvider,
                                                         $shapeDecisionModel,
@@ -541,6 +541,19 @@
                                                         · Cost: {{ $shapeDecisionCost }}
                                                     @endif
                                                 </p>
+                                                @if ($requestedMode !== '' || $effectivePolicy !== '' || $tierTag !== null)
+                                                    <p class="seo-run-history-item__meta">
+                                                        @if ($requestedMode !== '')
+                                                            Requested mode: {{ strtoupper($requestedMode) }}
+                                                        @endif
+                                                        @if ($effectivePolicy !== '')
+                                                            · Effective policy: {{ strtoupper($effectivePolicy) }}
+                                                        @endif
+                                                        @if ($tierTag !== null)
+                                                            · Provider cost: {{ strtoupper($tierTag) }}
+                                                        @endif
+                                                    </p>
+                                                @endif
                                             @endif
 
                                             @if ($modelCompact !== '')

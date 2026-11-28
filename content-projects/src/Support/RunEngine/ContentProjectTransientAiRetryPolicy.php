@@ -51,6 +51,10 @@ final class ContentProjectTransientAiRetryPolicy
      */
     public static function fromException(Throwable $exception): ?array
     {
+        if (self::isTerminalSectionedFreeFailure($exception)) {
+            return null;
+        }
+
         $exhausted = self::routeExhaustionInChain($exception);
         if ($exhausted !== null) {
             if (! $exhausted->isRetryable()) {
@@ -111,6 +115,10 @@ final class ContentProjectTransientAiRetryPolicy
      */
     public static function fromFailedItemRow(array $itemRow): ?array
     {
+        if (self::rowIsTerminalSectionedFreeFailure($itemRow)) {
+            return null;
+        }
+
         $structured = self::structuredRoutingMetadata($itemRow);
         if ($structured !== null) {
             return self::fromStructuredMetadata($structured);
@@ -156,6 +164,40 @@ final class ContentProjectTransientAiRetryPolicy
             'retry_after_seconds' => 30,
             'classification' => AiRoutesExhaustedException::CLASSIFICATION,
         ];
+    }
+
+    private static function isTerminalSectionedFreeFailure(Throwable $exception): bool
+    {
+        for ($current = $exception; $current !== null; $current = $current->getPrevious()) {
+            if (! $current instanceof \Omnichannel\Addons\AiPrompt\Exceptions\PromptRunException) {
+                continue;
+            }
+            if (! empty($current->context['sectioned_free_terminal'])
+                || (string) ($current->context['failure_code'] ?? '') === 'SECTIONED_FREE_SECTION_FAILED'
+            ) {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    /** @param array<string, mixed> $itemRow */
+    private static function rowIsTerminalSectionedFreeFailure(array $itemRow): bool
+    {
+        foreach (array_merge([$itemRow], is_array($itemRow['steps'] ?? null) ? $itemRow['steps'] : []) as $row) {
+            if (! is_array($row)) {
+                continue;
+            }
+            if (! empty($row['sectioned_free_terminal'])
+                || (string) ($row['failure_code'] ?? '') === 'SECTIONED_FREE_SECTION_FAILED'
+                || str_contains((string) ($row['message'] ?? ''), 'SECTIONED_FREE_SECTION_FAILED')
+            ) {
+                return true;
+            }
+        }
+
+        return false;
     }
 
     /**

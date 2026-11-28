@@ -748,12 +748,43 @@ final class ArticlePromptRunHistoryService
             ?? $snapshotVariables['shape_decision_cost_class']
             ?? ''
         )));
+        $requestedGenerationMode = trim((string) (
+            $snapshot['requested_generation_mode']
+            ?? $step['requested_generation_mode']
+            ?? $snapshotVariables['requested_generation_mode']
+            ?? $snapshotVariables['_item_generation_mode']
+            ?? $snapshotVariables['ai_cost_policy']
+            ?? ''
+        ));
+        $effectiveCostPolicy = trim((string) (
+            $snapshot['effective_cost_policy']
+            ?? $step['effective_cost_policy']
+            ?? $snapshotVariables['effective_cost_policy']
+            ?? ''
+        ));
+        $sectionedState = is_array($tokenUsage['sectioned_free_state'] ?? null)
+            ? $tokenUsage['sectioned_free_state']
+            : [];
+        $legacyFreeOnlyParent = ($isSectionedFreeParent || $historyRole === 'orchestrator')
+            && strtolower(trim((string) ($sectionedState['model_tier'] ?? ''))) === 'free';
+        if ($legacyFreeOnlyParent) {
+            $requestedGenerationMode = $requestedGenerationMode !== '' ? $requestedGenerationMode : 'free_only';
+            $effectiveCostPolicy = $effectiveCostPolicy !== '' ? $effectiveCostPolicy : 'free_only';
+            if ($strategySource === \Omnichannel\Addons\AiPrompt\Support\ArticleGenerationShape::SOURCE_ROUTE_COST_AUTO) {
+                $strategySource = 'effective_cost_policy';
+            }
+        }
         $generationShapeSource = trim((string) (
             $snapshot['generation_shape_source']
             ?? $step['generation_shape_source']
             ?? $snapshotVariables['generation_shape_source']
             ?? $strategySource
         ));
+        if ($legacyFreeOnlyParent
+            && $generationShapeSource === \Omnichannel\Addons\AiPrompt\Support\ArticleGenerationShape::SOURCE_ROUTE_COST_AUTO
+        ) {
+            $generationShapeSource = 'effective_cost_policy';
+        }
         $strategyOverride = null;
         if (array_key_exists('strategy_override', $snapshot)) {
             $strategyOverride = $snapshot['strategy_override'];
@@ -982,6 +1013,8 @@ final class ArticlePromptRunHistoryService
             'shape_decision_provider' => $shapeDecisionProvider !== '' ? $shapeDecisionProvider : null,
             'shape_decision_connection_name' => $shapeDecisionConnection !== '' ? $shapeDecisionConnection : null,
             'shape_decision_cost_class' => $shapeDecisionCostClass !== '' ? $shapeDecisionCostClass : null,
+            'requested_generation_mode' => $requestedGenerationMode !== '' ? $requestedGenerationMode : null,
+            'effective_cost_policy' => $effectiveCostPolicy !== '' ? $effectiveCostPolicy : null,
             'validation_model' => $validationModel,
             'workflow_execution_mode' => $workflowMode,
             'candidate_count' => $snapshot['candidate_count'] ?? null,

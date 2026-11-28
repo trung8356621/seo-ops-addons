@@ -199,5 +199,16 @@ MD;
 
         self::assertStringContainsString("shape_decision_cost_class'] ?? ''", $view);
         self::assertStringNotContainsString("shape_decision_cost_class'] ?? \$tierTag", $view);
+        self::assertStringContainsString('is_bool($providerCostFlag)', $view);
+        self::assertStringNotContainsString("\$shapeSource = 'route_cost_auto'", $view);
+        self::assertStringContainsString('Requested mode:', $view);
+        self::assertStringContainsString('Effective policy:', $view);
+        self::assertStringContainsString('Provider cost:', $view);
+
+        $history = (string) file_get_contents((string) (new ReflectionClass(
+            \Omnichannel\Addons\AiPrompt\Services\ArticlePromptRunHistoryService::class,
+        ))->getFileName());
+        self::assertStringContainsString("\$legacyFreeOnlyParent", $history);
+        self::assertStringContainsString("\$generationShapeSource = 'effective_cost_policy'", $history);
     }
 }

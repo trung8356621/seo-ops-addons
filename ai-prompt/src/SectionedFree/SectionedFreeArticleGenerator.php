@@ -307,6 +307,7 @@ final class SectionedFreeArticleGenerator
                         'planned_sections' => count($units),
                         'completed_sections' => $completed,
                         'assemble_called' => false,
+                        'sectioned_free_terminal' => true,
                         'sectioned_free_state' => $state->toArray(),
                         'plan' => $plan->meta,
                         'retryable' => false,

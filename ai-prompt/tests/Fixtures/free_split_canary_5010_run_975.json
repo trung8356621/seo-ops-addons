@@ -1,0 +1,23 @@
+[
+  {
+    "prompt_result_id": 5417,
+    "raw_output_excerpt": "Dây đeo Global thường ngắn, người to hoặc夫妇 dùng chung gặp khó khăn; VN thiết kế dây dài",
+    "foreign_script": "夫妇",
+    "compiled_prompt_sha256": "13400652ac9ef079874a9ea80baab2581e9a80d5c9a2dfad427e7b67c5cb6e07",
+    "compiled_prompt_foreign_scripts": []
+  },
+  {
+    "prompt_result_id": 5418,
+    "raw_output_excerpt": "người đeo và người bé đều ứ nhiệt, mồ hôi浸湿 áo trong 15–20 phút",
+    "foreign_script": "浸湿",
+    "compiled_prompt_sha256": "13400652ac9ef079874a9ea80baab2581e9a80d5c9a2dfad427e7b67c5cb6e07",
+    "compiled_prompt_foreign_scripts": []
+  },
+  {
+    "prompt_result_id": 5419,
+    "raw_output_excerpt": "mức giá rẻ hơn khoảng 300–400k nhưng放弃 đệm lưng tháo lắp",
+    "foreign_script": "放弃",
+    "compiled_prompt_sha256": "13400652ac9ef079874a9ea80baab2581e9a80d5c9a2dfad427e7b67c5cb6e07",
+    "compiled_prompt_foreign_scripts": []
+  }
+]

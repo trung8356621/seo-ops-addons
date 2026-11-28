@@ -19,6 +19,32 @@ use PHPUnit\Framework\TestCase;
 
 final class SectionedFreeLanguageAndHeadingRegressionTest extends TestCase
 {
+    public function test_run_975_rejected_outputs_remain_language_drift_failures(): void
+    {
+        $fixture = json_decode((string) file_get_contents(
+            dirname(__DIR__).'/Fixtures/free_split_canary_5010_run_975.json',
+        ), true, flags: JSON_THROW_ON_ERROR);
+        $validator = new SectionedFreeSectionValidator;
+        $unit = new SectionedFreeSectionUnit(
+            sectionId: 'group_27115a1c9cea', order: 0, label: 'Canary',
+            role: SectionedFreeSectionUnit::ROLE_BODY, outlineNodes: [], requiredPoints: [],
+            targetMinWords: 1, targetMaxWords: 100, preferredTargetWords: 50,
+        );
+
+        self::assertCount(3, $fixture);
+        foreach ($fixture as $attempt) {
+            self::assertSame([], $attempt['compiled_prompt_foreign_scripts']);
+            try {
+                $validator->assertAcceptable((string) $attempt['raw_output_excerpt'], $unit, 'vi');
+                self::fail('Expected language drift for PromptResult #'.$attempt['prompt_result_id']);
+            } catch (PromptRunException $exception) {
+                self::assertSame('SECTION_LANGUAGE_DRIFT', $exception->context['failure_code'] ?? null);
+                self::assertSame('unexpected_foreign_script', $exception->context['drift_reason'] ?? null);
+                self::assertSame($attempt['foreign_script'], $exception->context['drift_sample'] ?? null);
+            }
+        }
+    }
+
     public function test_1_article_language_vi_includes_language_policy_in_section_prompt(): void
     {
         $builder = new SectionedFreeSectionPromptBuilder;

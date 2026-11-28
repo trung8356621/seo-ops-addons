@@ -86,6 +86,22 @@ final class SectionedFreeHookOrchestrator
         $projectRunId = (int) ($contextExtras['project_run_id'] ?? $contextExtras['run_id'] ?? 0);
         $projectTaskId = (int) ($contextExtras['project_task_id'] ?? $contextExtras['task_id'] ?? 0);
         $workflowNodeId = trim((string) ($contextExtras['node_id'] ?? ''));
+        $effectivePolicy = (new \Omnichannel\Addons\AiPrompt\Services\EffectiveAiCostPolicyResolver())->resolve(
+            contextPolicy: AiCostPolicyScope::current(),
+            explicitFreeOnlyFlag: false,
+            hookKey: $hookKey,
+            variables: $variables,
+        );
+        $requestedGenerationMode = trim((string) (
+            $variables['_item_generation_mode']
+            ?? $variables['ai_cost_policy']
+            ?? $variables['ai_generation_mode']
+            ?? ''
+        ));
+        $generationShapeSource = trim((string) ($variables['generation_shape_source'] ?? ''));
+        if ($generationShapeSource === '' && $effectivePolicy->isFreeOnly()) {
+            $generationShapeSource = 'effective_cost_policy';
+        }
 
         $breadcrumbs = new SectionedFreeBreadcrumbBag();
         $breadcrumbs->push('strategy_received', ['value' => $strategyReceived !== '' ? $strategyReceived : null]);
@@ -106,16 +122,16 @@ final class SectionedFreeHookOrchestrator
                         'resolved_generation_strategy' => ArticleGenerationStrategy::Sectioned->value,
                         '_item_generation_strategy' => ArticleGenerationStrategy::Sectioned->value,
                         'generation_shape' => ArticleGenerationStrategy::Sectioned->value,
-                        'generation_shape_source' => $variables['generation_shape_source']
-                            ?? \Omnichannel\Addons\AiPrompt\Support\ArticleGenerationShape::SOURCE_ROUTE_COST_AUTO,
+                        'generation_shape_source' => $generationShapeSource !== '' ? $generationShapeSource : null,
+                        'requested_generation_mode' => $requestedGenerationMode !== '' ? $requestedGenerationMode : null,
+                        'effective_cost_policy' => $effectivePolicy->value,
                         'primary_model' => $variables['primary_model'] ?? null,
                         'primary_model_id' => $variables['primary_model_id'] ?? null,
                         'primary_is_free' => $variables['primary_is_free'] ?? null,
                         'free_only_policy' => $variables['free_only_policy'] ?? false,
                         'strategy_override' => null,
                         'strategy_resolved' => ArticleGenerationStrategy::Sectioned->value,
-                        'strategy_source' => $variables['generation_shape_source']
-                            ?? \Omnichannel\Addons\AiPrompt\Support\ArticleGenerationShape::SOURCE_ROUTE_COST_AUTO,
+                        'strategy_source' => $generationShapeSource !== '' ? $generationShapeSource : null,
                         'isolation_mode' => 'sectioned_generation',
                         'hook_key' => $hookKey,
                         'article_id' => $articleId > 0 ? $articleId : null,
@@ -131,8 +147,10 @@ final class SectionedFreeHookOrchestrator
                     'pass_mode' => 'multiple_pass',
                     'strategy_override' => null,
                     'strategy_resolved' => 'multiple_pass',
-                    'strategy_source' => $variables['generation_shape_source']
-                        ?? \Omnichannel\Addons\AiPrompt\Support\ArticleGenerationShape::SOURCE_ROUTE_COST_AUTO,
+                    'strategy_source' => $generationShapeSource !== '' ? $generationShapeSource : null,
+                    'generation_shape_source' => $generationShapeSource !== '' ? $generationShapeSource : null,
+                    'requested_generation_mode' => $requestedGenerationMode !== '' ? $requestedGenerationMode : null,
+                    'effective_cost_policy' => $effectivePolicy->value,
                     'run_id' => $runId,
                     'hook_key' => $hookKey,
                     'display_name' => 'Viết bài — MULTIPLE_PASS (orchestrator)',
@@ -170,12 +188,6 @@ final class SectionedFreeHookOrchestrator
         $plannedSectionCount = 0;
 
         try {
-            $effectivePolicy = (new \Omnichannel\Addons\AiPrompt\Services\EffectiveAiCostPolicyResolver())->resolve(
-                contextPolicy: AiCostPolicyScope::current(),
-                explicitFreeOnlyFlag: false,
-                hookKey: $hookKey,
-                variables: $variables,
-            );
             $freeContext = new AiRoutingContext(
                 userId: app(AiRoutingOwnerResolver::class)->resolve(
                     explicitUserId: null,

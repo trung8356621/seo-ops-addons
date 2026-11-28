@@ -160,6 +160,34 @@ final class ContentProjectTransientAiRetryPolicyTest extends TestCase
         self::assertSame(60, $meta['retry_after_seconds']);
     }
 
+    public function test_sectioned_free_output_quality_exhaustion_is_terminal_for_automatic_retry(): void
+    {
+        $routes = new AiRoutesExhaustedException(
+            attemptCount: 3,
+            routingAttempts: [
+                ['result' => 'failed', 'failure_class' => AiFailureClass::OutputQuality->value],
+                ['result' => 'failed', 'failure_class' => AiFailureClass::OutputQuality->value],
+                ['result' => 'failed', 'failure_class' => AiFailureClass::OutputQuality->value],
+            ],
+        );
+        $terminal = new \Omnichannel\Addons\AiPrompt\Exceptions\PromptRunException(
+            'SECTIONED_FREE_SECTION_FAILED',
+            0,
+            $routes,
+            ['failure_code' => 'SECTIONED_FREE_SECTION_FAILED', 'sectioned_free_terminal' => true],
+        );
+
+        self::assertNull(ContentProjectTransientAiRetryPolicy::fromException($terminal));
+        self::assertNull(ContentProjectTransientAiRetryPolicy::fromFailedItemRow([
+            'message' => 'SECTIONED_FREE_SECTION_FAILED: AI_ROUTES_EXHAUSTED: 3 AI attempt(s) failed',
+            'steps' => [[
+                'hook_key' => 'article.content.generate',
+                'failure_code' => 'SECTIONED_FREE_SECTION_FAILED',
+                'message' => 'AI_ROUTES_EXHAUSTED: 3 AI attempt(s) failed',
+            ]],
+        ]));
+    }
+
     public function test_delay_floors_and_caps(): void
     {
         self::assertSame(30, ContentProjectTransientAiRetryPolicy::delaySeconds(2, 10));
