@@ -33,6 +33,7 @@ final class ArticleGenerationModePreference
             self::MODE_AUTO_COST => [
                 'label' => 'Auto Cost',
                 'description' => 'Free → Paid → Auto Rerun',
+            ],
             self::MODE_FREE_SPLIT => [
                 'label' => 'Free Split',
                 'description' => 'Chỉ chạy luồng Free Split (không fallback Paid)',
