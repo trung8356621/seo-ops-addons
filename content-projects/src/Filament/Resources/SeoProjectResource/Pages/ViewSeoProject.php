@@ -101,10 +101,10 @@ class ViewSeoProject extends Page
     public bool $generatePostImages = false;
 
     /**
-     * Article generation mode for "Tạo bài bằng AI" — normal|free_only.
+     * Article generation mode for "Tạo bài bằng AI" — auto_cost|free_only|default.
      * Persisted via ArticleGenerationModePreference (user_meta ai_cost_policy).
      */
-    public string $articleGenerationMode = 'normal';
+    public string $articleGenerationMode = \Omnichannel\Addons\AiPrompt\Support\ArticleGenerationModePreference::MODE_AUTO_COST;
 
     public bool $executionDetailsOpen = false;
 
@@ -288,31 +288,21 @@ class ViewSeoProject extends Page
 
     public function setArticleGenerationMode(string $mode): void
     {
-        $policy = \Omnichannel\Addons\AiPrompt\Support\AiCostPolicy::tryFromMixed($mode);
-        $this->articleGenerationMode = $policy->generationModeValue();
-
         $userId = (int) (auth()->id() ?? 0);
-        if ($userId <= 0) {
-            return;
-        }
-
-        \Omnichannel\Addons\AiPrompt\Support\ArticleGenerationModePreference::persistForUserId($userId, $policy);
+        $this->articleGenerationMode = \Omnichannel\Addons\AiPrompt\Support\ArticleGenerationModePreference::persistModeForUserId($userId, $mode);
     }
 
     protected function syncArticleGenerationModePreference(): void
     {
         $userId = (int) (auth()->id() ?? 0);
-        $policy = \Omnichannel\Addons\AiPrompt\Support\ArticleGenerationModePreference::forUserId(
+        $this->articleGenerationMode = \Omnichannel\Addons\AiPrompt\Support\ArticleGenerationModePreference::modeForUserId(
             $userId > 0 ? $userId : null,
         );
-        $this->articleGenerationMode = $policy->generationModeValue();
     }
 
     private function articleGenerationModeLabel(): string
     {
-        return $this->articleGenerationMode === 'free_only'
-            ? (string) __('seo-content-ai::filament.projects.mode_free')
-            : (string) __('seo-content-ai::filament.projects.mode_fast');
+        return \Omnichannel\Addons\AiPrompt\Support\ArticleGenerationModePreference::modeLabel($this->articleGenerationMode);
     }
 
     /**
@@ -320,13 +310,12 @@ class ViewSeoProject extends Page
      */
     private function createWithAiLaunchSettings(): array
     {
-        $policy = \Omnichannel\Addons\AiPrompt\Support\AiCostPolicy::tryFromMixed($this->articleGenerationMode);
+        $this->syncArticleGenerationModePreference();
 
-        return [
-            'generate_post_images' => $this->generatePostImages,
-            \Omnichannel\Addons\AiPrompt\Support\AiCostPolicy::SETTING_KEY => $policy->value,
-            'ai_generation_mode' => $this->articleGenerationMode,
-        ];
+        return array_merge(
+            \Omnichannel\Addons\AiPrompt\Support\ArticleGenerationModePreference::launchSettingsForMode($this->articleGenerationMode),
+            ['generate_post_images' => $this->generatePostImages],
+        );
     }
 
     public function getTitle(): string|Htmlable
@@ -1746,10 +1735,9 @@ class ViewSeoProject extends Page
                 (int) $project->getKey(),
                 [$resolvedTaskId],
                 SeoProjectRun::MODE_FULL,
-                [
-                    'generate_post_images' => $this->generatePostImages,
+                array_merge($this->createWithAiLaunchSettings(), [
                     'fresh_create' => true,
-                ],
+                ]),
             ),
             ActorContext::user(
                 auth()->id() !== null ? (int) auth()->id() : null,
@@ -1956,9 +1944,7 @@ class ViewSeoProject extends Page
                 [$resolvedTaskId],
                 $resolvedKeyword,
                 SeoProjectRun::MODE_FULL,
-                [
-                    'generate_post_images' => $this->generatePostImages,
-                ],
+                $this->createWithAiLaunchSettings(),
             ),
             ActorContext::user(
                 auth()->id() !== null ? (int) auth()->id() : null,
@@ -2107,7 +2093,7 @@ class ViewSeoProject extends Page
                 (int) $project->id,
                 [$taskId],
                 SeoProjectRun::MODE_FULL,
-                ['generate_post_images' => $this->generatePostImages],
+                $this->createWithAiLaunchSettings(),
             ));
 
             return;

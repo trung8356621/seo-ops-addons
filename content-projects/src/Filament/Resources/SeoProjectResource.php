@@ -1977,26 +1977,39 @@ class SeoProjectResource extends SeoPanelResource
             ? fn (): bool => (bool) $disabled()
             : fn (): bool => false;
 
+        $modeOptions = \Omnichannel\Addons\AiPrompt\Support\ArticleGenerationModePreference::modeOptions();
+
         return \Filament\Actions\ActionGroup::make([
-            \Filament\Actions\Action::make('create_with_ai_mode_fast')
-                ->label(fn (): string => (string) __('seo-content-ai::filament.projects.mode_fast'))
-                ->icon(fn (): ?string => ($currentMode)() === 'normal' ? 'heroicon-o-check' : 'heroicon-o-bolt')
+            \Filament\Actions\Action::make('create_with_ai_mode_auto')
+                ->label(fn (): string => $modeOptions['auto_cost']['label'])
+                ->icon(fn (): ?string => \Omnichannel\Addons\AiPrompt\Support\ArticleGenerationModePreference::normalizeMode(($currentMode)()) === 'auto_cost' ? 'heroicon-o-check' : 'heroicon-o-sparkles')
                 ->extraAttributes([
-                    'title' => (string) __('seo-content-ai::filament.projects.mode_fast_description'),
+                    'title' => $modeOptions['auto_cost']['description'],
                 ])
                 ->action(function () use ($setMode): void {
-                    $setMode('normal');
+                    $setMode('auto_cost');
                 })
                 ->disabled($itemDisabled)
                 ->visible($visible),
             \Filament\Actions\Action::make('create_with_ai_mode_free')
-                ->label(fn (): string => (string) __('seo-content-ai::filament.projects.mode_free'))
-                ->icon(fn (): ?string => ($currentMode)() === 'free_only' ? 'heroicon-o-check' : 'heroicon-o-gift')
+                ->label(fn (): string => $modeOptions['free_only']['label'])
+                ->icon(fn (): ?string => \Omnichannel\Addons\AiPrompt\Support\ArticleGenerationModePreference::normalizeMode(($currentMode)()) === 'free_only' ? 'heroicon-o-check' : 'heroicon-o-gift')
                 ->extraAttributes([
-                    'title' => (string) __('seo-content-ai::filament.projects.mode_free_description'),
+                    'title' => $modeOptions['free_only']['description'],
                 ])
                 ->action(function () use ($setMode): void {
                     $setMode('free_only');
+                })
+                ->disabled($itemDisabled)
+                ->visible($visible),
+            \Filament\Actions\Action::make('create_with_ai_mode_fast')
+                ->label(fn (): string => $modeOptions['default']['label'])
+                ->icon(fn (): ?string => \Omnichannel\Addons\AiPrompt\Support\ArticleGenerationModePreference::normalizeMode(($currentMode)()) === 'default' ? 'heroicon-o-check' : 'heroicon-o-bolt')
+                ->extraAttributes([
+                    'title' => $modeOptions['default']['description'],
+                ])
+                ->action(function () use ($setMode): void {
+                    $setMode('default');
                 })
                 ->disabled($itemDisabled)
                 ->visible($visible),

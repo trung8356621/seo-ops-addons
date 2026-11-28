@@ -41,10 +41,10 @@ final class ViewSeoProjectProgress extends Page
     public ?array $progressSnapshot = null;
 
     /**
-     * Article generation mode for Start Generate — normal|free_only.
-     * Persisted via ArticleGenerationModePreference (same as former Details header).
+     * Article generation mode for Start Generate — auto_cost|free_only|default.
+     * Persisted via ArticleGenerationModePreference (same SSOT as GlobalMonthlyGeneratorPage).
      */
-    public string $articleGenerationMode = 'normal';
+    public string $articleGenerationMode = \Omnichannel\Addons\AiPrompt\Support\ArticleGenerationModePreference::MODE_AUTO_COST;
 
     public bool $generatePostImages = false;
 
@@ -129,15 +129,8 @@ final class ViewSeoProjectProgress extends Page
             return;
         }
 
-        $policy = \Omnichannel\Addons\AiPrompt\Support\AiCostPolicy::tryFromMixed($mode);
-        $this->articleGenerationMode = $policy->generationModeValue();
-
         $userId = (int) (auth()->id() ?? 0);
-        if ($userId <= 0) {
-            return;
-        }
-
-        \Omnichannel\Addons\AiPrompt\Support\ArticleGenerationModePreference::persistForUserId($userId, $policy);
+        $this->articleGenerationMode = \Omnichannel\Addons\AiPrompt\Support\ArticleGenerationModePreference::persistModeForUserId($userId, $mode);
     }
 
     public function canEmergencyStop(): bool
@@ -296,17 +289,14 @@ final class ViewSeoProjectProgress extends Page
     private function syncArticleGenerationModePreference(): void
     {
         $userId = (int) (auth()->id() ?? 0);
-        $policy = \Omnichannel\Addons\AiPrompt\Support\ArticleGenerationModePreference::forUserId(
+        $this->articleGenerationMode = \Omnichannel\Addons\AiPrompt\Support\ArticleGenerationModePreference::modeForUserId(
             $userId > 0 ? $userId : null,
         );
-        $this->articleGenerationMode = $policy->generationModeValue();
     }
 
     private function articleGenerationModeLabel(): string
     {
-        return $this->articleGenerationMode === 'free_only'
-            ? (string) __('seo-content-ai::filament.projects.mode_free')
-            : (string) __('seo-content-ai::filament.projects.mode_fast');
+        return \Omnichannel\Addons\AiPrompt\Support\ArticleGenerationModePreference::modeLabel($this->articleGenerationMode);
     }
 
     /**
@@ -314,13 +304,12 @@ final class ViewSeoProjectProgress extends Page
      */
     private function createWithAiLaunchSettings(): array
     {
-        $policy = \Omnichannel\Addons\AiPrompt\Support\AiCostPolicy::tryFromMixed($this->articleGenerationMode);
+        $this->syncArticleGenerationModePreference();
 
-        return [
-            'generate_post_images' => $this->generatePostImages,
-            \Omnichannel\Addons\AiPrompt\Support\AiCostPolicy::SETTING_KEY => $policy->value,
-            'ai_generation_mode' => $this->articleGenerationMode,
-        ];
+        return array_merge(
+            \Omnichannel\Addons\AiPrompt\Support\ArticleGenerationModePreference::launchSettingsForMode($this->articleGenerationMode),
+            ['generate_post_images' => $this->generatePostImages],
+        );
     }
 
     private function reloadProgress(): void

@@ -345,13 +345,11 @@ final class ContentProjectProgressReadModel
             return ['policy' => null, 'label' => null];
         }
 
-        $policy = AiCostPolicy::tryFromMixed($raw);
+        $mode = \Omnichannel\Addons\AiPrompt\Support\ArticleGenerationModePreference::normalizeMode($raw);
 
         return [
-            'policy' => $policy->value,
-            'label' => $policy->generationModeValue() === 'free_only'
-                ? (string) __('seo-content-ai::filament.projects.mode_free')
-                : (string) __('seo-content-ai::filament.projects.mode_fast'),
+            'policy' => $mode,
+            'label' => \Omnichannel\Addons\AiPrompt\Support\ArticleGenerationModePreference::modeLabel($mode),
         ];
     }
 

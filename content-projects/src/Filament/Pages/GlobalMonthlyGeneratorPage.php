@@ -78,7 +78,9 @@ final class GlobalMonthlyGeneratorPage extends SeoPanelPage
     public function mount(): void
     {
         $this->planningMonth = ContentProjectMonthContext::normalize($this->planningMonth);
-        $this->aiCostPolicy = GlobalMonthlyAiPolicy::AUTO_COST;
+        $this->aiCostPolicy = \Omnichannel\Addons\AiPrompt\Support\ArticleGenerationModePreference::modeForUserId(
+            Auth::id() !== null ? (int) Auth::id() : null,
+        );
         $this->refreshLock();
         $this->refreshPreflight();
         $this->refreshHistory();
@@ -132,7 +134,11 @@ final class GlobalMonthlyGeneratorPage extends SeoPanelPage
 
     public function updatedAiCostPolicy(): void
     {
-        $this->aiCostPolicy = GlobalMonthlyAiPolicy::normalizeBatchPolicy($this->aiCostPolicy);
+        $userId = Auth::id() !== null ? (int) Auth::id() : 0;
+        $this->aiCostPolicy = \Omnichannel\Addons\AiPrompt\Support\ArticleGenerationModePreference::persistModeForUserId(
+            $userId,
+            $this->aiCostPolicy,
+        );
     }
 
     public function updatedSelectAllProjects(bool $value): void
