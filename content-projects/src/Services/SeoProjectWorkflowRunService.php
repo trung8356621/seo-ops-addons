@@ -57,9 +57,12 @@ final class SeoProjectWorkflowRunService
         $settings = is_array($settings) ? $settings : [];
         // Snapshot article generation mode at run start (immutable mid-run).
         if (! array_key_exists(\Omnichannel\Addons\AiPrompt\Support\AiCostPolicy::SETTING_KEY, $settings)) {
-            $settings[\Omnichannel\Addons\AiPrompt\Support\AiCostPolicy::SETTING_KEY] = \Omnichannel\Addons\AiPrompt\Support\ArticleGenerationModePreference::forUserId(
-                (int) (auth()->id() ?? 0),
-            )->value;
+            $settings = array_merge(
+                \Omnichannel\Addons\AiPrompt\Support\ArticleGenerationModePreference::launchSettingsForUserId(
+                    (int) (auth()->id() ?? 0) ?: null,
+                ),
+                $settings,
+            );
         }
 
         // Keep task_ids / rerun* — fromArray()->toArray() alone strips them and
@@ -813,8 +816,16 @@ final class SeoProjectWorkflowRunService
 
             // Stamp run/attempt into workflow variables BEFORE AI so PromptResults link into this run.
             $costPolicy = (string) ($runSettings[\Omnichannel\Addons\AiPrompt\Support\AiCostPolicy::SETTING_KEY] ?? 'default');
-            $aiGenMode = (string) ($runSettings['ai_generation_mode'] ?? ($costPolicy === 'free_only' ? 'free_only' : 'normal'));
-            $itemGenMode = (string) ($task->generation_mode_override ?? ($costPolicy === 'free_only' ? 'free_only' : 'paid_preferred'));
+            $aiGenMode = (string) ($runSettings['ai_generation_mode'] ?? match ($costPolicy) {
+                'free_only' => 'free_only',
+                'auto_cost' => 'auto_cost',
+                default => 'normal',
+            });
+            $itemGenMode = (string) ($task->generation_mode_override ?? $runSettings['_item_generation_mode'] ?? match ($costPolicy) {
+                'free_only' => 'free_only',
+                'auto_cost' => '',
+                default => 'paid_preferred',
+            });
 
             $context = $context->withVariables(array_merge($context->variables, [
                 'run_id' => (string) (int) $run->id,

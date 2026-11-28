@@ -5,7 +5,7 @@
     $wireModel = $wireModel ?? 'aiCostPolicy';
     $inputId = $inputId ?? 'aiCostPolicy';
 @endphp
-<div class="flex flex-col gap-1 flex-1 sm:max-w-md">
+<div wire:key="shared-generation-mode-{{ $inputId }}-{{ $selectedMode }}" class="flex flex-col gap-1 flex-1 sm:max-w-md">
     <div class="flex items-center gap-2">
         <label for="{{ $inputId }}" class="shrink-0 text-xs font-medium text-gray-700 dark:text-gray-300">Mode:</label>
         <select

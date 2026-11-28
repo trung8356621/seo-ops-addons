@@ -474,6 +474,35 @@ final class ProviderAgnosticAiRoutingContractTest extends TestCase
         self::assertSame(ArticleGenerationShape::SinglePass, $snapshot->generationShape, 'Paid shape must be SinglePass');
     }
 
+    public function test_content_project_auto_cost_does_not_force_paid_preferred(): void
+    {
+        $prompt = SeoPrompt::query()->create([
+            'id' => 504,
+            'user_id' => 1,
+            'ai_connection_id' => null,
+            'routing_mode' => 'auto',
+            'hook_key' => 'article.content.generate',
+            'title' => 'Auto Cost Prompt',
+            'status' => 'active',
+            'markdown_content' => 'Writing article',
+            'tools' => 'default',
+        ]);
+
+        $runner = $this->app->make(PromptRunnerService::class);
+        $method = (new \ReflectionClass($runner))->getMethod('routingContextForPrompt');
+        $method->setAccessible(true);
+
+        /** @var AiRoutingContext $ctx */
+        $ctx = $method->invoke($runner, $prompt, null, false, [
+            'project_task_id' => '9298',
+            'ai_cost_policy' => 'auto_cost',
+            'ai_generation_mode' => 'auto_cost',
+        ]);
+
+        self::assertNull($ctx->itemGenerationMode);
+        self::assertSame(AiExecutionRoutingMode::FreeFirstWithPaidFallback, (new AiRoutingContextResolver)->resolveMode($ctx));
+    }
+
     /**
      * Test H: Content Project Free-Split: Task variables resolve to free_only and Sectioned shape.
      */

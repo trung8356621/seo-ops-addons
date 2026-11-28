@@ -396,7 +396,7 @@
                         <span class="text-gray-500 dark:text-gray-400">0 bài lỗi</span>
                     @endif
                     <span class="text-gray-300 dark:text-gray-600">|</span>
-                    <span>Mode: <strong class="text-gray-900 dark:text-white">{{ $selectedModeMeta['label'] }}</strong></span>
+                    <span>Mode: <strong class="text-gray-900 dark:text-white">{{ \Omnichannel\Addons\ContentProjects\Services\ContentProject\GlobalMonthly\GlobalMonthlyAiPolicy::modeLabel($this->aiCostPolicy) }}</strong></span>
                     <span class="text-gray-300 dark:text-gray-600">|</span>
                     @if ($lockState === \Omnichannel\Addons\ContentProjects\Services\ContentProject\GlobalMonthly\GlobalGenerationLock::STATE_HELD && ! empty($lockHolder['is_recoverable']))
                         <span class="font-medium text-amber-600 dark:text-amber-400">Recovery required ({{ $lockHolder['owner_label'] ?? 'Run #'.($lockHolder['owner_id'] ?? '') }})</span>

@@ -429,6 +429,8 @@ final class GlobalMonthlyGeneratorPage extends SeoPanelPage
             return;
         }
 
+        // The shared preference may have changed from Content Projects while this tab stayed open.
+        $this->aiCostPolicy = ArticleGenerationModePreference::modeForUserId((int) (Auth::id() ?? 0));
         $policy = GlobalMonthlyAiPolicy::normalizeBatchPolicy($this->aiCostPolicy);
         $selectedIds = array_values(array_unique(array_filter(
             array_map('intval', $this->selectedProjectIds),

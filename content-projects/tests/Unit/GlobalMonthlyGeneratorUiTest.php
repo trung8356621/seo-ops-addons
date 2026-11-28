@@ -40,6 +40,11 @@ final class GlobalMonthlyGeneratorUiTest extends TestCase
         );
         self::assertFileExists($blade);
         $src = (string) file_get_contents($blade);
+        $selector = (string) realpath(
+            dirname(__DIR__, 3).'/seo-content-ai-compat/resources/views/filament/pages/partials/shared-generation-mode-selector.blade.php',
+        );
+        self::assertFileExists($selector);
+        $src .= (string) file_get_contents($selector);
 
         // Header and Shell
         self::assertStringContainsString('data-gm-progress-page', $src);
@@ -50,8 +55,9 @@ final class GlobalMonthlyGeneratorUiTest extends TestCase
         self::assertStringContainsString("activeTab === 'setup'", $src);
         self::assertStringContainsString('wire:model.live="planningMonth"', $src);
         self::assertStringContainsString('Auto Cost', $src);
-        self::assertStringContainsString("selectedModeMeta['description']", $src);
-        self::assertStringContainsString('wire:model.live="aiCostPolicy"', $src);
+        self::assertStringContainsString('GlobalMonthlyAiPolicy::modeLabel($this->aiCostPolicy)', $src);
+        self::assertStringContainsString('wire:model.live="{{ $wireModel }}"', $src);
+        self::assertStringContainsString('wire:key="shared-generation-mode-{{ $inputId }}-{{ $selectedMode }}"', $src);
         self::assertStringContainsString('wire:model.live="selectAllProjects"', $src);
         self::assertStringContainsString('wire:model.live="selectedProjectIds"', $src);
         self::assertStringContainsString('Free Split', $src);

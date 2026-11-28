@@ -144,6 +144,25 @@ final class SharedGenerationModeTest extends TestCase
         );
     }
 
+    public function test_auto_cost_snapshot_remains_free_first_with_paid_fallback(): void
+    {
+        $user = User::query()->create(['name' => 'Auto', 'email' => 'auto@example.test', 'password' => 'x']);
+        ArticleGenerationModePreference::persistModeForUserId((int) $user->id, 'auto_cost');
+
+        $settings = ArticleGenerationModePreference::launchSettingsForUserId((int) $user->id);
+
+        self::assertSame('auto_cost', $settings[AiCostPolicy::SETTING_KEY]);
+        self::assertSame('auto_cost', $settings['ai_generation_mode']);
+        self::assertArrayNotHasKey('_item_generation_mode', $settings);
+        self::assertSame(
+            AiExecutionRoutingMode::FreeFirstWithPaidFallback,
+            (new AiRoutingContextResolver)->resolveMode(new AiRoutingContext(
+                costPolicy: (new EffectiveAiCostPolicyResolver)->resolve(variables: $settings),
+                itemGenerationMode: $settings['_item_generation_mode'] ?? null,
+            )),
+        );
+    }
+
     public function test_progress_read_model_displays_accurate_labels_for_all_three_modes(): void
     {
         $readModel = (new ReflectionClass(ContentProjectProgressReadModel::class))->newInstanceWithoutConstructor();

@@ -2550,7 +2550,7 @@ PROMPT;
             $aiGenMode = strtolower(trim((string) ($variables['ai_generation_mode'] ?? '')));
             $aiCostPolicy = strtolower(trim((string) ($variables['ai_cost_policy'] ?? '')));
             if (in_array($aiGenMode, ['normal', 'paid', 'paid_preferred'], true)
-                || ($aiCostPolicy !== '' && $aiCostPolicy !== 'free_only')
+                || in_array($aiCostPolicy, ['default', 'normal', 'paid', 'paid_preferred'], true)
             ) {
                 $generationMode = 'paid_preferred';
             }
