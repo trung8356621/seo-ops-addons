@@ -127,6 +127,19 @@ TXT;
             $this->promptRunner->compilePrompt($prompt, $this->stringifyVars($vars)),
             $languageLabel,
         );
+        if (! str_contains($compiled, '=== CURRENT OUTLINE SLICE ===')) {
+            throw new \Omnichannel\Addons\AiPrompt\Exceptions\PromptRunException(
+                'WRITING_SPLIT_MISSING_SECTION_SLICE: compiled section prompt lost current outline slice.',
+                0,
+                null,
+                [
+                    'failure_code' => 'WRITING_SPLIT_MISSING_SECTION_SLICE',
+                    'section_id' => $unit->sectionId,
+                    'primary_alias' => $primaryAlias,
+                    'retryable' => false,
+                ],
+            );
+        }
         $compiled = SectionedFreeSectionPromptBuilder::ensureLanguagePolicy($compiled, $language);
         if ($markerInstructions !== '') {
             // The shared Writing prompt may render input/outline aliases more than once.

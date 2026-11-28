@@ -799,9 +799,11 @@ final class SectionedFreeHookOrchestrator
         $signature = static function (array $rows): array {
             $sig = [];
             foreach ($rows as $row) {
+                $note = (string) preg_replace('/\s+/u', ' ', trim((string) ($row['note'] ?? '')));
                 $sig[] = [
                     'level' => (int) ($row['level'] ?? 0),
                     'title' => mb_strtolower(trim((string) ($row['title'] ?? ''))),
+                    'note' => $note,
                     'kind' => (string) ($row['kind'] ?? ''),
                 ];
             }

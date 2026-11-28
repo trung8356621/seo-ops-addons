@@ -231,6 +231,34 @@ MD;
 
         self::assertFalse($matchMethod->invoke($orchestrator, $oldRows, $newRows));
         self::assertTrue($matchMethod->invoke($orchestrator, $newRows, $newRows));
+
+        // Same headings, different note (e.g. old note had unverified specs removed in new outline)
+        $sameHeadingOldNote = $normalizer->normalize("## Cấu tạo chuẩn\nTốc độ 600 rpm, cồn 70%.\n### Chi tiết kỹ thuật\nThông số cũ.");
+        $sameHeadingNewNote = $normalizer->normalize("## Cấu tạo chuẩn\nMô tả cấu tạo tổng quan.\n### Chi tiết kỹ thuật\nThông số cũ.");
+        self::assertFalse($matchMethod->invoke($orchestrator, $sameHeadingOldNote, $sameHeadingNewNote));
+    }
+
+    public function test_section_compiler_throws_when_compiled_prompt_loses_current_slice(): void
+    {
+        $rows = (new OutlineStructuredRowsNormalizer())->normalize($this->sampleOutline());
+        $plan = (new WritingMultiplePassStepPlanner())->planFromRows($rows);
+        $unit = $plan->units[1];
+
+        // Prompt only places {{input}} inside a stripped block (## ROLE & GOAL) or omits all outline aliases
+        $prompt = new SeoPrompt([
+            'id' => 100,
+            'hook_key' => 'article.content.generate',
+            'markdown_content' => "## Bối cảnh\nTiêu đề: {{title}}\n\n## ROLE & GOAL\n{{input}}\n\n## Nhiệm vụ\nViết đoạn văn.",
+        ]);
+
+        $compiler = new WritingSectionPromptCompiler($this->makePromptRunner());
+
+        $this->expectException(\Omnichannel\Addons\AiPrompt\Exceptions\PromptRunException::class);
+        $compiler->compile($prompt, [
+            'title' => 'T',
+            'focus_keyword' => 'K',
+            'language' => 'vi',
+        ], $unit);
     }
 
     public function test_checkpoint_fingerprint_invalidates_on_prompt_or_input_change_and_resumes_same_execution(): void
