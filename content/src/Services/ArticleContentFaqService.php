@@ -117,8 +117,66 @@ final class ArticleContentFaqService
     }
 
     /**
-     * Canonical AI content → editor HTML for Generate persist and History Apply.
-     * Reuses {@see convertMarkdownImport}; never invents a second Markdown parser.
+     * Convert Markdown → body HTML thuần túy (KHÔNG parse/bóc FAQ, KHÔNG tự chèn [omi_faq]).
+     * Bảo toàn [omi_faq] nếu đã có sẵn trong Markdown.
+     *
+     * @return array{
+     *     html: string,
+     *     meta_description: string|null,
+     *     h1_title: string|null,
+     * }
+     */
+    public function convertMarkdownToBodyHtml(string $markdown): array
+    {
+        $markdown = trim($markdown);
+        if ($markdown === '') {
+            return [
+                'html' => '',
+                'meta_description' => null,
+                'h1_title' => null,
+            ];
+        }
+
+        $prepared = $this->markdownHtml->prepareImport($markdown);
+        $markdown = $prepared['markdown'];
+        if ($markdown === '') {
+            return [
+                'html' => '',
+                'meta_description' => $prepared['meta_description'],
+                'h1_title' => $prepared['h1_title'],
+            ];
+        }
+
+        $converted = $this->markdownHtml->convertWithMetadata($markdown);
+        $html = $this->ensureEditorPlaceholderMarkup($converted['html']);
+        $h1FromHtml = $this->extractLeadingH1FromHtml($html);
+        $html = $h1FromHtml['html'];
+
+        $metaDescription = trim((string) ($converted['meta_description'] ?? ''));
+        if ($metaDescription === '' && filled($prepared['meta_description'])) {
+            $metaDescription = trim((string) $prepared['meta_description']);
+        }
+
+        $h1Title = filled($prepared['h1_title'])
+            ? trim((string) $prepared['h1_title'])
+            : $h1FromHtml['h1_title'];
+
+        $strippedHtml = $this->markdownHtml->stripMetaDescriptionFromHtml($html);
+        $html = $strippedHtml['html'];
+        if ($metaDescription === '' && filled($strippedHtml['meta_description'])) {
+            $metaDescription = trim((string) $strippedHtml['meta_description']);
+        }
+
+        return [
+            'html' => $html,
+            'meta_description' => $metaDescription !== '' ? $metaDescription : null,
+            'h1_title' => filled($h1Title) ? trim((string) $h1Title) : null,
+        ];
+    }
+
+    /**
+     * Canonical AI content → editor HTML for History Apply, Featured Snippet & Table tools.
+     * Uses {@see convertMarkdownToBodyHtml}; does NOT parse or strip FAQ.
      * Already-HTML editor documents are not CommonMark-parsed again.
      *
      * @return array{
@@ -156,13 +214,13 @@ final class ArticleContentFaqService
             ];
         }
 
-        $import = $this->convertMarkdownImport($raw);
+        $body = $this->convertMarkdownToBodyHtml($raw);
 
         return [
-            'html' => (string) ($import['html'] ?? ''),
-            'meta_description' => $import['meta_description'] ?? null,
-            'h1_title' => $import['h1_title'] ?? null,
-            'faqs' => is_array($import['faqs'] ?? null) ? $import['faqs'] : [],
+            'html' => (string) ($body['html'] ?? ''),
+            'meta_description' => $body['meta_description'] ?? null,
+            'h1_title' => $body['h1_title'] ?? null,
+            'faqs' => [],
             'source' => 'markdown',
         ];
     }

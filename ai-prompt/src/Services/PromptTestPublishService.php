@@ -100,18 +100,18 @@ final class PromptTestPublishService implements ArticleBodyPublishPort
             throw new \InvalidArgumentException('Kết quả AI trống.');
         }
 
-        $import = app(ArticleContentFaqService::class)->convertMarkdownImport($markdown);
+        $import = app(ArticleContentFaqService::class)->convertMarkdownToBodyHtml($markdown);
         $cta = app(ArticleCtaPlaceholderService::class)->applyForPublish(
             (int) $article->site_id > 0 ? (int) $article->site_id : null,
             $import['html'],
-            $import['faqs'],
+            [],
         );
         $html = app(AiGeneratedContentNormalizer::class)->normalizeHtml($cta['html']);
         // Hash + write must use the same representation articles.body stores
         // (stripTransientEditorMarkup / CTA blank unwrap). Writer re-runs this
         // canonicalize idempotently.
         $html = app(ArticleEditorPersistService::class)->canonicalizeBodyForPersist($html);
-        $faqs = is_array($cta['faqs'] ?? null) ? $cta['faqs'] : [];
+        $faqs = [];
 
         $this->assertNoUnexpectedContentLoss($article, $markdown, $html, $faqs);
 
@@ -419,11 +419,8 @@ final class PromptTestPublishService implements ArticleBodyPublishPort
             $this->syncFocusKeyword($article, $variables, $markdown);
         }));
 
-        if ($faqs !== []) {
-            $failures = array_merge($failures, $this->safeAncillary('faq', function () use ($article, $faqs): void {
-                app(SeoFaqPersistenceService::class)->persistForArticle($article, $faqs);
-            }));
-        }
+        // FAQ is an independent feature — Writing persistence must never auto-extract,
+        // create, overwrite, or delete article FAQs.
 
         $failures = array_merge($failures, $this->safeAncillary('meta_description', function () use ($article, $metaDescription): void {
             $this->persistMetaDescription($article, $metaDescription);

@@ -290,6 +290,10 @@ Có, hỗ trợ in lụa và in chuyển nhiệt.
 MD;
 
         $article = $this->makeArticle(9010, '', 'Old Title');
+        $article->articleMetas()->create([
+            'meta_key' => 'wp_faqs',
+            'meta_value' => json_encode([['question' => 'Existing FAQ Q', 'answer' => 'Existing FAQ A']], JSON_THROW_ON_ERROR),
+        ]);
         $publisher = $this->publisher();
         $publisher->interceptBodyWriteForTests(
             static fn (
@@ -323,7 +327,59 @@ MD;
         self::assertStringContainsString('phan_hai', $editorBody);
         self::assertStringContainsString('phan_ba', $editorBody);
         self::assertStringContainsString('ket_luan', $editorBody);
+        self::assertStringContainsString('Câu hỏi thường gặp', $editorBody);
+        self::assertStringContainsString('Thời gian sản xuất mất bao lâu?', $editorBody);
+        self::assertStringContainsString('Khoảng 5 đến 7 ngày làm việc.', $editorBody);
+        self::assertStringNotContainsString('[omi_faq]', $editorBody);
         self::assertGreaterThan(1500, str_word_count(strip_tags($editorBody)));
+
+        $savedFaqsMeta = (string) ($reloaded->articleMetas()->where('meta_key', 'wp_faqs')->value('meta_value') ?? '');
+        self::assertStringContainsString('Existing FAQ Q', $savedFaqsMeta);
+        self::assertStringNotContainsString('Thời gian sản xuất mất bao lâu?', $savedFaqsMeta);
+    }
+
+    public function test_publish_article_preserves_existing_omi_faq_shortcode_without_touching_faqs(): void
+    {
+        $markdown = <<<'MD'
+# Hướng dẫn sử dụng sản phẩm
+
+## Phần 1: Giới thiệu
+
+Nội dung phần giới thiệu chi tiết về sản phẩm.
+
+[omi_faq]
+
+## Phần 2: Kết luận
+
+Nội dung kết luận.
+MD;
+
+        $article = $this->makeArticle(9012, '', 'Old');
+        $article->articleMetas()->create([
+            'meta_key' => 'wp_faqs',
+            'meta_value' => json_encode([['question' => 'Saved Q', 'answer' => 'Saved A']], JSON_THROW_ON_ERROR),
+        ]);
+
+        $publisher = $this->publisher();
+        $publisher->interceptBodyWriteForTests(
+            static fn (
+                array $input,
+                array $state,
+                callable $legacyWrite,
+                callable $actionWrite,
+                ?string $correlationId = null,
+            ): array => $legacyWrite(),
+        );
+
+        $result = $publisher->publishArticle($article, $markdown, []);
+        self::assertTrue($result['success'] ?? false, (string) ($result['message'] ?? ''));
+
+        $reloaded = SeoArticle::query()->find(9012);
+        self::assertNotNull($reloaded);
+        self::assertStringContainsString('[omi_faq]', (string) $reloaded->body);
+
+        $savedFaqsMeta = (string) ($reloaded->articleMetas()->where('meta_key', 'wp_faqs')->value('meta_value') ?? '');
+        self::assertStringContainsString('Saved Q', $savedFaqsMeta);
     }
 
     public function test_prepare_article_content_rejects_unexpected_major_content_loss(): void

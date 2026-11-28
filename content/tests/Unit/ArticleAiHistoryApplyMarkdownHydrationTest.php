@@ -121,6 +121,35 @@ MD;
         self::assertStringContainsString('Shein không còn là cái tên', $prepared['html']);
     }
 
+    public function test_prepare_editor_html_from_ai_output_does_not_strip_faq_section_or_question_headings(): void
+    {
+        $markdown = <<<'MD'
+## Giới thiệu sản phẩm
+
+Nội dung mở đầu bài viết.
+
+### Tại sao nên chọn sản phẩm này?
+
+Giải thích chi tiết lý do.
+
+## Câu hỏi thường gặp
+
+### Có bảo hành không?
+Bảo hành 12 tháng chính hãng.
+MD;
+
+        $prepared = $this->faqService()->prepareEditorHtmlFromAiOutput($markdown);
+
+        self::assertSame('markdown', $prepared['source']);
+        self::assertSame([], $prepared['faqs']);
+        self::assertStringContainsString('Tại sao nên chọn sản phẩm này?', $prepared['html']);
+        self::assertStringContainsString('Giải thích chi tiết lý do.', $prepared['html']);
+        self::assertStringContainsString('Câu hỏi thường gặp', $prepared['html']);
+        self::assertStringContainsString('Có bảo hành không?', $prepared['html']);
+        self::assertStringContainsString('Bảo hành 12 tháng chính hãng.', $prepared['html']);
+        self::assertStringNotContainsString('[omi_faq]', $prepared['html']);
+    }
+
     public function test_existing_html_document_is_not_double_parsed_as_markdown(): void
     {
         $html = '<h2>Already HTML</h2><p>Body with <strong>bold</strong> text.</p>';
