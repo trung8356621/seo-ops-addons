@@ -242,6 +242,14 @@ TXT;
 
     private function kindForUnit(SectionedFreeSectionUnit $unit): string
     {
+        $nodeKinds = array_values(array_unique(array_map(
+            static fn (array $node): string => (string) ($node['kind'] ?? ''),
+            $unit->outlineNodes,
+        )));
+        if (in_array(OutlineStructuredRowsNormalizer::KIND_INTRO, $nodeKinds, true) && count($nodeKinds) > 1) {
+            return 'mixed_intro_body';
+        }
+
         return match ($unit->role) {
             SectionedFreeSectionUnit::ROLE_INTRO => OutlineStructuredRowsNormalizer::KIND_INTRO,
             SectionedFreeSectionUnit::ROLE_FAQ => OutlineStructuredRowsNormalizer::KIND_FAQ,

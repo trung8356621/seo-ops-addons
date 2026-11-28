@@ -57,6 +57,9 @@ final class WritingSectionScopeInstructions
             $lines[] = 'Step hiện tại là FAQ SLOT — không viết Q&A FAQ.';
             $lines[] = 'FAQ content authority = prompt article.faq.generate (micro task sau Assemble).';
             $lines[] = 'Chỉ output placeholder [omi_faq] nếu cần giữ vị trí; không sinh cặp câu hỏi/trả lời.';
+        } elseif ($kind === 'mixed_intro_body') {
+            $lines[] = 'Step hiện tại chứa cả mở bài và body — viết đúng nội dung cho từng row marker được giao; không thêm intro khác ngoài marker intro.';
+            $lines[] = 'Không tạo conclusion hoặc nội dung ngoài current outline slice.';
         } else {
             $lines[] = 'Không tạo intro/conclusion trừ khi current step có đúng kind đó.';
         }

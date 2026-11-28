@@ -292,17 +292,24 @@ final class SectionedFreeSectionValidator
             return;
         }
         $missing = [];
+        $duplicates = [];
         $cursor = 0;
         foreach ($markers as $marker) {
             $position = mb_strpos($output, $marker, $cursor);
-            if ($position === false || substr_count($output, $marker) !== 1) {
+            $occurrences = substr_count($output, $marker);
+            if ($position === false) {
                 $missing[] = $marker;
+
+                continue;
+            }
+            if ($occurrences !== 1) {
+                $duplicates[] = $marker;
 
                 continue;
             }
             $cursor = $position + mb_strlen($marker);
         }
-        if ($missing !== []) {
+        if ($missing !== [] || $duplicates !== []) {
             throw new PromptRunException(
                 'Sectioned free grouped output is missing or duplicating outline row markers.',
                 0,
@@ -313,6 +320,7 @@ final class SectionedFreeSectionValidator
                     'section_id' => $unit->sectionId,
                     'failure_code' => 'SECTION_OUTLINE_ROW_COVERAGE',
                     'missing_markers' => $missing,
+                    'duplicate_markers' => $duplicates,
                     'user_message' => 'Section output did not preserve every required outline row.',
                 ],
             );

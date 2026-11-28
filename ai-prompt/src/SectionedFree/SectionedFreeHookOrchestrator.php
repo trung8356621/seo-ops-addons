@@ -301,10 +301,11 @@ final class SectionedFreeHookOrchestrator
                     'target_words' => $unit->preferredTargetWords,
                 ]);
 
-                [$output, $usage, $candidate, $fallbackCount, $reasons, $routingAttempts] = $this->aiModelRouter->executeWithProfile(
-                    $profile->value,
-                    $freeContext,
-                    function (RoutedAiCandidate $routed) use (
+                try {
+                    [$output, $usage, $candidate, $fallbackCount, $reasons, $routingAttempts] = $this->aiModelRouter->executeWithProfile(
+                        $profile->value,
+                        $freeContext,
+                        function (RoutedAiCandidate $routed) use (
                         $prompt,
                         $variables,
                         $toolType,
@@ -341,28 +342,40 @@ final class SectionedFreeHookOrchestrator
                         $sectionAttemptCounters[$unit->sectionId] = (int) ($sectionAttemptCounters[$unit->sectionId] ?? 0) + 1;
                         $attemptNumber = $sectionAttemptCounters[$unit->sectionId];
 
-                        [$out, $callUsage, $child] = $tracked->call(
-                            $routed,
-                            $prompt,
-                            $sectionPrompt,
-                            $variables,
-                            $toolType,
-                            $unit,
-                            $attemptNumber,
-                            $parentId,
-                            $runId,
-                            [
-                                'site_id' => $siteId,
-                                'article_id' => $articleId,
-                                'project_run_id' => $projectRunId,
-                                'project_task_id' => $projectTaskId,
-                                'run_id' => $projectRunId,
-                                'task_id' => $projectTaskId,
-                                'node_id' => $workflowNodeId,
-                                'section_count' => max(1, $plannedSectionCount),
-                                'parent_prompt_result_id' => $parentId,
-                            ],
-                        );
+                        try {
+                            [$out, $callUsage, $child] = $tracked->call(
+                                $routed,
+                                $prompt,
+                                $sectionPrompt,
+                                $variables,
+                                $toolType,
+                                $unit,
+                                $attemptNumber,
+                                $parentId,
+                                $runId,
+                                [
+                                    'site_id' => $siteId,
+                                    'article_id' => $articleId,
+                                    'project_run_id' => $projectRunId,
+                                    'project_task_id' => $projectTaskId,
+                                    'run_id' => $projectRunId,
+                                    'task_id' => $projectTaskId,
+                                    'node_id' => $workflowNodeId,
+                                    'section_count' => max(1, $plannedSectionCount),
+                                    'parent_prompt_result_id' => $parentId,
+                                ],
+                            );
+                        } catch (PromptRunException $exception) {
+                            $failedChildId = (int) ($exception->context['prompt_result_id'] ?? 0);
+                            if ($failedChildId > 0) {
+                                $childPromptResultIds[] = $failedChildId;
+                                $sectionChildIds[$unit->sectionId][] = $failedChildId;
+                                $childPromptResultIds = array_values(array_unique($childPromptResultIds));
+                                $sectionChildIds[$unit->sectionId] = array_values(array_unique($sectionChildIds[$unit->sectionId]));
+                            }
+
+                            throw $exception;
+                        }
 
                         $childId = (int) $child->id;
                         $childPromptResultIds[] = $childId;
@@ -376,8 +389,19 @@ final class SectionedFreeHookOrchestrator
                         ]);
 
                         return [$out, $callUsage];
-                    },
-                );
+                        },
+                    );
+                } catch (PromptRunException $exception) {
+                    throw new PromptRunException(
+                        $exception->getMessage(),
+                        (int) $exception->getCode(),
+                        $exception,
+                        array_merge($exception->context, [
+                            'attempt_count' => count($sectionChildIds[$unit->sectionId] ?? []),
+                            'child_prompt_result_ids' => $sectionChildIds[$unit->sectionId] ?? [],
+                        ]),
+                    );
+                }
                 unset($reasons);
 
                 $wordCount = \Omnichannel\Addons\AiPrompt\Support\PromptTextMetrics::wordCount($output);

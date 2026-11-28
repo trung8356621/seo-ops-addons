@@ -53,6 +53,8 @@ final class SectionedFreeObservabilityContractTest extends TestCase
         $this->assertStringContainsString('prompt_hash', $trackedSrc);
         $this->assertStringContainsString('completeSuccess', $trackedSrc);
         $this->assertStringContainsString('completeFailure', $trackedSrc);
+        $this->assertStringContainsString('rejected_output', $trackedSrc);
+        $this->assertStringContainsString('provider_usage', $trackedSrc);
         $this->assertStringContainsString('linkChildImmediately', $trackedSrc);
         $this->assertStringContainsString('PromptResultLinkService', $trackedSrc);
     }
@@ -187,5 +189,15 @@ MD;
         $this->assertStringContainsString('sectioned_free_section', $src);
         $this->assertStringContainsString('child_prompt_result_ids', $src);
         $this->assertStringContainsString('article.content.section.generate', $src);
+    }
+
+    public function test_history_does_not_invent_parent_cost_from_missing_metadata(): void
+    {
+        $view = (string) file_get_contents(
+            dirname(__DIR__, 3).'/seo-content-ai-compat/resources/views/filament/resources/article-resource/pages/view-article-prompts.blade.php',
+        );
+
+        self::assertStringContainsString("shape_decision_cost_class'] ?? ''", $view);
+        self::assertStringNotContainsString("shape_decision_cost_class'] ?? \$tierTag", $view);
     }
 }

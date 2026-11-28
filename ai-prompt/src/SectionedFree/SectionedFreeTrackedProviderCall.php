@@ -97,7 +97,9 @@ final class SectionedFreeTrackedProviderCall
             return [$output, $usage, $child->fresh() ?? $child];
         } catch (\Throwable $exception) {
             $errorCode = null;
+            $context = [];
             if ($exception instanceof PromptRunException) {
+                $context = $exception->context;
                 $errorCode = isset($exception->context['failure_code'])
                     ? (string) $exception->context['failure_code']
                     : null;
@@ -106,7 +108,19 @@ final class SectionedFreeTrackedProviderCall
                 $child,
                 $exception->getMessage(),
                 $errorCode,
+                isset($context['rejected_output']) ? (string) $context['rejected_output'] : null,
+                is_array($context['provider_usage'] ?? null) ? $context['provider_usage'] : null,
+                is_array($context['rejection_diagnostics'] ?? null) ? $context['rejection_diagnostics'] : [],
             );
+
+            if ($exception instanceof PromptRunException) {
+                throw new PromptRunException(
+                    $exception->getMessage(),
+                    (int) $exception->getCode(),
+                    $exception,
+                    array_merge($context, ['prompt_result_id' => (int) $child->id]),
+                );
+            }
 
             throw $exception;
         }

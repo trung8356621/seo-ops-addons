@@ -292,7 +292,10 @@ final class SectionedFreeArticleGenerator
                 $lastModel = (string) ($result['model'] ?? $lastModel);
                 $previousSummary = $this->shortSummary($output);
             } catch (\Throwable $exception) {
-                $state->markFailed($unit->sectionId, $exception->getMessage());
+                $attemptCount = $exception instanceof PromptRunException
+                    ? max(0, (int) ($exception->context['attempt_count'] ?? 0))
+                    : 0;
+                $state->markFailed($unit->sectionId, $exception->getMessage(), $attemptCount);
                 $completed = $this->countCompleted($state);
                 throw new PromptRunException(
                     $this->formatSectionFailedMessage($unit->sectionId, $exception->getMessage(), $completed, count($units)),

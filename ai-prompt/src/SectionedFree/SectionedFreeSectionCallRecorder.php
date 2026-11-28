@@ -146,14 +146,22 @@ final class SectionedFreeSectionCallRecorder
         PromptResult $result,
         string $errorMessage,
         ?string $errorCode = null,
+        ?string $rejectedOutput = null,
+        ?array $usage = null,
+        array $diagnostics = [],
     ): PromptResult {
         $snapshot = is_array($result->input_snapshot) ? $result->input_snapshot : [];
         $snapshot['status'] = 'failed';
         $snapshot['error_code'] = $errorCode;
         $snapshot['error_message'] = $errorMessage;
+        if ($diagnostics !== []) {
+            $snapshot['rejection_diagnostics'] = $diagnostics;
+        }
 
         $result->update([
             'status' => 'failed',
+            'output_text' => $rejectedOutput,
+            'token_usage' => $usage,
             'error_message' => mb_substr($errorMessage, 0, 2000),
             'finished_at' => now(),
             'input_snapshot' => $snapshot,

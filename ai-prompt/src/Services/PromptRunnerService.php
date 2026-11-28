@@ -1829,7 +1829,24 @@ class PromptRunnerService
             $unit->scopeMarkdown(),
         ], static fn (string $v): bool => trim($v) !== ''));
 
-        (new SectionedFreeSectionValidator)->assertAcceptable($output, $unit, $language, $allowedContext);
+        try {
+            (new SectionedFreeSectionValidator)->assertAcceptable($output, $unit, $language, $allowedContext);
+        } catch (PromptRunException $exception) {
+            $diagnostics = $exception->context;
+            unset($diagnostics['rejected_output'], $diagnostics['provider_usage']);
+
+            throw new PromptRunException(
+                $exception->getMessage(),
+                (int) $exception->getCode(),
+                $exception,
+                array_merge($exception->context, [
+                    'rejected_output' => mb_substr($output, 0, 100000),
+                    'rejected_output_truncated' => mb_strlen($output) > 100000,
+                    'provider_usage' => is_array($usage) ? $usage : [],
+                    'rejection_diagnostics' => $diagnostics,
+                ]),
+            );
+        }
 
         return [$output, is_array($usage) ? $usage : []];
     }

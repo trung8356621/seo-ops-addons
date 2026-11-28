@@ -137,6 +137,52 @@ MD;
         }
     }
 
+    public function test_failed_section_preserves_all_provider_attempts_and_never_assembles(): void
+    {
+        try {
+            (new SectionedFreeArticleGenerator())->run(
+                ['outline' => self::SAMPLE_OUTLINE, 'title' => 'T', 'primary_keyword' => 'k'],
+                static function (SectionedFreeSectionUnit $unit, string $prompt): array {
+                    throw new PromptRunException('all candidates rejected', 0, null, [
+                        'attempt_count' => 3,
+                        'child_prompt_result_ids' => [5413, 5414, 5415],
+                    ]);
+                },
+            );
+            self::fail('Expected section failure');
+        } catch (PromptRunException $exception) {
+            $sections = $exception->context['sectioned_free_state']['sections'] ?? [];
+            $failed = reset($sections);
+            self::assertIsArray($failed);
+            self::assertSame(3, $failed['attempt_count'] ?? null);
+            self::assertFalse((bool) ($exception->context['assemble_called'] ?? true));
+        }
+    }
+
+    public function test_marker_failure_distinguishes_missing_and_duplicate_rows(): void
+    {
+        $unit = new SectionedFreeSectionUnit(
+            sectionId: 'group', order: 0, label: 'Group', role: SectionedFreeSectionUnit::ROLE_BODY,
+            outlineNodes: [
+                ['row_id' => 'row_1', 'heading' => 'Intro', 'kind' => 'intro', 'level' => 1],
+                ['row_id' => 'row_2', 'heading' => 'Body', 'kind' => 'h2', 'level' => 2],
+            ],
+            requiredPoints: [], targetMinWords: 1, targetMaxWords: 100, preferredTargetWords: 50,
+            sourceRowIds: ['row_1', 'row_2'],
+        );
+
+        try {
+            (new SectionedFreeSectionValidator())->assertAcceptable(
+                '<!-- omi-outline-row:row_1 --> x <!-- omi-outline-row:row_1 --> y',
+                $unit,
+            );
+            self::fail('Expected marker rejection');
+        } catch (PromptRunException $exception) {
+            self::assertSame(['<!-- omi-outline-row:row_2 -->'], $exception->context['missing_markers'] ?? null);
+            self::assertSame(['<!-- omi-outline-row:row_1 -->'], $exception->context['duplicate_markers'] ?? null);
+        }
+    }
+
     public function test_d_rerun_one_failed_section_only(): void
     {
         $generator = new SectionedFreeArticleGenerator();

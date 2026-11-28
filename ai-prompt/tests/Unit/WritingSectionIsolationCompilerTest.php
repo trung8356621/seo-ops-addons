@@ -232,6 +232,26 @@ TXT;
         self::assertStringNotContainsString('2000 words', $out);
     }
 
+    public function test_mixed_intro_and_body_group_has_consistent_scope_contract(): void
+    {
+        $unit = new SectionedFreeSectionUnit(
+            sectionId: 'mixed', order: 0, label: 'Intro', role: SectionedFreeSectionUnit::ROLE_BODY,
+            outlineNodes: [
+                ['kind' => 'intro', 'heading' => 'Intro', 'level' => 1, 'body' => 'Open', 'row_id' => 'row_1'],
+                ['kind' => 'h2', 'heading' => 'Body', 'level' => 2, 'body' => 'Explain', 'row_id' => 'row_2'],
+            ],
+            requiredPoints: ['Open', 'Explain'], targetMinWords: 100, targetMaxWords: 200,
+            preferredTargetWords: 150, sourceRowIds: ['row_1', 'row_2'],
+        );
+
+        $compiled = $this->compileWithFakeRunner($unit, '# Full', '');
+
+        self::assertStringContainsString('Step hiện tại chứa cả mở bài và body', $compiled);
+        self::assertStringNotContainsString('Không tạo intro/conclusion trừ khi current step có đúng kind đó.', $compiled);
+        self::assertSame(1, substr_count($compiled, '<!-- omi-outline-row:row_1 -->'));
+        self::assertSame(1, substr_count($compiled, '<!-- omi-outline-row:row_2 -->'));
+    }
+
     public function test_strip_removes_output_format_seo_metadata_contract(): void
     {
         $compiler = new WritingSectionPromptCompiler($this->createMock(PromptRunnerService::class));

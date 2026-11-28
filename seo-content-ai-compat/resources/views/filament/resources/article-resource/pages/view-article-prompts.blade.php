@@ -512,7 +512,7 @@
                                                     $shapeDecisionProvider = trim((string) ($promptItem['shape_decision_provider'] ?? ''));
                                                     $shapeDecisionModel = trim((string) ($promptItem['shape_decision_logical_model'] ?? $promptItem['primary_model'] ?? ''));
                                                     $shapeDecisionConn = trim((string) ($promptItem['shape_decision_connection_name'] ?? ''));
-                                                    $shapeDecisionCost = strtoupper(trim((string) ($promptItem['shape_decision_cost_class'] ?? $tierTag ?? '')));
+                                                    $shapeDecisionCost = strtoupper(trim((string) ($promptItem['shape_decision_cost_class'] ?? '')));
                                                     $shapeLabel = $strategyResolved === 'multiple_pass' ? 'SPLIT' : (
                                                         $strategyResolved === 'single_pass' ? 'SINGLE' : strtoupper($strategyResolved)
                                                     );
