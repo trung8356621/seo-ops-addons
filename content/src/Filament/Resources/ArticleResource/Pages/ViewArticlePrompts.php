@@ -10,6 +10,7 @@ use Omnichannel\Addons\Content\Models\SeoArticle;
 use Omnichannel\Addons\Content\Services\ArticleAiHistory\ArticleAiHistoryActionResult;
 use Omnichannel\Addons\AiPrompt\Filament\Resources\TaskResource\Pages\Concerns\InteractsWithTaskWorkflow;
 use Omnichannel\Addons\Content\Services\ArticleAiHistory\ArticleAiHistoryApplicationService;
+use Omnichannel\Addons\Content\Services\ArticleAiHistory\ArticlePromptReplayService;
 use Omnichannel\Addons\Seo\Support\SeoAccessControl;
 use Filament\Actions;
 use Filament\Notifications\Notification;
@@ -250,6 +251,48 @@ final class ViewArticlePrompts extends Page
         return app(ArticleAiHistoryApplicationService::class)->rawAiCallDetail(
             $this->articleRecord,
             trim($artifactRef),
+            $this->accessibleProjectIds(),
+        );
+    }
+
+    /** @return list<array{id: int, label: string}> */
+    public function getPromptReplayModelOptions(): array
+    {
+        abort_unless(SeoAccessControl::canAccessContentFeatures(), 403);
+
+        return app(ArticlePromptReplayService::class)->modelOptions((int) (auth()->id() ?? 0));
+    }
+
+    /** @return array<string, mixed> */
+    public function executePromptReplay(int $sourcePromptResultId, string $compiledPrompt, int $modelId): array
+    {
+        abort_unless(SeoAccessControl::canAccessContentFeatures(), 403);
+        if (! $this->articleRecord instanceof SeoArticle) {
+            return ['success' => false, 'message' => 'Article not found.'];
+        }
+
+        return app(ArticlePromptReplayService::class)->execute(
+            $this->articleRecord,
+            $sourcePromptResultId,
+            $compiledPrompt,
+            $modelId,
+            (int) (auth()->id() ?? 0),
+            $this->accessibleProjectIds(),
+        );
+    }
+
+    /** @return list<array<string, mixed>> */
+    public function loadPromptReplayHistory(int $sourcePromptResultId): array
+    {
+        abort_unless(SeoAccessControl::canAccessContentFeatures(), 403);
+        if (! $this->articleRecord instanceof SeoArticle) {
+            return [];
+        }
+
+        return app(ArticlePromptReplayService::class)->history(
+            $this->articleRecord,
+            $sourcePromptResultId,
+            (int) (auth()->id() ?? 0),
             $this->accessibleProjectIds(),
         );
     }

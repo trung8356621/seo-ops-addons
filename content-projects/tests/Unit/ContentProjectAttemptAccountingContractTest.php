@@ -20,13 +20,13 @@ final class ContentProjectAttemptAccountingContractTest extends TestCase
 {
     use ResolvesMovedAddonPaths;
 
-    public function test_article_runner_passes_force_retry_false_for_engine_claims(): void
+    public function test_article_runner_forces_only_explicit_rerun_claims(): void
     {
         $src = (string) file_get_contents(
             ProjectRoot::addonsPath().'/content-projects/src/Services/RunEngine/ContentProjectArticleRunner.php'
         );
 
-        self::assertStringContainsString('forceRetry: false', $src);
+        self::assertStringContainsString("forceRetry: (bool) (\$settings['rerun'] ?? false)", $src);
         self::assertStringNotContainsString('forceRetry: true', $src);
     }
 

@@ -146,6 +146,7 @@ class ArticleOutlineResolver
      *   level: int,
      *   title: string,
      *   note: string,
+     *   target_words: ?int,
      *   parent_id: ?string,
      *   kind: string
      * }>
@@ -184,6 +185,11 @@ class ArticleOutlineResolver
                 'level' => (int) ($row['level'] ?? 0),
                 'title' => trim((string) ($row['title'] ?? '')),
                 'note' => trim((string) ($row['note'] ?? '')),
+                'target_words' => array_key_exists('target_words', $row) && $row['target_words'] !== null
+                    && filter_var($row['target_words'], FILTER_VALIDATE_INT) !== false
+                    && (int) $row['target_words'] >= 0
+                        ? (int) $row['target_words']
+                        : null,
                 'parent_id' => isset($row['parent_id']) && $row['parent_id'] !== null && $row['parent_id'] !== ''
                     ? (string) $row['parent_id']
                     : null,
@@ -204,6 +210,7 @@ class ArticleOutlineResolver
      *   level: int,
      *   title: string,
      *   note: string,
+     *   target_words: ?int,
      *   parent_id: ?string,
      *   kind: string
      * }>

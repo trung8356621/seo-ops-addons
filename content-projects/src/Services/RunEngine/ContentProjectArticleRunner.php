@@ -91,9 +91,9 @@ final class ContentProjectArticleRunner
                     $taskId,
                     markCompleted: false,
                     forcedArticleId: null,
-                    // Engine-owned pending claims must not forceRetry-bump attempt.
-                    // Explicit terminal/manual retry keeps forceRetry via retryTask().
-                    forceRetry: false,
+                    // Explicit rerun runs must bypass existing-body reuse. Pending rows do not
+                    // bump attempt in claimForExecution, so this remains idempotent for new runs.
+                    forceRetry: (bool) ($settings['rerun'] ?? false),
                 ),
             );
         } catch (\Throwable $exception) {

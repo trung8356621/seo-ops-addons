@@ -464,6 +464,7 @@ class CreateArticlesFromTaskService
      */
     public function runOutlineThenArticleForContext(TaskTestContext $context, int $siteId): array
     {
+        $context = $this->protectExistingArticleTitlesForFullRegenerate($context);
         $task = $this->resolvePublishWorkflowTask();
 
         $resolvedSiteId = (int) ($context->siteId ?? $siteId);
@@ -1493,9 +1494,37 @@ class CreateArticlesFromTaskService
 
     private function withForcedAiRegenerate(TaskTestContext $context, string $fromStep): TaskTestContext
     {
-        return $context->withVariables(array_merge($context->variables, [
+        $variables = $context->variables;
+        unset(
+            $variables['_sectioned_free_state'],
+            $variables['sectioned_free_state'],
+            $variables['_sectioned_free_rerun_section_id'],
+            $variables['writing_multiple_pass_plan'],
+        );
+
+        return $context->withVariables(array_merge($variables, [
             'force_ai_regenerate' => '1',
             'rerun_from_step' => $fromStep,
+        ]));
+    }
+
+    private function protectExistingArticleTitlesForFullRegenerate(TaskTestContext $context): TaskTestContext
+    {
+        $article = $context->article;
+        if (! $article instanceof SeoArticle || ! $article->exists) {
+            return $context;
+        }
+
+        $title = trim((string) ($article->title ?? ''));
+        if ($title === '') {
+            return $context;
+        }
+
+        return $context->withVariables(array_merge($context->variables, [
+            'post_title' => $title,
+            'title' => $title,
+            '_protect_article_title' => '1',
+            '_item_title_protection' => 'existing_article',
         ]));
     }
 

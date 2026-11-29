@@ -132,6 +132,7 @@ final class SectionedFreeAssembleArticle
 
         $assembled = trim(implode("\n\n", $parts));
         $this->assertStructure($assembled, $plannedUnits);
+        $this->assertNoInternalAllocationMetadata($assembled);
 
         return $assembled;
     }
@@ -252,10 +253,12 @@ final class SectionedFreeAssembleArticle
             $title = trim((string) ($node['heading'] ?? ''));
             $level = max(1, min(4, (int) ($node['level'] ?? 2)));
             $emit = (bool) ($node['emit_heading'] ?? true);
+            $content = $this->stripKnownInternalRowLabels($content, $title);
 
             if ($emit && $title !== '') {
                 $heading = str_repeat('#', $level).' '.$title;
                 $content = $this->stripLeadingPlannedHeadings($content, [['level' => $level, 'title' => $title]]);
+                $content = $this->stripKnownInternalRowLabels($content, $title);
                 $parts[] = $heading;
                 if ($level === 2) {
                     $openParentH2 = $title;
@@ -541,6 +544,11 @@ final class SectionedFreeAssembleArticle
         }
 
         $firstLine = trim($lines[$firstIndex]);
+        $firstLine = (string) preg_replace(
+            '/\s*\[target\s+\d+\s+words;\s*guidance\s+only\]\s*$/iu',
+            '',
+            $firstLine,
+        );
         if ($this->plannedHeadingMatchesLine($firstLine, $plannedTitle, $allowContinuationSuffix)) {
             $remaining = array_slice($lines, $firstIndex + 1);
 
@@ -548,6 +556,47 @@ final class SectionedFreeAssembleArticle
         }
 
         return trim($trimmed);
+    }
+
+    private function stripKnownInternalRowLabels(string $content, string $plannedTitle): string
+    {
+        $lines = preg_split('/\r\n|\r|\n/', ltrim($content)) ?: [];
+        while ($lines !== []) {
+            $line = trim((string) $lines[0]);
+            if ($line === '') {
+                array_shift($lines);
+                continue;
+            }
+
+            $remove = preg_match('/^\[target\s+\d+\s+words;\s*guidance\s+only\]$/iu', $line) === 1
+                || preg_match('/^\[ROW (?:WORD BUDGET|OUTLINE LEVEL|DIRECT CONTENT|WRITING GUIDANCE) — INPUT ONLY\](?:\s+.*)?$/u', $line) === 1;
+            if (! $remove && preg_match('/^\[ROW TOPIC — INPUT ONLY\]\s+(.+)$/u', $line, $match) === 1) {
+                $remove = $this->headingTitlesMatch((string) $match[1], $plannedTitle);
+            }
+            if (! $remove) {
+                break;
+            }
+            array_shift($lines);
+        }
+
+        return trim(implode("\n", $lines));
+    }
+
+    private function assertNoInternalAllocationMetadata(string $assembled): void
+    {
+        if (preg_match('/(?:\[target\s+\d+\s+words;\s*guidance\s+only\]|\[ROW (?:TOPIC|WORD BUDGET|OUTLINE LEVEL|DIRECT CONTENT|WRITING GUIDANCE) — INPUT ONLY\])/iu', $assembled) !== 1) {
+            return;
+        }
+
+        throw new PromptRunException(
+            'SECTIONED_FREE_INTERNAL_METADATA_LEAK: assembled article still contains internal row allocation labels.',
+            0,
+            null,
+            [
+                'failure_code' => 'SECTIONED_FREE_INTERNAL_METADATA_LEAK',
+                'retryable' => false,
+            ],
+        );
     }
 
     private function plannedHeadingMatchesLine(

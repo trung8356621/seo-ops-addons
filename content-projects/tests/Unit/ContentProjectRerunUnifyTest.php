@@ -214,6 +214,38 @@ final class ContentProjectRerunUnifyTest extends TestCase
         self::assertSame(99, $step->sourceArticleId);
     }
 
+    public function test_full_regenerate_ui_and_runtime_contracts_are_explicit(): void
+    {
+        $view = file_get_contents(ProjectRoot::addonsPath().'/content-projects/src/Filament/Resources/SeoProjectResource/Pages/ViewSeoProject.php');
+        $relation = file_get_contents(ProjectRoot::addonsPath().'/content-projects/src/Filament/Resources/SeoProjectResource/RelationManagers/ProjectItemsRelationManager.php');
+        $runner = file_get_contents(ProjectRoot::addonsPath().'/content-projects/src/Services/RunEngine/ContentProjectArticleRunner.php');
+        $create = file_get_contents(ProjectRoot::addonsPath().'/content-projects/src/Services/CreateArticlesFromTaskService.php');
+        $guard = $this->source(ContentProjectRerunEligibilityGuard::class);
+
+        self::assertStringContainsString('includeDownstream: false', (string) $view);
+        self::assertStringContainsString('includeDownstream: false', (string) $relation);
+        $editor = $this->source(ArticlePipelineRerunService::class);
+        self::assertStringContainsString('includeDownstream: $step === ContentProjectRerunFromStep::Outline', $editor);
+        self::assertStringContainsString("forceRetry: (bool) (\$settings['rerun'] ?? false)", (string) $runner);
+        self::assertStringContainsString("\$variables['_sectioned_free_state']", (string) $create);
+        self::assertStringContainsString('Full regenerate bị chặn: bài hiện có ảnh inline', $guard);
+    }
+
+    public function test_skipped_status_keeps_reason_visible_in_legacy_execution_payload(): void
+    {
+        self::assertSame('skipped', \Omnichannel\Addons\ContentProjects\Enums\SeoProjectRunItemStatus::Skipped->toLegacyJsonStatus());
+
+        $presenter = file_get_contents(ProjectRoot::addonsPath().'/content-projects/src/Support/ProjectRunItemLegacyJsonPresenter.php');
+        $service = $this->source(\Omnichannel\Addons\ContentProjects\Services\SeoProjectRunItemService::class);
+        self::assertStringContainsString("'skip_reason_code'", (string) $presenter);
+        self::assertStringContainsString("'skip_reason'", (string) $presenter);
+        self::assertStringContainsString('ContentProjectErrorCode::OperationSkipped', $service);
+
+        $ui = file_get_contents(ProjectRoot::addonsPath().'/content-projects/resources/js/project-run-queue.js');
+        self::assertStringContainsString("status === 'skipped'", (string) $ui);
+        self::assertStringContainsString('skip_reason_code', (string) $ui);
+    }
+
     /**
      * @param  class-string  $class
      */

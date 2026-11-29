@@ -353,6 +353,24 @@ function registerSeoProjectRunQueue() {
             const visible = this.visibleTaskIds();
             if (checked) {
                 this.selectedTaskIds = Array.from(new Set([...this.selectedTaskIds, ...visible]));
+            } else if (status === 'skipped') {
+                row.dataset.runItemStatus = 'skipped';
+
+                if (statusCell) {
+                    statusCell.innerHTML =
+                        '<span class="inline-flex rounded-md bg-warning-50 px-2 py-0.5 text-xs font-medium text-warning-700 dark:bg-warning-500/10 dark:text-warning-400">Bỏ qua</span>';
+                    delete statusCell.dataset.runStatusBackup;
+                }
+
+                if (messageCell) {
+                    const reason = String(item?.skip_reason ?? item?.message ?? displayError ?? 'Operation skipped.');
+                    const reasonCode = String(item?.skip_reason_code ?? item?.error_code ?? '').trim();
+                    messageCell.innerHTML = `<p class="font-medium text-warning-700 dark:text-warning-400">${this.escapeHtml(reason)}</p>${reasonCode ? `<p class="text-xs text-gray-500">${this.escapeHtml(reasonCode)}</p>` : ''}`;
+                    delete messageCell.dataset.runMessageBackup;
+                }
+
+                this.updateLastRunCell(row, item?.last_run_at);
+                this.updateRetryBadge(row, item?.retry_count);
             } else {
                 this.selectedTaskIds = this.selectedTaskIds.filter((id) => ! visible.includes(id));
             }

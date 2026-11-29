@@ -132,7 +132,7 @@ final class ContentProjectRunEnginePhase1Test extends TestCase
 
         self::assertStringContainsString('taskExecution->execute', $runner);
         self::assertStringContainsString('markCompleted: false', $runner);
-        self::assertStringContainsString('forceRetry: false', $runner);
+        self::assertStringContainsString("forceRetry: (bool) (\$settings['rerun'] ?? false)", $runner);
         self::assertStringContainsString('Does NOT call retryTask', $runner);
         self::assertStringNotContainsString('dispatchNextArticle', $runner);
 

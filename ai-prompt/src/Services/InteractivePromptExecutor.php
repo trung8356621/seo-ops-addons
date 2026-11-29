@@ -30,8 +30,8 @@ final class InteractivePromptExecutor
     public function execute(PromptExecutionRequest $request): PromptExecutionResult
     {
         $hookKey = trim($request->hookKey);
-        $compiled = trim((string) ($request->compiledPrompt ?? ''));
-        if ($compiled === '') {
+        $compiled = (string) ($request->compiledPrompt ?? '');
+        if (trim($compiled) === '') {
             throw new \Omnichannel\Addons\AiPrompt\Exceptions\PromptRunException(
                 'Interactive execution requires a compiled prompt body.',
             );

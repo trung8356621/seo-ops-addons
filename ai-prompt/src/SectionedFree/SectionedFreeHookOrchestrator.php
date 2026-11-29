@@ -259,7 +259,7 @@ final class SectionedFreeHookOrchestrator
                 $articleContext['pass_mode'] = 'multiple_pass';
                 $rows = $this->resolveStructuredRowsForWriting($articleId, $articleContext['outline']);
                 $planPreview = (new \Omnichannel\Addons\AiPrompt\Services\WritingMultiplePassStepPlanner())
-                    ->planFromRows($rows);
+                    ->planFromRows($rows, $this->resolvePlanningTargetWords($articleContext));
                 $articleContext['structured_outline_rows'] = $rows;
                 $articleContext['writing_multiple_pass_plan'] = $planPreview;
                 $articleContext['_generation_context_fingerprint'] = $this->buildGenerationContextFingerprint(
@@ -841,6 +841,9 @@ final class SectionedFreeHookOrchestrator
                     'title' => mb_strtolower(trim((string) ($row['title'] ?? ''))),
                     'note' => $note,
                     'kind' => (string) ($row['kind'] ?? ''),
+                    'target_words' => array_key_exists('target_words', $row) && $row['target_words'] !== null
+                        ? (int) $row['target_words']
+                        : null,
                 ];
             }
 
@@ -848,6 +851,22 @@ final class SectionedFreeHookOrchestrator
         };
 
         return $signature($stored) === $signature($current);
+    }
+
+    /** @param array<string, mixed> $articleContext */
+    private function resolvePlanningTargetWords(array $articleContext): ?int
+    {
+        foreach (['article_length', 'target_words', 'target_article_length', 'resolved_article_length'] as $key) {
+            $raw = $articleContext[$key] ?? null;
+            if (is_numeric($raw) && (int) $raw > 0) {
+                return (int) $raw;
+            }
+            if (is_string($raw) && preg_match('/(\d+)/', $raw, $matches) === 1 && (int) $matches[1] > 0) {
+                return (int) $matches[1];
+            }
+        }
+
+        return null;
     }
 
     /**

@@ -667,6 +667,9 @@ final class PromptTestPublishService implements ArticleBodyPublishPort
         if ($protect) {
             $userTitle = trim((string) ($variables['post_title'] ?? ''));
             $protection = strtolower(trim((string) ($variables['_item_title_protection'] ?? '')));
+            if ($protection === 'existing_article' && $existingTitle !== '') {
+                return $existingTitle;
+            }
             if (in_array($protection, ['user', 'reviewed'], true) && $userTitle !== '') {
                 return $userTitle;
             }

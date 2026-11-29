@@ -71,15 +71,16 @@ final class SectionedFreeArticleGenerator
 
         $writingSplit = (bool) ($articleContext['writing_split_enabled'] ?? false)
             || (($articleContext['pass_mode'] ?? '') === 'multiple_pass');
-        $articleTargetWords = $writingSplit
-            ? \Omnichannel\Addons\AiPrompt\Services\WritingMultiplePassStepPlanner::ARTICLE_TARGET_WORDS
-            : $this->resolveArticleTargetWords($articleContext);
+        $articleTargetWords = $this->resolveArticleTargetWords($articleContext);
 
         if ($writingSplit && ($articleContext['writing_multiple_pass_plan'] ?? null) instanceof SectionedFreePlan) {
             $plan = $articleContext['writing_multiple_pass_plan'];
         } elseif ($writingSplit && is_array($articleContext['structured_outline_rows'] ?? null)) {
             $plan = (new \Omnichannel\Addons\AiPrompt\Services\WritingMultiplePassStepPlanner)
-                ->planFromRows($articleContext['structured_outline_rows']);
+                ->planFromRows(
+                    $articleContext['structured_outline_rows'],
+                    $articleTargetWords > 0 ? $articleTargetWords : null,
+                );
         } else {
             $plan = $this->prepare->preparePlan($outline, $articleTargetWords);
         }

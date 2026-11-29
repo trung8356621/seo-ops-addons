@@ -25,7 +25,8 @@ final class SectionedFreeSectionUnit
      *   body: string,
      *   emit_heading?: bool,
      *   parent_h2?: ?string,
-     *   row_id?: string
+     *   row_id?: string,
+     *   target_words?: ?int
      * }>  $outlineNodes
      * @param  list<string>  $requiredPoints
      * @param  list<string>  $includedH3s
@@ -76,22 +77,31 @@ final class SectionedFreeSectionUnit
             $level = max(1, min(3, (int) ($node['level'] ?? 2)));
             $heading = trim((string) ($node['heading'] ?? ''));
             $body = trim((string) ($node['body'] ?? ''));
-            $emit = array_key_exists('emit_heading', $node)
-                ? (bool) $node['emit_heading']
-                : true;
-
+            $targetWords = array_key_exists('target_words', $node) && $node['target_words'] !== null
+                ? max(0, (int) $node['target_words'])
+                : null;
+            $targetGuidance = $targetWords !== null
+                ? '[ROW WORD BUDGET — INPUT ONLY] '.$targetWords.' words; guidance, not a hard limit; do not output this label.'
+                : '';
+            if ($targetWords === 0) {
+                $targetGuidance .= "\n[ROW DIRECT CONTENT — INPUT ONLY] Structural row only; do not write direct prose for this row.";
+            }
+            $emit = array_key_exists('emit_heading', $node) ? (bool) $node['emit_heading'] : true;
             if (! $emit && $level <= 2) {
-                // Continuation chunk — do not re-emit parent H2.
-                if ($body !== '') {
-                    $parts[] = $body;
+                $continuation = trim($targetGuidance.($body !== '' ? "\n".$body : ''));
+                if ($continuation !== '') {
+                    $parts[] = $continuation;
                 }
-
                 continue;
             }
-
             $block = str_repeat('#', $level).' '.$heading;
+            if ($targetGuidance !== '') {
+                $block .= "\n".$targetGuidance;
+            }
             if ($body !== '') {
-                $block .= "\n".$body;
+                $block .= $targetWords !== null
+                    ? "\n[ROW WRITING GUIDANCE — INPUT ONLY]\n".$body
+                    : "\n".$body;
             }
             $parts[] = $block;
         }
@@ -109,7 +119,7 @@ final class SectionedFreeSectionUnit
         ], JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES));
     }
 
-    /** @return array<string, array{heading: string, level: int, emit_heading: bool}> */
+    /** @return array<string, array{heading: string, level: int, emit_heading: bool, target_words: ?int}> */
     public function managedRowMarkers(): array
     {
         if (count($this->outlineNodes) <= 1 || $this->role === self::ROLE_FAQ || $this->role === self::ROLE_CONCLUSION) {
@@ -126,6 +136,9 @@ final class SectionedFreeSectionUnit
                 'heading' => trim((string) ($node['heading'] ?? '')),
                 'level' => max(1, min(4, (int) ($node['level'] ?? 2))),
                 'emit_heading' => (bool) ($node['emit_heading'] ?? true),
+                'target_words' => array_key_exists('target_words', $node) && $node['target_words'] !== null
+                    ? max(0, (int) $node['target_words'])
+                    : null,
             ];
         }
 

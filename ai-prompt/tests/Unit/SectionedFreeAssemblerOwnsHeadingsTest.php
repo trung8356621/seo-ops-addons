@@ -12,6 +12,44 @@ use PHPUnit\Framework\TestCase;
 
 final class SectionedFreeAssemblerOwnsHeadingsTest extends TestCase
 {
+    public function test_managed_rows_strip_copied_heading_budget_suffix_and_internal_labels(): void
+    {
+        $unit = new SectionedFreeSectionUnit(
+            'group', 0, 'Parent', SectionedFreeSectionUnit::ROLE_BODY,
+            [[
+                'kind' => 'h2', 'heading' => 'Parent', 'level' => 2, 'body' => 'Guidance',
+                'emit_heading' => true, 'row_id' => 'row_1', 'target_words' => 60,
+            ], [
+                'kind' => 'h3', 'heading' => 'Child', 'level' => 3, 'body' => 'Guidance',
+                'emit_heading' => true, 'row_id' => 'row_2', 'target_words' => 90,
+            ]],
+            [], 120, 180, 150, sourceRowIds: ['row_1', 'row_2'],
+        );
+        $output = <<<'MD'
+<!-- omi-outline-row:row_1 -->
+Parent [target 60 words; guidance only]
+[ROW WORD BUDGET — INPUT ONLY] 60 words; guidance only; do not output this label.
+Parent body.
+<!-- omi-outline-row:row_2 -->
+### Child [target 90 words; guidance only]
+[ROW TOPIC — INPUT ONLY] Child
+[ROW WORD BUDGET — INPUT ONLY] 90 words; guidance only; do not output this label.
+Child body.
+MD;
+
+        $assembled = (new SectionedFreeAssembleArticle)->assemble([[
+            'section_id' => 'group', 'section_order' => 0, 'status' => 'completed', 'output' => $output,
+        ]], [$unit]);
+
+        self::assertSame(1, preg_match_all('/^## Parent$/mu', $assembled));
+        self::assertSame(1, preg_match_all('/^### Child$/mu', $assembled));
+        self::assertStringContainsString('Parent body.', $assembled);
+        self::assertStringContainsString('Child body.', $assembled);
+        self::assertStringNotContainsString('[target ', $assembled);
+        self::assertStringNotContainsString('INPUT ONLY', $assembled);
+        self::assertStringNotContainsString('omi-outline-row', $assembled);
+    }
+
     public function test_grouped_unit_interleaves_five_h3_headings_with_their_row_content(): void
     {
         $nodes = [[

@@ -14,6 +14,77 @@ use PHPUnit\Framework\TestCase;
 
 final class WritingFreeSplitOptimizationTest extends TestCase
 {
+    public function test_outline_allocations_drive_rows_units_and_normalization_without_extra_calls(): void
+    {
+        $outline = <<<'MD'
+[MỞ BÀI]
+Số từ mục tiêu: 100
+Gợi ý triển khai: mở bài ngắn.
+
+## Tổng quan
+Số từ mục tiêu: 0
+Gợi ý triển khai: H2 thuần cấu trúc.
+
+### Khái niệm
+Số từ mục tiêu: 300
+Giải thích khái niệm.
+
+### Ứng dụng
+Số từ mục tiêu: 400
+Nêu ứng dụng.
+
+## Kết luận
+Số từ mục tiêu: 200
+Tóm tắt.
+
+## Câu hỏi thường gặp
+Số từ mục tiêu: 500
+FAQ được xử lý riêng.
+MD;
+        $rows = $this->rows($outline);
+
+        self::assertSame([100, 0, 300, 400, 200, 500], array_column($rows, 'target_words'));
+        self::assertStringNotContainsString('Số từ mục tiêu', implode("\n", array_column($rows, 'note')));
+
+        $planner = new WritingMultiplePassStepPlanner;
+        $rawPlan = $planner->planFromRows($rows);
+        $normalizedPlan = $planner->planFromRows($rows, 1200);
+        $rawAi = array_values(array_filter($rawPlan->units, fn (SectionedFreeSectionUnit $u): bool => $u->role !== SectionedFreeSectionUnit::ROLE_FAQ));
+        $normalizedAi = array_values(array_filter($normalizedPlan->units, fn (SectionedFreeSectionUnit $u): bool => $u->role !== SectionedFreeSectionUnit::ROLE_FAQ));
+
+        self::assertSame(1000, array_sum(array_map(fn (SectionedFreeSectionUnit $u): int => $u->preferredTargetWords, $rawAi)));
+        self::assertSame(1200, array_sum(array_map(fn (SectionedFreeSectionUnit $u): int => $u->preferredTargetWords, $normalizedAi)));
+        self::assertCount(count($rawAi), $normalizedAi);
+        self::assertSame('outline_target_words', $normalizedPlan->meta['allocation_source']);
+        self::assertSame('outline_total_normalized_to_article_target', $normalizedPlan->meta['allocation_reason']);
+        $allScopes = implode("\n", array_map(fn (SectionedFreeSectionUnit $u): string => $u->scopeMarkdown(), $normalizedAi));
+        self::assertStringContainsString('[ROW WORD BUDGET — INPUT ONLY] 0 words', $allScopes);
+        self::assertStringContainsString('[ROW DIRECT CONTENT — INPUT ONLY] Structural row only', $allScopes);
+        self::assertStringNotContainsString('[target 0 words; guidance only]', $allScopes);
+    }
+
+    public function test_legacy_outline_falls_back_but_uses_explicit_article_target(): void
+    {
+        $plan = (new WritingMultiplePassStepPlanner)->planFromRows(
+            $this->rows("## Tổng quan\nGợi ý.\n\n## Kết luận\nTóm tắt."),
+            1500,
+        );
+        $ai = array_filter($plan->units, fn (SectionedFreeSectionUnit $u): bool => $u->role !== SectionedFreeSectionUnit::ROLE_FAQ);
+
+        self::assertSame(1500, array_sum(array_map(fn (SectionedFreeSectionUnit $u): int => $u->preferredTargetWords, $ai)));
+        self::assertSame('legacy_weighted_fallback', $plan->meta['allocation_source']);
+    }
+
+    public function test_allocation_change_invalidates_unit_fingerprint(): void
+    {
+        $normalizer = new OutlineStructuredRowsNormalizer;
+        $planner = new WritingMultiplePassStepPlanner;
+        $first = $planner->planFromRows($normalizer->normalize("## A\nSố từ mục tiêu: 100\nGợi ý."))->units[0];
+        $second = $planner->planFromRows($normalizer->normalize("## A\nSố từ mục tiêu: 200\nGợi ý."))->units[0];
+
+        self::assertNotSame($first->inputHash(), $second->inputHash());
+    }
+
     public function test_dense_4323_shape_is_six_ai_calls_with_complete_ordered_coverage(): void
     {
         $rows = $this->rows($this->denseOutline());

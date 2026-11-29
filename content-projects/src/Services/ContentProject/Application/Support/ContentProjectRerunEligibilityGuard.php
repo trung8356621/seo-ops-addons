@@ -215,6 +215,10 @@ final class ContentProjectRerunEligibilityGuard
         }
 
         if ($includeDownstream) {
+            if ($article instanceof SeoArticle && preg_match('/<img\b/i', (string) ($article->content ?? '')) === 1) {
+                return 'Full regenerate bị chặn: bài hiện có ảnh inline trong nội dung. Hãy sao lưu hoặc gỡ ảnh inline trước khi chạy lại để tránh mất vị trí ảnh.';
+            }
+
             // Editor from-outline: article may exist; outline source is enough.
             return null;
         }

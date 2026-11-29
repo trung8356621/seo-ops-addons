@@ -614,7 +614,7 @@ final class SeoProjectRunItemService
             $item->fill([
                 'status' => SeoProjectRunItemStatus::Skipped->value,
                 'message' => $message,
-                'error_code' => $errorCode?->value,
+                'error_code' => ($errorCode ?? ContentProjectErrorCode::OperationSkipped)->value,
                 'error_message' => null,
                 'article_id' => $articleId !== null && $articleId > 0 ? $articleId : $item->article_id,
                 'finished_at' => now(),

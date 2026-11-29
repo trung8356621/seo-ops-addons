@@ -59,8 +59,7 @@ final class CanonicalAiTextExecutionService
         ?AiRoutingContext $context = null,
         array $options = [],
     ): array {
-        $compiledPrompt = trim($compiledPrompt);
-        if ($compiledPrompt === '') {
+        if (trim($compiledPrompt) === '') {
             throw new PromptRunException('Thiếu prompt để gọi AI.');
         }
 

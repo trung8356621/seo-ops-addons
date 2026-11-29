@@ -1456,6 +1456,27 @@ class PromptRunnerService
      */
     private function prepareArticleWritingCompileVariables(SeoPrompt $prompt, array $variables): array
     {
+        $input = isset($variables['input']) && is_string($variables['input']) ? $variables['input'] : '';
+        $knownOutline = trim((string) ($variables['article_outline'] ?? $variables['outline'] ?? ''));
+        $inputIsOutline = $input !== '' && (
+            str_contains($input, '[START_TASK_1_OUTLINE]')
+            || ($knownOutline !== '' && trim($input) === $knownOutline)
+        );
+        foreach ([
+            'article_outline', 'outline', 'section_outline', 'article_writing_raw_input',
+            'outline_markdown', 'direct_publish_outline_markdown', 'reused_outline_markdown',
+            'original_outline', 'full_outline', 'article_outline_full',
+        ] as $outlineAlias) {
+            if (isset($variables[$outlineAlias]) && is_string($variables[$outlineAlias])) {
+                $variables[$outlineAlias] = \Omnichannel\Addons\Content\Services\OutlineStructuredRowsNormalizer::stripTargetWordMetadata(
+                    $variables[$outlineAlias],
+                );
+            }
+        }
+        if ($inputIsOutline) {
+            $variables['input'] = \Omnichannel\Addons\Content\Services\OutlineStructuredRowsNormalizer::stripTargetWordMetadata($input);
+        }
+
         $referenced = [];
         foreach ($prompt->resolvedParts() as $part) {
             $meta = is_array($part->meta ?? null) ? $part->meta : [];

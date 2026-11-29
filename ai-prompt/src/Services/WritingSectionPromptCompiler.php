@@ -272,7 +272,14 @@ TXT;
             'Do not group markers together. Do not output H2/H3 headings; the assembler inserts them.',
         ];
         foreach ($markers as $marker => $meta) {
-            $lines[] = $marker.' '.($meta['heading'] !== '' ? $meta['heading'] : '(no heading)');
+            $lines[] = $marker;
+            $lines[] = '[ROW TOPIC — INPUT ONLY] '.($meta['heading'] !== '' ? $meta['heading'] : '(no heading)');
+            if ($meta['target_words'] !== null) {
+                $lines[] = '[ROW WORD BUDGET — INPUT ONLY] '.$meta['target_words'].' words; guidance only; do not output this label.';
+            }
+            if ($meta['target_words'] === 0) {
+                $lines[] = '[ROW DIRECT CONTENT — INPUT ONLY] Emit the marker, but no direct prose for this structural row.';
+            }
         }
         $lines[] = '=== END OUTLINE ROW CONTENT MARKERS ===';
 
@@ -315,21 +322,26 @@ TXT;
     private function referencedPromptPlaceholders(SeoPrompt $prompt): array
     {
         $found = [];
+        $texts = [
+            (string) ($prompt->system_prompt ?? ''),
+            (string) ($prompt->prompt_template ?? ''),
+            (string) ($prompt->markdown_content ?? ''),
+        ];
         foreach ($prompt->resolvedParts() as $part) {
             $meta = is_array($part->meta ?? null) ? $part->meta : [];
-            $texts = [
+            array_push($texts,
                 (string) ($part->content ?? ''),
                 (string) ($meta['rules'] ?? ''),
                 (string) ($meta['specific_constraints'] ?? ''),
-            ];
-            foreach ($texts as $text) {
-                if ($text === '') {
-                    continue;
-                }
-                if (preg_match_all('/\{\{\s*([a-zA-Z0-9_]+)\s*\}\}/', $text, $matches) > 0) {
-                    foreach ($matches[1] as $key) {
-                        $found[$key] = true;
-                    }
+            );
+        }
+        foreach ($texts as $text) {
+            if ($text === '') {
+                continue;
+            }
+            if (preg_match_all('/\{\{\s*([a-zA-Z0-9_]+)\s*\}\}/', $text, $matches) > 0) {
+                foreach ($matches[1] as $key) {
+                    $found[$key] = true;
                 }
             }
         }

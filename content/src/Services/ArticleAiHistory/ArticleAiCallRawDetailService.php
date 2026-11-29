@@ -42,6 +42,7 @@ final class ArticleAiCallRawDetailService
      *   hash_mismatch?: bool,
      *   prompt_source?: string,
      *   exact_execution_prompt?: bool
+     *   replay_prompt?: string
      * }
      */
     public function resolve(SeoArticle $article, string $artifactRef, array $accessibleProjectIds): array
@@ -122,6 +123,9 @@ final class ArticleAiCallRawDetailService
             'hash_mismatch' => $hashMismatch,
             'prompt_source' => $resolved['prompt_source'],
             'exact_execution_prompt' => $resolved['exact_execution_prompt'],
+            'replay_prompt' => $resolved['exact_execution_prompt']
+                ? (string) ((is_array($result->input_snapshot) ? $result->input_snapshot : [])['compiled_prompt'] ?? '')
+                : '',
         ];
     }
 

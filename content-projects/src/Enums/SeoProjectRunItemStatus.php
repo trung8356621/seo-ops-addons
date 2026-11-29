@@ -40,13 +40,14 @@ enum SeoProjectRunItemStatus: string
     }
 
     /**
-     * Status đưa vào JSON mirror UI cũ (không có processing/skipped).
+     * Processing remains legacy-pending; skipped must stay explicit so the UI
+     * never presents a no-op as a successful generation.
      */
     public function toLegacyJsonStatus(): string
     {
         return match ($this) {
             self::Processing => self::Pending->value,
-            self::Skipped => self::Success->value,
+            self::Skipped => self::Skipped->value,
             // Keep paused visible — never map to failed/success.
             self::Paused => self::Paused->value,
             default => $this->value,

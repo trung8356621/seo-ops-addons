@@ -50,6 +50,20 @@ final class FullRerunTwoPhaseOrchestrationContractTest extends TestCase
         );
     }
 
+    public function test_full_rerun_stamps_existing_article_title_protection_before_phase_one(): void
+    {
+        $src = $this->source();
+        $methodPos = strpos($src, 'public function runOutlineThenArticleForContext');
+        $protectionPos = strpos($src, 'protectExistingArticleTitlesForFullRegenerate', $methodPos);
+        $phaseOnePos = strpos($src, 'runPhase1OutlineVocabularySteps', $methodPos);
+
+        self::assertNotFalse($protectionPos);
+        self::assertNotFalse($phaseOnePos);
+        self::assertLessThan($phaseOnePos, $protectionPos);
+        self::assertStringContainsString("'_item_title_protection' => 'existing_article'", $src);
+        self::assertStringContainsString("'post_title' => \$title", $src);
+    }
+
     public function test_phase1_expected_content_skip_is_non_blocking(): void
     {
         $service = (new ReflectionClass(CreateArticlesFromTaskService::class))->newInstanceWithoutConstructor();

@@ -30,6 +30,38 @@ final class PromptTestPublishAncillaryOrderIntegrationTest extends TestCase
 {
     private string $connection = 'omi_seo_ai';
 
+    public function test_existing_article_full_regenerate_title_protection_beats_keyword_seed(): void
+    {
+        $service = (new ReflectionClass(PromptTestPublishService::class))->newInstanceWithoutConstructor();
+        $method = (new ReflectionClass(PromptTestPublishService::class))->getMethod('resolvePublishTitle');
+        $method->setAccessible(true);
+        $article = new SeoArticle(['title' => 'May Túi Giữ Nhiệt Size Lớn']);
+
+        $resolved = $method->invoke($service, $article, [
+            'post_title' => 'may túi giữ nhiệt size lớn',
+            'focus_keyword' => 'may túi giữ nhiệt size lớn',
+            '_protect_article_title' => '1',
+            '_item_title_protection' => 'existing_article',
+        ], '', 'may túi giữ nhiệt size lớn');
+
+        self::assertSame('May Túi Giữ Nhiệt Size Lớn', $resolved);
+    }
+
+    public function test_initial_generation_without_existing_title_still_uses_requested_title(): void
+    {
+        $service = (new ReflectionClass(PromptTestPublishService::class))->newInstanceWithoutConstructor();
+        $method = (new ReflectionClass(PromptTestPublishService::class))->getMethod('resolvePublishTitle');
+        $method->setAccessible(true);
+
+        self::assertSame('Tiêu đề bài mới', $method->invoke(
+            $service,
+            new SeoArticle(['title' => '']),
+            ['post_title' => 'Tiêu đề bài mới'],
+            '',
+            '',
+        ));
+    }
+
     protected function setUp(): void
     {
         parent::setUp();
@@ -167,6 +199,35 @@ MD;
         // Focus is written directly via article_meta; meta/FAQ bridges may be partial in this fixture.
         $focus = (string) ($fresh->articleMetas()->where('meta_key', 'seo_focus_keyword')->value('meta_value') ?? '');
         self::assertSame('AI_FOCUS', $focus);
+    }
+
+    public function test_full_regenerate_preserves_distinct_article_and_legacy_seo_titles(): void
+    {
+        $article = $this->makeArticle(14327, '<p>OLD</p>', 'Article Title Kept');
+        $article->articleMetas()->create([
+            'meta_key' => 'seo_title',
+            'meta_value' => 'Independent SEO Title Kept',
+        ]);
+        $publisher = $this->publisher();
+        $publisher->interceptBodyWriteForTests(static fn (array $input, array $state, callable $legacyWrite): array => $legacyWrite());
+
+        $result = $publisher->publishArticle(
+            $article->fresh() ?? $article,
+            "# keyword seed\n\nNew generated body.",
+            [
+                'post_title' => 'keyword seed',
+                '_protect_article_title' => '1',
+                '_item_title_protection' => 'existing_article',
+            ],
+        );
+
+        self::assertTrue($result['success']);
+        $fresh = SeoArticle::query()->find(14327);
+        self::assertSame('Article Title Kept', (string) $fresh?->title);
+        self::assertSame(
+            'Independent SEO Title Kept',
+            (string) ($fresh?->articleMetas()->where('meta_key', 'seo_title')->value('meta_value') ?? ''),
+        );
     }
 
     public function test_source_order_is_prepare_body_then_ancillary(): void

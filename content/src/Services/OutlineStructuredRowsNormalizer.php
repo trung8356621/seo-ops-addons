@@ -33,6 +33,7 @@ final class OutlineStructuredRowsNormalizer
      *   level: int,
      *   title: string,
      *   note: string,
+     *   target_words: ?int,
      *   parent_id: ?string,
      *   kind: string
      * }>
@@ -46,7 +47,7 @@ final class OutlineStructuredRowsNormalizer
         }
 
         $lines = preg_split('/\R/u', $body) ?: [];
-        /** @var list<array{id: string, order: int, level: int, title: string, note: string, parent_id: ?string, kind: string}> $rows */
+        /** @var list<array{id: string, order: int, level: int, title: string, note: string, target_words: ?int, parent_id: ?string, kind: string}> $rows */
         $rows = [];
         $order = 0;
         $current = null;
@@ -56,9 +57,9 @@ final class OutlineStructuredRowsNormalizer
             if ($current === null) {
                 return;
             }
-            $current['note'] = trim((string) $current['note']);
+            [$current['note'], $current['target_words']] = self::extractTargetWords((string) $current['note']);
             // Drop phantom empty rows that have neither title nor note
-            if ($current['title'] === '' && $current['note'] === '') {
+            if ($current['title'] === '' && $current['note'] === '' && $current['target_words'] === null) {
                 $current = null;
 
                 return;
@@ -91,6 +92,7 @@ final class OutlineStructuredRowsNormalizer
                     'level' => 0,
                     'title' => '',
                     'note' => '',
+                    'target_words' => null,
                     'parent_id' => null,
                     'kind' => self::KIND_INTRO,
                 ];
@@ -125,6 +127,7 @@ final class OutlineStructuredRowsNormalizer
                     'level' => $level,
                     'title' => $title,
                     'note' => '',
+                    'target_words' => null,
                     'parent_id' => $parentId,
                     'kind' => $kind,
                 ];
@@ -140,6 +143,7 @@ final class OutlineStructuredRowsNormalizer
                     'level' => 0,
                     'title' => '',
                     'note' => $trimmed,
+                    'target_words' => null,
                     'parent_id' => null,
                     'kind' => self::KIND_INTRO,
                 ];
@@ -158,6 +162,34 @@ final class OutlineStructuredRowsNormalizer
         unset($r);
 
         return $rows;
+    }
+
+    public static function stripTargetWordMetadata(string $markdown): string
+    {
+        $lines = preg_split('/\R/u', $markdown) ?: [];
+        $kept = array_values(array_filter(
+            $lines,
+            static fn (string $line): bool => preg_match('/^\s*Số\s+từ\s+mục\s+tiêu\s*:\s*\d+\s*$/iu', $line) !== 1,
+        ));
+
+        return trim(implode("\n", $kept));
+    }
+
+    /** @return array{0: string, 1: ?int} */
+    private static function extractTargetWords(string $note): array
+    {
+        $targetWords = null;
+        $lines = preg_split('/\R/u', $note) ?: [];
+        $kept = [];
+        foreach ($lines as $line) {
+            if (preg_match('/^\s*Số\s+từ\s+mục\s+tiêu\s*:\s*(\d+)\s*$/iu', $line, $matches) === 1) {
+                $targetWords = (int) $matches[1];
+                continue;
+            }
+            $kept[] = $line;
+        }
+
+        return [trim(implode("\n", $kept)), $targetWords];
     }
 
     private function isIntroMarker(string $line): bool

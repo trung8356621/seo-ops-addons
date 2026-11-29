@@ -136,6 +136,31 @@ MD;
         self::assertLessThan(mb_strlen($rawCompiled), mb_strlen($optimized));
     }
 
+    public function test_paid_single_strips_per_heading_allocation_metadata_only(): void
+    {
+        $outline = "## Cấu tạo\nSố từ mục tiêu: 150\nGợi ý triển khai: phân tích vật liệu.";
+        $prompt = $this->makeMultiPartWritingPrompt();
+        $compiled = $this->makePromptRunner()->compileInstructions($prompt, [
+            'input' => $outline,
+            'article_outline' => $outline,
+            'outline' => $outline,
+            'article_vocabulary' => '',
+            'title' => 'Bài mẫu',
+            'article_length' => '1200',
+            'language' => 'vi',
+        ])->toFlatString();
+
+        self::assertStringNotContainsString('Số từ mục tiêu: 150', $compiled);
+        self::assertStringContainsString('Gợi ý triển khai: phân tích vật liệu.', $compiled);
+
+        $rewrite = $this->makePromptRunner()->compileInstructions($prompt, [
+            'input' => "Nội dung bài cũ có câu: Số từ mục tiêu: 150",
+            'title' => 'Rewrite',
+            'language' => 'vi',
+        ])->toFlatString();
+        self::assertStringContainsString('Số từ mục tiêu: 150', $rewrite);
+    }
+
     public function test_free_split_renders_current_slice_scope_and_vocabulary_only_once(): void
     {
         $outline = $this->sampleOutline();
@@ -236,6 +261,10 @@ MD;
         $sameHeadingOldNote = $normalizer->normalize("## Cấu tạo chuẩn\nTốc độ 600 rpm, cồn 70%.\n### Chi tiết kỹ thuật\nThông số cũ.");
         $sameHeadingNewNote = $normalizer->normalize("## Cấu tạo chuẩn\nMô tả cấu tạo tổng quan.\n### Chi tiết kỹ thuật\nThông số cũ.");
         self::assertFalse($matchMethod->invoke($orchestrator, $sameHeadingOldNote, $sameHeadingNewNote));
+
+        $sameContentOldAllocation = $normalizer->normalize("## Cấu tạo chuẩn\nSố từ mục tiêu: 100\nMô tả.");
+        $sameContentNewAllocation = $normalizer->normalize("## Cấu tạo chuẩn\nSố từ mục tiêu: 200\nMô tả.");
+        self::assertFalse($matchMethod->invoke($orchestrator, $sameContentOldAllocation, $sameContentNewAllocation));
     }
 
     public function test_section_compiler_throws_when_compiled_prompt_loses_current_slice(): void

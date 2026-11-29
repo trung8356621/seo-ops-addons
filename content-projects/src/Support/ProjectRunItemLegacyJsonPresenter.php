@@ -75,6 +75,12 @@ final class ProjectRunItemLegacyJsonPresenter
             'attempt' => (int) $runItem->attempt,
             'retry_count' => max(0, (int) $runItem->attempt - 1),
             'error_code' => $runItem->error_code,
+            'skip_reason_code' => $status === SeoProjectRunItemStatus::Skipped
+                ? ($runItem->error_code ?: \Omnichannel\Addons\ContentProjects\Enums\ContentProjectErrorCode::OperationSkipped->value)
+                : null,
+            'skip_reason' => $status === SeoProjectRunItemStatus::Skipped
+                ? (string) ($runItem->message ?? 'Operation skipped.')
+                : null,
         ];
 
         if ($articleId > 0) {

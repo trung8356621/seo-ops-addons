@@ -14,6 +14,7 @@ enum ContentProjectErrorCode: string
     case TaskCancelled = 'CONTENT_PROJECT_TASK_CANCELLED';
     case OperationAlreadyProcessing = 'CONTENT_PROJECT_OPERATION_ALREADY_PROCESSING';
     case OperationAlreadyProcessed = 'CONTENT_PROJECT_OPERATION_ALREADY_PROCESSED';
+    case OperationSkipped = 'CONTENT_PROJECT_OPERATION_SKIPPED';
     case ArticleRelationMissing = 'CONTENT_PROJECT_ARTICLE_RELATION_MISSING';
     case ArticleRelationConflict = 'CONTENT_PROJECT_ARTICLE_RELATION_CONFLICT';
     case ArticleAlreadyLinked = 'CONTENT_PROJECT_ARTICLE_ALREADY_LINKED';

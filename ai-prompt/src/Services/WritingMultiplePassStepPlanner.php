@@ -16,12 +16,16 @@ final class WritingMultiplePassStepPlanner
     private const DESIRED_MAX_AI_UNITS = 6;
 
     /** @param list<array<string, mixed>> $rows */
-    public function planFromRows(array $rows): SectionedFreePlan
+    public function planFromRows(array $rows, ?int $targetArticleWords = null): SectionedFreePlan
     {
+        $targetArticleWords = $targetArticleWords !== null && $targetArticleWords > 0
+            ? $targetArticleWords
+            : null;
         if ($rows === []) {
-            $unit = $this->makeUnit([['id' => 'body', 'kind' => 'body', 'title' => 'Body', 'level' => 2]], 0, 2000);
+            $effectiveTarget = $targetArticleWords ?? self::ARTICLE_TARGET_WORDS;
+            $unit = $this->makeUnit([['id' => 'body', 'kind' => 'body', 'title' => 'Body', 'level' => 2]], 0, $effectiveTarget);
 
-            return new SectionedFreePlan([$unit], $this->meta(1, true, 'empty_structured_rows'));
+            return new SectionedFreePlan([$unit], $this->meta(1, true, 'empty_structured_rows', $effectiveTarget));
         }
 
         $segments = [[]];
@@ -35,7 +39,9 @@ final class WritingMultiplePassStepPlanner
             }
         }
 
-        $writingCount = array_sum(array_map('count', $segments));
+        $writingRows = array_merge(...$segments);
+        $writingCount = count($writingRows);
+        $allocation = $this->resolveOutlineAllocation($writingRows, $targetArticleWords);
         $desired = min(self::DESIRED_MAX_AI_UNITS, max(1, (int) ceil($writingCount / 4.0)));
         $nonEmptySegments = count(array_filter($segments));
         $remainingDesired = max($desired, $nonEmptySegments);
@@ -51,17 +57,37 @@ final class WritingMultiplePassStepPlanner
             $futureNonEmpty = count(array_filter(array_slice($segments, $segmentIndex + 1)));
             $maxForCurrent = max(1, $remainingDesired - $futureNonEmpty);
             $segmentDesired = min(count($segment), $maxForCurrent, max(1, (int) round($remainingDesired * count($segment) / max(1, $remainingRows))));
-            $groupsBySegment[$segmentIndex] = $this->groupContiguousRows($segment, $segmentDesired);
+            $groupsBySegment[$segmentIndex] = $this->groupContiguousRows(
+                $segment,
+                $segmentDesired,
+                $allocation['row_words'],
+            );
             array_push($groups, ...$groupsBySegment[$segmentIndex]);
             $remainingDesired -= count($groupsBySegment[$segmentIndex]);
             $remainingRows -= count($segment);
         }
-        $budgets = $this->allocateWords(array_map(fn (array $group): int => $this->groupWeight($group), $groups));
+        $budgets = $allocation['valid']
+            ? array_map(
+                fn (array $group): int => array_sum(array_map(
+                    fn (array $row): int => $allocation['row_words'][(string) ($row['id'] ?? '')] ?? 0,
+                    $group,
+                )),
+                $groups,
+            )
+            : $this->allocateWords(
+                array_map(fn (array $group): int => $this->groupWeight($group), $groups),
+                $allocation['effective_target'],
+            );
         $units = [];
         $budgetIndex = 0;
         foreach ($segments as $segmentIndex => $_segment) {
             foreach ($groupsBySegment[$segmentIndex] as $group) {
-                $units[] = $this->makeUnit($group, count($units), $budgets[$budgetIndex++]);
+                $units[] = $this->makeUnit(
+                    $group,
+                    count($units),
+                    $budgets[$budgetIndex++],
+                    $allocation['valid'] ? $allocation['row_words'] : [],
+                );
             }
             foreach ($faqGroups as $faqGroup) {
                 if ($faqGroup['after_segment'] === $segmentIndex) {
@@ -70,16 +96,20 @@ final class WritingMultiplePassStepPlanner
             }
         }
 
-        return new SectionedFreePlan($units, $this->meta(count($units), false, null) + [
+        return new SectionedFreePlan($units, $this->meta(count($units), false, null, $allocation['effective_target']) + [
             'ai_unit_count' => count($groups),
             'desired_ai_unit_count' => $desired,
-            'word_budget_min' => 1800,
-            'word_budget_max' => 2200,
+            'word_budget_min' => (int) floor($allocation['effective_target'] * .9),
+            'word_budget_max' => (int) ceil($allocation['effective_target'] * 1.1),
+            'allocation_source' => $allocation['valid'] ? 'outline_target_words' : 'legacy_weighted_fallback',
+            'outline_allocation_total' => $allocation['raw_total'],
+            'normalized_allocation_total' => array_sum($allocation['row_words']),
+            'allocation_reason' => $allocation['reason'],
         ]);
     }
 
     /** @param list<array<string, mixed>> $rows @return list<list<array<string, mixed>>> */
-    private function groupContiguousRows(array $rows, int $desired): array
+    private function groupContiguousRows(array $rows, int $desired, array $rowWords = []): array
     {
         if ($rows === []) {
             return [];
@@ -110,6 +140,7 @@ final class WritingMultiplePassStepPlanner
         $currentGroup = [];
         $treesRemaining = count($trees);
         $groupsRemaining = max(1, min($desired, $treesRemaining));
+        $remainingWords = array_sum($rowWords);
 
         foreach ($trees as $tIdx => $tree) {
             $cCount = count($currentGroup);
@@ -119,10 +150,18 @@ final class WritingMultiplePassStepPlanner
             // Must close if remaining trees equals remaining groups
             $mustClose = $groupsRemaining > 1 && $treesLeft === $groupsRemaining && $cCount > 0;
             $overCapacity = $cCount > 0 && ($cCount + $tCount > 7 || ($cCount >= 4 && $tCount >= 3) || ($tCount >= 5 && $cCount >= 2));
+            if ($rowWords !== [] && $cCount > 0 && $groupsRemaining > 1) {
+                $currentWords = $this->rowsAllocation($currentGroup, $rowWords);
+                $treeWords = $this->rowsAllocation($tree, $rowWords);
+                $balancedTarget = $remainingWords / $groupsRemaining;
+                $overCapacity = $overCapacity
+                    || ($currentWords >= $balancedTarget * .75 && $currentWords + $treeWords > $balancedTarget * 1.2);
+            }
 
             if ($mustClose || ($groupsRemaining > 1 && $overCapacity)) {
                 $groups[] = $currentGroup;
                 $groupsRemaining--;
+                $remainingWords -= $this->rowsAllocation($currentGroup, $rowWords);
                 $currentGroup = [];
             }
             array_push($currentGroup, ...$tree);
@@ -155,16 +194,16 @@ final class WritingMultiplePassStepPlanner
     }
 
     /** @param list<int> $weights @return list<int> */
-    private function allocateWords(array $weights): array
+    private function allocateWords(array $weights, int $articleTargetWords): array
     {
         $sum = max(1, array_sum($weights));
-        $floor = 80;
-        $remaining = max(0, self::ARTICLE_TARGET_WORDS - ($floor * count($weights)));
+        $floor = min(80, intdiv(max(0, $articleTargetWords), max(1, count($weights))));
+        $remaining = max(0, $articleTargetWords - ($floor * count($weights)));
         $allocated = [];
         $used = 0;
         foreach ($weights as $index => $weight) {
             $words = $index === array_key_last($weights)
-                ? self::ARTICLE_TARGET_WORDS - $used
+                ? $articleTargetWords - $used
                 : $floor + (int) round($remaining * $weight / $sum);
             $allocated[] = $words;
             $used += $words;
@@ -174,7 +213,7 @@ final class WritingMultiplePassStepPlanner
     }
 
     /** @param list<array<string, mixed>> $rows */
-    private function makeUnit(array $rows, int $order, int $preferred): SectionedFreeSectionUnit
+    private function makeUnit(array $rows, int $order, int $preferred, array $rowWords = []): SectionedFreeSectionUnit
     {
         $nodes = $required = $h3s = $rowIds = $roles = [];
         foreach ($rows as $row) {
@@ -197,6 +236,7 @@ final class WritingMultiplePassStepPlanner
                 'kind' => $kind, 'heading' => $title !== '' ? $title : 'Section', 'level' => $level,
                 'body' => $note, 'emit_heading' => $kind !== OutlineStructuredRowsNormalizer::KIND_INTRO,
                 'parent_h2' => null, 'row_id' => $id,
+                'target_words' => $rowWords[$id] ?? ($row['target_words'] ?? null),
             ];
         }
         $uniqueRoles = array_unique($roles);
@@ -238,10 +278,90 @@ final class WritingMultiplePassStepPlanner
     }
 
     /** @return array<string, mixed> */
-    private function meta(int $count, bool $insufficient, ?string $reason): array
+    private function meta(int $count, bool $insufficient, ?string $reason, int $articleTargetWords): array
     {
-        return ['article_target_words' => self::ARTICLE_TARGET_WORDS, 'planned_unit_count' => $count,
+        return ['article_target_words' => $articleTargetWords, 'planned_unit_count' => $count,
             'minimum_units_by_budget' => 1, 'source' => 'structured_outline_rows',
             'insufficient_outline_material' => $insufficient, 'reason' => $reason];
+    }
+
+    /** @param list<array<string, mixed>> $rows @return array{valid: bool, row_words: array<string, int>, raw_total: int, effective_target: int, reason: ?string} */
+    private function resolveOutlineAllocation(array $rows, ?int $targetArticleWords): array
+    {
+        $raw = [];
+        foreach ($rows as $row) {
+            $id = trim((string) ($row['id'] ?? ''));
+            $value = $row['target_words'] ?? null;
+            if ($id === '' || ! is_int($value) || $value < 0) {
+                return [
+                    'valid' => false,
+                    'row_words' => [],
+                    'raw_total' => 0,
+                    'effective_target' => $targetArticleWords ?? self::ARTICLE_TARGET_WORDS,
+                    'reason' => 'missing_or_invalid_outline_allocation',
+                ];
+            }
+            $raw[$id] = $value;
+        }
+
+        $rawTotal = array_sum($raw);
+        if ($rawTotal <= 0) {
+            return [
+                'valid' => false,
+                'row_words' => [],
+                'raw_total' => $rawTotal,
+                'effective_target' => $targetArticleWords ?? self::ARTICLE_TARGET_WORDS,
+                'reason' => 'non_positive_outline_allocation_total',
+            ];
+        }
+
+        $effectiveTarget = $targetArticleWords ?? $rawTotal;
+        if ($effectiveTarget === $rawTotal) {
+            return ['valid' => true, 'row_words' => $raw, 'raw_total' => $rawTotal, 'effective_target' => $effectiveTarget, 'reason' => null];
+        }
+
+        return [
+            'valid' => true,
+            'row_words' => $this->normalizeAllocation($raw, $effectiveTarget),
+            'raw_total' => $rawTotal,
+            'effective_target' => $effectiveTarget,
+            'reason' => 'outline_total_normalized_to_article_target',
+        ];
+    }
+
+    /** @param array<string, int> $raw @return array<string, int> */
+    private function normalizeAllocation(array $raw, int $target): array
+    {
+        $sum = array_sum($raw);
+        $normalized = $fractions = [];
+        $used = 0;
+        foreach ($raw as $id => $words) {
+            $exact = $words === 0 ? 0.0 : ($words * $target / $sum);
+            $normalized[$id] = (int) floor($exact);
+            $fractions[$id] = $exact - $normalized[$id];
+            $used += $normalized[$id];
+        }
+        arsort($fractions, SORT_NUMERIC);
+        foreach (array_keys($fractions) as $id) {
+            if ($used >= $target) {
+                break;
+            }
+            if ($raw[$id] === 0) {
+                continue;
+            }
+            $normalized[$id]++;
+            $used++;
+        }
+
+        return $normalized;
+    }
+
+    /** @param list<array<string, mixed>> $rows @param array<string, int> $rowWords */
+    private function rowsAllocation(array $rows, array $rowWords): int
+    {
+        return array_sum(array_map(
+            static fn (array $row): int => $rowWords[(string) ($row['id'] ?? '')] ?? 0,
+            $rows,
+        ));
     }
 }

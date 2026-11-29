@@ -16,6 +16,7 @@
         $articleTitle = trim((string) ($this->articleRecord?->title ?? ''));
         $selectedCount = count($this->selectedRefs);
         $hasPendingConfirm = filled($this->pendingConfirmAction);
+        $promptReplayModels = $this->getPromptReplayModelOptions();
         $executionHistoryProps = [
             'runs' => $executionRuns,
             'prompts' => $promptsForCanvas,
@@ -61,6 +62,15 @@
             drawerPrompt: '',
             drawerResult: '',
             drawerMeta: '',
+            drawerPromptResultId: null,
+            drawerExactPrompt: false,
+            drawerReplayPrompt: '',
+            replayOpen: false,
+            replayPrompt: '',
+            replayModelId: '',
+            replayBusy: false,
+            replayResult: null,
+            replayHistory: [],
             promptViewer: null,
             resultViewer: null,
             openTwoCol(title, prompt, result, meta) {
@@ -79,9 +89,36 @@
                 }
                 const payload = await $wire.loadRawAiCallDetail(ref);
                 if (payload?.success) {
+                    this.drawerPromptResultId = payload.prompt_result_id ?? null;
+                    this.drawerExactPrompt = payload.exact_execution_prompt === true;
+                    this.drawerReplayPrompt = payload.replay_prompt ?? '';
                     this.openTwoCol(payload.title, payload.prompt, payload.output, payload.meta ?? '');
                 } else {
                     this.openTwoCol('AI Call', payload?.message ?? @js(__('AI call not found.')), '', '');
+                }
+            },
+            async openReplay() {
+                if (!this.drawerPromptResultId || !this.drawerExactPrompt) return;
+                this.replayPrompt = this.drawerReplayPrompt;
+                this.replayResult = null;
+                this.replayOpen = true;
+                this.replayHistory = await $wire.loadPromptReplayHistory(Number(this.drawerPromptResultId));
+            },
+            async runReplay() {
+                if (this.replayBusy || !this.replayModelId || !this.replayPrompt) return;
+                if (!window.confirm(@js(__('Lượt test này sẽ gọi AI thật với đúng model đã chọn. Tiếp tục?')))) return;
+                this.replayBusy = true;
+                try {
+                    this.replayResult = await $wire.executePromptReplay(
+                        Number(this.drawerPromptResultId),
+                        this.replayPrompt,
+                        Number(this.replayModelId),
+                    );
+                    this.replayHistory = await $wire.loadPromptReplayHistory(Number(this.drawerPromptResultId));
+                } catch (error) {
+                    this.replayResult = { success: false, message: error?.message ?? @js(__('Không thể chạy Prompt Replay.')) };
+                } finally {
+                    this.replayBusy = false;
                 }
             },
             closeDrawer() {
@@ -163,7 +200,7 @@
         }"
         x-on:close-ai-history-drawer.window="closeDrawer()"
         x-on:execution-history-preview.window="openRawAiCall($event.detail?.ref)"
-        x-on:keydown.escape.window="if (drawerOpen) closeDrawer()"
+        x-on:keydown.escape.window="if (replayOpen) replayOpen = false; else if (drawerOpen) closeDrawer()"
     >
         <nav class="mb-4 flex gap-2 border-b border-gray-200 dark:border-gray-700">
             <button
@@ -904,7 +941,15 @@
                         <h3 class="truncate text-sm font-semibold" x-text="drawerTitle"></h3>
                         <p class="truncate text-xs text-gray-500" x-show="drawerMeta" x-text="drawerMeta"></p>
                     </div>
-                    <button type="button" class="shrink-0 text-sm px-2" x-on:click="closeDrawer()">✕</button>
+                    <div class="flex shrink-0 items-center gap-2">
+                        <button
+                            type="button"
+                            class="fi-btn fi-btn-color-primary fi-btn-size-sm rounded-lg px-3 py-1.5 text-xs"
+                            x-show="drawerPromptResultId && drawerExactPrompt"
+                            x-on:click="openReplay()"
+                        >Test lại Prompt</button>
+                        <button type="button" class="text-sm px-2" x-on:click="closeDrawer()">✕</button>
+                    </div>
                 </header>
                 <div class="seo-run-history-columns grid flex-1 grid-cols-1 gap-3 overflow-hidden p-4 md:grid-cols-2">
                     <div class="flex min-h-0 flex-col overflow-hidden rounded-lg border border-gray-200 dark:border-gray-700">
@@ -929,6 +974,68 @@
                     </div>
                 </div>
             </aside>
+        </div>
+
+        {{-- Prompt Replay is intentionally isolated: no apply/persist-to-article action. --}}
+        <div x-show="replayOpen" x-cloak class="fixed inset-0 z-[60] flex items-center justify-center p-4" style="display: none;">
+            <div class="absolute inset-0 bg-black/50" x-on:click="if (!replayBusy) replayOpen = false"></div>
+            <section class="relative z-10 flex max-h-[92vh] w-full max-w-6xl flex-col overflow-hidden rounded-xl bg-white shadow-2xl dark:bg-gray-900">
+                <header class="flex items-center justify-between border-b border-gray-200 px-4 py-3 dark:border-gray-700">
+                    <div>
+                        <h3 class="text-sm font-semibold">Test lại Prompt</h3>
+                        <p class="text-xs text-gray-500">Bản test độc lập; không thay đổi bài viết, Prompt Definition hoặc routing.</p>
+                    </div>
+                    <button type="button" x-on:click="if (!replayBusy) replayOpen = false">✕</button>
+                </header>
+                <div class="grid min-h-0 flex-1 grid-cols-1 gap-4 overflow-auto p-4 lg:grid-cols-2">
+                    <div class="space-y-3">
+                        <label class="block text-xs font-semibold">Provider / model (strict, không fallback)</label>
+                        <select x-model="replayModelId" class="w-full rounded-lg border-gray-300 text-sm dark:border-gray-700 dark:bg-gray-950">
+                            <option value="">Chọn model</option>
+                            @foreach ($promptReplayModels as $modelOption)
+                                <option value="{{ $modelOption['id'] }}">{{ $modelOption['label'] }}</option>
+                            @endforeach
+                        </select>
+                        <label class="block text-xs font-semibold">Bản sao compiled prompt</label>
+                        <textarea x-model="replayPrompt" rows="22" class="w-full rounded-lg border-gray-300 font-mono text-xs dark:border-gray-700 dark:bg-gray-950"></textarea>
+                    </div>
+                    <div class="space-y-3">
+                        <div class="rounded-lg border border-gray-200 p-3 dark:border-gray-700">
+                            <p class="mb-2 text-xs font-semibold">Output gốc</p>
+                            <pre class="max-h-56 overflow-auto whitespace-pre-wrap text-xs" x-text="drawerResult"></pre>
+                        </div>
+                        <div class="rounded-lg border border-gray-200 p-3 dark:border-gray-700">
+                            <p class="mb-2 text-xs font-semibold">Output test</p>
+                            <template x-if="replayResult?.success">
+                                <div>
+                                    <p class="mb-2 text-xs text-gray-500">
+                                        <span x-text="`${replayResult.provider || ''} · ${replayResult.model || ''}`"></span>
+                                        · <span x-text="`${replayResult.latency_ms || 0} ms`"></span>
+                                        · tokens: <span x-text="JSON.stringify(replayResult.token_usage || {})"></span>
+                                    </p>
+                                    <pre class="max-h-72 overflow-auto whitespace-pre-wrap text-xs" x-text="replayResult.output"></pre>
+                                </div>
+                            </template>
+                            <p x-show="replayResult && !replayResult.success" class="text-xs text-danger-600" x-text="replayResult?.message"></p>
+                            <p x-show="!replayResult" class="text-xs text-gray-500">Chưa thực hiện lượt test.</p>
+                        </div>
+                        <div class="rounded-lg border border-gray-200 p-3 dark:border-gray-700" x-show="replayHistory.length">
+                            <p class="mb-2 text-xs font-semibold">Lịch sử test độc lập</p>
+                            <template x-for="item in replayHistory" x-bind:key="item.id">
+                                <button type="button" class="mb-1 block w-full rounded border border-gray-100 p-2 text-left text-xs dark:border-gray-800" x-on:click="replayResult = { success: item.status === 'completed', output: item.output, message: item.error, model: item.model, provider: item.provider, latency_ms: item.latency_ms, token_usage: item.token_usage }">
+                                    <span x-text="`#${item.id} · ${item.created_at} · ${item.status} · ${item.provider} ${item.model}`"></span>
+                                </button>
+                            </template>
+                        </div>
+                    </div>
+                </div>
+                <footer class="flex justify-end gap-2 border-t border-gray-200 px-4 py-3 dark:border-gray-700">
+                    <button type="button" class="fi-btn fi-btn-color-gray rounded-lg px-3 py-2 text-sm" x-on:click="if (!replayBusy) replayOpen = false">Đóng</button>
+                    <button type="button" class="fi-btn fi-btn-color-primary rounded-lg px-3 py-2 text-sm" x-bind:disabled="replayBusy || !replayModelId || !replayPrompt" x-on:click="runReplay()">
+                        <span x-text="replayBusy ? 'Đang chạy…' : 'Chạy test'"></span>
+                    </button>
+                </footer>
+            </section>
         </div>
     </div>
 </x-filament-panels::page>
