@@ -10,6 +10,7 @@ use DOMNode;
 use DOMText;
 use DOMXPath;
 use Omnichannel\Addons\Content\DataTransfer\GeneratedContentQualityResult;
+use Omnichannel\Addons\Content\Services\LanguageRepair\UnexpectedUnicodeScriptDetector;
 use Omnichannel\Addons\Content\Support\ArticleLanguageCode;
 
 /**
@@ -19,9 +20,6 @@ use Omnichannel\Addons\Content\Support\ArticleLanguageCode;
 final class GeneratedContentQualityValidator
 {
     private const SKIP_TAGS = ['code', 'pre', 'script', 'style', 'kbd', 'samp'];
-
-    /** Isolated foreign-script run ≤ this length may be brand/entity → warning only. */
-    private const ISOLATED_FOREIGN_MAX_CHARS = 3;
 
     /** Reject when ≥ this many separate unexpected-script clusters in Vietnamese prose. */
     private const FOREIGN_CLUSTER_REJECT = 2;
@@ -38,6 +36,10 @@ final class GeneratedContentQualityValidator
         'kt', 'swift', 'sh', 'bat', 'exe', 'dll', 'so', 'wasm', 'map', 'lock',
         'com', 'net', 'org', 'io', 'co', 'vn', 'dev', 'app', 'ai', 'cloud',
     ];
+
+    public function __construct(
+        private readonly ?UnexpectedUnicodeScriptDetector $unicodeScriptDetector = null,
+    ) {}
 
     /**
      * @param  array{language?: string|null, hook_key?: string|null, is_html?: bool}  $context
@@ -99,62 +101,28 @@ final class GeneratedContentQualityValidator
      */
     private function collectUnexpectedScriptIssues(string $prose, array &$issues): void
     {
-        // Han / Hiragana / Katakana / Hangul / Arabic / Cyrillic / Thai
-        $pattern = '/[\x{4E00}-\x{9FFF}\x{3400}-\x{4DBF}\x{F900}-\x{FAFF}\x{3040}-\x{309F}\x{30A0}-\x{30FF}\x{AC00}-\x{D7AF}\x{0600}-\x{06FF}\x{0400}-\x{04FF}\x{0E00}-\x{0E7F}]+/u';
-        if (preg_match_all($pattern, $prose, $matches, PREG_OFFSET_CAPTURE) === false || $matches[0] === []) {
+        $detected = ($this->unicodeScriptDetector ?? new UnexpectedUnicodeScriptDetector())
+            ->detect($prose, 'vi');
+        if ($detected === []) {
             return;
         }
 
-        $clusters = [];
-        $totalChars = 0;
-        foreach ($matches[0] as [$token, $byteOffset]) {
-            $token = (string) $token;
-            $len = mb_strlen($token);
-            $totalChars += $len;
-            $charOffset = mb_strlen(substr($prose, 0, (int) $byteOffset));
-            $before = mb_substr($prose, max(0, $charOffset - 24), min(24, $charOffset));
-            $after = mb_substr($prose, $charOffset + $len, 24);
-            $looksLikeBrand = $this->looksLikeLatinBrandEntity($before, $token);
-            $clusters[] = [
-                'token' => $token,
-                'len' => $len,
-                'brand' => $looksLikeBrand,
-                'sample' => trim($before.$token.$after),
-            ];
-        }
-
-        $nonBrand = array_values(array_filter(
-            $clusters,
-            static fn (array $c): bool => ! $c['brand'],
-        ));
-
-        if ($nonBrand === []) {
-            $issues[] = [
-                'rule' => 'unexpected_script',
-                'severity' => GeneratedContentQualityResult::SEVERITY_WARNING,
-                'sample' => $this->truncate((string) ($clusters[0]['sample'] ?? '')),
-                'context' => 'isolated_brand_or_entity',
-            ];
-
-            return;
-        }
-
-        $reject = count($nonBrand) >= self::FOREIGN_CLUSTER_REJECT
+        $totalChars = array_sum(array_column($detected, 'char_count'));
+        $reject = count($detected) >= self::FOREIGN_CLUSTER_REJECT
             || $totalChars >= self::FOREIGN_TOTAL_CHARS_REJECT
             || (
-                count($nonBrand) === 1
-                && (int) $nonBrand[0]['len'] >= 2
-                && ! $nonBrand[0]['brand']
+                count($detected) === 1
+                && (int) $detected[0]['char_count'] >= 2
             );
 
-        $sample = $this->truncate((string) ($nonBrand[0]['sample'] ?? ''));
+        $sample = $this->truncate((string) ($detected[0]['sample'] ?? ''));
         $issues[] = [
             'rule' => 'unexpected_script',
             'severity' => $reject
                 ? GeneratedContentQualityResult::SEVERITY_REJECT
                 : GeneratedContentQualityResult::SEVERITY_WARNING,
             'sample' => $sample,
-            'context' => 'clusters='.count($nonBrand).';chars='.$totalChars,
+            'context' => 'clusters='.count($detected).';chars='.$totalChars,
         ];
     }
 
@@ -197,13 +165,6 @@ final class GeneratedContentQualityValidator
             'sample' => $this->truncate($unique[0]),
             'context' => 'count='.count($unique),
         ];
-    }
-
-    private function looksLikeLatinBrandEntity(string $before, string $foreignToken): bool
-    {
-        // Capitalized ASCII brand/product immediately before foreign run: "Xiaomi 小米", "UNIQLO 优衣库".
-        return preg_match('/\b[A-Z][A-Za-z0-9+\-]{1,24}\s*$/u', $before) === 1
-            && mb_strlen($foreignToken) <= max(self::ISOLATED_FOREIGN_MAX_CHARS, 6);
     }
 
     private function looksLikeProseDotCorruption(string $left, string $right): bool

@@ -47,6 +47,8 @@ use Omnichannel\Addons\AiPrompt\Support\ShortPromptHookExecutionBounds;
 use Omnichannel\Addons\AiPrompt\Support\MetaDescriptionOutputGuard;
 use Omnichannel\Addons\AiPrompt\Support\AiExecutionTransport;
 use Omnichannel\Addons\Content\Services\GeneratedContentQualityValidator;
+use Omnichannel\Addons\Content\DataTransfer\GeneratedContentQualityResult;
+use Omnichannel\Addons\Content\Services\LanguageRepair\LanguageIssueFeatureFlags;
 use Omnichannel\Addons\Content\Support\ArticleGenerationLengthValidator;
 use Omnichannel\Addons\Content\Support\ArticleLanguageCode;
 use Omnichannel\Addons\Content\Support\Utf8Sanitizer;
@@ -2843,6 +2845,28 @@ PROMPT;
             'hook_key' => $hookKey,
             'is_html' => false,
         ]);
+
+        if (app(LanguageIssueFeatureFlags::class)->nonBlockingEnabled()) {
+            $softened = false;
+            $issues = array_map(static function (array $issue) use (&$softened): array {
+                if (($issue['rule'] ?? '') === 'unexpected_script'
+                    && ($issue['severity'] ?? '') === GeneratedContentQualityResult::SEVERITY_REJECT
+                ) {
+                    $issue['severity'] = GeneratedContentQualityResult::SEVERITY_WARNING;
+                    $softened = true;
+                }
+
+                return $issue;
+            }, $result->issues);
+            if ($softened) {
+                logger()->warning('writing.language_issue.non_blocking', [
+                    'hook_key' => $hookKey,
+                    'rule' => 'unexpected_script',
+                    'sample' => $result->primarySample(),
+                ]);
+                $result = GeneratedContentQualityResult::fromIssues($issues);
+            }
+        }
 
         if ($result->passed) {
             // Warnings stay soft — do not fail the attempt.

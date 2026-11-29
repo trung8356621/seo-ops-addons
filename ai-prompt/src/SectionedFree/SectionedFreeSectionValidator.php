@@ -6,6 +6,9 @@ namespace Omnichannel\Addons\AiPrompt\SectionedFree;
 
 use Omnichannel\Addons\AiPrompt\Exceptions\PromptRunException;
 use Omnichannel\Addons\AiPrompt\Support\AiFailureClass;
+use Omnichannel\Addons\Content\Services\LanguageRepair\LanguageIssueFeatureFlags;
+use Omnichannel\Addons\Content\Services\LanguageRepair\UnexpectedUnicodeScriptDetector;
+use Omnichannel\Addons\Content\Services\GeneratedContentQualityValidator;
 
 /**
  * Minimum output / truncation sanity checks for one section.
@@ -14,6 +17,11 @@ final class SectionedFreeSectionValidator
 {
     /** Conservative incomplete threshold — below this ⇒ retry candidate. */
     public const INCOMPLETE_WORD_THRESHOLD = 120;
+
+    public function __construct(
+        private readonly ?UnexpectedUnicodeScriptDetector $unicodeScriptDetector = null,
+        private readonly ?LanguageIssueFeatureFlags $languageIssueFlags = null,
+    ) {}
 
     public function countWords(string $text): int
     {
@@ -85,10 +93,19 @@ final class SectionedFreeSectionValidator
         }
 
         $this->assertManagedRowCoverage($trimmed, $unit);
+        $this->assertNoControlCorruption($trimmed, $unit);
 
         if ($language !== null && trim($language) !== '' && $unit->role !== SectionedFreeSectionUnit::ROLE_FAQ) {
             $langCheck = $this->checkLanguageConsistency($trimmed, $unit, $language, $allowedContextTexts);
             if ($langCheck['certain_drift']) {
+                if (($this->languageIssueFlags ?? new LanguageIssueFeatureFlags())->nonBlockingEnabled()) {
+                    logger()->warning('writing.language_issue.non_blocking', [
+                        'section_id' => $unit->sectionId,
+                        'language' => $language,
+                        'reason' => $langCheck['reason'],
+                        'sample' => $langCheck['sample'],
+                    ]);
+                } else {
                 throw new PromptRunException(
                     'Sectioned free section output drifted from requested language ('
                     .($langCheck['reason'] ?? 'language_drift').').',
@@ -105,6 +122,7 @@ final class SectionedFreeSectionValidator
                         'user_message' => 'Section output drifted into an unexpected language; retrying section.',
                     ],
                 );
+                }
             }
         }
 
@@ -137,6 +155,40 @@ final class SectionedFreeSectionValidator
         return $words;
     }
 
+    private function assertNoControlCorruption(string $output, SectionedFreeSectionUnit $unit): void
+    {
+        $quality = (new GeneratedContentQualityValidator())->validate($output, [
+            'language' => '',
+            'is_html' => false,
+        ]);
+        $corruption = array_values(array_filter(
+            $quality->issues,
+            static fn (array $issue): bool => in_array(
+                (string) ($issue['rule'] ?? ''),
+                ['replacement_char', 'control_char'],
+                true,
+            ),
+        ));
+        if ($corruption === []) {
+            return;
+        }
+
+        throw new PromptRunException(
+            'Sectioned free output contains replacement/control corruption.',
+            0,
+            null,
+            [
+                'classification' => AiFailureClass::OutputQuality->value,
+                'retryable' => true,
+                'section_id' => $unit->sectionId,
+                'failure_code' => 'SECTION_OUTPUT_CORRUPTION',
+                'quality_rule' => (string) ($corruption[0]['rule'] ?? ''),
+                'quality_sample' => (string) ($corruption[0]['sample'] ?? ''),
+                'user_message' => 'Section output contains invalid text corruption.',
+            ],
+        );
+    }
+
     /**
      * Lightweight language-consistency check. Only flags certain drift as retryable;
      * uncertain cases return a diagnostic warning without failing valid content.
@@ -159,27 +211,12 @@ final class SectionedFreeSectionValidator
         $contextParts = array_merge($allowedContextTexts, [$unit->label, $unit->scopeMarkdown()], $unit->requiredPoints);
         $allowedBlob = implode("\n", array_filter($contextParts, static fn ($v): bool => is_string($v) && $v !== ''));
 
-        // 1. Unexpected non-Latin scripts (e.g. CJK/Hangul/Kana/Cyrillic/Arabic/Thai in vi/en articles).
-        if (! in_array($primaryLang, ['zh', 'ja', 'ko', 'ru', 'uk', 'bg', 'sr', 'ar', 'fa', 'he', 'th'], true)) {
-            preg_match_all('/[\p{Han}\p{Hangul}\p{Hiragana}\p{Katakana}\p{Cyrillic}\p{Arabic}\p{Thai}]/u', $allowedBlob, $allowedMatches);
-            $allowedChars = array_flip($allowedMatches[0] ?? []);
-
-            preg_match_all('/[\p{Han}\p{Hangul}\p{Hiragana}\p{Katakana}\p{Cyrillic}\p{Arabic}\p{Thai}]+/u', $cleaned, $scriptMatches);
-            $unexpectedCount = 0;
-            $firstSample = null;
-            foreach ($scriptMatches[0] ?? [] as $token) {
-                $chars = preg_split('//u', $token, -1, PREG_SPLIT_NO_EMPTY) ?: [];
-                $unexpectedInToken = 0;
-                foreach ($chars as $ch) {
-                    if (! isset($allowedChars[$ch])) {
-                        $unexpectedInToken++;
-                    }
-                }
-                if ($unexpectedInToken > 0) {
-                    $unexpectedCount += $unexpectedInToken;
-                    $firstSample ??= $token;
-                }
-            }
+        // 1. Unexpected Unicode scripts shared with post-persist BLR-A detection.
+        $detected = ($this->unicodeScriptDetector ?? new UnexpectedUnicodeScriptDetector())
+            ->detect($cleaned, $primaryLang, $contextParts);
+        if ($detected !== []) {
+            $unexpectedCount = array_sum(array_column($detected, 'char_count'));
+            $firstSample = (string) ($detected[0]['token'] ?? '');
 
             if ($unexpectedCount >= 2) {
                 return [

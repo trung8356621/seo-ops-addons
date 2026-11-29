@@ -22,6 +22,7 @@ use Omnichannel\Addons\Content\Services\ArticleEditorPersistService;
 use Omnichannel\Addons\Content\Services\ArticleEditorReadinessService;
 use Omnichannel\Addons\Content\Services\ArticleLastSavedTimestampService;
 use Omnichannel\Addons\Content\Services\ArticleMarkdownToHtmlService;
+use Omnichannel\Addons\Content\Services\LanguageRepair\ArticleLanguageIssueScanService;
 use Omnichannel\Addons\Content\Services\SeoFaqPersistenceService;
 use Omnichannel\Addons\SearchIntelligence\Support\KeywordFocusAttach;
 use Omnichannel\Addons\Content\Support\MarkdownOutlineParser;
@@ -433,6 +434,10 @@ final class PromptTestPublishService implements ArticleBodyPublishPort
         string $persistedHash,
     ): array {
         $failures = [];
+
+        $failures = array_merge($failures, $this->safeAncillary('language_issue_scan', function () use ($article, $html, $variables): void {
+            app(ArticleLanguageIssueScanService::class)->scan($article->fresh() ?? $article, $html, $variables);
+        }));
 
         $failures = array_merge($failures, $this->safeAncillary('focus_keyword', function () use ($article, $variables, $markdown): void {
             $this->syncFocusKeyword($article, $variables, $markdown);

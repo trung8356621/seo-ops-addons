@@ -1,0 +1,8 @@
+{
+  "article_id": 14325,
+  "run_id": 978,
+  "target_language": "vi",
+  "html": "<h3>Phụ kiện kín khít: Khóa kéo, nắp đai, 밸브 hơi nước</h3>",
+  "expected_script": "hangul",
+  "expected_token": "밸브"
+}

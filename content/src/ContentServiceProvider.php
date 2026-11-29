@@ -17,6 +17,7 @@ final class ContentServiceProvider extends ServiceProvider
 
     public function register(): void
     {
+        $this->mergeConfigFrom(dirname(__DIR__).'/config/language-repair.php', 'language-repair');
         // Extra early provider (seo-content-ai compat). WordPress addon is DB-gated
         // and may not bind the catalog before EditArticle resolves this port.
         $this->app->singleton(
@@ -29,6 +30,11 @@ final class ContentServiceProvider extends ServiceProvider
     public function boot(): void
     {
         $this->loadViewsFrom(dirname(__DIR__).'/resources/views', 'content');
+        if ($this->app->runningInConsole()) {
+            $this->commands([
+                \Omnichannel\Addons\Content\Console\RescanArticleLanguageIssuesCommand::class,
+            ]);
+        }
     }
 
     private function registerCapabilities(): void
