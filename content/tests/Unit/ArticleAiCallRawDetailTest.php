@@ -21,6 +21,8 @@ final class ArticleAiCallRawDetailTest extends TestCase
         self::assertStringContainsString("snapshot['compiled_prompt']", $src);
         self::assertStringContainsString('PROMPT_SOURCE_EXECUTION_SNAPSHOT', $src);
         self::assertStringContainsString('LEGACY_RECONSTRUCTED_WARNING', $src);
+        self::assertStringContainsString("? (string) (\$snapshot['compiled_prompt'] ?? '')", $src);
+        self::assertStringContainsString("'replay_prompt_available'", $src);
         self::assertStringContainsString('ArticlePromptResultOwnershipResolver', $src);
         self::assertStringNotContainsString('SeoPromptResultLink::query()', $src);
     }
@@ -51,6 +53,8 @@ final class ArticleAiCallRawDetailTest extends TestCase
         self::assertStringContainsString('loadRawAiCallDetail', $blade);
         self::assertStringContainsString('seo-run-history-page--workflow-tool', $blade);
         self::assertStringContainsString('seo-execution-history-workspace', $blade);
+        self::assertStringContainsString('drawerReplayAvailable', $blade);
+        self::assertStringContainsString('drawerReplayWarning', $blade);
         self::assertStringNotContainsString('$wire.loadPreview($event.detail.ref)', $blade);
         self::assertStringContainsString('$runMeta = implode', $blade);
         self::assertStringContainsString('@if ($runMeta !== \'\')', $blade);

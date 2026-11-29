@@ -8,6 +8,7 @@ use App\Models\ApiConnection;
 use App\Models\WpOption;
 use Illuminate\Database\Schema\Blueprint;
 use Illuminate\Support\Facades\Schema;
+use Illuminate\Support\Facades\Http;
 use Omnichannel\Addons\AiPrompt\DataTransfer\AiRoutingContext;
 use Omnichannel\Addons\AiPrompt\Models\AiModelCapabilityRow;
 use Omnichannel\Addons\AiPrompt\Models\AiRuntimeHealthState;
@@ -22,12 +23,15 @@ use Omnichannel\Addons\AiPrompt\Services\AiRoutingContextResolver;
 use Omnichannel\Addons\AiPrompt\Services\AiRoutingTargetService;
 use Omnichannel\Addons\AiPrompt\Services\AiRuntimeHealthService;
 use Omnichannel\Addons\AiPrompt\Services\ModelCapabilityRegistry;
+use Omnichannel\Addons\AiPrompt\Services\InteractivePromptExecutor;
+use Omnichannel\Addons\Content\Services\ArticleAiHistory\ArticlePromptReplayService;
 use Omnichannel\Addons\AiPrompt\Support\AiExecutionProfile;
 use Omnichannel\Addons\AiPrompt\Support\AiExecutionRoutingMode;
 use Omnichannel\Addons\AiPrompt\Support\AiFailureClass;
 use Omnichannel\Addons\AiPrompt\Support\AiFailureScope;
 use Omnichannel\Addons\AiPrompt\Support\AiModelArea;
 use Omnichannel\Addons\AiPrompt\Support\AiModelCapability;
+use Omnichannel\Addons\AiPrompt\Support\AiRoutingPolicy;
 use Omnichannel\Addons\AiPrompt\Support\ApiConnectionProviders;
 use Omnichannel\Addons\Seo\Support\AiModelCategory;
 use Tests\TestCase;
@@ -243,6 +247,136 @@ final class AiExecutionContractVerificationTest extends TestCase
             $this->assertSame(['deepseek/deepseek-chat'], $calls);
             $this->assertNotContains('google/gemini-2.0-flash', $calls);
         }
+    }
+
+    public function test_prompt_replay_selector_routes_exact_free_model_to_provider_adapter_once(): void
+    {
+        $userId = 305;
+        $connection = $this->connection($userId, ApiConnectionProviders::OPENROUTER, 'OpenRouter');
+        $selected = $this->model($connection, 'nvidia/nemotron-3-ultra-550b-a55b:free', true);
+        $other = $this->model($connection, 'google/gemma-3-27b-it:free', true);
+        $this->grant($connection, $selected);
+        $this->grant($connection, $other);
+        $this->priorities->appendToArea($userId, AiModelArea::FreeModels, [(int) $selected->id, (int) $other->id]);
+        $this->priorities->forgetMemo();
+        $this->targets->forgetMemo();
+        $this->app->instance(AiModelRouterService::class, $this->router);
+
+        $selection = app(ArticlePromptReplayService::class)
+            ->modelSelection($userId, AiExecutionProfile::TextLongform);
+        $selectedIds = array_column($selection['models'], 'id');
+        $this->assertContains((int) $selected->id, $selectedIds);
+
+        $compiledPrompt = "  EXACT COMPILED PROMPT\nwith preserved boundary  ";
+        Http::fake(function ($request) use ($compiledPrompt, $selected) {
+            if (str_contains($request->url(), '/models')) {
+                return Http::response(['data' => [[
+                    'id' => $selected->raw_model_name,
+                    'name' => $selected->display_name,
+                    'pricing' => ['prompt' => '0', 'completion' => '0'],
+                    'architecture' => ['modality' => 'text->text'],
+                ]]], 200);
+            }
+
+            return Http::response([
+                'choices' => [['message' => ['content' => 'mock replay output']]],
+                'usage' => ['prompt_tokens' => 9, 'completion_tokens' => 3, 'total_tokens' => 12],
+            ], 200);
+        });
+
+        $result = app(InteractivePromptExecutor::class)->executeCompiled(
+            compiledPrompt: $compiledPrompt,
+            hookKey: ArticlePromptReplayService::HOOK_KEY,
+            profile: AiExecutionProfile::TextLongform,
+            routingPolicy: AiRoutingPolicy::FreeOnly,
+            options: [
+                'messages' => [
+                    ['role' => 'system', 'content' => 'SOURCE SYSTEM'],
+                    ['role' => 'user', 'content' => $compiledPrompt],
+                ],
+                'omit_application_output_ceiling' => true,
+            ],
+            context: new AiRoutingContext(
+                userId: $userId,
+                allowLegacyFallback: false,
+                preferredModelId: (int) $selected->id,
+                requirePreferredModel: true,
+                hookKey: ArticlePromptReplayService::HOOK_KEY,
+                freeOnly: true,
+                canonicalPromptKey: ArticlePromptReplayService::HOOK_KEY,
+                promptTaskType: 'prompt_replay',
+                modelArea: AiExecutionProfile::TextLongform->value,
+                maxAiAttempts: 1,
+                maxFreeAttempts: 1,
+                routingDecisionSource: 'ai_history_prompt_replay',
+                explicitConnectionId: (int) $connection->id,
+            ),
+        );
+
+        $this->assertSame('mock replay output', $result->text);
+        $this->assertSame((int) $selected->id, $result->candidate?->seoAiModelId);
+        $this->assertSame(['system', 'user'], $result->usage['execution_envelope']['message_roles'] ?? null);
+        $this->assertFalse($result->usage['execution_envelope']['parameters']['max_tokens']['sent'] ?? true);
+        $providerCalls = 0;
+        Http::assertSent(function ($request) use (&$providerCalls, $compiledPrompt, $selected): bool {
+            if (! str_contains($request->url(), '/chat/completions')) {
+                return true;
+            }
+            $providerCalls++;
+            $payload = $request->data();
+            $this->assertSame($selected->raw_model_name, $payload['model'] ?? null);
+            $this->assertSame('SOURCE SYSTEM', $payload['messages'][0]['content'] ?? null);
+            $this->assertSame($compiledPrompt, $payload['messages'][1]['content'] ?? null);
+            $this->assertArrayNotHasKey('max_tokens', $payload);
+
+            return true;
+        });
+        $this->assertSame(1, $providerCalls, 'Strict replay must make exactly one provider generation attempt.');
+
+        $customPrompt = 'CUSTOM ENVELOPE PROMPT';
+        $custom = app(InteractivePromptExecutor::class)->executeCompiled(
+            compiledPrompt: $customPrompt,
+            hookKey: ArticlePromptReplayService::HOOK_KEY,
+            profile: AiExecutionProfile::TextLongform,
+            routingPolicy: AiRoutingPolicy::FreeOnly,
+            options: [
+                'max_output' => 4096,
+                'output_token_parameter' => 'max_completion_tokens',
+                'temperature' => 0.2,
+                'reasoning' => ['effort' => 'high', 'max_tokens' => 900],
+            ],
+            context: new AiRoutingContext(
+                userId: $userId,
+                allowLegacyFallback: false,
+                preferredModelId: (int) $selected->id,
+                requirePreferredModel: true,
+                hookKey: ArticlePromptReplayService::HOOK_KEY,
+                freeOnly: true,
+                canonicalPromptKey: ArticlePromptReplayService::HOOK_KEY,
+                promptTaskType: 'prompt_replay',
+                modelArea: AiExecutionProfile::TextLongform->value,
+                maxAiAttempts: 1,
+                maxFreeAttempts: 1,
+                routingDecisionSource: 'ai_history_prompt_replay',
+                explicitConnectionId: (int) $connection->id,
+            ),
+        );
+        $this->assertSame('mock replay output', $custom->text);
+        $customCalls = 0;
+        Http::assertSent(function ($request) use (&$customCalls, $customPrompt): bool {
+            $payload = $request->data();
+            if (($payload['messages'][0]['content'] ?? null) !== $customPrompt) {
+                return true;
+            }
+            $customCalls++;
+            $this->assertSame(4096, $payload['max_completion_tokens'] ?? null);
+            $this->assertArrayNotHasKey('max_tokens', $payload);
+            $this->assertSame(0.2, $payload['temperature'] ?? null);
+            $this->assertSame(['effort' => 'high', 'max_tokens' => 900], $payload['reasoning'] ?? null);
+
+            return true;
+        });
+        $this->assertSame(1, $customCalls, 'Custom replay must still make exactly one provider generation attempt.');
     }
 
     public function test_min_word_validation_failure_continues_to_next_route_without_health_poison(): void

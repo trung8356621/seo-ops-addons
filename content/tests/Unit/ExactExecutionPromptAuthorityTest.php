@@ -7,6 +7,7 @@ namespace Omnichannel\Addons\Content\Tests\Unit;
 use Omnichannel\Addons\AiPrompt\Models\PromptResult;
 use Omnichannel\Addons\Content\Services\ArticleAiHistory\ArticleAiCallRawDetailService;
 use PHPUnit\Framework\TestCase;
+use ReflectionClass;
 
 final class ExactExecutionPromptAuthorityTest extends TestCase
 {
@@ -43,6 +44,32 @@ final class ExactExecutionPromptAuthorityTest extends TestCase
         self::assertStringContainsString('PROMPT_SOURCE_RECONSTRUCTED_LEGACY', $src);
         self::assertStringContainsString('LEGACY_RECONSTRUCTED_WARNING', $src);
         self::assertStringContainsString('reconstruct(', $src);
+    }
+
+    public function test_legacy_paid_single_reconstructed_prompt_is_replayable_but_not_exact(): void
+    {
+        $method = (new ReflectionClass(ArticleAiCallRawDetailService::class))
+            ->getMethod('replayPromptFromAuthority');
+
+        $prompt = $method->invoke(null, [
+            'prompt' => 'FULL PAID SINGLE RECONSTRUCTED PROMPT',
+            'exact_execution_prompt' => false,
+        ], []);
+
+        self::assertSame('FULL PAID SINGLE RECONSTRUCTED PROMPT', $prompt);
+    }
+
+    public function test_exact_replay_keeps_verbatim_snapshot_instead_of_display_normalization(): void
+    {
+        $method = (new ReflectionClass(ArticleAiCallRawDetailService::class))
+            ->getMethod('replayPromptFromAuthority');
+
+        $prompt = $method->invoke(null, [
+            'prompt' => 'normalized display prompt',
+            'exact_execution_prompt' => true,
+        ], ['compiled_prompt' => "  verbatim snapshot\n"]);
+
+        self::assertSame("  verbatim snapshot\n", $prompt);
     }
 
     public function test_section_prompt_hash_matches_exact_text(): void

@@ -62,6 +62,74 @@ final class PromptTestPublishAncillaryOrderIntegrationTest extends TestCase
         ));
     }
 
+    public function test_initial_generation_persists_generated_meta_description_to_both_compatible_keys(): void
+    {
+        $article = $this->makeArticle(14328, '', '');
+        $publisher = $this->publisher();
+        $publisher->interceptBodyWriteForTests(static fn (array $input, array $state, callable $legacyWrite): array => $legacyWrite());
+        $publisher->interceptSeoMetaWriteForTests(static fn (array $input, array $state, callable $legacyWrite): array => $legacyWrite());
+
+        $result = $publisher->publishArticle(
+            $article,
+            "Meta description: Mô tả SEO mới\n\n# Tiêu đề mới\n\nNội dung bài mới.",
+        );
+
+        self::assertTrue($result['success']);
+        $metas = $article->fresh()?->articleMetas()->pluck('meta_value', 'meta_key')->all() ?? [];
+        self::assertSame('Mô tả SEO mới', $metas['seo_meta_description'] ?? null);
+        self::assertSame('Mô tả SEO mới', $metas['meta_description'] ?? null);
+    }
+
+    public function test_existing_meta_description_is_preserved_without_explicit_update_for_legacy_path(): void
+    {
+        $article = $this->makeArticle(14329, '<p>Old</p>', 'Existing title');
+        foreach (['seo_meta_description', 'meta_description'] as $key) {
+            $article->articleMetas()->create(['meta_key' => $key, 'meta_value' => 'Approved meta']);
+        }
+        $publisher = $this->publisher();
+        $publisher->interceptBodyWriteForTests(static fn (array $input, array $state, callable $legacyWrite): array => $legacyWrite());
+        $publisher->interceptSeoMetaWriteForTests(static fn (array $input, array $state, callable $legacyWrite): array => $legacyWrite());
+
+        $result = $publisher->publishArticle(
+            $article->fresh() ?? $article,
+            "Meta description: AI replacement\n\n# AI replacement title\n\nRewritten body.",
+            ['_protect_article_title' => '1', '_item_title_protection' => 'existing_article'],
+        );
+
+        self::assertTrue($result['success']);
+        $fresh = $article->fresh();
+        self::assertSame('Existing title', $fresh?->title);
+        $metas = $fresh?->articleMetas()->pluck('meta_value', 'meta_key')->all() ?? [];
+        self::assertSame('Approved meta', $metas['seo_meta_description'] ?? null);
+        self::assertSame('Approved meta', $metas['meta_description'] ?? null);
+    }
+
+    public function test_explicit_metadata_update_overrides_protection_and_updates_compatible_keys(): void
+    {
+        $article = $this->makeArticle(14330, '<p>Old</p>', 'Existing title');
+        $article->articleMetas()->create(['meta_key' => 'seo_meta_description', 'meta_value' => 'Approved meta']);
+        $publisher = $this->publisher();
+        $publisher->interceptBodyWriteForTests(static fn (array $input, array $state, callable $legacyWrite): array => $legacyWrite());
+        $publisher->interceptSeoMetaWriteForTests(static fn (array $input, array $state, callable $legacyWrite): array => $legacyWrite());
+
+        $result = $publisher->publishArticle(
+            $article->fresh() ?? $article,
+            "Meta description: Explicit new meta\n\n# Explicit new title\n\nUpdated body.",
+            [
+                '_protect_article_title' => '1',
+                PromptTestPublishService::VAR_PROTECT_METADATA => '1',
+                PromptTestPublishService::VAR_ALLOW_METADATA_UPDATE => '1',
+            ],
+        );
+
+        self::assertTrue($result['success']);
+        $fresh = $article->fresh();
+        self::assertSame('Explicit new title', $fresh?->title);
+        $metas = $fresh?->articleMetas()->pluck('meta_value', 'meta_key')->all() ?? [];
+        self::assertSame('Explicit new meta', $metas['seo_meta_description'] ?? null);
+        self::assertSame('Explicit new meta', $metas['meta_description'] ?? null);
+    }
+
     protected function setUp(): void
     {
         parent::setUp();

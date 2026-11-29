@@ -263,8 +263,29 @@ final class ViewArticlePrompts extends Page
         return app(ArticlePromptReplayService::class)->modelOptions((int) (auth()->id() ?? 0));
     }
 
+    /** @return array{models: list<array{id: int, label: string}>, message: ?string, counts: array<string, int>} */
+    public function loadPromptReplayBootstrap(int $sourcePromptResultId): array
+    {
+        abort_unless(SeoAccessControl::canAccessContentFeatures(), 403);
+        if (! $this->articleRecord instanceof SeoArticle) {
+            return ['models' => [], 'message' => 'Article not found.', 'counts' => []];
+        }
+
+        return app(ArticlePromptReplayService::class)->selectionForSource(
+            $this->articleRecord,
+            $sourcePromptResultId,
+            (int) (auth()->id() ?? 0),
+            $this->accessibleProjectIds(),
+        );
+    }
+
     /** @return array<string, mixed> */
-    public function executePromptReplay(int $sourcePromptResultId, string $compiledPrompt, int $modelId): array
+    public function executePromptReplay(
+        int $sourcePromptResultId,
+        string $compiledPrompt,
+        int $modelId,
+        array $envelopeSettings = [],
+    ): array
     {
         abort_unless(SeoAccessControl::canAccessContentFeatures(), 403);
         if (! $this->articleRecord instanceof SeoArticle) {
@@ -278,6 +299,7 @@ final class ViewArticlePrompts extends Page
             $modelId,
             (int) (auth()->id() ?? 0),
             $this->accessibleProjectIds(),
+            $envelopeSettings,
         );
     }
 

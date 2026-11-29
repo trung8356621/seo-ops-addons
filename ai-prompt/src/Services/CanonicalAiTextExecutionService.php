@@ -92,6 +92,7 @@ final class CanonicalAiTextExecutionService
         if ($transport !== null && $context->executionTransport === null) {
             $context = $context->with(['executionTransport' => $transport]);
         }
+        $options['execution_transport'] ??= $context->executionTransport?->value;
 
         $policyRaw = $options['routing_policy'] ?? $options['routing_policy_effective'] ?? null;
         $policy = \Omnichannel\Addons\AiPrompt\Support\AiRoutingPolicy::tryFromMixed($policyRaw);
@@ -198,7 +199,10 @@ final class CanonicalAiTextExecutionService
         $strategy = $preflight->strategies()->forHook($hookKey);
 
         $quantity = max(0, (int) ($options['quantity'] ?? $options['count'] ?? 0));
-        $maxCap = (int) ($options['max_output'] ?? 2048);
+        $maxCap = (int) ($options['max_output']
+            ?? (($options['omit_application_output_ceiling'] ?? false) === true
+                ? $capability->maxOutputTokens
+                : 2048));
         if ($maxCap <= 0) {
             $maxCap = 2048;
         }
@@ -241,6 +245,7 @@ final class CanonicalAiTextExecutionService
             'budget_plan_id' => $budgetPlan->planId,
             'hook_key' => $hookKey,
             'execution_profile' => $routed->profile,
+            'execution_transport' => $options['execution_transport'] ?? null,
         ]);
         // Production path must never bypass verified budget gate.
         unset($callOptions['allow_unverified_outbound']);

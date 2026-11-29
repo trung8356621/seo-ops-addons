@@ -1824,6 +1824,8 @@ class PromptRunnerService
             'hook_key' => $sectionHookKey,
             'sectioned_free_section_id' => $unit->sectionId,
             'section_id' => $unit->sectionId,
+            'execution_profile' => $routed->profile,
+            'execution_transport' => \Omnichannel\Addons\AiPrompt\Support\AiExecutionTransport::Background->value,
         ], \Omnichannel\Addons\AiPrompt\Support\ShortPromptHookExecutionBounds::providerOptions($sectionHookKey));
 
         (new SectionedFreePromptIsolationGuard)->assertSectionPromptIsIsolated($sectionPrompt, [

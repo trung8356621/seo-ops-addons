@@ -15,6 +15,7 @@ use Omnichannel\Addons\Content\Enums\ArticleWritingExecutionMode;
 use Omnichannel\Addons\AiPrompt\Enums\ArticleWritingPromptOwnerType;
 use Omnichannel\Addons\AiPrompt\Services\TaskTestInputResolver;
 use Omnichannel\Addons\AiPrompt\Services\TaskWorkflowTestRunner;
+use Omnichannel\Addons\AiPrompt\Services\PromptTestPublishService;
 use Omnichannel\Addons\Content\Enums\ArticleWritingSourceType;
 use Omnichannel\Addons\ContentProjects\Enums\WorkflowExecutionRole;
 use Omnichannel\Addons\Content\Models\SeoArticle;
@@ -322,6 +323,9 @@ class CreateArticlesFromTaskService
 
         $isContentRewrite = $context->rewriteMode === SeoProjectTask::REWRITE_MODE_CONTENT
             || $projectType === SeoProjectTask::TYPE_REWRITE;
+        if ($isContentRewrite) {
+            $context = $this->protectExistingArticleMetadata($context);
+        }
         // Phase 0.6: CREATE/REWRITE dùng ArticleWritingExecutionService. Không đọc rewrite_article_task_id.
         $taskId = $this->settings->getPublishArticleTaskId();
 
@@ -464,7 +468,7 @@ class CreateArticlesFromTaskService
      */
     public function runOutlineThenArticleForContext(TaskTestContext $context, int $siteId): array
     {
-        $context = $this->protectExistingArticleTitlesForFullRegenerate($context);
+        $context = $this->protectExistingArticleMetadata($context);
         $task = $this->resolvePublishWorkflowTask();
 
         $resolvedSiteId = (int) ($context->siteId ?? $siteId);
@@ -1508,7 +1512,7 @@ class CreateArticlesFromTaskService
         ]));
     }
 
-    private function protectExistingArticleTitlesForFullRegenerate(TaskTestContext $context): TaskTestContext
+    private function protectExistingArticleMetadata(TaskTestContext $context): TaskTestContext
     {
         $article = $context->article;
         if (! $article instanceof SeoArticle || ! $article->exists) {
@@ -1516,16 +1520,19 @@ class CreateArticlesFromTaskService
         }
 
         $title = trim((string) ($article->title ?? ''));
-        if ($title === '') {
-            return $context;
+        $protected = [
+            PromptTestPublishService::VAR_PROTECT_METADATA => '1',
+        ];
+        if ($title !== '') {
+            $protected = array_merge($protected, [
+                'post_title' => $title,
+                'title' => $title,
+                '_protect_article_title' => '1',
+                '_item_title_protection' => 'existing_article',
+            ]);
         }
 
-        return $context->withVariables(array_merge($context->variables, [
-            'post_title' => $title,
-            'title' => $title,
-            '_protect_article_title' => '1',
-            '_item_title_protection' => 'existing_article',
-        ]));
+        return $context->withVariables(array_merge($context->variables, $protected));
     }
 
     protected function assertSiteAccessible(int $siteId): void

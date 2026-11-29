@@ -10,6 +10,7 @@ use Omnichannel\Addons\AiPrompt\Exceptions\AiProviderTemplateException;
 use Omnichannel\Addons\AiPrompt\Exceptions\PromptRunException;
 use Omnichannel\Addons\AiPrompt\Support\AiProviderProtocol;
 use Omnichannel\Addons\AiPrompt\Support\AiLatencyDiag;
+use Omnichannel\Addons\AiPrompt\Support\AiExecutionEnvelopeSnapshot;
 use Omnichannel\Addons\AiPrompt\Support\ProviderChatMessageBuilder;
 
 final class OpenAiCompatibleProtocolAdapter
@@ -104,11 +105,7 @@ final class OpenAiCompatibleProtocolAdapter
         }
         $payload = [
             'model' => $model,
-            'messages' => ProviderChatMessageBuilder::openAiCompatible(
-                $system !== '' ? $system : null,
-                $user,
-                supportsSystemRole: true,
-            ),
+            'messages' => $this->messages($options, $system, $user),
         ];
         if (isset($options['temperature']) && is_numeric($options['temperature'])) {
             $payload['temperature'] = (float) $options['temperature'];
@@ -120,7 +117,15 @@ final class OpenAiCompatibleProtocolAdapter
         $omitCeiling = \Omnichannel\Addons\AiPrompt\Support\ArticleOutboundCeilingPolicy::shouldOmitApplicationCeiling($options);
 
         if (! $omitCeiling && isset($options['max_output']) && is_numeric($options['max_output'])) {
-            $payload['max_tokens'] = (int) $options['max_output'];
+            $outputParameter = ($options['output_token_parameter'] ?? null) === 'max_completion_tokens'
+                ? 'max_completion_tokens'
+                : 'max_tokens';
+            $payload[$outputParameter] = (int) $options['max_output'];
+        }
+        foreach (['reasoning', 'reasoning_effort', 'include_reasoning'] as $parameter) {
+            if (array_key_exists($parameter, $options)) {
+                $payload[$parameter] = $options[$parameter];
+            }
         }
 
         if ($prepareStarted > 0) {
@@ -141,8 +146,13 @@ final class OpenAiCompatibleProtocolAdapter
                 is_string($options['hook_key'] ?? null) ? (string) $options['hook_key'] : null,
                 $options,
             );
-            if ($plan->requestedMaxOutputTokens > 0 && ! isset($payload['max_tokens'])) {
-                $payload['max_tokens'] = $plan->requestedMaxOutputTokens;
+            if ($plan->requestedMaxOutputTokens > 0
+                && ! isset($payload['max_tokens'])
+                && ! isset($payload['max_completion_tokens'])) {
+                $outputParameter = ($options['output_token_parameter'] ?? null) === 'max_completion_tokens'
+                    ? 'max_completion_tokens'
+                    : 'max_tokens';
+                $payload[$outputParameter] = $plan->requestedMaxOutputTokens;
             }
         }
         if ($gateStarted > 0) {
@@ -170,6 +180,10 @@ final class OpenAiCompatibleProtocolAdapter
                     'http_status' => $response->status(),
                     'response_body' => $response->json(),
                     'headers' => $response->headers(),
+                    'usage' => AiExecutionEnvelopeSnapshot::attach(
+                        null,
+                        AiExecutionEnvelopeSnapshot::capture((string) $connection->provider, $model, $payload, $options),
+                    ),
                 ],
             );
         }
@@ -179,6 +193,12 @@ final class OpenAiCompatibleProtocolAdapter
         if (! is_array($json)) {
             throw new PromptRunException(
                 "Provider returned empty content.\nfinish_reason=\ncontent_type=null\nresponse_shape=non_array",
+                0,
+                null,
+                ['usage' => AiExecutionEnvelopeSnapshot::attach(
+                    null,
+                    AiExecutionEnvelopeSnapshot::capture((string) $connection->provider, $model, $payload, $options),
+                )],
             );
         }
 
@@ -201,6 +221,11 @@ final class OpenAiCompatibleProtocolAdapter
             $reasoning = data_get($json, 'choices.0.message.reasoning_content');
             $hasReasoning = is_string($reasoning) && trim($reasoning) !== '';
             $reasoningTokens = (int) data_get($json, 'usage.completion_tokens_details.reasoning_tokens', 0);
+            $failureUsage = data_get($json, 'usage');
+            $failureUsage = is_array($failureUsage) ? $failureUsage : [];
+            if ($finishReason !== '') {
+                $failureUsage['finish_reason'] = $finishReason;
+            }
             $emptyClass = match (true) {
                 $hasReasoning && $finishReason === 'length' => 'reasoning_truncated',
                 $hasReasoning => 'reasoning_only',
@@ -216,6 +241,12 @@ final class OpenAiCompatibleProtocolAdapter
                 .'empty_class='.$emptyClass."\n"
                 .'has_reasoning_content='.($hasReasoning ? '1' : '0')."\n"
                 .'reasoning_tokens='.$reasoningTokens,
+                0,
+                null,
+                ['usage' => AiExecutionEnvelopeSnapshot::attach(
+                    $failureUsage,
+                    AiExecutionEnvelopeSnapshot::capture((string) $connection->provider, $model, $payload, $options),
+                )],
             );
         }
         $usage = data_get($json, 'usage');
@@ -241,7 +272,32 @@ final class OpenAiCompatibleProtocolAdapter
             AiLatencyDiag::addAttemptMs('response_parse_ms', (hrtime(true) - $parseStarted) / 1_000_000);
         }
 
-        return [$text, $usageBag !== [] ? $usageBag : null];
+        return [$text, AiExecutionEnvelopeSnapshot::attach(
+            $usageBag !== [] ? $usageBag : null,
+            AiExecutionEnvelopeSnapshot::capture((string) $connection->provider, $model, $payload, $options),
+        )];
+    }
+
+    /** @param array<string, mixed> $options */
+    private function messages(array $options, string $system, string $user): array
+    {
+        if (is_array($options['messages'] ?? null)) {
+            $messages = array_values(array_filter(
+                $options['messages'],
+                static fn (mixed $message): bool => is_array($message)
+                    && trim((string) ($message['role'] ?? '')) !== ''
+                    && array_key_exists('content', $message),
+            ));
+            if ($messages !== []) {
+                return $messages;
+            }
+        }
+
+        return ProviderChatMessageBuilder::openAiCompatible(
+            $system !== '' ? $system : null,
+            $user,
+            supportsSystemRole: true,
+        );
     }
 
     /**

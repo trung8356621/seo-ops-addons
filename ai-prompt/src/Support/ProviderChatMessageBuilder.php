@@ -20,13 +20,12 @@ final class ProviderChatMessageBuilder
      */
     public static function openAiCompatible(?string $system, string $user, bool $supportsSystemRole = true): array
     {
-        $system = trim((string) $system);
-        $user = trim($user);
+        $system = (string) $system;
 
-        if ($user === '' && $system !== '') {
+        if (trim($user) === '' && trim($system) !== '') {
             return [['role' => 'user', 'content' => $system]];
         }
-        if ($system === '') {
+        if (trim($system) === '') {
             return [['role' => 'user', 'content' => $user]];
         }
         if ($supportsSystemRole) {
@@ -45,12 +44,11 @@ final class ProviderChatMessageBuilder
      */
     public static function geminiUserText(?string $system, string $user): string
     {
-        $system = trim((string) $system);
-        $user = trim($user);
-        if ($user === '') {
+        $system = (string) $system;
+        if (trim($user) === '') {
             return $system;
         }
-        if ($system === '') {
+        if (trim($system) === '') {
             return $user;
         }
 
@@ -64,9 +62,8 @@ final class ProviderChatMessageBuilder
      */
     public static function anthropic(?string $system, string $user): array
     {
-        $system = trim((string) $system);
-        $user = trim($user);
-        if ($user === '' && $system !== '') {
+        $system = (string) $system;
+        if (trim($user) === '' && trim($system) !== '') {
             return [
                 'system' => null,
                 'messages' => [['role' => 'user', 'content' => $system]],
@@ -74,7 +71,7 @@ final class ProviderChatMessageBuilder
         }
 
         return [
-            'system' => $system !== '' ? $system : null,
+            'system' => trim($system) !== '' ? $system : null,
             'messages' => [['role' => 'user', 'content' => $user]],
         ];
     }

@@ -33,12 +33,23 @@ use Omnichannel\Addons\AiPrompt\Contracts\ArticleBodyPublishPort;
 
 final class PromptTestPublishService implements ArticleBodyPublishPort
 {
+    public const VAR_PROTECT_METADATA = '_protect_article_metadata';
+
+    public const VAR_ALLOW_METADATA_UPDATE = '_allow_article_metadata_update';
+
     /**
      * @internal Testing only — intercept guarded body write (final bridges cannot be mocked).
      *
      * @var null|callable(array<string, mixed>, array<string, mixed>, callable(): array<string, mixed>, callable(): ActionResult, ?string): mixed
      */
     private $bodyWriteInterceptor = null;
+
+    /**
+     * @internal Testing only — intercept guarded SEO meta write.
+     *
+     * @var null|callable(array<string, mixed>, array<string, mixed>, callable(): array<string, mixed>, callable(): ActionResult, ?string): mixed
+     */
+    private $seoMetaWriteInterceptor = null;
 
     public function __construct(
         private readonly MarkdownOutlineParser $outlineParser,
@@ -59,6 +70,12 @@ final class PromptTestPublishService implements ArticleBodyPublishPort
     public function interceptBodyWriteForTests(?callable $interceptor): void
     {
         $this->bodyWriteInterceptor = $interceptor;
+    }
+
+    /** @internal Testing only. */
+    public function interceptSeoMetaWriteForTests(?callable $interceptor): void
+    {
+        $this->seoMetaWriteInterceptor = $interceptor;
     }
 
     /**
@@ -422,8 +439,8 @@ final class PromptTestPublishService implements ArticleBodyPublishPort
         // FAQ is an independent feature — Writing persistence must never auto-extract,
         // create, overwrite, or delete article FAQs.
 
-        $failures = array_merge($failures, $this->safeAncillary('meta_description', function () use ($article, $metaDescription): void {
-            $this->persistMetaDescription($article, $metaDescription);
+        $failures = array_merge($failures, $this->safeAncillary('meta_description', function () use ($article, $metaDescription, $variables): void {
+            $this->persistMetaDescription($article, $metaDescription, $variables);
         }));
 
         $failures = array_merge($failures, $this->safeAncillary('title_protection', function () use ($variables, $title): void {
@@ -492,7 +509,8 @@ final class PromptTestPublishService implements ArticleBodyPublishPort
         }
     }
 
-    private function persistMetaDescription(SeoArticle $article, ?string $metaDescription): void
+    /** @param array<string, mixed> $variables */
+    private function persistMetaDescription(SeoArticle $article, ?string $metaDescription, array $variables = []): void
     {
         $metaDescription = trim((string) $metaDescription);
         if ($metaDescription === '') {
@@ -514,6 +532,12 @@ final class PromptTestPublishService implements ArticleBodyPublishPort
             }
         }
 
+        // Existing SEO metadata is user/business state. Writing may fill an empty
+        // value, but replacing a populated value requires an explicit workflow action.
+        if ($currentMeta !== '' && ! $this->allowsMetadataUpdate($variables)) {
+            return;
+        }
+
         $input = [
             'article_id' => $articleId,
             'meta_description' => $metaDescription,
@@ -530,10 +554,7 @@ final class PromptTestPublishService implements ArticleBodyPublishPort
         ];
 
         try {
-            $this->seoMetaBridge->run(
-                input: $input,
-                metaState: $metaState,
-                legacyWrite: function () use ($article, $metaDescription, $articleId): array {
+            $legacyWrite = function () use ($article, $metaDescription, $articleId): array {
                     foreach (['seo_meta_description', 'meta_description'] as $key) {
                         $article->articleMetas()->updateOrCreate(
                             ['meta_key' => $key],
@@ -549,8 +570,8 @@ final class PromptTestPublishService implements ArticleBodyPublishPort
                         'seo_analysis_pending' => false,
                         'changed_fields' => ['meta_description'],
                     ];
-                },
-                actionWrite: fn (): ActionResult => $this->actionRunner->run(
+                };
+            $actionWrite = fn (): ActionResult => $this->actionRunner->run(
                     'article.seo_meta.update',
                     ActionContext::fromArray([
                         'origin' => 'migration.project_article_seo_meta_update',
@@ -559,9 +580,19 @@ final class PromptTestPublishService implements ArticleBodyPublishPort
                         'correlation_id' => $correlationId,
                     ]),
                     $input,
-                ),
-                correlationId: $correlationId,
-            );
+                );
+
+            if (is_callable($this->seoMetaWriteInterceptor)) {
+                ($this->seoMetaWriteInterceptor)($input, $metaState, $legacyWrite, $actionWrite, $correlationId);
+            } else {
+                $this->seoMetaBridge->run(
+                    input: $input,
+                    metaState: $metaState,
+                    legacyWrite: $legacyWrite,
+                    actionWrite: $actionWrite,
+                    correlationId: $correlationId,
+                );
+            }
         } catch (AutomationMigrationWriteException $exception) {
             throw new \InvalidArgumentException($exception->getMessage(), 0, $exception);
         }
@@ -657,12 +688,14 @@ final class PromptTestPublishService implements ArticleBodyPublishPort
         string $h1Title,
     ): string {
         $existingTitle = trim((string) ($article->title ?? ''));
-        $protect = (string) ($variables['_protect_article_title'] ?? '') === '1'
+        $protect = ! $this->allowsMetadataUpdate($variables) && (
+            (string) ($variables['_protect_article_title'] ?? '') === '1'
             || in_array(
                 strtolower(trim((string) ($variables['_item_title_protection'] ?? ''))),
                 ['user', 'reviewed', 'generated'],
                 true,
-            );
+            )
+        );
 
         if ($protect) {
             $userTitle = trim((string) ($variables['post_title'] ?? ''));
@@ -682,6 +715,12 @@ final class PromptTestPublishService implements ArticleBodyPublishPort
         return $h1Title !== ''
             ? $h1Title
             : $this->resolveTitle($variables, $markdown, $article);
+    }
+
+    /** @param array<string, mixed> $variables */
+    private function allowsMetadataUpdate(array $variables): bool
+    {
+        return (string) ($variables[self::VAR_ALLOW_METADATA_UPDATE] ?? '') === '1';
     }
 
     /**

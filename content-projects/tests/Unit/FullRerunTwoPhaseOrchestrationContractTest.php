@@ -54,14 +54,26 @@ final class FullRerunTwoPhaseOrchestrationContractTest extends TestCase
     {
         $src = $this->source();
         $methodPos = strpos($src, 'public function runOutlineThenArticleForContext');
-        $protectionPos = strpos($src, 'protectExistingArticleTitlesForFullRegenerate', $methodPos);
+        $protectionPos = strpos($src, 'protectExistingArticleMetadata', $methodPos);
         $phaseOnePos = strpos($src, 'runPhase1OutlineVocabularySteps', $methodPos);
 
         self::assertNotFalse($protectionPos);
         self::assertNotFalse($phaseOnePos);
         self::assertLessThan($phaseOnePos, $protectionPos);
         self::assertStringContainsString("'_item_title_protection' => 'existing_article'", $src);
+        self::assertStringContainsString('PromptTestPublishService::VAR_PROTECT_METADATA', $src);
         self::assertStringContainsString("'post_title' => \$title", $src);
+    }
+
+    public function test_content_rewrite_stamps_existing_metadata_protection(): void
+    {
+        $src = $this->source();
+        $methodPos = strpos($src, 'public function runPublishWorkflowForContext');
+        $end = strpos($src, 'public function runOutlineThenArticleForContext', (int) $methodPos);
+        $chunk = substr($src, (int) $methodPos, (int) $end - (int) $methodPos);
+
+        self::assertStringContainsString('if ($isContentRewrite)', $chunk);
+        self::assertStringContainsString('$context = $this->protectExistingArticleMetadata($context);', $chunk);
     }
 
     public function test_phase1_expected_content_skip_is_non_blocking(): void

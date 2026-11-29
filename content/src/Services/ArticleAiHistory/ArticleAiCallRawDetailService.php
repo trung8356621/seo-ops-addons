@@ -42,7 +42,9 @@ final class ArticleAiCallRawDetailService
      *   hash_mismatch?: bool,
      *   prompt_source?: string,
      *   exact_execution_prompt?: bool
-     *   replay_prompt?: string
+     *   replay_prompt?: string,
+     *   replay_prompt_available?: bool,
+     *   replay_prompt_warning?: ?string
      * }
      */
     public function resolve(SeoArticle $article, string $artifactRef, array $accessibleProjectIds): array
@@ -83,6 +85,8 @@ final class ArticleAiCallRawDetailService
 
         $resolved = self::resolvePromptAuthority($result, $this->reconstructor);
         $promptText = $resolved['prompt'];
+        $snapshot = is_array($result->input_snapshot) ? $result->input_snapshot : [];
+        $replayPrompt = self::replayPromptFromAuthority($resolved, $snapshot);
         $output = self::resolveRawOutputText($result);
         $error = \Omnichannel\Addons\Content\Support\PromptAiCallErrorNormalizer::display($result->error_message);
         if ($output === '' && $error !== null) {
@@ -123,9 +127,9 @@ final class ArticleAiCallRawDetailService
             'hash_mismatch' => $hashMismatch,
             'prompt_source' => $resolved['prompt_source'],
             'exact_execution_prompt' => $resolved['exact_execution_prompt'],
-            'replay_prompt' => $resolved['exact_execution_prompt']
-                ? (string) ((is_array($result->input_snapshot) ? $result->input_snapshot : [])['compiled_prompt'] ?? '')
-                : '',
+            'replay_prompt' => $replayPrompt,
+            'replay_prompt_available' => trim($replayPrompt) !== '',
+            'replay_prompt_warning' => $resolved['warning'],
         ];
     }
 
@@ -176,7 +180,7 @@ final class ArticleAiCallRawDetailService
             'prompt_source' => self::PROMPT_SOURCE_RECONSTRUCTED_LEGACY,
             'exact_execution_prompt' => false,
             'hash_mismatch' => $legacyMismatch,
-            'warning' => $legacyMismatch ? self::LEGACY_RECONSTRUCTED_WARNING : null,
+            'warning' => self::LEGACY_RECONSTRUCTED_WARNING,
             'version_label' => isset($reconstructed['version_label']) && is_string($reconstructed['version_label'])
                 ? $reconstructed['version_label']
                 : null,
@@ -228,6 +232,20 @@ final class ArticleAiCallRawDetailService
         }
 
         return trim((string) ($step['input_used'] ?? ''));
+    }
+
+    /**
+     * Exact executions retain the verbatim snapshot. Legacy Paid Single executions
+     * may use the clearly-labelled reconstructed prompt, never claim exact replay.
+     *
+     * @param array<string, mixed> $resolved
+     * @param array<string, mixed> $snapshot
+     */
+    private static function replayPromptFromAuthority(array $resolved, array $snapshot): string
+    {
+        return ($resolved['exact_execution_prompt'] ?? false) === true
+            ? (string) ($snapshot['compiled_prompt'] ?? '')
+            : (string) ($resolved['prompt'] ?? '');
     }
 
     public static function resolveRawOutputText(PromptResult $result, ?array $step = null): string

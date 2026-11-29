@@ -16,7 +16,6 @@
         $articleTitle = trim((string) ($this->articleRecord?->title ?? ''));
         $selectedCount = count($this->selectedRefs);
         $hasPendingConfirm = filled($this->pendingConfirmAction);
-        $promptReplayModels = $this->getPromptReplayModelOptions();
         $executionHistoryProps = [
             'runs' => $executionRuns,
             'prompts' => $promptsForCanvas,
@@ -64,6 +63,8 @@
             drawerMeta: '',
             drawerPromptResultId: null,
             drawerExactPrompt: false,
+            drawerReplayAvailable: false,
+            drawerReplayWarning: '',
             drawerReplayPrompt: '',
             replayOpen: false,
             replayPrompt: '',
@@ -71,6 +72,16 @@
             replayBusy: false,
             replayResult: null,
             replayHistory: [],
+            replayModels: [],
+            replayModelMessage: '',
+            replayEnvelopeMode: 'source',
+            replaySourceEnvelopeExact: false,
+            replaySourceEnvelopeWarning: '',
+            replaySourceEnvelope: {},
+            replayOutputTokens: '',
+            replayTemperature: '',
+            replayReasoningEffort: '',
+            replayReasoningBudget: '',
             promptViewer: null,
             resultViewer: null,
             openTwoCol(title, prompt, result, meta) {
@@ -91,6 +102,8 @@
                 if (payload?.success) {
                     this.drawerPromptResultId = payload.prompt_result_id ?? null;
                     this.drawerExactPrompt = payload.exact_execution_prompt === true;
+                    this.drawerReplayAvailable = payload.replay_prompt_available === true;
+                    this.drawerReplayWarning = payload.replay_prompt_warning ?? '';
                     this.drawerReplayPrompt = payload.replay_prompt ?? '';
                     this.openTwoCol(payload.title, payload.prompt, payload.output, payload.meta ?? '');
                 } else {
@@ -98,11 +111,43 @@
                 }
             },
             async openReplay() {
-                if (!this.drawerPromptResultId || !this.drawerExactPrompt) return;
+                if (!this.drawerPromptResultId || !this.drawerReplayAvailable) return;
                 this.replayPrompt = this.drawerReplayPrompt;
                 this.replayResult = null;
                 this.replayOpen = true;
-                this.replayHistory = await $wire.loadPromptReplayHistory(Number(this.drawerPromptResultId));
+                const [bootstrap, history] = await Promise.all([
+                    $wire.loadPromptReplayBootstrap(Number(this.drawerPromptResultId)),
+                    $wire.loadPromptReplayHistory(Number(this.drawerPromptResultId)),
+                ]);
+                this.replayModels = bootstrap?.models ?? [];
+                this.replayModelMessage = bootstrap?.message ?? '';
+                this.replayEnvelopeMode = 'source';
+                this.replaySourceEnvelopeExact = bootstrap?.source_envelope_exact === true;
+                this.replaySourceEnvelopeWarning = bootstrap?.source_envelope_warning ?? '';
+                this.replaySourceEnvelope = bootstrap?.source_envelope ?? {};
+                this.drawerReplayWarning = bootstrap?.source_prompt_warning ?? this.drawerReplayWarning;
+                this.replayHistory = history ?? [];
+            },
+            replayModelSupports(parameter) {
+                const selected = this.replayModels.find((model) => Number(model.id) === Number(this.replayModelId));
+                return (selected?.supported_parameters ?? []).includes(parameter);
+            },
+            replayEnvelopeWarnings() {
+                const selected = this.replayModels.find((model) => Number(model.id) === Number(this.replayModelId));
+                if (!selected) return [];
+                const warnings = [];
+                const sourceProvider = this.replaySourceEnvelope?.provider || '';
+                if (sourceProvider && selected.provider && sourceProvider !== selected.provider) {
+                    warnings.push(`Provider thay đổi ${sourceProvider} → ${selected.provider}; không thể exact replay.`);
+                }
+                if (this.replaySourceEnvelope?.transport && this.replaySourceEnvelope.transport !== 'interactive') {
+                    warnings.push(`Source transport ${this.replaySourceEnvelope.transport}; Replay thực thi interactive.`);
+                }
+                const supported = selected.supported_parameters || [];
+                Object.entries(this.replaySourceEnvelope?.parameters || {}).forEach(([key, parameter]) => {
+                    if (parameter?.sent === true && !supported.includes(key)) warnings.push(`Model đích không hỗ trợ ${key}.`);
+                });
+                return warnings;
             },
             async runReplay() {
                 if (this.replayBusy || !this.replayModelId || !this.replayPrompt) return;
@@ -113,6 +158,13 @@
                         Number(this.drawerPromptResultId),
                         this.replayPrompt,
                         Number(this.replayModelId),
+                        {
+                            mode: this.replayEnvelopeMode,
+                            output_tokens: this.replayOutputTokens === '' ? null : Number(this.replayOutputTokens),
+                            temperature: this.replayTemperature === '' ? null : Number(this.replayTemperature),
+                            reasoning_effort: this.replayReasoningEffort || null,
+                            reasoning_budget: this.replayReasoningBudget === '' ? null : Number(this.replayReasoningBudget),
+                        },
                     );
                     this.replayHistory = await $wire.loadPromptReplayHistory(Number(this.drawerPromptResultId));
                 } catch (error) {
@@ -945,7 +997,7 @@
                         <button
                             type="button"
                             class="fi-btn fi-btn-color-primary fi-btn-size-sm rounded-lg px-3 py-1.5 text-xs"
-                            x-show="drawerPromptResultId && drawerExactPrompt"
+                            x-show="drawerPromptResultId && drawerReplayAvailable"
                             x-on:click="openReplay()"
                         >Test lại Prompt</button>
                         <button type="button" class="text-sm px-2" x-on:click="closeDrawer()">✕</button>
@@ -992,10 +1044,38 @@
                         <label class="block text-xs font-semibold">Provider / model (strict, không fallback)</label>
                         <select x-model="replayModelId" class="w-full rounded-lg border-gray-300 text-sm dark:border-gray-700 dark:bg-gray-950">
                             <option value="">Chọn model</option>
-                            @foreach ($promptReplayModels as $modelOption)
-                                <option value="{{ $modelOption['id'] }}">{{ $modelOption['label'] }}</option>
-                            @endforeach
+                            <template x-for="modelOption in replayModels" x-bind:key="modelOption.id">
+                                <option x-bind:value="modelOption.id" x-text="modelOption.label"></option>
+                            </template>
                         </select>
+                        <p x-show="replayModelMessage" class="text-xs text-warning-600" x-text="replayModelMessage"></p>
+                        <fieldset class="rounded-lg border border-gray-200 p-3 dark:border-gray-700">
+                            <legend class="px-1 text-xs font-semibold">Execution Envelope</legend>
+                            <div class="flex gap-4 text-xs">
+                                <label><input type="radio" x-model="replayEnvelopeMode" value="source"> Source Envelope</label>
+                                <label><input type="radio" x-model="replayEnvelopeMode" value="custom"> Custom Envelope</label>
+                            </div>
+                            <p x-show="replaySourceEnvelopeWarning" class="mt-2 text-xs text-warning-600" x-text="replaySourceEnvelopeWarning"></p>
+                            <p x-show="drawerReplayWarning" class="mt-2 text-xs text-warning-600" x-text="drawerReplayWarning"></p>
+                            <p x-show="replaySourceEnvelopeExact" class="mt-2 text-xs text-success-600">Source có provider envelope đầy đủ.</p>
+                            <template x-for="warning in replayEnvelopeWarnings()"><p class="mt-1 text-xs text-warning-600" x-text="warning"></p></template>
+                            <div x-show="replayEnvelopeMode === 'custom'" class="mt-3 grid grid-cols-2 gap-2">
+                                <label class="text-xs">Output tokens
+                                    <input type="number" min="1" x-model="replayOutputTokens" x-bind:disabled="!replayModelSupports('max_tokens') && !replayModelSupports('max_completion_tokens')" class="mt-1 w-full rounded border-gray-300 text-xs dark:bg-gray-950">
+                                </label>
+                                <label class="text-xs">Temperature
+                                    <input type="number" step="0.1" x-model="replayTemperature" x-bind:disabled="!replayModelSupports('temperature')" class="mt-1 w-full rounded border-gray-300 text-xs dark:bg-gray-950">
+                                </label>
+                                <label class="text-xs">Reasoning effort
+                                    <select x-model="replayReasoningEffort" x-bind:disabled="!replayModelSupports('reasoning_effort') && !replayModelSupports('reasoning')" class="mt-1 w-full rounded border-gray-300 text-xs dark:bg-gray-950">
+                                        <option value="">Giữ theo source</option><option value="low">low</option><option value="medium">medium</option><option value="high">high</option>
+                                    </select>
+                                </label>
+                                <label class="text-xs">Reasoning budget
+                                    <input type="number" min="0" x-model="replayReasoningBudget" x-bind:disabled="!replayModelSupports('reasoning')" class="mt-1 w-full rounded border-gray-300 text-xs dark:bg-gray-950">
+                                </label>
+                            </div>
+                        </fieldset>
                         <label class="block text-xs font-semibold">Bản sao compiled prompt</label>
                         <textarea x-model="replayPrompt" rows="22" class="w-full rounded-lg border-gray-300 font-mono text-xs dark:border-gray-700 dark:bg-gray-950"></textarea>
                     </div>
@@ -1016,13 +1096,27 @@
                                     <pre class="max-h-72 overflow-auto whitespace-pre-wrap text-xs" x-text="replayResult.output"></pre>
                                 </div>
                             </template>
-                            <p x-show="replayResult && !replayResult.success" class="text-xs text-danger-600" x-text="replayResult?.message"></p>
+                            <template x-if="replayResult && !replayResult.success">
+                                <div class="space-y-2 text-xs">
+                                    <p class="text-danger-600" x-text="replayResult.message || replayResult.error"></p>
+                                    <dl class="grid grid-cols-1 gap-1 text-gray-600 dark:text-gray-300">
+                                        <div><dt class="inline font-semibold">Đã chọn:</dt> <dd class="inline" x-text="`${replayResult.selected_model || '—'}${replayResult.selected_connection ? ' · ' + replayResult.selected_connection : ''}`"></dd></div>
+                                        <div><dt class="inline font-semibold">Đã thử:</dt> <dd class="inline" x-text="`${replayResult.provider || '—'} · ${replayResult.model || '—'}${replayResult.connection ? ' · ' + replayResult.connection : ''}`"></dd></div>
+                                        <div><dt class="inline font-semibold">Lỗi:</dt> <dd class="inline" x-text="`${replayResult.failure_stage || '—'} · ${replayResult.error_code || '—'}${replayResult.http_status ? ' · HTTP ' + replayResult.http_status : ''}`"></dd></div>
+                                        <div><dt class="inline font-semibold">Thời gian:</dt> <dd class="inline" x-text="`${replayResult.latency_ms || 0} ms · tokens: ${JSON.stringify(replayResult.token_usage || {})}`"></dd></div>
+                                        <div x-show="replayResult.incomplete"><dt class="inline font-semibold">Completeness:</dt> <dd class="inline" x-text="`${replayResult.finish_reason || 'length'} · completion ${replayResult.completion_tokens || replayResult.token_usage?.completion_tokens || 0} · reasoning ${replayResult.reasoning_tokens || replayResult.token_usage?.completion_tokens_details?.reasoning_tokens || 0}`"></dd></div>
+                                    </dl>
+                                    <pre x-show="replayResult.incomplete && replayResult.output" class="max-h-72 overflow-auto whitespace-pre-wrap text-xs" x-text="replayResult.output"></pre>
+                                    <pre x-show="replayResult.raw_output" class="max-h-48 overflow-auto whitespace-pre-wrap text-xs" x-text="replayResult.raw_output"></pre>
+                                    <template x-for="difference in (replayResult.envelope?.differences || [])"><p class="text-warning-600" x-text="difference"></p></template>
+                                </div>
+                            </template>
                             <p x-show="!replayResult" class="text-xs text-gray-500">Chưa thực hiện lượt test.</p>
                         </div>
                         <div class="rounded-lg border border-gray-200 p-3 dark:border-gray-700" x-show="replayHistory.length">
                             <p class="mb-2 text-xs font-semibold">Lịch sử test độc lập</p>
                             <template x-for="item in replayHistory" x-bind:key="item.id">
-                                <button type="button" class="mb-1 block w-full rounded border border-gray-100 p-2 text-left text-xs dark:border-gray-800" x-on:click="replayResult = { success: item.status === 'completed', output: item.output, message: item.error, model: item.model, provider: item.provider, latency_ms: item.latency_ms, token_usage: item.token_usage }">
+                                <button type="button" class="mb-1 block w-full rounded border border-gray-100 p-2 text-left text-xs dark:border-gray-800" x-on:click="replayResult = { ...item, success: item.status === 'completed', message: item.error }">
                                     <span x-text="`#${item.id} · ${item.created_at} · ${item.status} · ${item.provider} ${item.model}`"></span>
                                 </button>
                             </template>

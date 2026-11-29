@@ -123,6 +123,9 @@ class ArticleImproveExecutionService
         $publish = $this->publisher->publishArticle($article, $markdown, [
             'post_title' => $input->title,
             'focus_keyword' => $input->keyword,
+            '_protect_article_title' => '1',
+            '_item_title_protection' => 'existing_article',
+            PromptTestPublishService::VAR_PROTECT_METADATA => '1',
         ]);
         $ok = (bool) ($publish['success'] ?? false);
 

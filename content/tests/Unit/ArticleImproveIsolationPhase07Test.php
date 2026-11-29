@@ -52,4 +52,15 @@ final class ArticleImproveIsolationPhase07Test extends TestCase
             DefaultImprovePromptInstaller::MARKDOWN,
         );
     }
+
+    public function test_improve_publish_protects_existing_title_and_metadata(): void
+    {
+        $source = (string) file_get_contents(
+            ProjectRoot::addonsPath().'/content/src/Services/ArticleImproveExecutionService.php',
+        );
+
+        self::assertStringContainsString("'_protect_article_title' => '1'", $source);
+        self::assertStringContainsString("'_item_title_protection' => 'existing_article'", $source);
+        self::assertStringContainsString('PromptTestPublishService::VAR_PROTECT_METADATA', $source);
+    }
 }
