@@ -84,7 +84,7 @@ MD;
             ->assertCompiledSectionPrompt($compiled, $unitB, self::FULL_OUTLINE);
     }
 
-    public function test_c_vocabulary_preserved_on_section_child_vars(): void
+    public function test_c_vocabulary_is_projected_to_relevant_guidance_without_raw_artifact(): void
     {
         $plan = $this->plan(self::FULL_OUTLINE);
         $unit = $plan->units[0];
@@ -104,11 +104,12 @@ MD;
         );
 
         $compiler = new WritingSectionPromptCompiler($runner);
+        $relevantVocabulary = "- intro guidance\n- unrelated token";
         $compiler->compile($this->fakePrompt(), [
             'article_outline' => self::FULL_OUTLINE,
             'outline' => self::FULL_OUTLINE,
             'input' => self::FULL_OUTLINE,
-            'article_vocabulary' => self::VOCABULARY,
+            'article_vocabulary' => $relevantVocabulary,
             'article_length' => '2000',
             'title' => 'T',
             'keyword' => 'K',
@@ -116,8 +117,9 @@ MD;
         ], $unit);
 
         self::assertIsArray($capturedVars);
-        self::assertSame(self::VOCABULARY, $capturedVars['article_vocabulary'] ?? null);
-        self::assertStringContainsString('term alpha', (string) $capturedVars['article_vocabulary']);
+        self::assertSame('', $capturedVars['article_vocabulary'] ?? null);
+        self::assertStringContainsString('SUGGESTED VOCABULARY — GUIDANCE ONLY', (string) ($capturedVars['input'] ?? ''));
+        self::assertStringNotContainsString($relevantVocabulary, (string) ($capturedVars['input'] ?? ''));
     }
 
     public function test_d_global_context_preserved(): void

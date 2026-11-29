@@ -899,10 +899,37 @@ final class SectionedFreeHookOrchestrator
             'primary_keyword' => (string) ($articleContext['primary_keyword'] ?? ''),
             'intent' => (string) ($articleContext['intent'] ?? ''),
             'language' => (string) ($articleContext['language'] ?? ''),
-            'vocabulary' => (string) ($articleContext['article_vocabulary'] ?? ''),
+            'vocabulary_subsets' => $this->vocabularySubsetsForPlan($articleContext),
             'secondary_description' => (string) ($variables['secondary_description'] ?? ''),
             'writing_contract' => \Omnichannel\Addons\AiPrompt\Support\ArticleWritingContract::fromVariables($variables)
                 ?? \Omnichannel\Addons\AiPrompt\Support\ArticleWritingContract::BODY_ONLY_V1,
         ], JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES));
+    }
+
+    /**
+     * @param  array<string, mixed>  $articleContext
+     * @return array<string, list<string>>
+     */
+    private function vocabularySubsetsForPlan(array $articleContext): array
+    {
+        $plan = $articleContext['writing_multiple_pass_plan'] ?? null;
+        if (! $plan instanceof \Omnichannel\Addons\AiPrompt\SectionedFree\SectionedFreePlan) {
+            return [];
+        }
+
+        $raw = trim((string) ($articleContext['article_vocabulary'] ?? ''));
+        if ($raw === '') {
+            return [];
+        }
+
+        $suggester = new \Omnichannel\Addons\AiPrompt\SectionedFree\SectionedFreeKeywordSuggester();
+        $subsets = [];
+        foreach ($plan->units as $unit) {
+            $subsets[$unit->sectionId] = $unit->role === SectionedFreeSectionUnit::ROLE_FAQ
+                ? []
+                : $suggester->suggestForSection($unit, $raw);
+        }
+
+        return $subsets;
     }
 }

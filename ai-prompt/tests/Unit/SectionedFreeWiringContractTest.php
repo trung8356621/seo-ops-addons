@@ -8,6 +8,7 @@ use Omnichannel\Addons\AiPrompt\SectionedFree\SectionedFreeArticleGenerator;
 use Omnichannel\Addons\AiPrompt\SectionedFree\SectionedFreeArtifactSplitter;
 use Omnichannel\Addons\AiPrompt\SectionedFree\SectionedFreeKeywordSuggester;
 use Omnichannel\Addons\AiPrompt\SectionedFree\SectionedFreePrepareSections;
+use Omnichannel\Addons\AiPrompt\SectionedFree\SectionedFreeRunState;
 use Omnichannel\Addons\AiPrompt\SectionedFree\SectionedFreeSectionPromptBuilder;
 use Omnichannel\Addons\AiPrompt\SectionedFree\SectionedFreeSectionUnit;
 use Omnichannel\Addons\AiPrompt\SectionedFree\SectionedFreeSectionValidator;
@@ -61,7 +62,7 @@ TXT;
 
     public function test_strategy_resolver_prefers_stamped_item_strategy(): void
     {
-        $resolver = new ArticleGenerationStrategyResolver();
+        $resolver = new ArticleGenerationStrategyResolver;
         $this->assertSame(
             ArticleGenerationStrategy::Sectioned,
             $resolver->resolve(['_item_generation_strategy' => 'sectioned_free']),
@@ -79,7 +80,7 @@ TXT;
 
     public function test_artifact_splitter_keeps_vocabulary_but_outline_only_for_planner(): void
     {
-        $parts = (new SectionedFreeArtifactSplitter())->split(self::ARTIFACT);
+        $parts = (new SectionedFreeArtifactSplitter)->split(self::ARTIFACT);
         $this->assertTrue($parts['vocabulary_persisted']);
         $this->assertStringContainsString(self::VOCAB_MARKER, $parts['vocabulary_raw']);
         $this->assertStringNotContainsString(self::VOCAB_MARKER, $parts['outline_markdown']);
@@ -90,7 +91,7 @@ TXT;
     {
         $captured = [];
         $body = str_repeat('word ', 130);
-        $result = (new SectionedFreeArticleGenerator())->run(
+        $result = (new SectionedFreeArticleGenerator)->run(
             [
                 'title' => 'Balo học sinh',
                 'primary_keyword' => 'balo học sinh',
@@ -111,6 +112,7 @@ TXT;
         $this->assertSame(count($result['units']), count($captured));
         $this->assertSame(count($result['units']), (int) $result['usage']['provider_calls']);
         $this->assertFalse($result['usage']['vocabulary_injected_into_writer']);
+        $this->assertSame(0, $result['usage']['vocabulary_subset_count']);
         $this->assertTrue($result['vocabulary_persisted']);
 
         foreach ($captured as $row) {
@@ -141,7 +143,7 @@ TXT;
     public function test_provider_call_count_equals_generation_units_without_retry(): void
     {
         $calls = 0;
-        $result = (new SectionedFreeArticleGenerator())->run(
+        $result = (new SectionedFreeArticleGenerator)->run(
             ['outline' => self::ARTIFACT, 'title' => 'T', 'primary_keyword' => 'k'],
             function (SectionedFreeSectionUnit $unit, string $prompt) use (&$calls): array {
                 $calls++;
@@ -161,14 +163,14 @@ TXT;
 
     public function test_keyword_suggester_returns_short_list_without_raw_vocab(): void
     {
-        $units = (new SectionedFreePrepareSections())->prepare(
-            (new SectionedFreeArtifactSplitter())->split(self::ARTIFACT)['outline_markdown'],
+        $units = (new SectionedFreePrepareSections)->prepare(
+            (new SectionedFreeArtifactSplitter)->split(self::ARTIFACT)['outline_markdown'],
         );
-        $suggester = new SectionedFreeKeywordSuggester();
+        $suggester = new SectionedFreeKeywordSuggester;
         $unit = $units[0];
         $keywords = $suggester->suggestForSection(
             $unit,
-            (new SectionedFreeArtifactSplitter())->split(self::ARTIFACT)['vocabulary_raw'],
+            (new SectionedFreeArtifactSplitter)->split(self::ARTIFACT)['vocabulary_raw'],
         );
         $this->assertLessThanOrEqual(5, count($keywords));
         foreach ($keywords as $kw) {
@@ -176,9 +178,55 @@ TXT;
         }
     }
 
+    public function test_checkpoint_fingerprint_tracks_only_effective_vocabulary_subset(): void
+    {
+        $context = [
+            'outline' => "# Title\n\n## Thermal bags\n- insulation material",
+            'title' => 'Thermal bags',
+            'primary_keyword' => 'thermal bags',
+            'article_vocabulary' => '- thermal bags',
+        ];
+        $executor = static fn (SectionedFreeSectionUnit $unit, string $prompt): array => [
+            'output' => '## '.$unit->label."\n".str_repeat('useful content ', 130),
+            'model' => 'free-a',
+            'attempt_count' => 1,
+            'fallback_count' => 0,
+        ];
+
+        $first = (new SectionedFreeArticleGenerator)->run($context, $executor);
+
+        $sameSubsetCalls = 0;
+        $sameSubsetContext = $context;
+        $sameSubsetContext['article_vocabulary'] .= "\n- astronomy telescope";
+        (new SectionedFreeArticleGenerator)->run(
+            $sameSubsetContext,
+            static function (SectionedFreeSectionUnit $unit, string $prompt) use (&$sameSubsetCalls, $executor): array {
+                $sameSubsetCalls++;
+
+                return $executor($unit, $prompt);
+            },
+            SectionedFreeRunState::fromArray($first['state']->toArray()),
+        );
+        self::assertSame(0, $sameSubsetCalls, 'irrelevant Vocabulary must not invalidate checkpoints');
+
+        $changedSubsetCalls = 0;
+        $changedSubsetContext = $context;
+        $changedSubsetContext['article_vocabulary'] = '- insulation material';
+        (new SectionedFreeArticleGenerator)->run(
+            $changedSubsetContext,
+            static function (SectionedFreeSectionUnit $unit, string $prompt) use (&$changedSubsetCalls, $executor): array {
+                $changedSubsetCalls++;
+
+                return $executor($unit, $prompt);
+            },
+            SectionedFreeRunState::fromArray($first['state']->toArray()),
+        );
+        self::assertGreaterThan(0, $changedSubsetCalls, 'effective Vocabulary changes must invalidate checkpoints');
+    }
+
     public function test_validator_220_words_accepted_80_rejected(): void
     {
-        $validator = new SectionedFreeSectionValidator();
+        $validator = new SectionedFreeSectionValidator;
         $unit = new SectionedFreeSectionUnit(
             sectionId: 'section_01',
             order: 0,
@@ -199,7 +247,7 @@ TXT;
 
     public function test_prompt_builder_exposes_current_section_contract(): void
     {
-        $builder = new SectionedFreeSectionPromptBuilder();
+        $builder = new SectionedFreeSectionPromptBuilder;
         $unit = new SectionedFreeSectionUnit(
             sectionId: 'section_03',
             order: 2,

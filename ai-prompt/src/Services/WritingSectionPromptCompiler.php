@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace Omnichannel\Addons\AiPrompt\Services;
 
 use Omnichannel\Addons\AiPrompt\Models\SeoPrompt;
+use Omnichannel\Addons\AiPrompt\SectionedFree\SectionedFreeKeywordSuggester;
 use Omnichannel\Addons\AiPrompt\SectionedFree\SectionedFreeSectionPromptBuilder;
 use Omnichannel\Addons\AiPrompt\SectionedFree\SectionedFreeSectionUnit;
 use Omnichannel\Addons\AiPrompt\Support\ArticleGenerationStrategy;
@@ -42,6 +43,7 @@ TXT;
 
     public function __construct(
         private readonly PromptRunnerService $promptRunner,
+        private readonly ?SectionedFreeKeywordSuggester $keywordSuggester = null,
     ) {}
 
     /**
@@ -68,6 +70,10 @@ TXT;
             $assemblerOwnsStructuralHeadings,
             $canonicalTitle !== '' ? $canonicalTitle : null,
         );
+        $suggestedVocabulary = $this->suggestedVocabularyForUnit($unit, $baseVariables);
+        if ($suggestedVocabulary !== []) {
+            $scoped = trim($scoped)."\n\n".$this->suggestedVocabularyBlock($suggestedVocabulary);
+        }
         $markerInstructions = $this->managedMarkerInstructions($unit);
 
         // Allow compilePrompt while parent run is sectioned.
@@ -84,6 +90,8 @@ TXT;
         $vars['writing_section_id'] = $unit->sectionId;
         $vars['writing_parent_h2_title'] = $unit->parentH2;
         $vars['pass_mode'] = 'multiple_pass';
+        // Never expose the raw whole-article Vocabulary artifact to one section.
+        $vars['article_vocabulary'] = '';
 
         // Single-owner payload: render $scoped (which already embeds writing_scope_instructions
         // + article context + current outline slice) in ONE referenced placeholder only.
@@ -156,6 +164,40 @@ TXT;
         }
 
         return $compiled;
+    }
+
+    /**
+     * @param  array<string, mixed>  $baseVariables
+     * @return list<string>
+     */
+    public function suggestedVocabularyForUnit(SectionedFreeSectionUnit $unit, array $baseVariables): array
+    {
+        if ($unit->role === SectionedFreeSectionUnit::ROLE_FAQ) {
+            return [];
+        }
+
+        $raw = trim((string) ($baseVariables['article_vocabulary'] ?? ''));
+        if ($raw === '') {
+            return [];
+        }
+
+        return ($this->keywordSuggester ?? new SectionedFreeKeywordSuggester)
+            ->suggestForSection($unit, $raw);
+    }
+
+    /** @param list<string> $keywords */
+    private function suggestedVocabularyBlock(array $keywords): string
+    {
+        $lines = [
+            '=== SUGGESTED VOCABULARY — GUIDANCE ONLY ===',
+            'Use these terms naturally only when relevant. Do not force keyword usage.',
+        ];
+        foreach ($keywords as $keyword) {
+            $lines[] = '- '.$keyword;
+        }
+        $lines[] = '=== END SUGGESTED VOCABULARY ===';
+
+        return implode("\n", $lines);
     }
 
     /**

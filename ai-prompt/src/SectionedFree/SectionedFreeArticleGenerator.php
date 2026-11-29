@@ -122,6 +122,13 @@ final class SectionedFreeArticleGenerator
             $state->invalidateSection($rerunId);
         }
 
+        $vocabularySubsets = [];
+        foreach ($units as $unit) {
+            $vocabularySubsets[$unit->sectionId] = $unit->role === SectionedFreeSectionUnit::ROLE_FAQ
+                ? []
+                : $this->keywordSuggester->suggestForSection($unit, $vocabularyRaw);
+        }
+
         $contextFingerprint = trim((string) ($articleContext['_generation_context_fingerprint'] ?? ''));
         if ($contextFingerprint === '') {
             $contextFingerprint = hash('sha256', (string) json_encode([
@@ -129,7 +136,7 @@ final class SectionedFreeArticleGenerator
                 'primary_keyword' => (string) ($articleContext['primary_keyword'] ?? ''),
                 'intent' => (string) ($articleContext['intent'] ?? ''),
                 'language' => $articleLanguage,
-                'vocabulary' => $vocabularyRaw,
+                'vocabulary_subsets' => $vocabularySubsets,
                 'writing_contract' => ArticleWritingContract::fromVariables($articleContext)
                     ?? ArticleWritingContract::BODY_ONLY_V1,
             ], JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES));
@@ -143,6 +150,7 @@ final class SectionedFreeArticleGenerator
         $lastModel = '';
         $previousSummary = '';
         $promptCharCounts = [];
+        $vocabularySubsetCounts = [];
         $assembleCalled = false;
         /** @var null|callable(SectionedFreeSectionUnit): string $sectionPromptFactory */
         $sectionPromptFactory = is_callable($articleContext['section_prompt_factory'] ?? null)
@@ -150,6 +158,7 @@ final class SectionedFreeArticleGenerator
             : null;
 
         foreach ($units as $unit) {
+            $vocabularySubsetCounts[$unit->sectionId] = count($vocabularySubsets[$unit->sectionId] ?? []);
             // Resume / rerun contract: always reuse completed sections.
             // `_sectioned_free_rerun_section_id` only invalidates that section (above);
             // it must NOT skip pending sections that still need to run.
@@ -216,14 +225,6 @@ final class SectionedFreeArticleGenerator
             }
             $promptCharCounts[$unit->sectionId] = mb_strlen($prompt);
 
-            if ($vocabularyRaw !== '' && str_contains($prompt, $vocabularyRaw)) {
-                throw new PromptRunException(
-                    'Sectioned free prompt leaked raw TASK_2_VOCABULARY.',
-                    0,
-                    null,
-                    ['failure_code' => 'SECTIONED_FREE_VOCAB_LEAK', 'retryable' => false],
-                );
-            }
             if ($writingSplit) {
                 (new \Omnichannel\Addons\AiPrompt\Support\WritingMultiplePassPromptIsolationGuard)
                     ->assertCompiledSectionPrompt($prompt, $unit, $outline);
@@ -371,8 +372,12 @@ final class SectionedFreeArticleGenerator
             $plan,
             $parity['sum_section_words'],
         );
-        $metrics['vocabulary_persisted'] = $parts['vocabulary_persisted'];
-        $metrics['vocabulary_injected_into_writer'] = false;
+        $vocabularyPersisted = $vocabularyRaw !== '';
+        $vocabularySubsetCount = array_sum($vocabularySubsetCounts);
+        $metrics['vocabulary_persisted'] = $vocabularyPersisted;
+        $metrics['vocabulary_injected_into_writer'] = $vocabularySubsetCount > 0;
+        $metrics['vocabulary_subset_count'] = $vocabularySubsetCount;
+        $metrics['vocabulary_subset_counts'] = $vocabularySubsetCounts;
         $metrics['assemble_called'] = $assembleCalled;
         $state->setMetrics($metrics);
 
@@ -393,12 +398,13 @@ final class SectionedFreeArticleGenerator
                 'sum_section_words' => $parity['sum_section_words'],
                 'assemble_mode' => 'deterministic_concat',
                 'whole_article_rewrite' => false,
-                'vocabulary_injected_into_writer' => false,
+                'vocabulary_injected_into_writer' => $vocabularySubsetCount > 0,
+                'vocabulary_subset_count' => $vocabularySubsetCount,
             ],
             'last_model' => $lastModel,
             'units' => $units,
             'plan' => $plan,
-            'vocabulary_persisted' => $parts['vocabulary_persisted'],
+            'vocabulary_persisted' => $vocabularyPersisted,
         ];
     }
 
