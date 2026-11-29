@@ -222,6 +222,8 @@ final class ArticlePromptReplayService
                 'source_prompt_result_id' => $sourcePromptResultId,
                 'hook_key' => self::HOOK_KEY,
                 'source_hook_key' => $source->canonical_prompt_key ?? ($sourceSnapshot['hook_key'] ?? null),
+                'writing_contract' => $this->sourceWritingContract($sourceSnapshot),
+                'source_writing_contract' => $this->sourceWritingContract($sourceSnapshot),
                 'preferred_model_id' => $modelId,
                 'selected_model' => (string) ($model->raw_model_name ?? ''),
                 'selected_connection' => (string) ($model->apiConnection?->name ?? ''),
@@ -301,6 +303,20 @@ final class ArticlePromptReplayService
                 'replay_prompt_result_id' => (int) $replay->getKey(),
             ]);
         }
+    }
+
+    /** @param array<string, mixed> $snapshot */
+    private function sourceWritingContract(array $snapshot): ?string
+    {
+        $variables = is_array($snapshot['variables'] ?? null) ? $snapshot['variables'] : [];
+
+        return \Omnichannel\Addons\AiPrompt\Support\ArticleWritingContract::fromVariables(
+            array_merge($variables, [
+                \Omnichannel\Addons\AiPrompt\Support\ArticleWritingContract::VARIABLE
+                    => $snapshot[\Omnichannel\Addons\AiPrompt\Support\ArticleWritingContract::VARIABLE]
+                        ?? ($variables[\Omnichannel\Addons\AiPrompt\Support\ArticleWritingContract::VARIABLE] ?? null),
+            ]),
+        );
     }
 
     /** @return list<array<string, mixed>> */

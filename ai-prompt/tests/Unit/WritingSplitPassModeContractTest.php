@@ -151,10 +151,11 @@ MD;
 
         $longBody = str_repeat('section body word ', 250);
         $wordCount = str_word_count(trim(preg_replace('/\s+/u', ' ', $longBody) ?? ''));
+        $contextFingerprint = 'body_only_v1_same_execution';
         $state = new SectionedFreeRunState;
         $state->setRun('test_run');
         foreach ($plan->units as $unit) {
-            $state->planSection($unit);
+            $state->planSection($unit, $contextFingerprint);
         }
         $first = $plan->units[0];
         $second = null;
@@ -175,6 +176,7 @@ MD;
             'pass_mode' => 'multiple_pass',
             'structured_outline_rows' => $rows,
             'writing_multiple_pass_plan' => $plan,
+            '_generation_context_fingerprint' => $contextFingerprint,
             'section_prompt_factory' => static function (SectionedFreeSectionUnit $unit): string {
                 return WritingSectionScopeInstructions::wrapSlice(
                     $unit->scopeMarkdown(),

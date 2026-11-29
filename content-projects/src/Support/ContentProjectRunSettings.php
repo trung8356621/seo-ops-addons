@@ -100,6 +100,7 @@ final class ContentProjectRunSettings
         'inherits_global_lock',
         'global_generation_lock_token',
         'initiator_user_id',
+        'writing_contract',
     ];
 
     /**

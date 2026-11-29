@@ -35,6 +35,7 @@ use Omnichannel\Addons\SearchIntelligence\Support\KeywordFocusAttach;
 use Omnichannel\Addons\AiPrompt\Support\ArticleGenerationStrategy;
 use Omnichannel\Addons\AiPrompt\Support\ArticleGenerationStrategyResolver;
 use Omnichannel\Addons\AiPrompt\Support\ArticleGenerationStrategySnapshot;
+use Omnichannel\Addons\AiPrompt\Support\ArticleWritingContract;
 use Omnichannel\Addons\AiPrompt\Support\PromptMediaPersistContext;
 use Omnichannel\Addons\AiPrompt\Support\PromptPostProcessing;
 use Omnichannel\Addons\ContentProjects\Support\ContentProject\Generation\ContentProjectItemGenerationPolicyApplier;
@@ -599,6 +600,7 @@ final class TaskWorkflowTestRunner
     {
         $state = new WorkflowExecutionState;
         $state->article = $context->article;
+        $state->meta[ArticleWritingContract::VARIABLE] = ArticleWritingContract::fromVariables($context->variables);
 
         // TYPE_REWRITE: input đã là raw outline artifact — seed meta (GIỮ marker, không strip).
         if (
@@ -1618,6 +1620,19 @@ final class TaskWorkflowTestRunner
         }
 
         if ($filterType === 'parse_faq') {
+            if (($state->meta[ArticleWritingContract::VARIABLE] ?? null) === ArticleWritingContract::BODY_ONLY_V1) {
+                $state->nodeOutputs[$nodeId] = ['out_main' => $inputData];
+
+                return $this->filterStepResponse(
+                    $nodeId,
+                    $title,
+                    $filterType,
+                    'Bỏ qua legacy FAQ parsing cho body_only_v1.',
+                    [],
+                    $inputData,
+                    $state,
+                );
+            }
             $parsedResult = $this->workflowParser->parseFaqsFromContent($inputData);
             $cleanedMarkdown = $this->workflowParser->removeFaqAndAppendShortcodeFromContent($inputData);
             $state->setParsedFaqs($parsedResult);
@@ -2201,6 +2216,8 @@ final class TaskWorkflowTestRunner
         }
 
         if (
+            ($state->meta[ArticleWritingContract::VARIABLE] ?? null) !== ArticleWritingContract::BODY_ONLY_V1
+            &&
             isset($state->meta['seo_article_faqs'])
             && is_array($state->meta['seo_article_faqs'])
             && $state->meta['seo_article_faqs'] !== []
@@ -2224,7 +2241,11 @@ final class TaskWorkflowTestRunner
         // Safety net: nếu publishArticle đã chạy thì seo_meta_description đã lưu.
         // Nếu chưa (vd bước Action bị skip), extract từ article markdown và lưu.
         $articleMarkdownForMeta = trim((string) ($state->meta['direct_publish_article_markdown'] ?? ''));
-        if ($articleMarkdownForMeta !== '' && ! ($state->meta['article_markdown_published'] ?? false)) {
+        if (
+            ($state->meta[ArticleWritingContract::VARIABLE] ?? null) !== ArticleWritingContract::BODY_ONLY_V1
+            && $articleMarkdownForMeta !== ''
+            && ! ($state->meta['article_markdown_published'] ?? false)
+        ) {
             $this->persistMetaDescriptionFromMarkdown($article, $articleMarkdownForMeta);
         }
 

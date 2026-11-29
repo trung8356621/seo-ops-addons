@@ -1434,6 +1434,7 @@ class ArticleWritingExecutionService
                 ?? ($variables['outline_artifact_hash'] ?? ($writing->metadata['article_source_artifact_hash'] ?? null)),
             'retry_or_rerun' => $variables['retry_or_rerun'] ?? 'rerun',
             'article_length' => $variables['article_length'] ?? ($writing->metadata['article_length'] ?? null),
+            'writing_contract' => \Omnichannel\Addons\AiPrompt\Support\ArticleWritingContract::fromVariables($variables),
             'legacy_adapter' => (bool) ($writing->metadata['legacy_rewrite_adapter'] ?? false),
             'legacy_caller' => $writing->metadata['legacy_caller'] ?? null,
             'project_item_id' => isset($variables['project_item_id']) && is_numeric($variables['project_item_id'])

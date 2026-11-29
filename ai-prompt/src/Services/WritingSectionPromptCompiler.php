@@ -8,6 +8,7 @@ use Omnichannel\Addons\AiPrompt\Models\SeoPrompt;
 use Omnichannel\Addons\AiPrompt\SectionedFree\SectionedFreeSectionPromptBuilder;
 use Omnichannel\Addons\AiPrompt\SectionedFree\SectionedFreeSectionUnit;
 use Omnichannel\Addons\AiPrompt\Support\ArticleGenerationStrategy;
+use Omnichannel\Addons\AiPrompt\Support\ArticleWritingContract;
 use Omnichannel\Addons\AiPrompt\Support\WritingSectionScopeInstructions;
 use Omnichannel\Addons\Content\Services\OutlineStructuredRowsNormalizer;
 
@@ -77,6 +78,8 @@ TXT;
         unset($vars['generation_strategy_override']);
 
         $vars['writing_scope'] = WritingSectionScopeInstructions::SCOPE_SECTION;
+        $vars['hook_key'] = 'article.content.generate';
+        $vars[ArticleWritingContract::VARIABLE] = ArticleWritingContract::BODY_ONLY_V1;
         $vars['writing_section_kind'] = $kind;
         $vars['writing_section_id'] = $unit->sectionId;
         $vars['writing_parent_h2_title'] = $unit->parentH2;
@@ -123,10 +126,15 @@ TXT;
         $languageLabel = SectionedFreeSectionPromptBuilder::formatLanguageLabel($language);
         $vars['language'] = $language;
 
+        $compiledWithContract = $this->promptRunner->compilePrompt($prompt, $this->stringifyVars($vars));
         $compiled = $this->stripWholeArticleAllocationBlocks(
-            $this->promptRunner->compilePrompt($prompt, $this->stringifyVars($vars)),
+            str_replace(ArticleWritingContract::BODY_ONLY_PROMPT, '', $compiledWithContract),
             $languageLabel,
         );
+        // stripWholeArticleAllocationBlocks() owns legacy whole-article cleanup.
+        // Append the versioned responsibility contract afterwards without
+        // re-running legacy cleanup against section-only technical instructions.
+        $compiled = ArticleWritingContract::appendToCompiledPrompt($compiled);
         if (! str_contains($compiled, '=== CURRENT OUTLINE SLICE ===')) {
             throw new \Omnichannel\Addons\AiPrompt\Exceptions\PromptRunException(
                 'WRITING_SPLIT_MISSING_SECTION_SLICE: compiled section prompt lost current outline slice.',

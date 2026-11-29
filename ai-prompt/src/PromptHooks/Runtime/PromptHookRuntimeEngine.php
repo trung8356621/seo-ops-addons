@@ -86,6 +86,7 @@ final class PromptHookRuntimeEngine
             '_item_generation_mode',
             'explicit_connection_id',
             '_explicit_connection_id',
+            'writing_contract',
         ] as $contextKey) {
             if (isset($validated['context'][$contextKey]) && ! isset($variables[$contextKey])) {
                 $variables[$contextKey] = $validated['context'][$contextKey];

@@ -193,6 +193,21 @@ final class ArticlePromptReplayContractTest extends TestCase
         self::assertStringNotContainsString('updateOrCreateArticle', $source);
     }
 
+    public function test_replay_preserves_source_writing_contract_version(): void
+    {
+        $reflection = new ReflectionClass(ArticlePromptReplayService::class);
+        $service = $reflection->newInstanceWithoutConstructor();
+        $method = $reflection->getMethod('sourceWritingContract');
+
+        self::assertSame('body_only_v1', $method->invoke($service, [
+            'variables' => ['writing_contract' => 'body_only_v1'],
+        ]));
+        self::assertNull($method->invoke($service, ['variables' => []]));
+
+        $source = $this->source(ArticlePromptReplayService::class);
+        self::assertStringContainsString("'source_writing_contract' => \$this->sourceWritingContract(\$sourceSnapshot)", $source);
+    }
+
     public function test_compiled_prompt_transport_preserves_verbatim_outer_whitespace(): void
     {
         $interactive = $this->source(InteractivePromptExecutor::class);

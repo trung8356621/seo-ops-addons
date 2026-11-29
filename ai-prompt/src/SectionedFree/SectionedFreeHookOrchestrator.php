@@ -138,6 +138,7 @@ final class SectionedFreeHookOrchestrator
                         'pass_mode' => 'multiple_pass',
                         'writing_split_enabled' => true,
                         'writing_scope' => 'section',
+                        'writing_contract' => \Omnichannel\Addons\AiPrompt\Support\ArticleWritingContract::BODY_ONLY_V1,
                     ],
                     'compiled_prompt' => "Pass mode: MULTIPLE_PASS\nParent orchestrator running…",
                     'manual_compiled' => true,
@@ -154,6 +155,7 @@ final class SectionedFreeHookOrchestrator
                     'run_id' => $runId,
                     'hook_key' => $hookKey,
                     'display_name' => 'Viết bài — MULTIPLE_PASS (orchestrator)',
+                    'writing_contract' => \Omnichannel\Addons\AiPrompt\Support\ArticleWritingContract::BODY_ONLY_V1,
                     'article_id' => $articleId > 0 ? $articleId : null,
                     'project_run_id' => $projectRunId > 0 ? $projectRunId : null,
                     'project_task_id' => $projectTaskId > 0 ? $projectTaskId : null,
@@ -899,6 +901,8 @@ final class SectionedFreeHookOrchestrator
             'language' => (string) ($articleContext['language'] ?? ''),
             'vocabulary' => (string) ($articleContext['article_vocabulary'] ?? ''),
             'secondary_description' => (string) ($variables['secondary_description'] ?? ''),
+            'writing_contract' => \Omnichannel\Addons\AiPrompt\Support\ArticleWritingContract::fromVariables($variables)
+                ?? \Omnichannel\Addons\AiPrompt\Support\ArticleWritingContract::BODY_ONLY_V1,
         ], JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES));
     }
 }

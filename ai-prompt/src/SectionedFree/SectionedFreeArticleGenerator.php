@@ -6,6 +6,7 @@ namespace Omnichannel\Addons\AiPrompt\SectionedFree;
 
 use Omnichannel\Addons\AiPrompt\Exceptions\PromptRunException;
 use Omnichannel\Addons\AiPrompt\Support\ArticleGenerationStrategy;
+use Omnichannel\Addons\AiPrompt\Support\ArticleWritingContract;
 use Omnichannel\Addons\Content\Support\ArticleGenerationLengthValidator;
 use Omnichannel\Addons\ContentProjects\Services\ArticleGenerationInputResolver;
 
@@ -108,6 +109,9 @@ final class SectionedFreeArticleGenerator
         $articleLanguage = SectionedFreeSectionPromptBuilder::resolveCanonicalLanguage($articleContext);
         $state = $priorState ?? new SectionedFreeRunState;
         $state->setRun($runId ?? uniqid('sf_', true));
+        $state->setWritingContract(
+            ArticleWritingContract::fromVariables($articleContext) ?? ArticleWritingContract::BODY_ONLY_V1,
+        );
         $state->retainPlannedSections(array_map(
             static fn (SectionedFreeSectionUnit $unit): string => $unit->sectionId,
             $units,
@@ -126,6 +130,8 @@ final class SectionedFreeArticleGenerator
                 'intent' => (string) ($articleContext['intent'] ?? ''),
                 'language' => $articleLanguage,
                 'vocabulary' => $vocabularyRaw,
+                'writing_contract' => ArticleWritingContract::fromVariables($articleContext)
+                    ?? ArticleWritingContract::BODY_ONLY_V1,
             ], JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES));
         }
 

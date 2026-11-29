@@ -28,6 +28,7 @@ use Omnichannel\Addons\Content\Support\MarkdownOutlineParser;
 use Omnichannel\Addons\SearchFoundation\Support\MarkdownSemanticKeywordsParser;
 use Omnichannel\Addons\WordPress\Services\ArticleWordPressSyncFlagService;
 use Illuminate\Support\Str;
+use Omnichannel\Addons\AiPrompt\Support\ArticleWritingContract;
 use Omnichannel\Addons\Media\Services\ArticlePostImagesService;
 use Omnichannel\Addons\AiPrompt\Contracts\ArticleBodyPublishPort;
 
@@ -241,7 +242,8 @@ final class PromptTestPublishService implements ArticleBodyPublishPort
         $html = $prepared['html'];
         $faqs = $prepared['faqs'];
         $intendedHash = $prepared['content_hash'];
-        $h1Title = $prepared['h1_title'];
+        $bodyOnly = ArticleWritingContract::isBodyOnly($variables);
+        $h1Title = $bodyOnly ? '' : $prepared['h1_title'];
         $title = $this->resolvePublishTitle($article, $variables, $prepared['markdown'], $h1Title);
         $slug = $this->resolveSlugForPublish($article, $variables, $title);
 
@@ -381,7 +383,7 @@ final class PromptTestPublishService implements ArticleBodyPublishPort
             $fresh,
             $prepared['markdown'],
             $faqs,
-            $prepared['meta_description'],
+            $bodyOnly ? null : $prepared['meta_description'],
             $variables,
             $title,
             $html,

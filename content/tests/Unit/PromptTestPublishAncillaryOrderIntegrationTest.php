@@ -12,6 +12,7 @@ use Omnichannel\Addons\Agent\Automation\Migration\ProjectArticleSeoMetaCallerBri
 use Omnichannel\Addons\Agent\Automation\Runtime\ActionRunner;
 use Omnichannel\Addons\Agent\Automation\Support\ArticleContentConflictGuard;
 use Omnichannel\Addons\AiPrompt\Services\PromptTestPublishService;
+use Omnichannel\Addons\AiPrompt\Support\ArticleWritingContract;
 use Omnichannel\Addons\Content\Models\SeoArticle;
 use Omnichannel\Addons\Content\Services\ArticleMarkdownToHtmlService;
 use Omnichannel\Addons\Content\Support\MarkdownOutlineParser;
@@ -102,6 +103,35 @@ final class PromptTestPublishAncillaryOrderIntegrationTest extends TestCase
         $metas = $fresh?->articleMetas()->pluck('meta_value', 'meta_key')->all() ?? [];
         self::assertSame('Approved meta', $metas['seo_meta_description'] ?? null);
         self::assertSame('Approved meta', $metas['meta_description'] ?? null);
+    }
+
+    public function test_body_only_ignores_writer_title_and_meta_without_losing_existing_metadata(): void
+    {
+        $article = $this->makeArticle(14331, '<p>Old</p>', 'Canonical title');
+        foreach (['seo_meta_description', 'meta_description'] as $key) {
+            $article->articleMetas()->create(['meta_key' => $key, 'meta_value' => 'Approved meta']);
+        }
+        $publisher = $this->publisher();
+        $publisher->interceptBodyWriteForTests(static fn (array $input, array $state, callable $legacyWrite): array => $legacyWrite());
+        $publisher->interceptSeoMetaWriteForTests(static fn (array $input, array $state, callable $legacyWrite): array => $legacyWrite());
+
+        $result = $publisher->publishArticle(
+            $article->fresh() ?? $article,
+            "Meta description: AI replacement\n\n# AI replacement title\n\nUpdated body.",
+            [
+                'post_title' => 'Canonical title',
+                ArticleWritingContract::VARIABLE => ArticleWritingContract::BODY_ONLY_V1,
+            ],
+        );
+
+        self::assertTrue($result['success']);
+        $fresh = $article->fresh();
+        self::assertSame('Canonical title', $fresh?->title);
+        $metas = $fresh?->articleMetas()->pluck('meta_value', 'meta_key')->all() ?? [];
+        self::assertSame('Approved meta', $metas['seo_meta_description'] ?? null);
+        self::assertSame('Approved meta', $metas['meta_description'] ?? null);
+        self::assertStringNotContainsString('Meta description:', (string) $fresh?->body);
+        self::assertStringNotContainsString('AI replacement title', (string) $fresh?->body);
     }
 
     public function test_explicit_metadata_update_overrides_protection_and_updates_compatible_keys(): void

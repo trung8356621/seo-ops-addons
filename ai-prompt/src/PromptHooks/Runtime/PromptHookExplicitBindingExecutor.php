@@ -159,6 +159,8 @@ final class PromptHookExplicitBindingExecutor implements PromptHookBindingRunner
             $variables = $mergedVars;
 
             if ($shapeSnapshot->generationShape->isSectioned()) {
+                $variables[\Omnichannel\Addons\AiPrompt\Support\ArticleWritingContract::VARIABLE]
+                    = \Omnichannel\Addons\AiPrompt\Support\ArticleWritingContract::BODY_ONLY_V1;
                 $variables = $this->strategyResolver->stamp(
                     $variables,
                     ArticleGenerationStrategy::Sectioned,
@@ -255,7 +257,7 @@ final class PromptHookExplicitBindingExecutor implements PromptHookBindingRunner
             $context['generation_strategy'] = $strategy->value;
             $context['resolved_generation_strategy'] = $strategy->value;
         }
-        foreach (['team_id', 'connection_id', 'article_id', 'actor_id', 'run_id', 'project_run_id', 'run_item_id', 'attempt', 'project_task_id', 'project_item_id', 'task_id', 'project_id', 'content_project_id', 'outline_subtask', 'node_id', 'stage', '_seo_project_task_id', 'ai_generation_mode', 'ai_cost_policy', '_item_generation_mode', 'explicit_connection_id', '_explicit_connection_id'] as $key) {
+        foreach (['team_id', 'connection_id', 'article_id', 'actor_id', 'run_id', 'project_run_id', 'run_item_id', 'attempt', 'project_task_id', 'project_item_id', 'task_id', 'project_id', 'content_project_id', 'outline_subtask', 'node_id', 'stage', '_seo_project_task_id', 'ai_generation_mode', 'ai_cost_policy', '_item_generation_mode', 'explicit_connection_id', '_explicit_connection_id', 'writing_contract'] as $key) {
             if (array_key_exists($key, $contextExtras) && $contextExtras[$key] !== null) {
                 $context[$key] = $contextExtras[$key];
             } elseif (array_key_exists($key, $variables) && $variables[$key] !== null) {
@@ -277,6 +279,13 @@ final class PromptHookExplicitBindingExecutor implements PromptHookBindingRunner
             // Schema-whitelist only — never merge full shared workflow payload (topic leak).
             // Alias mirrors (focus_keyword/title/…) are derived from mapped input for compile only.
             $compileVars = $this->expandCompileAliasMirrors($input);
+            if (\Omnichannel\Addons\AiPrompt\Support\ArticleWritingContract::isBodyOnly($variables)) {
+                $compileVars[\Omnichannel\Addons\AiPrompt\Support\ArticleWritingContract::VARIABLE]
+                    = \Omnichannel\Addons\AiPrompt\Support\ArticleWritingContract::BODY_ONLY_V1;
+                $compileVars['hook_key'] = $effectiveHookKey;
+                $context[\Omnichannel\Addons\AiPrompt\Support\ArticleWritingContract::VARIABLE]
+                    = \Omnichannel\Addons\AiPrompt\Support\ArticleWritingContract::BODY_ONLY_V1;
+            }
             $compiledPrompt = $this->promptRunner->compilePrompt($prompt, $compileVars);
             $industryContextType = match ($definition->key->value) {
                 'industry.context.generate' => 'core',

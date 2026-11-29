@@ -76,6 +76,11 @@ final class SectionedFreeRunState
         $this->state['run_id'] = $runId;
     }
 
+    public function setWritingContract(string $contract): void
+    {
+        $this->state['writing_contract'] = $contract;
+    }
+
     /** @param list<string> $sectionIds */
     public function retainPlannedSections(array $sectionIds): void
     {

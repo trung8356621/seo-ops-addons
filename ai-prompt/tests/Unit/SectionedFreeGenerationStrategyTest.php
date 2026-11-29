@@ -188,9 +188,10 @@ MD;
         $generator = new SectionedFreeArticleGenerator();
         $body = str_repeat('bravo ', 130);
         $state = new SectionedFreeRunState();
+        $contextFingerprint = 'body_only_v1_rerun_context';
         $units = (new SectionedFreePrepareSections())->prepare(self::SAMPLE_OUTLINE);
         foreach ($units as $unit) {
-            $state->planSection($unit);
+            $state->planSection($unit, $contextFingerprint);
             if ($unit->sectionId === 'section_03') {
                 $state->markFailed($unit->sectionId, 'prior fail');
                 continue;
@@ -204,7 +205,12 @@ MD;
 
         $calls = [];
         $result = $generator->run(
-            ['outline' => self::SAMPLE_OUTLINE, 'title' => 'T', 'primary_keyword' => 'k'],
+            [
+                'outline' => self::SAMPLE_OUTLINE,
+                'title' => 'T',
+                'primary_keyword' => 'k',
+                '_generation_context_fingerprint' => $contextFingerprint,
+            ],
             function (SectionedFreeSectionUnit $unit, string $prompt) use (&$calls, $body): array {
                 $calls[] = $unit->sectionId;
 
@@ -237,9 +243,10 @@ MD;
         $generator = new SectionedFreeArticleGenerator();
         $body = str_repeat('delta ', 130);
         $state = new SectionedFreeRunState();
+        $contextFingerprint = 'body_only_v1_resume_context';
         $units = (new SectionedFreePrepareSections())->prepare(self::SAMPLE_OUTLINE);
         foreach ($units as $unit) {
-            $state->planSection($unit);
+            $state->planSection($unit, $contextFingerprint);
             if (in_array($unit->sectionId, ['section_01', 'section_02'], true)) {
                 $state->markCompleted($unit->sectionId, '## '.$unit->label."\n".$body, 130, [
                     'model' => 'free-a',
@@ -254,7 +261,12 @@ MD;
 
         $calls = [];
         $result = $generator->run(
-            ['outline' => self::SAMPLE_OUTLINE, 'title' => 'T', 'primary_keyword' => 'k'],
+            [
+                'outline' => self::SAMPLE_OUTLINE,
+                'title' => 'T',
+                'primary_keyword' => 'k',
+                '_generation_context_fingerprint' => $contextFingerprint,
+            ],
             function (SectionedFreeSectionUnit $unit, string $prompt) use (&$calls, $body): array {
                 $calls[] = $unit->sectionId;
 

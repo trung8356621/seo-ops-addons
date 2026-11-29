@@ -1408,6 +1408,13 @@ class PromptRunnerService
 
         $assembled = $this->compileInstructions($prompt, $variables)->toFlatString();
 
+        if (
+            strtolower(trim((string) ($prompt->hook_key ?? $variables['hook_key'] ?? ''))) === 'article.content.generate'
+            && \Omnichannel\Addons\AiPrompt\Support\ArticleWritingContract::isBodyOnly($variables)
+        ) {
+            $assembled = \Omnichannel\Addons\AiPrompt\Support\ArticleWritingContract::applyToCompiledPrompt($assembled);
+        }
+
         if (ImageToolType::fromMixed($prompt->tools ?? 'default')->isImagePipeline()) {
             $config = PromptPostProcessing::resolveFromVariablesOrPrompt($variables, $prompt);
             $assembled = app(ImageOutputModePromptInjector::class)->inject($assembled, $config);

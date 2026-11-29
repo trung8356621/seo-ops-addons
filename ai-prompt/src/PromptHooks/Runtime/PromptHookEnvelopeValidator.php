@@ -26,6 +26,7 @@ final class PromptHookEnvelopeValidator
         'outline_subtask',
         'generation_strategy',
         'resolved_generation_strategy',
+        'writing_contract',
     ];
 
     public function __construct(
