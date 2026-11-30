@@ -9,26 +9,23 @@ use Omnichannel\Addons\ContentProjects\Models\SeoProjectTask;
 use Omnichannel\Addons\ContentProjects\Support\ContentProject\ContentProjectGenerationKeyword;
 use Omnichannel\Addons\ContentProjects\Support\ContentProject\ContentProjectItemIdentity;
 use Omnichannel\Addons\ContentProjects\Support\TaskTestContext;
-use Omnichannel\Addons\ContentProjects\Support\SeoQueueContext;
 use Omnichannel\Addons\SearchFoundation\Models\Keyword;
 use Omnichannel\Addons\SearchIntelligence\Support\KeywordFocusAttach;
 use Omnichannel\Addons\Seo\Services\SeoAnalyzerService;
-use Omnichannel\Addons\WordPress\Services\SideEffect\ManualWordPressContext;
-use Omnichannel\Addons\WordPress\Services\WordPressArticleSyncService;
-use Illuminate\Support\Str;
+use Omnichannel\Addons\WordPress\Services\ArticleWordPressSyncFlagService;
 
 /**
  * For rewrite items: Content Project keyword is authority.
- * Push CP keyword → WordPress SEO meta (outbound only) → stamp prompt variables from local metas.
- * Never full-pull WP body (editor SSOT = articles.body). Never overwrite planning keyword from WP after generate.
+ * Persist CP keyword locally, protect it from inbound WordPress sync, then stamp prompt variables.
+ * Outbound WordPress writes belong exclusively to explicit Publish/Update WordPress actions.
  */
 final class ContentProjectRewriteKeywordCanonicalizer
 {
-    public const ERROR_MESSAGE = 'Không thể đồng bộ từ khóa SEO sang WordPress. Chưa bắt đầu rewrite.';
+    public const ERROR_MESSAGE = 'Không thể lưu từ khóa SEO nội bộ. Chưa bắt đầu rewrite.';
 
     public function __construct(
-        private readonly WordPressArticleSyncService $wpSync,
         private readonly SeoAnalyzerService $seoAnalyzer,
+        private readonly ArticleWordPressSyncFlagService $syncFlags,
     ) {}
 
     /**
@@ -47,7 +44,7 @@ final class ContentProjectRewriteKeywordCanonicalizer
         }
 
         $projectKeyword = ContentProjectGenerationKeyword::effective($task);
-        $article->loadMissing(['articleMetas', 'wordpressLink', 'site']);
+        $article->loadMissing('articleMetas');
 
         $currentKeyword = ContentProjectItemIdentity::normalize(
             $this->seoAnalyzer->resolveFocusKeywordForArticle($article),
@@ -58,8 +55,8 @@ final class ContentProjectRewriteKeywordCanonicalizer
 
         if ($projectKeyword !== '') {
             $storedKeyword = Keyword::preparePhraseForStorage($projectKeyword);
-            $this->forceProjectKeywordOntoWordPressAndArticle($article, $storedKeyword);
-            $article = $article->fresh(['articleMetas', 'wordpressLink', 'site']) ?? $article;
+            $this->persistProjectKeywordLocally($article, $storedKeyword);
+            $article = $article->fresh('articleMetas') ?? $article;
             $verified = ContentProjectItemIdentity::normalize(
                 $this->seoAnalyzer->resolveFocusKeywordForArticle($article),
             );
@@ -84,16 +81,11 @@ final class ContentProjectRewriteKeywordCanonicalizer
             ->withVariables($variables);
     }
 
-    private function forceProjectKeywordOntoWordPressAndArticle(SeoArticle $article, string $keyword): void
+    private function persistProjectKeywordLocally(SeoArticle $article, string $keyword): void
     {
         $siteId = (int) ($article->site_id ?? 0);
         $articleId = (int) $article->getKey();
         if ($siteId <= 0 || $articleId <= 0) {
-            throw new \RuntimeException(self::ERROR_MESSAGE);
-        }
-
-        $wpPostId = (int) ($article->wordpressLink?->wp_post_id ?? 0);
-        if ($wpPostId <= 0) {
             throw new \RuntimeException(self::ERROR_MESSAGE);
         }
 
@@ -105,38 +97,18 @@ final class ContentProjectRewriteKeywordCanonicalizer
             $userId = 1;
         }
 
-        KeywordFocusAttach::syncMainKeyword(
-            $article,
-            $siteId,
-            $userId,
-            $keyword,
-        );
+        $article->getConnection()->transaction(function () use ($article, $siteId, $userId, $keyword): void {
+            KeywordFocusAttach::syncMainKeyword(
+                $article,
+                $siteId,
+                $userId,
+                $keyword,
+            );
+            $this->syncFlags->markLocalEditPending($article);
+        });
 
-        $requestId = (string) Str::uuid();
-        $sideEffect = new ManualWordPressContext(
-            userId: $userId,
-            requestId: $requestId,
-            articleId: $articleId,
-            siteId: $siteId,
-            reason: 'content_project.rewrite.canonicalize_focus_keyword',
-            correlationId: $requestId,
-        );
-
-        // Queue/system actors have no Auth → SeoAccessControl defaults to content_manager.
-        // Canonicalize is an infrastructure push (CP keyword authority), same as other queue WP syncs.
-        $push = SeoQueueContext::runWpSyncFromQueue(
-            fn (): array => $this->wpSync->syncSeoMetaForArticle($article, $sideEffect, [
-                'focus_keyword' => $keyword,
-            ]),
-        );
-        if (! ($push['success'] ?? false)) {
-            throw new \RuntimeException(self::ERROR_MESSAGE);
-        }
-
-        // Editor SSOT is articles.body. Do NOT full-pull the WP post here:
-        // inbound single-article WP sync force-overwrites body (wp_force_overwrite_pull)
-        // and destroyed local writing output before Content node could run (run #309 / #8553).
-        // Local keyword was already written by KeywordFocusAttach above; refresh metas only.
+        // Keep the pending flag even when Writing later fails: inbound WordPress sync must not
+        // restore a stale provider keyword over the Content Project planning keyword.
         $article->unsetRelation('articleMetas');
         $article->load('articleMetas');
     }

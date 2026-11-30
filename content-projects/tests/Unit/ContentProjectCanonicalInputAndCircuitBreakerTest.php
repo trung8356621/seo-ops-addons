@@ -124,17 +124,20 @@ final class ContentProjectCanonicalInputAndCircuitBreakerTest extends TestCase
         ));
     }
 
-    public function test_rewrite_canonicalizer_exists_and_stops_before_ai(): void
+    public function test_rewrite_canonicalizer_is_local_only_and_stops_before_ai(): void
     {
         $src = (string) file_get_contents(
             dirname(__DIR__, 2).'/src/Services/ContentProject/ContentProjectRewriteKeywordCanonicalizer.php',
         );
-        self::assertStringContainsString('syncSeoMetaForArticle', $src);
-        // Run #309/#8553: inbound full WP pull force-overwrote articles.body before writing.
-        // Canonicalize must push SEO meta only — never syncSingleArticleFromWordPress.
+        self::assertStringContainsString('KeywordFocusAttach::syncMainKeyword', $src);
+        self::assertStringContainsString('markLocalEditPending', $src);
+        self::assertStringContainsString('->transaction(', $src);
+        self::assertStringNotContainsString('WordPressArticleSyncService', $src);
+        self::assertStringNotContainsString('syncSeoMetaForArticle', $src);
         self::assertStringNotContainsString('syncSingleArticleFromWordPress', $src);
-        self::assertStringContainsString('Không thể đồng bộ từ khóa SEO sang WordPress', $src);
-        self::assertStringContainsString('articles.body', $src);
+        self::assertStringNotContainsString('wp_post_id', $src);
+        self::assertStringNotContainsString('sang WordPress', $src);
+        self::assertStringContainsString('Writing later fails', $src);
 
         $workflow = (string) file_get_contents(
             dirname(__DIR__, 2).'/src/Services/SeoProjectWorkflowRunService.php',
