@@ -38,6 +38,35 @@ final class LanguageIssueNonBlockingValidationTest extends TestCase
         self::assertGreaterThan(120, $words);
     }
 
+    public function test_run_985_attempts_one_and_two_accept_local_drift_after_strict_marker_coverage(): void
+    {
+        $unit = $this->run985Unit();
+        $fixtureRoot = dirname(__DIR__).'/Fixtures/sectioned-free';
+        $outputs = [
+            (string) file_get_contents($fixtureRoot.'/run-985-attempt-1.md'),
+            (string) file_get_contents($fixtureRoot.'/run-985-attempt-2.md'),
+        ];
+
+        foreach ($outputs as $output) {
+            self::assertGreaterThan(120, (new SectionedFreeSectionValidator())->assertAcceptable(
+                $output,
+                $unit,
+                'vi',
+                ['Màu pastel mở rộng視野 trong hướng dẫn Outline.'],
+            ));
+        }
+    }
+
+    public function test_non_blocking_keeps_broad_language_drift_blocking(): void
+    {
+        $this->expectException(PromptRunException::class);
+        (new SectionedFreeSectionValidator())->assertAcceptable(
+            str_repeat('This section is written in the wrong language and should remain blocked because it cannot be repaired locally. ', 15),
+            $this->unit(),
+            'vi',
+        );
+    }
+
     public function test_paid_single_softens_only_unexpected_script_rejection(): void
     {
         $method = new ReflectionMethod(PromptRunnerService::class, 'assertGeneratedContentQuality');
@@ -86,6 +115,32 @@ final class LanguageIssueNonBlockingValidationTest extends TestCase
             targetMinWords: 120,
             targetMaxWords: 300,
             preferredTargetWords: 180,
+        );
+    }
+
+    private function run985Unit(): SectionedFreeSectionUnit
+    {
+        $nodes = array_map(static fn (string $rowId): array => [
+            'kind' => 'section',
+            'heading' => 'Nội dung',
+            'level' => 2,
+            'body' => '',
+            'emit_heading' => false,
+            'row_id' => $rowId,
+            'target_words' => 90,
+        ], ['row_14', 'row_15', 'row_16']);
+
+        return new SectionedFreeSectionUnit(
+            sectionId: 'group_42750cd6a0c7',
+            order: 0,
+            label: 'Màu sắc và chất liệu',
+            role: SectionedFreeSectionUnit::ROLE_BODY,
+            outlineNodes: $nodes,
+            requiredPoints: [],
+            targetMinWords: 180,
+            targetMaxWords: 319,
+            preferredTargetWords: 261,
+            sourceRowIds: ['row_14', 'row_15', 'row_16'],
         );
     }
 }

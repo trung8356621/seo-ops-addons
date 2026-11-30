@@ -262,10 +262,11 @@ final class SectionedFreeLanguageAndHeadingRegressionTest extends TestCase
         self::assertNotNull($uncertainCheck['warning']);
         self::assertGreaterThan(100, $validator->assertAcceptable($uncertain, $unit, 'vi'));
 
-        // Intentional foreign term from outline is whitelisted.
+        // Foreign script in outline guidance must not whitelist the same leak in Writing.
         $whitelisted = str_repeat('Phong cách này lấy cảm hứng từ thẩm mỹ 視覺重心 trong thiết kế Á Đông. ', 6);
         $whitelistCheck = $validator->checkLanguageConsistency($whitelisted, $unit, 'vi', ['Thẩm mỹ 視覺重心']);
-        self::assertFalse($whitelistCheck['certain_drift']);
+        self::assertTrue($whitelistCheck['certain_drift']);
+        self::assertFalse($whitelistCheck['repairable_local']);
     }
 
     public function test_7_retry_only_failing_section_on_language_drift_with_bounded_limit(): void

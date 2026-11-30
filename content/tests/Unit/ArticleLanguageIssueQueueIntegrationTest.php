@@ -108,6 +108,24 @@ final class ArticleLanguageIssueQueueIntegrationTest extends TestCase
         self::assertSame(0, DB::connection('omi_seo_ai')->table('seo_article_language_repair_batches')->count());
     }
 
+    public function test_run_985_local_drift_persists_complete_sentences_before_non_blocking_is_enabled(): void
+    {
+        self::assertFalse((new LanguageIssueFeatureFlags())->nonBlockingEnabled());
+        $firstSentence = 'Màu be, xám nhạt, pastel lại mở rộng視野, đặc biệt khi diện cả set monochrome sáng từ đầu đến chân.';
+        $secondSentence = 'Áp dụng mẹo mix đồ cho nam giới gầy: áo có cấu trúc + quần ישר + phụ kiện tối giản sẽ cân đối toàn bộ hình thể.';
+        $result = $this->scanner()->scan(
+            $this->article(4257),
+            '<p>'.$firstSentence.'</p><p>'.$secondSentence.'</p>',
+            ['project_run_id' => 985, 'prompt_result_id' => 5539],
+        );
+
+        self::assertSame(2, $result['issue_count']);
+        $issues = DB::connection('omi_seo_ai')->table('seo_article_language_issues')->orderBy('id')->get();
+        self::assertSame([$firstSentence, $secondSentence], $issues->pluck('source_text')->all());
+        self::assertSame([985, 985], $issues->pluck('generation_run_id')->all());
+        self::assertSame([5539, 5539], $issues->pluck('prompt_result_id')->all());
+    }
+
     private function scanner(): ArticleLanguageIssueScanService
     {
         return new ArticleLanguageIssueScanService(

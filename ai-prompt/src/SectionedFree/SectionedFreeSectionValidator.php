@@ -18,6 +18,10 @@ final class SectionedFreeSectionValidator
     /** Conservative incomplete threshold — below this ⇒ retry candidate. */
     public const INCOMPLETE_WORD_THRESHOLD = 120;
 
+    private const LOCAL_REPAIR_MAX_UNEXPECTED_CHARS = 8;
+
+    private const LOCAL_REPAIR_MAX_TOKENS = 3;
+
     public function __construct(
         private readonly ?UnexpectedUnicodeScriptDetector $unicodeScriptDetector = null,
         private readonly ?LanguageIssueFeatureFlags $languageIssueFlags = null,
@@ -98,7 +102,10 @@ final class SectionedFreeSectionValidator
         if ($language !== null && trim($language) !== '' && $unit->role !== SectionedFreeSectionUnit::ROLE_FAQ) {
             $langCheck = $this->checkLanguageConsistency($trimmed, $unit, $language, $allowedContextTexts);
             if ($langCheck['certain_drift']) {
-                if (($this->languageIssueFlags ?? new LanguageIssueFeatureFlags())->nonBlockingEnabled()) {
+                if (
+                    $langCheck['repairable_local']
+                    && ($this->languageIssueFlags ?? new LanguageIssueFeatureFlags())->nonBlockingEnabled()
+                ) {
                     logger()->warning('writing.language_issue.non_blocking', [
                         'section_id' => $unit->sectionId,
                         'language' => $language,
@@ -194,7 +201,7 @@ final class SectionedFreeSectionValidator
      * uncertain cases return a diagnostic warning without failing valid content.
      *
      * @param  list<string>  $allowedContextTexts
-     * @return array{ok: bool, certain_drift: bool, warning: ?string, reason: ?string, sample: ?string}
+     * @return array{ok: bool, certain_drift: bool, repairable_local: bool, warning: ?string, reason: ?string, sample: ?string}
      */
     public function checkLanguageConsistency(
         string $output,
@@ -204,7 +211,7 @@ final class SectionedFreeSectionValidator
     ): array {
         $cleaned = $this->stripNonProseArtifacts($output);
         if ($cleaned === '') {
-            return ['ok' => true, 'certain_drift' => false, 'warning' => null, 'reason' => null, 'sample' => null];
+            return ['ok' => true, 'certain_drift' => false, 'repairable_local' => false, 'warning' => null, 'reason' => null, 'sample' => null];
         }
 
         $primaryLang = strtolower(trim(explode('-', str_replace('_', '-', $language))[0]));
@@ -213,7 +220,7 @@ final class SectionedFreeSectionValidator
 
         // 1. Unexpected Unicode scripts shared with post-persist BLR-A detection.
         $detected = ($this->unicodeScriptDetector ?? new UnexpectedUnicodeScriptDetector())
-            ->detect($cleaned, $primaryLang, $contextParts);
+            ->detect($cleaned, $primaryLang);
         if ($detected !== []) {
             $unexpectedCount = array_sum(array_column($detected, 'char_count'));
             $firstSample = (string) ($detected[0]['token'] ?? '');
@@ -222,6 +229,8 @@ final class SectionedFreeSectionValidator
                 return [
                     'ok' => false,
                     'certain_drift' => true,
+                    'repairable_local' => $unexpectedCount <= self::LOCAL_REPAIR_MAX_UNEXPECTED_CHARS
+                        && count($detected) <= self::LOCAL_REPAIR_MAX_TOKENS,
                     'warning' => null,
                     'reason' => 'unexpected_foreign_script',
                     'sample' => $firstSample,
@@ -231,6 +240,7 @@ final class SectionedFreeSectionValidator
                 return [
                     'ok' => false,
                     'certain_drift' => false,
+                    'repairable_local' => true,
                     'warning' => 'single_unexpected_foreign_script_char',
                     'reason' => 'single_unexpected_foreign_script_char',
                     'sample' => $firstSample,
@@ -274,6 +284,7 @@ final class SectionedFreeSectionValidator
                         return [
                             'ok' => false,
                             'certain_drift' => true,
+                            'repairable_local' => false,
                             'warning' => null,
                             'reason' => 'long_foreign_sentence',
                             'sample' => mb_substr($sentence, 0, 120),
@@ -288,6 +299,7 @@ final class SectionedFreeSectionValidator
                 return [
                     'ok' => false,
                     'certain_drift' => false,
+                    'repairable_local' => false,
                     'warning' => 'short_foreign_sentence',
                     'reason' => 'short_foreign_sentence',
                     'sample' => $warningSample,
@@ -295,7 +307,7 @@ final class SectionedFreeSectionValidator
             }
         }
 
-        return ['ok' => true, 'certain_drift' => false, 'warning' => null, 'reason' => null, 'sample' => null];
+        return ['ok' => true, 'certain_drift' => false, 'repairable_local' => false, 'warning' => null, 'reason' => null, 'sample' => null];
     }
 
     private function stripNonProseArtifacts(string $text): string
