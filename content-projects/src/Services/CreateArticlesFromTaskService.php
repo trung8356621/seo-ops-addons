@@ -46,6 +46,8 @@ use Illuminate\Support\Str;
 
 class CreateArticlesFromTaskService
 {
+    private const FAQ_OUTLINE_INPUT_INSTRUCTION = 'Include one FAQ position before the conclusion. Use the exact heading `## Câu hỏi thường gặp`, assign zero target words, and do not generate FAQ questions or answers.';
+
     public function __construct(
         private readonly SeoCreateArticleSettingsService $settings,
         private readonly TaskTestInputResolver $inputResolver,
@@ -958,6 +960,10 @@ class CreateArticlesFromTaskService
         ArticleWritingSourceType $sourceType,
         ?string $contentNodeId = null,
     ): array {
+        if ($mode === ArticleWritingExecutionMode::PublishGraph) {
+            $context = $this->withFaqOutlineRequestInstruction($context, $task);
+        }
+
         if ($contentNodeId === null && $mode === ArticleWritingExecutionMode::ContentNode) {
             $contentNodeId = $this->roleResolver->requireNodeId(
                 $task,
@@ -1427,6 +1433,8 @@ class CreateArticlesFromTaskService
         TaskTestContext $context,
         string $outlineNodeId,
     ): array {
+        $context = $this->withFaqOutlineRequestInstruction($context, $task);
+
         $result = $this->workflows->run(new WorkflowRunRequest(
             definitionId: (int) $task->getKey(),
             definition: null,
@@ -1463,6 +1471,32 @@ class CreateArticlesFromTaskService
         }
 
         throw new \RuntimeException($message);
+    }
+
+    private function withFaqOutlineRequestInstruction(
+        TaskTestContext $context,
+        SeoTask $task,
+    ): TaskTestContext {
+        if (! (bool) config('specialized-workflow.requests_enabled', false)
+            || ! (bool) config('specialized-workflow.faq_enabled', false)
+        ) {
+            return $context;
+        }
+
+        $features = $this->workflowSnapshotBuilder->fromTask($task)->specializedFeatureRequests();
+        if (! (bool) ($features['faq']['requested'] ?? false)) {
+            return $context;
+        }
+
+        $variables = $context->variables;
+        $input = trim((string) ($variables['input'] ?? ''));
+        if (str_contains($input, self::FAQ_OUTLINE_INPUT_INSTRUCTION)) {
+            return $context;
+        }
+
+        $variables['input'] = trim($input."\n\n".self::FAQ_OUTLINE_INPUT_INSTRUCTION);
+
+        return $context->withVariables($variables);
     }
 
     /**

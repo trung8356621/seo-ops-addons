@@ -13,6 +13,9 @@ use Omnichannel\Addons\AiPrompt\Models\SeoTask;
 use Omnichannel\Addons\AiPrompt\Services\TaskWorkflowTestRunner;
 use Omnichannel\Addons\Content\Services\ArticleWritingExecutionService;
 use Omnichannel\Addons\ContentProjects\Services\CreateArticlesFromTaskService;
+use Omnichannel\Addons\ContentProjects\Services\WorkflowRoles\WorkflowExecutionRoleRegistry;
+use Omnichannel\Addons\ContentProjects\Services\WorkflowRoles\WorkflowExecutionRoleResolver;
+use Omnichannel\Addons\ContentProjects\Services\WorkflowRoles\WorkflowExecutionSnapshotBuilder;
 use Omnichannel\Addons\ContentProjects\Support\TaskTestContext;
 use Omnichannel\Addons\Content\Models\SeoArticle;
 use ReflectionClass;
@@ -90,6 +93,9 @@ final class CreateArticlesOutlineVocabularySystemCutoverContractTest extends Tes
 
     public function test_successful_system_result_maps_ordered_steps_and_scope(): void
     {
+        config()->set('specialized-workflow.requests_enabled', true);
+        config()->set('specialized-workflow.faq_enabled', true);
+
         $workflows = new class implements SystemWorkflowClient
         {
             public function validate(array $definition): array
@@ -109,6 +115,10 @@ final class CreateArticlesOutlineVocabularySystemCutoverContractTest extends Tes
                 \PHPUnit\Framework\Assert::assertSame(
                     'content_project_outline_vocabulary',
                     $request->context['source'] ?? null,
+                );
+                \PHPUnit\Framework\Assert::assertStringContainsString(
+                    'Include one FAQ position before the conclusion.',
+                    (string) ($request->input['input'] ?? ''),
                 );
                 \PHPUnit\Framework\Assert::assertFalse((bool) ($request->context['seed_from_artifact'] ?? true));
                 \PHPUnit\Framework\Assert::assertIsArray($request->context['task_test_context'] ?? null);
@@ -193,6 +203,13 @@ final class CreateArticlesOutlineVocabularySystemCutoverContractTest extends Tes
         $task = new SeoTask;
         $task->id = 42;
         $task->exists = true;
+        $task->flow_data = [
+            'nodes' => [
+                ['id' => 'outline', 'type' => 'prompt', 'data' => ['hook_key' => 'article.outline.structure.generate']],
+                ['id' => 'faq', 'type' => 'prompt', 'data' => ['hook_key' => 'article.faq.generate@0.1.0']],
+            ],
+            'edges' => [],
+        ];
 
         $steps = $method->invoke($service, $task, $context, 'n_outline');
         self::assertCount(2, $steps);
@@ -381,6 +398,11 @@ final class CreateArticlesOutlineVocabularySystemCutoverContractTest extends Tes
         $prop = $ref->getProperty('workflows');
         $prop->setAccessible(true);
         $prop->setValue($service, $workflows);
+        $registry = new WorkflowExecutionRoleRegistry();
+        $builder = new WorkflowExecutionSnapshotBuilder(new WorkflowExecutionRoleResolver($registry));
+        $snapshot = $ref->getProperty('workflowSnapshotBuilder');
+        $snapshot->setAccessible(true);
+        $snapshot->setValue($service, $builder);
 
         return $service;
     }
