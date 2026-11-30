@@ -20,6 +20,7 @@ final class ProductReviewWriteReadinessExemptionTest extends TestCase
         $method->setAccessible(true);
 
         self::assertTrue($method->invoke($guard, 'wordpress.product_review.sync'));
+        self::assertTrue($method->invoke($guard, 'article.sync_seo_meta'));
         self::assertFalse($method->invoke($guard, 'wordpress.article.sync'));
         self::assertFalse($method->invoke($guard, 'wordpress.media.upload'));
     }

@@ -94,7 +94,10 @@ final class WordPressWriteReadinessGuard
      */
     private function isExemptFromMediaSlugFix(string $operation): bool
     {
-        return $operation === 'wordpress.product_review.sync';
+        return in_array($operation, [
+            'article.sync_seo_meta',
+            'wordpress.product_review.sync',
+        ], true);
     }
 
     /**
