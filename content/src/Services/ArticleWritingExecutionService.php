@@ -659,6 +659,8 @@ class ArticleWritingExecutionService
         if ($ok) {
             $freshArticle = $article->fresh();
             if ($freshArticle instanceof SeoArticle) {
+                $persistHistory['featured_snippet_workflow'] = $this->applyFeaturedSnippetWorkflow($freshArticle, $variables);
+                $freshArticle = $freshArticle->fresh() ?? $freshArticle;
                 $persistHistory['faq_workflow'] = $this->applyFaqWorkflow($freshArticle, $variables);
                 $freshArticle = $freshArticle->fresh() ?? $freshArticle;
                 $persistHistory['metadata_workflow'] = $this->applyMetaDescriptionWorkflow($freshArticle, $variables);
@@ -893,6 +895,8 @@ class ArticleWritingExecutionService
                 ]);
                 $ctaArticle = $fresh ?? $article;
                 if ($ctaArticle instanceof SeoArticle) {
+                    $history['featured_snippet_workflow'] = $this->applyFeaturedSnippetWorkflow($ctaArticle, $variables);
+                    $ctaArticle = $ctaArticle->fresh() ?? $ctaArticle;
                     $history['faq_workflow'] = $this->applyFaqWorkflow($ctaArticle, $variables);
                     $ctaArticle = $ctaArticle->fresh() ?? $ctaArticle;
                     $history['metadata_workflow'] = $this->applyMetaDescriptionWorkflow($ctaArticle, $variables);
@@ -1408,6 +1412,17 @@ class ArticleWritingExecutionService
             : [];
 
         return app(\Omnichannel\Addons\Content\Services\SpecializedWorkflow\ArticleFaqWorkflowIntegration::class)
+            ->apply($article, $features);
+    }
+
+    /** @param array<string, mixed> $variables @return array<string, mixed> */
+    private function applyFeaturedSnippetWorkflow(SeoArticle $article, array $variables): array
+    {
+        $features = is_array($variables['specialized_features'] ?? null)
+            ? $variables['specialized_features']
+            : [];
+
+        return app(\Omnichannel\Addons\Content\Services\SpecializedWorkflow\ArticleFeaturedSnippetWorkflowIntegration::class)
             ->apply($article, $features);
     }
 
