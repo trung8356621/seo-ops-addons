@@ -10,6 +10,7 @@ namespace Omnichannel\Addons\ContentProjects\Support;
  * @phpstan-type NodeRow array{
  *     node_id: string,
  *     execution_role: string|null,
+ *     hook_key: string|null,
  *     prompt_id: int|null,
  *     type: string
  * }
@@ -55,6 +56,9 @@ final class WorkflowExecutionSnapshot
                 'node_id' => $nodeId,
                 'execution_role' => isset($row['execution_role'])
                     ? (trim((string) $row['execution_role']) ?: null)
+                    : null,
+                'hook_key' => isset($row['hook_key'])
+                    ? (trim(explode('@', (string) $row['hook_key'], 2)[0]) ?: null)
                     : null,
                 'prompt_id' => isset($row['prompt_id']) && (int) $row['prompt_id'] > 0
                     ? (int) $row['prompt_id']
@@ -112,5 +116,32 @@ final class WorkflowExecutionSnapshot
         }
 
         return null;
+    }
+
+    /** @return array<string, array{requested: true, node_id: string, hook_key: string}> */
+    public function specializedFeatureRequests(): array
+    {
+        $map = [
+            'article.title_suggestion' => 'title',
+            'article.meta_description_suggestion' => 'meta_description',
+            'article.faq.generate' => 'faq',
+            'article.featured_snippet.generate' => 'featured_snippet',
+            'article.cta.generate' => 'cta',
+        ];
+        $requests = [];
+        foreach ($this->nodes as $node) {
+            $hookKey = trim((string) ($node['hook_key'] ?? ''));
+            $feature = $map[$hookKey] ?? null;
+            if ($feature === null || isset($requests[$feature])) {
+                continue;
+            }
+            $requests[$feature] = [
+                'requested' => true,
+                'node_id' => $node['node_id'],
+                'hook_key' => $hookKey,
+            ];
+        }
+
+        return $requests;
     }
 }

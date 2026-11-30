@@ -29,10 +29,12 @@ final class WorkflowExecutionSnapshotBuilder
             }
             $role = $this->roleResolver->readRole($node);
             $promptId = isset($node['data']['promptId']) ? (int) $node['data']['promptId'] : 0;
+            $hookKey = $this->roleResolver->hookKeyForNode($node);
 
             $nodes[] = [
                 'node_id' => $nodeId,
                 'execution_role' => $role?->value,
+                'hook_key' => $hookKey !== '' ? $hookKey : null,
                 'prompt_id' => $promptId > 0 ? $promptId : null,
                 'type' => (string) ($node['type'] ?? ''),
             ];

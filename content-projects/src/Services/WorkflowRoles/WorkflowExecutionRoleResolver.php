@@ -18,6 +18,20 @@ class WorkflowExecutionRoleResolver
         private readonly WorkflowExecutionRoleRegistry $registry,
     ) {}
 
+    /** @param array<string, mixed> $node */
+    public function hookKeyForNode(array $node): string
+    {
+        $data = is_array($node['data'] ?? null) ? $node['data'] : [];
+        $promptId = isset($data['promptId']) ? (int) $data['promptId'] : 0;
+        $hook = trim((string) ($data['hook_key'] ?? $data['hookKey'] ?? ''));
+        $hook = $hook !== '' ? $hook : $this->promptHookKeyOrEmpty($promptId);
+        if (str_contains($hook, '@')) {
+            $hook = trim(explode('@', $hook, 2)[0]);
+        }
+
+        return $hook;
+    }
+
     /**
      * @param  array<string, mixed>  $node
      */
