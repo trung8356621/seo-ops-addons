@@ -97,7 +97,8 @@ final class SeoAuditRewriteIntakePersister
                 );
 
             if ((int) ($summary['added'] ?? 0) <= 0) {
-                $outcome = $result(SeoAuditRewriteBriefState::ITEM_SKIPPED, null, $this->skipReason($summary));
+                // Legitimate skips only; anything unexplained is a persistence failure (replayable).
+                $outcome = $result(SeoAuditRewriteBriefState::ITEM_SKIPPED, null, $this->skipReason($summary, $article, (int) $project->getKey()));
 
                 return;
             }
@@ -141,9 +142,13 @@ final class SeoAuditRewriteIntakePersister
     }
 
     /**
+     * Reason for a legitimate "no insert" outcome. Throws when the assignment reported a duplicate
+     * that no active task explains (e.g. a DB constraint error swallowed upstream): that is a
+     * persistence failure, never a silent skip.
+     *
      * @param  array<string, mixed>  $summary
      */
-    private function skipReason(array $summary): string
+    private function skipReason(array $summary, SeoArticle $article, int $projectId): string
     {
         if ((int) ($summary['overflow'] ?? 0) > 0) {
             return 'Draft capacity exceeded'.(isset($summary['code']) ? ' ('.$summary['code'].')' : '').'.';
@@ -152,7 +157,32 @@ final class SeoAuditRewriteIntakePersister
             return 'Article site does not match the project.';
         }
 
-        return 'Article is already planned.';
+        $articleId = (int) $article->getKey();
+        $holder = SeoProjectTask::query()->active()->where('article_id', $articleId)->orderBy('id')->first(['id', 'project_id']);
+        if ($holder instanceof SeoProjectTask) {
+            return 'Article is already planned (task #'.(int) $holder->id.', project #'.(int) $holder->project_id.').';
+        }
+        if ((int) ($summary['already_in_project'] ?? 0) > 0) {
+            return 'Article is already planned in another project or archived.';
+        }
+        $title = mb_strtolower(trim((string) ($article->title ?? '')));
+        if ((int) ($summary['duplicate'] ?? 0) > 0 && $title !== '') {
+            $sameSource = SeoProjectTask::query()->active()
+                ->where('project_id', $projectId)
+                ->where('type', SeoProjectTask::TYPE_REWRITE)
+                ->whereRaw('LOWER(TRIM(source_content)) = ?', [$title])
+                ->value('id');
+            if ($sameSource !== null) {
+                return 'Article is already planned (task #'.(int) $sameSource.', same source in this Draft).';
+            }
+        }
+
+        throw new \RuntimeException(sprintf(
+            'Rewrite Draft was not created for article:%d (assignment: added=%d, duplicate=%d) and no active task holds the article.',
+            $articleId,
+            (int) ($summary['added'] ?? 0),
+            (int) ($summary['duplicate'] ?? 0),
+        ));
     }
 
     private function assignment(): SeoIssueProjectTaskAssignmentService

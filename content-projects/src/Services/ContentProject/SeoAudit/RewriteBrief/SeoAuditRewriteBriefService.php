@@ -348,6 +348,7 @@ final class SeoAuditRewriteBriefService
     private function persistIntake(int $plannerRunId, array $item, array $row, ?int $actorId, mixed $promptResultId): array
     {
         $extras = [
+            'article_ref' => SeoAuditRewriteBriefState::intakeKey((int) ($item['article_id'] ?? 0)),
             'prompt_result_id' => $promptResultId !== null ? (int) $promptResultId : null,
             'suggestion_reason' => (string) ($row['suggestion_reason'] ?? ''),
             'source_signal' => (string) ($row['source_signal'] ?? ''),
@@ -456,7 +457,7 @@ final class SeoAuditRewriteBriefService
                 } else {
                     $item['attempts'] = (int) ($item['attempts'] ?? 0) + 1;
                 }
-                foreach (['suggestion_reason', 'source_signal', 'dna_phrases', 'gallery_description', 'failure_stage', 'exception'] as $extra) {
+                foreach (['article_ref', 'suggestion_reason', 'source_signal', 'dna_phrases', 'gallery_description', 'failure_stage', 'exception'] as $extra) {
                     if (array_key_exists($extra, $outcome)) {
                         $item[$extra] = $outcome[$extra];
                     }

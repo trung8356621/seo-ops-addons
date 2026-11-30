@@ -5,18 +5,32 @@ declare(strict_types=1);
 namespace Omnichannel\Addons\ContentProjects\Services;
 
 use Omnichannel\Addons\ContentProjects\Enums\ContentProjectErrorCode;
+use Omnichannel\Addons\ContentProjects\Enums\SeoProjectTaskEventType;
 use Omnichannel\Addons\ContentProjects\Models\SeoProjectTask;
 use Omnichannel\Addons\ContentProjects\Support\ProjectTaskSourceKeyGenerator;
 use Illuminate\Database\QueryException;
+use Illuminate\Support\Facades\DB;
 use Illuminate\Validation\ValidationException;
 
 /**
- * Race-safe task create under UNIQUE(project_id, source_key).
+ * Race-safe task create under UNIQUE(project_id, source_key) and the global UNIQUE(article_id).
+ *
+ * UNIQUE(article_id) also covers archived tasks. An archived task never blocks a new assignment:
+ * its article_id is released (set NULL) in the same transaction as the INSERT, and the release is
+ * recorded as a task event (the TaskArchived event already keeps the original article_id).
+ * An active task holding the article still blocks (ArticleAlreadyLinked).
  */
 final class SeoProjectTaskUniqueWriter
 {
+    public const CONSTRAINT_SOURCE_KEY = 'source_key';
+
+    public const CONSTRAINT_ARTICLE_ID = 'article_id';
+
+    public const RELEASE_REASON = 'article_released_for_reassignment';
+
     public function __construct(
         private readonly ProjectTaskSourceKeyGenerator $sourceKeys,
+        private readonly ?SeoProjectTaskEventRecorder $events = null,
     ) {}
 
     /**
@@ -87,10 +101,46 @@ final class SeoProjectTaskUniqueWriter
             return $existing;
         }
 
+        $articleId = (int) ($attributes['article_id'] ?? 0);
+
         try {
-            return SeoProjectTask::query()->create($attributes);
+            // Savepoint when nested: a failed INSERT also rolls back the archived-holder release.
+            return DB::connection((new SeoProjectTask)->getConnectionName())->transaction(
+                function () use ($attributes, $articleId): SeoProjectTask {
+                    $released = $articleId > 0 ? $this->releaseArchivedArticleHolders($articleId) : [];
+                    $task = SeoProjectTask::query()->create($attributes);
+                    foreach ($released as $releasedTask) {
+                        $this->events()->record(
+                            $releasedTask,
+                            SeoProjectTaskEventType::TaskUpdated,
+                            (string) $releasedTask->status,
+                            (string) $releasedTask->status,
+                            [
+                                'reason' => self::RELEASE_REASON,
+                                'task_id' => (int) $releasedTask->id,
+                                'article_id' => $articleId,
+                                'archived_at' => (string) $releasedTask->archived_at,
+                                'replaced_by_task_id' => (int) $task->id,
+                                'replaced_by_project_id' => (int) $task->project_id,
+                            ],
+                        );
+                    }
+
+                    return $task;
+                }
+            );
         } catch (QueryException $exception) {
-            if (! $this->isSourceKeyUniqueViolation($exception)) {
+            $constraint = self::violatedUniqueConstraint($exception);
+            if ($constraint === self::CONSTRAINT_ARTICLE_ID && $articleId > 0
+                && SeoProjectTask::query()->active()->where('article_id', $articleId)->exists()
+            ) {
+                // Legitimate duplicate: an active task already owns this article.
+                throw ValidationException::withMessages([
+                    'article_id' => ContentProjectErrorCode::ArticleAlreadyLinked->value,
+                ]);
+            }
+            if ($constraint !== self::CONSTRAINT_SOURCE_KEY) {
+                // Unexpected persistence failure: never disguise it as a duplicate.
                 throw $exception;
             }
 
@@ -109,17 +159,73 @@ final class SeoProjectTaskUniqueWriter
         }
     }
 
-    private function isSourceKeyUniqueViolation(QueryException $exception): bool
+    /**
+     * Archived tasks holding $articleId (locked). Their article_id is set NULL; history stays in events.
+     *
+     * @return list<SeoProjectTask>
+     */
+    private function releaseArchivedArticleHolders(int $articleId): array
     {
-        $message = $exception->getMessage();
+        $holders = SeoProjectTask::withTrashed()
+            ->where('article_id', $articleId)
+            ->whereNotNull('archived_at')
+            ->lockForUpdate()
+            ->get()
+            ->all();
+        if ($holders === []) {
+            return [];
+        }
+        SeoProjectTask::withTrashed()
+            ->whereKey(array_map(static fn (SeoProjectTask $t): int => (int) $t->id, $holders))
+            ->update(['article_id' => null]);
 
-        return (string) $exception->getCode() === '23000'
-            && (
-                str_contains($message, 'seo_project_tasks_project_id_source_key_unique')
-                || (str_contains($message, 'source_key') && (
-                    str_contains($message, 'Duplicate')
-                    || str_contains($message, 'UNIQUE')
-                ))
-            );
+        return $holders;
+    }
+
+    /**
+     * Which UNIQUE constraint of seo_project_tasks was violated, read from the driver error only
+     * (errorInfo), never from the SQL text (an INSERT always mentions every column).
+     */
+    public static function violatedUniqueConstraint(QueryException $exception): ?string
+    {
+        $info = is_array($exception->errorInfo ?? null) ? $exception->errorInfo : [];
+        $state = (string) ($info[0] ?? $exception->getCode());
+        if ($state !== '23000' && $state !== '23505') {
+            return null;
+        }
+        $driverMessage = (string) ($info[2] ?? '');
+
+        if (preg_match('/UNIQUE constraint failed: (.+)$/', $driverMessage, $m) === 1) {
+            // SQLite reports columns, not the index name.
+            $columns = array_map(static fn (string $c): string => (string) preg_replace('/^.*\./', '', trim($c)), explode(',', $m[1]));
+            sort($columns);
+
+            return match ($columns) {
+                ['project_id', 'source_key'] => self::CONSTRAINT_SOURCE_KEY,
+                ['article_id'] => self::CONSTRAINT_ARTICLE_ID,
+                default => null,
+            };
+        }
+
+        $name = null;
+        if (preg_match("/for key '([^']+)'/", $driverMessage, $m) === 1) {
+            $name = $m[1]; // MySQL (8.x prefixes "table.")
+        } elseif (preg_match('/unique constraint "([^"]+)"/i', $driverMessage, $m) === 1) {
+            $name = $m[1]; // PostgreSQL
+        }
+        if ($name === null) {
+            return null;
+        }
+
+        return match ((string) preg_replace('/^.*\./', '', $name)) {
+            'seo_project_tasks_project_id_source_key_unique' => self::CONSTRAINT_SOURCE_KEY,
+            'seo_project_tasks_article_id_unique' => self::CONSTRAINT_ARTICLE_ID,
+            default => null,
+        };
+    }
+
+    private function events(): SeoProjectTaskEventRecorder
+    {
+        return $this->events ?? app(SeoProjectTaskEventRecorder::class);
     }
 }
