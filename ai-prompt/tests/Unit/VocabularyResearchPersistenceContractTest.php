@@ -11,7 +11,6 @@ use Omnichannel\Addons\AiPrompt\Services\TaskWorkflowTestRunner;
 use Omnichannel\Addons\ContentProjects\Services\CreateArticlesFromTaskService;
 use Omnichannel\Addons\SearchIntelligence\Services\KeywordIntelligence\VocabularyKeywordIntelligenceIngestionService;
 use Omnichannel\Addons\SearchIntelligence\Support\KeywordIntelligence\KeywordItemPresenter;
-use Omnichannel\Addons\SearchIntelligence\Support\KeywordIntelligence\KeywordSourceNormalizer;
 use Omnichannel\Addons\Seo\Services\WorkflowKeywordResearchService;
 use PHPUnit\Framework\TestCase;
 use ReflectionClass;
@@ -92,17 +91,18 @@ final class VocabularyResearchPersistenceContractTest extends TestCase
         self::assertStringContainsString('ingestVocabularySuggestGroupsSafe', $svcSrc);
     }
 
-    public function test_content_project_outline_only_uses_graph_not_single_step(): void
+    public function test_content_project_outline_only_uses_canonical_system_workflow_and_persists_artifacts(): void
     {
         $src = (string) file_get_contents(
             (string) (new ReflectionClass(CreateArticlesFromTaskService::class))->getFileName(),
         );
-        $outlineOnlyPos = strpos($src, 'Outline-only:');
-        self::assertNotFalse($outlineOnlyPos);
-        $chunk = substr($src, $outlineOnlyPos, 1800);
-        self::assertStringContainsString('runFromNodeId', $chunk);
-        self::assertStringContainsString('WorkflowExecutionScope::OutlineVocabulary', $chunk);
-        self::assertStringNotContainsString('runSingleStep', $chunk);
+        self::assertStringContainsString('runOutlineVocabularyViaSystemWorkflow', $src);
+        self::assertStringContainsString('WorkflowExecutionMode::FromNode', $src);
+        self::assertStringContainsString('WorkflowGraphScope::OutlineVocabulary', $src);
+        self::assertStringContainsString('applyParsedMetaFromSteps', $src);
+        self::assertStringContainsString('finalizeWorkflowGraphRun', $src);
+        self::assertStringNotContainsString('$this->workflowRunner->runFromNodeId(', $src);
+        self::assertStringNotContainsString('$this->workflowRunner->runSingleStep(', $src);
     }
 
     public function test_runner_outline_vocabulary_scope_keeps_save_action(): void
@@ -131,17 +131,18 @@ final class VocabularyResearchPersistenceContractTest extends TestCase
         self::assertStringNotContainsString('article.outline.generate', $ingest);
     }
 
-    public function test_vocabulary_suggest_tag_distinct_from_mcp(): void
+    public function test_presenter_exposes_current_operational_state_not_retired_source_tags(): void
     {
         $src = (string) file_get_contents(
             (string) (new ReflectionClass(KeywordItemPresenter::class))->getFileName(),
         );
-        self::assertStringContainsString('keyword_item_tag_vocabulary_suggest', $src);
-        self::assertStringContainsString('keyword_item_tag_mcp_suggest', $src);
-        self::assertStringContainsString('KeywordSourceNormalizer::AI_GENERATED', $src);
-        self::assertStringContainsString('KeywordSourceNormalizer::KEYWORD_DISCOVERY', $src);
-        self::assertSame('ai_generated', KeywordSourceNormalizer::AI_GENERATED);
-        self::assertSame('keyword_discovery', KeywordSourceNormalizer::KEYWORD_DISCOVERY);
+        self::assertStringContainsString("'code' => 'seo_hidden'", $src);
+        self::assertStringContainsString("'code' => 'mcp_excluded'", $src);
+        self::assertStringContainsString("'code' => 'mcp_included'", $src);
+        self::assertStringNotContainsString('keyword_item_tag_vocabulary_suggest', $src);
+        self::assertStringNotContainsString('keyword_item_tag_mcp_suggest', $src);
+        self::assertStringNotContainsString('KeywordSourceNormalizer::AI_GENERATED', $src);
+        self::assertStringNotContainsString('KeywordSourceNormalizer::KEYWORD_DISCOVERY', $src);
     }
 
     public function test_persistence_survives_optional_prompt_audit_reference(): void
