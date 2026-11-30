@@ -661,6 +661,7 @@ class ArticleWritingExecutionService
             if ($freshArticle instanceof SeoArticle) {
                 $persistHistory['faq_workflow'] = $this->applyFaqWorkflow($freshArticle, $variables);
                 $freshArticle = $freshArticle->fresh() ?? $freshArticle;
+                $persistHistory['metadata_workflow'] = $this->applyMetaDescriptionWorkflow($freshArticle, $variables);
                 $persistHistory['cta_automation'] = $this->attachGeneratedCtas($freshArticle);
             }
         }
@@ -894,6 +895,7 @@ class ArticleWritingExecutionService
                 if ($ctaArticle instanceof SeoArticle) {
                     $history['faq_workflow'] = $this->applyFaqWorkflow($ctaArticle, $variables);
                     $ctaArticle = $ctaArticle->fresh() ?? $ctaArticle;
+                    $history['metadata_workflow'] = $this->applyMetaDescriptionWorkflow($ctaArticle, $variables);
                     $history['cta_automation'] = $this->attachGeneratedCtas($ctaArticle);
                 }
             }
@@ -1407,6 +1409,17 @@ class ArticleWritingExecutionService
 
         return app(\Omnichannel\Addons\Content\Services\SpecializedWorkflow\ArticleFaqWorkflowIntegration::class)
             ->apply($article, $features);
+    }
+
+    /** @param array<string, mixed> $variables @return array<string, mixed> */
+    private function applyMetaDescriptionWorkflow(SeoArticle $article, array $variables): array
+    {
+        $features = is_array($variables['specialized_features'] ?? null)
+            ? $variables['specialized_features']
+            : [];
+
+        return app(\Omnichannel\Addons\Content\Services\SpecializedWorkflow\ArticleMetadataWorkflowIntegration::class)
+            ->applyMetaDescription($article, $variables, $features);
     }
 
     /**

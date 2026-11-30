@@ -605,6 +605,12 @@ final class PromptTestPublishService implements ArticleBodyPublishPort
         }
     }
 
+    /** @param array<string, mixed> $variables */
+    public function persistSuggestedMetaDescription(SeoArticle $article, string $metaDescription, array $variables = []): void
+    {
+        $this->persistMetaDescription($article, $metaDescription, $variables);
+    }
+
     private function persistOutlineAndKeywords(SeoArticle $article, string $markdown): void
     {
         $outlineJson = $this->outlineParser->parse($markdown);

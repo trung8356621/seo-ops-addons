@@ -471,6 +471,22 @@ class CreateArticlesFromTaskService
         $context = $this->protectExistingArticleMetadata($context);
         $task = $this->resolvePublishWorkflowTask();
 
+        if ((bool) config('specialized-workflow.requests_enabled', false)
+            && (bool) config('specialized-workflow.metadata_enabled', false)
+            && ! ($context->article instanceof SeoArticle && $context->article->exists)
+        ) {
+            $snapshot = $this->workflowSnapshotBuilder->fromTask($task);
+            $suggestedTitle = app(\Omnichannel\Addons\Content\Services\SpecializedWorkflow\ArticleMetadataWorkflowIntegration::class)
+                ->suggestTitle($context->variables, $snapshot->specializedFeatureRequests());
+            if (is_string($suggestedTitle) && trim($suggestedTitle) !== '') {
+                $context = $context->withVariables(array_merge($context->variables, [
+                    'post_title' => trim($suggestedTitle),
+                    'title' => trim($suggestedTitle),
+                    '_phase2_title_suggested_before_outline' => '1',
+                ]));
+            }
+        }
+
         $resolvedSiteId = (int) ($context->siteId ?? $siteId);
         $this->assertSiteAccessible($resolvedSiteId);
         $keyword = ContentProjectItemIdentity::topic(
