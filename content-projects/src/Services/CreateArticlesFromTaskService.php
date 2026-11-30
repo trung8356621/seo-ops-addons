@@ -29,6 +29,7 @@ use Omnichannel\Addons\ContentProjects\Services\WorkflowRoles\WorkflowExecutionS
 use Omnichannel\Addons\Content\Support\ArticleWritingExecutionContext;
 use Omnichannel\Addons\Content\Support\ArticleWritingInput;
 use Omnichannel\Addons\ContentProjects\Support\ContentProject\ContentProjectItemIdentity;
+use Omnichannel\Addons\ContentProjects\Support\ContentProject\ContentProjectTaskCanonicalInputBuilder;
 use Omnichannel\Addons\ContentProjects\Support\ContentProject\ContentProjectOutlineReviewCheckpoint;
 use Omnichannel\Addons\SearchFoundation\Services\DomainLinkListKeywordSyncService;
 use Omnichannel\Addons\SearchIntelligence\Support\KeywordFocusAttach;
@@ -1560,10 +1561,25 @@ class CreateArticlesFromTaskService
             return $context;
         }
 
-        $title = trim((string) ($article->title ?? ''));
         $protected = [
             PromptTestPublishService::VAR_PROTECT_METADATA => '1',
         ];
+
+        // SEO Audit AI Rewrite: the title approved in Draft is used for execution + publish.
+        // Article id / slug / URL stay (publish keeps an existing slug; same article row is updated).
+        $approvedTitle = (string) ($context->variables[ContentProjectTaskCanonicalInputBuilder::VAR_REWRITE_BRIEF_APPROVED] ?? '') === '1'
+            ? trim((string) ($context->variables[ContentProjectTaskCanonicalInputBuilder::VAR_REWRITE_APPROVED_TITLE] ?? ''))
+            : '';
+        if ($approvedTitle !== '') {
+            return $context->withVariables(array_merge($context->variables, $protected, [
+                'post_title' => $approvedTitle,
+                'title' => $approvedTitle,
+                '_protect_article_title' => '1',
+                '_item_title_protection' => 'reviewed',
+            ]));
+        }
+
+        $title = trim((string) ($article->title ?? ''));
         if ($title !== '') {
             $protected = array_merge($protected, [
                 'post_title' => $title,

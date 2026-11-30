@@ -114,13 +114,16 @@ final class NewContentSuggestionStructuredResult
 
     /**
      * OUTPUT CONTRACT footer appended to planning brief (consumed via {{brief}}).
+     * Single backend-owned output contract for Prompt #25 (Idea Generation Create + SEO Audit Rewrite).
      *
      * @param  list<string>  $allowedClusterRefs  When non-empty, every item MUST include cluster_ref from this set + dna_phrases.
+     * @param  bool  $exactlyOnePerRef  Rewrite: exactly one object per allowed cluster_ref (article_ref).
      */
     public static function outputContractFooter(
         string $contentType,
         int $quantity,
         array $allowedClusterRefs = [],
+        bool $exactlyOnePerRef = false,
     ): string {
         $isProduct = $contentType === NewContentSuggestionOptions::CONTENT_TYPE_PRODUCT;
         $qty = max(1, $quantity);
@@ -171,6 +174,10 @@ final class NewContentSuggestionStructuredResult
             $lines[] = 'dna_phrases = list of DNA/angle phrases this specific candidate implements for that cluster (may include user-specified DNA or AI-filled missing slots for the same cluster).';
             $lines[] = 'Do not copy DNA phrases across clusters. Do not invent cluster names.';
             $lines[] = 'Prefer source_signal=cluster_gap when the candidate fills a selected note/topic gap.';
+            if ($exactlyOnePerRef) {
+                $lines[] = 'EXACTLY ONE RESULT PER cluster_ref: return exactly '.count($allowedClusterRefs)
+                    .' objects — one for each allowed cluster_ref; never two objects with the same cluster_ref; never omit one.';
+            }
         }
 
         return implode("\n", $lines);
@@ -186,6 +193,7 @@ final class NewContentSuggestionStructuredResult
         string $contentType,
         int $quantity,
         array $allowedClusterRefs = [],
+        bool $exactlyOnePerRef = false,
     ): string {
         $snippet = trim($invalidRaw);
         if (mb_strlen($snippet) > 6000) {
@@ -203,7 +211,7 @@ final class NewContentSuggestionStructuredResult
             'Do not add new suggestions. Do not invent new keywords. Do not explain.',
             $attributionHint,
             'Return only valid JSON.',
-            NewContentSuggestionStructuredResult::outputContractFooter($contentType, $quantity, $allowedClusterRefs),
+            NewContentSuggestionStructuredResult::outputContractFooter($contentType, $quantity, $allowedClusterRefs, $exactlyOnePerRef),
             '',
             'INVALID PREVIOUS RESPONSE:',
             $snippet,

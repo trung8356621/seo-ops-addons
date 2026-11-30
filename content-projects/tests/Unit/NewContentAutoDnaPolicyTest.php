@@ -196,11 +196,14 @@ final class NewContentAutoDnaPolicyTest extends TestCase
     {
         $src = (string) file_get_contents(
             (string) (new ReflectionClass(NewContentSuggestionPlannerService::class))->getFileName(),
-        );
+        )
+            // Discovery call path moved to the shared executor/transport (golden: PlanningDiscoveryPromptExecutorGoldenTest).
+            .(string) file_get_contents((string) (new ReflectionClass(\Omnichannel\Addons\ContentProjects\Services\ContentProject\NewContent\PlanningDiscoveryPromptExecutor::class))->getFileName())
+            .(string) file_get_contents((string) (new ReflectionClass(\Omnichannel\Addons\ContentProjects\Services\ContentProject\NewContent\BridgePlanningPromptTransport::class))->getFileName());
         self::assertStringContainsString('NewContentAutoDnaPolicy', $src);
         self::assertStringContainsString("'automation_policy'", $src);
 
-        $method = new ReflectionMethod(NewContentSuggestionPlannerService::class, 'runDiscoveryPrompt');
+        $method = new ReflectionMethod(\Omnichannel\Addons\ContentProjects\Services\ContentProject\NewContent\PlanningDiscoveryPromptExecutor::class, 'execute');
         self::assertGreaterThanOrEqual(9, $method->getNumberOfParameters());
 
         $gen = (string) file_get_contents(

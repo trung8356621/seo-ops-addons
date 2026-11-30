@@ -10,6 +10,7 @@ use Omnichannel\Addons\ContentProjects\Models\SeoContentProjectTaskPlanningAttri
 use Omnichannel\Addons\ContentProjects\Models\SeoProject;
 use Omnichannel\Addons\ContentProjects\Models\SeoProjectRunItem;
 use Omnichannel\Addons\ContentProjects\Models\SeoProjectTask;
+use Omnichannel\Addons\ContentProjects\Services\ContentProject\SeoAudit\RewriteBrief\SeoAuditRewriteBriefState;
 use Omnichannel\Addons\ContentProjects\Services\ContentProject\Application\Commands\SplitDraftContentProjectCommand;
 use Omnichannel\Addons\ContentProjects\Services\ContentProject\AuditNotes\GeneratedTopicMaterializer;
 use Omnichannel\Addons\ContentProjects\Services\ContentProject\ContentProjectExecutionPackingService;
@@ -224,6 +225,7 @@ final class SplitDraftContentProjectService
                 throw new InvalidArgumentException('One or more items are no longer in this Draft.');
             }
 
+            $rewriteBriefState = new SeoAuditRewriteBriefState;
             foreach ($assignableTaskIds as $taskId) {
                 $task = $tasks->get($taskId);
                 if (! $task instanceof SeoProjectTask) {
@@ -231,6 +233,7 @@ final class SplitDraftContentProjectService
                 }
                 $this->assertTaskSplittable($task);
                 $this->assertTaskReviewed($task);
+                $this->assertRewriteBriefReady($task, $rewriteBriefState);
             }
 
             $touchedProjects = [];
@@ -860,6 +863,17 @@ final class SplitDraftContentProjectService
             throw new InvalidArgumentException(
                 'Item '.$task->id.' is missing Domain (site_id) and cannot be moved to an execution project.',
             );
+        }
+    }
+
+    /**
+     * SEO Audit AI Rewrite flow: execution only with a valid approved Content Brief.
+     */
+    private function assertRewriteBriefReady(SeoProjectTask $task, SeoAuditRewriteBriefState $state): void
+    {
+        $reason = $state->blockingReason($task);
+        if ($reason !== null) {
+            throw new InvalidArgumentException($reason);
         }
     }
 

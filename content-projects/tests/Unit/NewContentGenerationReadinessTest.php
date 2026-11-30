@@ -168,7 +168,10 @@ final class NewContentGenerationReadinessTest extends TestCase
                 \Omnichannel\Addons\ContentProjects\Services\ContentProject\NewContent\NewContentSuggestionPlannerService::class,
             ))->getFileName(),
         );
-        self::assertStringContainsString("hookKey: 'keyword.discovery.structured'", $planner);
-        self::assertStringContainsString('getProjectKeywordsPromptId', $planner);
+        // Discovery call path lives in the shared executor (HOOK_KEY) + bridge transport (Settings binding).
+        self::assertStringContainsString('discoveryExecutor()', $planner);
+        self::assertSame('keyword.discovery.structured', \Omnichannel\Addons\ContentProjects\Services\ContentProject\NewContent\PlanningDiscoveryPromptExecutor::HOOK_KEY);
+        $transport = (string) file_get_contents((string) (new ReflectionClass(\Omnichannel\Addons\ContentProjects\Services\ContentProject\NewContent\BridgePlanningPromptTransport::class))->getFileName());
+        self::assertStringContainsString('getBoundPromptId($hookKey)', $transport);
     }
 }

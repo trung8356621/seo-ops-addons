@@ -5,6 +5,8 @@ declare(strict_types=1);
 namespace Omnichannel\Addons\ContentProjects\Support\ContentProject;
 
 use Omnichannel\Addons\ContentProjects\Models\SeoProjectTask;
+use Omnichannel\Addons\ContentProjects\Services\ContentProject\SeoAudit\RewriteBrief\SeoAuditRewriteBriefState;
+use InvalidArgumentException;
 
 /**
  * Builds the canonical Task {{input}} subject for prompts (Outline/Vocabulary/…).
@@ -12,6 +14,15 @@ use Omnichannel\Addons\ContentProjects\Models\SeoProjectTask;
  */
 final class ContentProjectTaskCanonicalInputBuilder
 {
+    /** Set by stamp() for SEO Audit AI Rewrite tasks whose brief/title/keyword were approved in Draft. */
+    public const VAR_REWRITE_BRIEF_APPROVED = 'rewrite_brief_approved';
+
+    /** Approved (Draft) title used for execution + publish. */
+    public const VAR_REWRITE_APPROVED_TITLE = 'rewrite_approved_title';
+
+    /** Current title of the existing article (reference only — never the target title). */
+    public const VAR_EXISTING_ARTICLE_TITLE = 'existing_article_title';
+
     /**
      * Subject for REWRITE: the existing article title carries the search intent and specific
      * entities (e.g. "TOP 8 …", a named product model); the focus keyword is the SEO anchor.
@@ -21,6 +32,10 @@ final class ContentProjectTaskCanonicalInputBuilder
      */
     public static function forRewrite(array $variables): string
     {
+        if ((string) ($variables[self::VAR_REWRITE_BRIEF_APPROVED] ?? '') === '1') {
+            return self::forApprovedRewrite($variables);
+        }
+
         $keyword = ContentProjectItemIdentity::normalize(
             isset($variables['focus_keyword'])
                 ? (string) $variables['focus_keyword']
@@ -40,6 +55,56 @@ final class ContentProjectTaskCanonicalInputBuilder
             $lines[] = 'Tiêu đề bài hiện có: '.$title;
         }
         $lines[] = 'Từ khóa chính: '.$keyword;
+
+        return implode("\n", $lines);
+    }
+
+    /**
+     * Approved AI Rewrite (SEO Audit flow): same structured input as CREATE (approved title, focus keyword,
+     * Content Brief, product type) + the existing article title as reference when it differs.
+     * Never includes the SEO Audit reason (description / rewrite_notes).
+     *
+     * @param  array<string, mixed>  $variables
+     */
+    public static function forApprovedRewrite(array $variables): string
+    {
+        $lines = [];
+
+        $title = ContentProjectItemIdentity::normalize(
+            (string) ($variables[self::VAR_REWRITE_APPROVED_TITLE] ?? $variables['post_title'] ?? $variables['title'] ?? ''),
+        );
+        if ($title !== '') {
+            $lines[] = 'Ý tưởng: '.$title;
+        }
+
+        $existingTitle = ContentProjectItemIdentity::normalize((string) ($variables[self::VAR_EXISTING_ARTICLE_TITLE] ?? ''));
+        if ($existingTitle !== '' && mb_strtolower($existingTitle) !== mb_strtolower($title)) {
+            $lines[] = 'Tiêu đề bài hiện có: '.$existingTitle;
+        }
+
+        $keyword = ContentProjectItemIdentity::normalize(
+            isset($variables['focus_keyword'])
+                ? (string) $variables['focus_keyword']
+                : (isset($variables['keyword']) ? (string) $variables['keyword'] : null),
+        );
+        if ($keyword !== '') {
+            $lines[] = 'Từ khóa chính: '.$keyword;
+        }
+
+        $brief = trim((string) ($variables['secondary_description'] ?? ''));
+        if ($brief !== '') {
+            $lines[] = 'Mô tả: '.$brief;
+        }
+
+        $topic = ContentProjectItemIdentity::effectiveSubject($title !== '' ? $title : null, $keyword);
+        if ($topic !== '' && $topic !== $title && $topic !== $keyword) {
+            $lines[] = 'Chủ đề: '.$topic;
+        }
+
+        $loaiSanPham = trim((string) ($variables['loai_san_pham'] ?? ''));
+        if ($loaiSanPham !== '') {
+            $lines[] = 'Loại sản phẩm: '.$loaiSanPham;
+        }
 
         return implode("\n", $lines);
     }
@@ -134,6 +199,7 @@ final class ContentProjectTaskCanonicalInputBuilder
         }
 
         if ($type === SeoProjectTask::TYPE_REWRITE) {
+            $variables = self::applyRewriteBriefGate($variables, $task);
             $input = self::forRewrite($variables);
         } else {
             $input = self::forCreate($variables, $task);
@@ -141,6 +207,52 @@ final class ContentProjectTaskCanonicalInputBuilder
 
         if ($input !== '') {
             $variables['input'] = $input;
+        }
+
+        return $variables;
+    }
+
+    /**
+     * SEO Audit AI Rewrite flow: fail closed when the brief is not approved; otherwise stamp the approved
+     * title / existing title / brief markers. Tasks outside the flow are returned unchanged.
+     *
+     * @param  array<string, mixed>  $variables
+     * @return array<string, mixed>
+     */
+    public static function applyRewriteBriefGate(array $variables, ?SeoProjectTask $task, ?SeoAuditRewriteBriefState $state = null): array
+    {
+        if (! $task instanceof SeoProjectTask || ! $task->exists || (int) $task->getKey() <= 0) {
+            return $variables;
+        }
+
+        $state ??= new SeoAuditRewriteBriefState;
+        if (! $state->isFlowTask($task)) {
+            return $variables;
+        }
+        if (! $state->isApproved($task)) {
+            throw new InvalidArgumentException((string) $state->blockingReason($task));
+        }
+
+        $approvedTitle = ContentProjectItemIdentity::normalize(isset($task->title) ? (string) $task->title : null);
+        $variables[self::VAR_REWRITE_BRIEF_APPROVED] = '1';
+        if ($approvedTitle !== '') {
+            $variables[self::VAR_REWRITE_APPROVED_TITLE] = $approvedTitle;
+            $variables['post_title'] = $approvedTitle;
+            $variables['title'] = $approvedTitle;
+        }
+        $article = $task->article;
+        $existingTitle = $article !== null ? ContentProjectItemIdentity::normalize((string) ($article->title ?? '')) : '';
+        if ($existingTitle !== '') {
+            $variables[self::VAR_EXISTING_ARTICLE_TITLE] = $existingTitle;
+        }
+        $brief = trim((string) ($task->secondary_description ?? ''));
+        $variables['secondary_description'] = $brief;
+        $variables['description'] = $brief;
+        if (SeoProjectTask::normalizePostType($task->post_type ?? null) === SeoProjectTask::POST_TYPE_PRODUCT) {
+            $loai = trim((string) ($task->loai_san_pham ?? ''));
+            if ($loai !== '') {
+                $variables['loai_san_pham'] = $loai;
+            }
         }
 
         return $variables;

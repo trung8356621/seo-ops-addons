@@ -8,6 +8,7 @@ use Omnichannel\Addons\Content\Filament\Resources\ArticleResource;
 use Omnichannel\Addons\Content\Models\SeoArticle;
 use Omnichannel\Addons\Content\Support\ArticleContentClassification;
 use Omnichannel\Addons\ContentProjects\Models\SeoContentProjectItemOrigin;
+use Omnichannel\Addons\ContentProjects\Services\ContentProject\SeoAudit\RewriteBrief\SeoAuditRewriteBriefState;
 use Omnichannel\Addons\ContentProjects\Models\SeoProject;
 use Omnichannel\Addons\ContentProjects\Models\SeoProjectTask;
 use Omnichannel\Addons\ContentProjects\Services\ContentProject\SeoAudit\SeoAuditCheckIndexUrl;
@@ -20,6 +21,8 @@ use Illuminate\Support\Facades\Schema;
  */
 final class ContentProjectDraftPlanningItemsReadModel
 {
+    private ?SeoAuditRewriteBriefState $rewriteBriefState = null;
+
     /**
      * @param  array{
      *     review?: string,
@@ -67,6 +70,8 @@ final class ContentProjectDraftPlanningItemsReadModel
         $this->applyDomainScopeToQuery($query, $domainFilter);
 
         $tasks = $query->get();
+        $this->rewriteBriefState = new SeoAuditRewriteBriefState;
+        $this->rewriteBriefState->preloadForTasks($tasks);
 
         $rows = [];
         $unreviewed = 0;
@@ -262,9 +267,19 @@ final class ContentProjectDraftPlanningItemsReadModel
             $rewriteReason = $rewriteReason !== '' ? $rewriteReason : null;
         }
 
+        // SEO Audit AI Rewrite flow: editable Content Brief (secondary_description, same UI as Create)
+        // shown together with the read-only SEO Audit reason.
+        $rewriteBriefStatus = $type === SeoProjectTask::TYPE_REWRITE && $this->rewriteBriefState !== null
+            ? $this->rewriteBriefState->statusForTask($task)
+            : null;
+        $isAiRewriteBrief = $rewriteBriefStatus !== null;
+        if ($isAiRewriteBrief) {
+            $planningDescription = $secondaryDescription !== '' ? $secondaryDescription : null;
+        }
+
         $productDescription = ($isProductPostType && $taskDescription !== '') ? $taskDescription : null;
         // Display convenience: Create → planning brief; Rewrite/Improve → SEO reason (never both).
-        $description = $isCreate ? $planningDescription : $rewriteReason;
+        $description = ($isCreate || $isAiRewriteBrief) ? $planningDescription : $rewriteReason;
 
         $keyword = trim((string) ($task->keyword ?? $task->source_content ?? ''));
         $plannerRunId = ($origin instanceof SeoContentProjectItemOrigin && (int) ($origin->planner_run_id ?? 0) > 0)
@@ -310,7 +325,8 @@ final class ContentProjectDraftPlanningItemsReadModel
             'planning_description' => $planningDescription,
             'rewrite_reason' => $rewriteReason,
             'description' => $description,
-            'can_edit_description' => $isCreate,
+            'can_edit_description' => $isCreate || $isAiRewriteBrief,
+            'rewrite_brief_status' => $rewriteBriefStatus,
             'product_description' => $productDescription,
             'keyword' => $keyword !== '' ? $keyword : null,
             'icon_kind' => $iconKind,

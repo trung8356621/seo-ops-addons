@@ -25,6 +25,12 @@ final class NewContentGenerationBatchPolicy
 
     public const BATCH_PAID_STANDARD = 20;
 
+    /**
+     * Hard ceiling of results per AI request (Idea Generation + SEO Audit Rewrite), oversampling included.
+     * Model class / budget may only lower it. Total demand (SUM target_dna_count) is unchanged.
+     */
+    public const MAX_ITEMS_PER_REQUEST = 5;
+
     public const CLASS_FREE_OR_WEAK = 'free_or_weak';
 
     public const CLASS_PAID_STANDARD = 'paid_standard';
@@ -81,7 +87,9 @@ final class NewContentGenerationBatchPolicy
                     ]);
 
                     return [
-                        'batch_size' => min($legacyCap * 2, max(KeywordDiscoveryBudgetStrategy::MIN_BATCH, $target)),
+                        'batch_size' => self::clampToRequestCeiling(
+                            min($legacyCap * 2, max(KeywordDiscoveryBudgetStrategy::MIN_BATCH, $target)),
+                        ),
                         'model_class' => $class,
                         'leading_is_free' => $isFree,
                         'budget' => $budgetMeta,
@@ -93,11 +101,16 @@ final class NewContentGenerationBatchPolicy
         }
 
         return [
-            'batch_size' => $legacyCap,
+            'batch_size' => self::clampToRequestCeiling($legacyCap),
             'model_class' => $class,
             'leading_is_free' => $isFree,
             'budget' => $budgetMeta,
         ];
+    }
+
+    public static function clampToRequestCeiling(int $size): int
+    {
+        return max(1, min(self::MAX_ITEMS_PER_REQUEST, $size));
     }
 
     public function clampTotalDemand(int $total): int

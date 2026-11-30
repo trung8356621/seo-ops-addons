@@ -40,6 +40,20 @@ final class ContentProjectItemGenerationLaunchPlanner
      */
     public function plan(SeoProject $project, SeoProjectTask $task): array
     {
+        // SEO Audit AI Rewrite: block execution until the Draft brief is approved (fail closed).
+        $briefBlock = (new \Omnichannel\Addons\ContentProjects\Services\ContentProject\SeoAudit\RewriteBrief\SeoAuditRewriteBriefState)
+            ->blockingReason($task);
+        if ($briefBlock !== null) {
+            return [
+                'action' => self::ACTION_BLOCKED_NONE,
+                'message' => $briefBlock,
+                'code' => ContentProjectActionCodes::VALIDATION_FAILED,
+                'recovered' => false,
+                'task_id' => (int) $task->getKey(),
+                'existing_article_id' => null,
+            ];
+        }
+
         $decision = $this->capability->decide($project, $task, [
             'recover_stale' => true,
             'persist_article_repair' => true,

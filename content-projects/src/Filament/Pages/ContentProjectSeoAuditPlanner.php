@@ -14,6 +14,7 @@ use Omnichannel\Addons\ContentProjects\Filament\Resources\SeoProjectResource\Con
 use Omnichannel\Addons\ContentProjects\Filament\Resources\SeoProjectResource\Concerns\InteractsWithSeoAuditSuggestions;
 use Omnichannel\Addons\ContentProjects\Models\SeoProject;
 use Omnichannel\Addons\ContentProjects\Models\SeoProjectTask;
+use Omnichannel\Addons\ContentProjects\Services\ContentProject\SeoAudit\RewriteBrief\SeoAuditRewriteBriefState;
 use Omnichannel\Addons\ContentProjects\Services\ContentProject\Application\ActorContext;
 use Omnichannel\Addons\ContentProjects\Services\ContentProject\Application\Commands\ArchiveProjectItemsCommand;
 use Omnichannel\Addons\ContentProjects\Services\ContentProject\Application\Commands\SkipSeoAuditArticlesCommand;
@@ -802,8 +803,11 @@ final class ContentProjectSeoAuditPlanner extends SeoPanelPage
 
         $trimmed = trim($value);
 
-        if ($field === 'description' && ! SeoProjectTask::isNewArticleType($task->type)) {
+        if ($field === 'description' && ! SeoProjectTask::isNewArticleType($task->type)
+            && ! (new SeoAuditRewriteBriefState)->isFlowTask($task)
+        ) {
             // Rewrite/Improve reason is informational — ignore client mutations.
+            // (SEO Audit AI Rewrite flow edits its Content Brief = secondary_description; reason stays read-only.)
             return;
         }
 
@@ -1027,10 +1031,21 @@ final class ContentProjectSeoAuditPlanner extends SeoPanelPage
 
     private function applyPlanningDescription(SeoProjectTask $task, string $description): void
     {
-        // Create-only: planning brief → secondary_description.
+        // Create: planning brief → secondary_description.
         // Rewrite/Improve SEO Audit reason is read-only metadata (description / rewrite_notes) —
         // never treat it as an editable writing brief.
+        // SEO Audit AI Rewrite flow: Content Brief → secondary_description (same field/UI as Create);
+        // the SEO Audit reason is never touched.
         if (! SeoProjectTask::isNewArticleType($task->type)) {
+            $state = new SeoAuditRewriteBriefState;
+            if (! $state->isFlowTask($task)) {
+                return;
+            }
+            $task->secondary_description = $description !== '' ? $description : null;
+            if ($description !== '') {
+                $state->markUserOverride($task);
+            }
+
             return;
         }
 

@@ -69,7 +69,7 @@ final class NewContentAutoDnaPolicy
      * @param  list<array<string, mixed>>  $noteItems
      * @return list<string>
      */
-    public function instructionLines(int $requestedQuantity, array $noteItems): array
+    public function instructionLines(int $requestedQuantity, array $noteItems, bool $compact = false): array
     {
         $items = AuditNoteDnaNormalizer::normalizeNoteItems($noteItems);
         if ($items === []) {
@@ -84,7 +84,13 @@ final class NewContentAutoDnaPolicy
             '- Distinguish source_type=cluster (expand an existing Topic/MCP area) vs source_type=manual_seed (create a NEW semantic area from free-form seed_text) vs source_type=generated (temporary New Topic candidate identified by candidate_key / cluster_ref generated:{key}; no Topic DB id yet).',
             '- For each item: missing_slots = max(0, target_dna_count - SUM(dna.slots)). AI MUST derive that many additional distinct DNA/content angles.',
             '- Specified DNA phrases are explicit user demand; preserve them with placement (before|after).',
-            '- placement=before → DNA is guided BEFORE the base topic/keyword; placement=after → AFTER. Do not invert.',
+        ];
+        if (! $compact) {
+            // Compact brief: the "DNA placement contract" block of the note section already states this.
+            $lines[] = '- placement=before → DNA is guided BEFORE the base topic/keyword; placement=after → AFTER. Do not invert.';
+        }
+        $lines = [
+            ...$lines,
             '- Repeated phrase slots (e.g. quà tặng ×3) = repeated semantic demand, NOT permission to duplicate search intent — diversify angles.',
             '- Avoid cannibalizing / duplicate search intent vs existing Articles, Draft items, and ideas already accepted in this run; preserve site primary language and Planning Intelligence.',
             '- For manual_seed: do NOT require MCP, focus articles, or membership in the current keyword inventory. Generate genuinely NEW keyword opportunities from seed_text when useful.',
@@ -95,6 +101,12 @@ final class NewContentAutoDnaPolicy
         if ($meta['total_topic_target'] < $qty) {
             $lines[] = '- Topic targets total '.$meta['total_topic_target'].' < requested_quantity '.$qty
                 .': allocate remaining article slots via Planning Intelligence (expand selected Topics/Seeds and/or broader site opportunities) while keeping diversity.';
+        }
+
+        if ($compact) {
+            // Per-item Target / Specified / Missing slots + seed goal are rendered once by
+            // AuditNotePromptSectionBuilder for the current batch — do not repeat them here.
+            return $lines;
         }
 
         foreach ($items as $item) {

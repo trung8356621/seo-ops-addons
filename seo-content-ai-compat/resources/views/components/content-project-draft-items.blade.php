@@ -1266,6 +1266,9 @@
                                             @elseif (($ssrRow['rewrite_reason'] ?? '') !== '')
                                                 <p class="mt-0.5 text-xs text-gray-500">{{ \Illuminate\Support\Str::limit((string) $ssrRow['rewrite_reason'], 160) }}</p>
                                             @endif
+                                            @if (! empty($ssrRow['can_edit_description']) && ($ssrRow['type'] ?? '') !== 'create' && ($ssrRow['planning_description'] ?? '') !== '' && ($ssrRow['rewrite_reason'] ?? '') !== '')
+                                                <p class="mt-0.5 text-xs text-gray-400" data-rewrite-reason-readonly="1">SEO Audit: {{ \Illuminate\Support\Str::limit((string) $ssrRow['rewrite_reason'], 160) }}</p>
+                                            @endif
                                             @if (($ssrRow['post_type'] ?? '') === 'product' && trim((string) ($ssrRow['product_description'] ?? '')) !== '')
                                                 <p class="mt-0.5 text-xs leading-snug text-gray-500 dark:text-gray-400">
                                                     <span class="font-medium text-gray-600 dark:text-gray-300">{{ $boot['productDescriptionLabel'] ?? 'Product description:' }}</span>
@@ -1359,6 +1362,13 @@
                                                 <div
                                                     class="mt-0.5 text-xs leading-snug text-gray-500 dark:text-gray-400"
                                                     x-text="row.rewrite_reason || row.description"
+                                                ></div>
+                                            </template>
+                                            <template x-if="row.can_edit_description && row.type !== 'create' && row.rewrite_reason">
+                                                <div
+                                                    class="mt-0.5 text-xs leading-snug text-gray-400 dark:text-gray-500"
+                                                    data-rewrite-reason-readonly="1"
+                                                    x-text="'SEO Audit: ' + row.rewrite_reason"
                                                 ></div>
                                             </template>
 

@@ -27,6 +27,9 @@ final class NewContentPlannerRunOutcome
 
     public const STOP_AUTO_RECOVERY_EXHAUSTED = 'auto_recovery_exhausted';
 
+    /** Valid AI output could not be written to Draft — retry replays stored output (0 AI calls). */
+    public const STOP_PERSISTENCE_FAILED = 'persistence_failed';
+
     public const MAX_CONSECUTIVE_NO_PROGRESS = 2;
 
     /**

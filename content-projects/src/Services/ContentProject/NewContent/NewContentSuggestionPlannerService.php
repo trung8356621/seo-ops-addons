@@ -41,9 +41,27 @@ use Throwable;
  */
 final class NewContentSuggestionPlannerService
 {
+    /** Failure stages recorded per batch (execution history) — only "provider" may mean provider_exhausted. */
+    public const STAGE_PROVIDER = 'provider';
+
+    public const STAGE_PARSE = 'parse';
+
+    public const STAGE_VALIDATION = 'validation';
+
+    public const STAGE_PERSISTENCE = NewContentPlannerPersistenceFailure::STAGE;
+
+    public const STAGE_APPLICATION = 'application';
+
+    public const STAGE_CONFIGURATION = 'configuration';
+
     private int $logicalDiscoveryCalls = 0;
 
     private ?int $lastDiscoveryPromptResultId = null;
+
+    /** @var list<int> PromptResult ids of the most recent discovery (first + repair / failed when known). */
+    private array $lastDiscoveryPromptResultIds = [];
+
+    private ?PlanningDiscoveryPromptExecutor $discoveryExecutor = null;
 
     public function __construct(
         private readonly PromptHookCallerBridge $promptHookBridge,
@@ -55,7 +73,10 @@ final class NewContentSuggestionPlannerService
         private readonly ContentProjectItemAllocator $allocator,
         private readonly ContentProjectPlannerRunService $plannerRuns,
         private readonly SitePrimaryLanguageService $primaryLanguage,
-    ) {}
+        ?PlanningDiscoveryPromptExecutor $discoveryExecutor = null,
+    ) {
+        $this->discoveryExecutor = $discoveryExecutor;
+    }
 
     public function logicalDiscoveryCallCount(): int
     {
@@ -66,6 +87,7 @@ final class NewContentSuggestionPlannerService
     {
         $this->logicalDiscoveryCalls = 0;
         $this->lastDiscoveryPromptResultId = null;
+        $this->lastDiscoveryPromptResultIds = [];
     }
 
     /**
@@ -515,7 +537,84 @@ final class NewContentSuggestionPlannerService
             'auto_continuation' => $isResume,
         ]);
 
-        $maxRounds = max(1, (int) ceil($requested / NewContentGenerationBatchPolicy::BATCH_FREE_OR_WEAK) + 8);
+        // Replay valid AI output whose Draft write failed earlier — 0 AI calls (Run #52/#53).
+        $pendingPersistence = null;
+        $seedPending = is_array($summarySeed['pending_persistence'] ?? null) ? $summarySeed['pending_persistence'] : null;
+        if ($seedPending !== null && is_array($seedPending['candidates'] ?? null) && $seedPending['candidates'] !== []) {
+            $pendingNoteItems = is_array($seedPending['note_items'] ?? null) ? $seedPending['note_items'] : [];
+            $replayFiltered = $this->dedup->filter(
+                $seedPending['candidates'],
+                $plannedFingerprints,
+                $rejectedFingerprints,
+                is_array($coveredNorms) ? $coveredNorms : [],
+                $plannedKeywordNorms,
+            );
+            try {
+                $replayTaskIds = $this->persistCreateItems(
+                    $project,
+                    $site,
+                    $replayFiltered['accepted'],
+                    $postType,
+                    (int) $run->getKey(),
+                    $actorId,
+                    $pendingNoteItems,
+                    ContentProjectMonthContext::normalize($options['planning_month'] ?? null),
+                    ! empty($options['auto_approve']),
+                );
+            } catch (Throwable $replayError) {
+                throw (new NewContentPlannerPersistenceFailure($replayError, array_merge($seedPending, [
+                    'replay_attempts' => (int) ($seedPending['replay_attempts'] ?? 0) + 1,
+                ])))->withRunState([
+                    'chunk_ledger' => $chunkLedger->toArray(),
+                    '_batch_trace' => is_array($summarySeed['_batch_trace'] ?? null) ? $summarySeed['_batch_trace'] : [],
+                    'task_ids' => $allTaskIds,
+                ]);
+            }
+            $allTaskIds = array_merge($allTaskIds, $replayTaskIds);
+            $allResults = array_merge($allResults, $replayFiltered['results']);
+            foreach ($replayFiltered['accepted'] as $accepted) {
+                $fp = (string) ($accepted['fingerprint'] ?? '');
+                if ($fp !== '') {
+                    $chunkLedger->rememberAcceptedIdentity($fp);
+                    $plannedFingerprints[$fp] = true;
+                }
+                $kwNorm = NewContentSuggestionIdentity::normalize((string) ($accepted['keyword'] ?? ''));
+                if ($kwNorm !== '') {
+                    $plannedKeywordNorms[$kwNorm] = true;
+                }
+            }
+            $acceptedCompact = array_merge($acceptedCompact, $continuation->compactAccepted($replayFiltered['accepted']));
+            if ($remainingItems !== []) {
+                $remainingItems = $this->reduceRemainingDemand($remainingItems, $pendingNoteItems, count($replayFiltered['accepted']));
+            }
+            $replayChunkId = (string) ($seedPending['chunk_id'] ?? 'kd-persist-replay');
+            $chunkLedger->planChunk($replayChunkId, (string) ($seedPending['input_hash'] ?? ''), (int) ($seedPending['merge_order'] ?? 0), null, [
+                'prompt_result_ids' => array_values(array_map('intval', (array) ($seedPending['prompt_result_ids'] ?? []))),
+                'replayed_persistence' => true,
+                'ai_calls' => 0,
+            ]);
+            $chunkLedger->markCompleted($replayChunkId, (string) json_encode(['accepted' => count($replayFiltered['accepted']), 'replayed' => true]));
+            $replayTrace = is_array($summarySeed['_batch_trace'] ?? null) ? $summarySeed['_batch_trace'] : [];
+            $replayTrace[] = [
+                'round' => 'persistence_replay',
+                'accepted' => count($replayFiltered['accepted']),
+                'total_accepted' => count($allTaskIds),
+                'failed' => false,
+                'ai_calls' => 0,
+                'replayed_persistence' => true,
+                'prompt_result_ids' => array_values(array_map('intval', (array) ($seedPending['prompt_result_ids'] ?? []))),
+                'provider_exhausted' => false,
+            ];
+            $summarySeed['_batch_trace'] = $replayTrace;
+            $this->plannerRuns->markProgress($run, count($allTaskIds), $requested, [
+                'chunk_ledger' => $chunkLedger->toArray(),
+                '_batch_trace' => $replayTrace,
+                'task_ids' => $allTaskIds,
+                'pending_persistence' => null,
+            ]);
+        }
+
+        $maxRounds = max(1, (int) ceil($requested / NewContentGenerationBatchPolicy::MAX_ITEMS_PER_REQUEST) + 8);
         $stagnantRounds = 0;
         $batchTrace = is_array($summarySeed['_batch_trace'] ?? null) ? $summarySeed['_batch_trace'] : [];
         $stopReason = null;
@@ -561,6 +660,8 @@ final class NewContentSuggestionPlannerService
                 max($batchSize, NewContentGenerationBatchPolicy::BATCH_PAID_STANDARD * 2),
             );
             $batchSize = max(1, min($batchSize, $rawTarget));
+            // Hard ceiling ≤ 5 results per request, oversampling included.
+            $batchSize = NewContentGenerationBatchPolicy::clampToRequestCeiling($batchSize);
             $batches = $remainingItems !== []
                 ? $splitter->split($remainingItems, $batchSize)
                 : [[
@@ -590,6 +691,8 @@ final class NewContentSuggestionPlannerService
 
             $batchAccepted = [];
             $batchError = null;
+            $failureStage = null;
+            $batchPromptIds = [];
             $attempts = 0;
             $maxAttempts = 2;
             $roundHadSuccessfulOutput = false;
@@ -609,6 +712,7 @@ final class NewContentSuggestionPlannerService
                         noteItems: $batchNoteItems,
                     );
                     $lastPromptResultId = $discovery['prompt_result_id'] ?? $lastPromptResultId;
+                    $batchPromptIds = array_merge($batchPromptIds, $this->lastDiscoveryPromptResultIds);
                     $roundHadSuccessfulOutput = true;
 
                     $parsed = $this->parser->parse($discovery['value'], $batchRequested);
@@ -647,19 +751,34 @@ final class NewContentSuggestionPlannerService
                     }
 
                     $batchAccepted = $filtered['accepted'];
-                    $taskIds = $this->persistCreateItems(
-                        $project,
-                        $site,
-                        $batchAccepted,
-                        $postType,
-                        (int) $run->getKey(),
-                        $actorId,
-                        $batchNoteItems,
-                        ContentProjectMonthContext::normalize(
-                            $options['planning_month'] ?? null,
-                        ),
-                        ! empty($options['auto_approve']),
-                    );
+                    try {
+                        $taskIds = $this->persistCreateItems(
+                            $project,
+                            $site,
+                            $batchAccepted,
+                            $postType,
+                            (int) $run->getKey(),
+                            $actorId,
+                            $batchNoteItems,
+                            ContentProjectMonthContext::normalize(
+                                $options['planning_month'] ?? null,
+                            ),
+                            ! empty($options['auto_approve']),
+                        );
+                    } catch (Throwable $persistError) {
+                        if ($this->isRecoverableStructuredOutputError($persistError)) {
+                            throw $persistError; // attribution validation inside persist → AI repair path
+                        }
+                        // Valid AI output kept for replay — never re-call AI for a write failure.
+                        throw new NewContentPlannerPersistenceFailure($persistError, [
+                            'chunk_id' => 'kd-round-'.($round + 1),
+                            'merge_order' => $round,
+                            'input_hash' => hash('sha256', $batchBrief.'|'.$batchRequested),
+                            'candidates' => $batchAccepted,
+                            'note_items' => $batchNoteItems,
+                            'prompt_result_ids' => array_values(array_unique(array_map('intval', $batchPromptIds))),
+                        ]);
+                    }
                     $allTaskIds = array_merge($allTaskIds, $taskIds);
                     $allResults = array_merge($allResults, $filtered['results']);
 
@@ -686,14 +805,26 @@ final class NewContentSuggestionPlannerService
                     }
 
                     $batchError = null;
+                    $failureStage = null;
                     break;
                 } catch (Throwable $e) {
                     $batchError = $e;
+                    $failureStage = $this->classifyFailureStage($e);
+                    if (! $e instanceof NewContentPlannerPersistenceFailure) {
+                        $batchPromptIds = array_merge($batchPromptIds, $this->lastDiscoveryPromptResultIds);
+                    }
+                    // Persistence / application errors are not provider failures: do not call AI again.
+                    if ($e instanceof NewContentPlannerPersistenceFailure
+                        || in_array($failureStage, [self::STAGE_APPLICATION, self::STAGE_CONFIGURATION], true)
+                    ) {
+                        break;
+                    }
                     if ($attempts >= $maxAttempts) {
                         break;
                     }
                 }
             }
+            $batchPromptIds = array_values(array_unique(array_map('intval', $batchPromptIds)));
 
             $generationRounds++;
             $acceptedCount = count($batchAccepted);
@@ -703,8 +834,14 @@ final class NewContentSuggestionPlannerService
 
             $batchChunkId = 'kd-round-'.($round + 1);
             $batchInputHash = hash('sha256', $batchBrief.'|'.$batchRequested);
+            $batchFailure = $batchError !== null ? $this->failureDetails($batchError, $failureStage) : [];
+            $batchMeta = array_merge([
+                'prompt_result_ids' => $batchPromptIds,
+                'attempts' => $attempts,
+                'requested' => $batchRequested,
+            ], $batchFailure);
             if ($batchError === null) {
-                $chunkLedger->planChunk($batchChunkId, $batchInputHash, $round);
+                $chunkLedger->planChunk($batchChunkId, $batchInputHash, $round, null, $batchMeta);
                 $chunkLedger->markCompleted($batchChunkId, json_encode([
                     'accepted' => $acceptedCount,
                     'fingerprints' => array_values(array_filter(array_map(
@@ -713,7 +850,7 @@ final class NewContentSuggestionPlannerService
                     ))),
                 ], JSON_THROW_ON_ERROR));
             } else {
-                $chunkLedger->planChunk($batchChunkId, $batchInputHash, $round);
+                $chunkLedger->planChunk($batchChunkId, $batchInputHash, $round, null, $batchMeta);
                 $chunkLedger->markFailed($batchChunkId);
             }
 
@@ -729,8 +866,26 @@ final class NewContentSuggestionPlannerService
                 'continuation_tokens' => $continuationTokens,
                 'failed' => $batchError !== null,
                 'successful_output' => $roundHadSuccessfulOutput,
-                'provider_exhausted' => $batchError !== null,
+                // Only real provider failures — never persistence / parse / validation / application.
+                'provider_exhausted' => $batchError !== null && $failureStage === self::STAGE_PROVIDER,
+                'prompt_result_ids' => $batchPromptIds,
+                'failure_stage' => $batchFailure['failure_stage'] ?? null,
+                'exception_class' => $batchFailure['exception_class'] ?? null,
+                'error_message' => $batchFailure['error_message'] ?? null,
             ];
+
+            if ($batchError instanceof NewContentPlannerPersistenceFailure) {
+                $pendingPersistence = $batchError->pending();
+                if ($allTaskIds === []) {
+                    throw $batchError->withRunState([
+                        'chunk_ledger' => $chunkLedger->toArray(),
+                        '_batch_trace' => $batchTrace,
+                        'task_ids' => $allTaskIds,
+                    ]);
+                }
+                $stopReason = NewContentPlannerRunOutcome::STOP_PERSISTENCE_FAILED;
+                break;
+            }
 
             if ($batchError !== null) {
                 if ($this->isDeterministicApplicationError($batchError)) {
@@ -922,6 +1077,7 @@ final class NewContentSuggestionPlannerService
                 'message' => $continuing['message'],
                 'user_message' => $continuing['user_message'],
                 '_batch_trace' => $batchTrace,
+                'pending_persistence' => $pendingPersistence,
             ];
         }
 
@@ -976,6 +1132,7 @@ final class NewContentSuggestionPlannerService
             'message' => $outcome['user_message'] ?? $outcome['message'],
             'user_message' => $outcome['user_message'] ?? $outcome['message'],
             '_batch_trace' => $batchTrace,
+            'pending_persistence' => $pendingPersistence,
         ];
     }
 
@@ -1153,192 +1310,43 @@ final class NewContentSuggestionPlannerService
             $legacyVariables['_auto_dna_version'] = (string) ($automationMeta['auto_dna_version'] ?? NewContentAutoDnaPolicy::VERSION);
         }
 
-        $first = $this->runDiscoveryPrompt(
-            $legacyVariables,
-            $seedTopic,
-            max(1, $count),
-            $brief,
-            $primaryLanguage,
-            $contentType,
-            $actorId,
-            $siteId,
-            $automationMeta,
-        );
-
-        $accepted = $this->acceptStructuredDiscoveryValue($first['value'], max(1, $count));
-        if ($accepted !== null) {
-            $this->lastDiscoveryPromptResultId = $first['prompt_result_id'];
-
-            return [
-                'value' => $accepted,
-                'prompt_result_id' => $first['prompt_result_id'],
-            ];
-        }
-
-        $firstDecoded = NewContentSuggestionStructuredResult::decode($first['value']);
-        // Truncated / incomplete JSON — do not import; repair only when enough text exists.
-        if (($firstDecoded['code'] ?? '') === NewContentSuggestionStructuredResult::CODE_INCOMPLETE
-            && mb_strlen(trim(is_string($first['value']) ? $first['value'] : (string) json_encode($first['value']))) < 40
-        ) {
-            throw new InvalidArgumentException(
-                'Planner structured output incomplete (truncated). '.((string) ($firstDecoded['error'] ?? '')),
+        // Shared executor (Prompt #25, routing, decode/schema gate, one repair) — Create input stays here.
+        $executor = $this->discoveryExecutor();
+        try {
+            $result = $executor->execute(
+                legacyVariables: $legacyVariables,
+                seedTopic: $seedTopic,
+                count: max(1, $count),
+                brief: $brief,
+                primaryLanguage: $primaryLanguage,
+                contentType: $contentType,
+                actorId: $actorId,
+                siteId: $siteId,
+                automationPolicyMeta: $automationMeta,
+                allowedClusterRefs: $allowedClusterRefs,
             );
+        } finally {
+            // Legacy accounting preserved: logical calls (first + repair) and "last" PromptResult id.
+            $this->logicalDiscoveryCalls += max(0, $executor->lastLogicalCalls() - 1);
+            if ($executor->lastPromptResultIdWasSet()) {
+                $this->lastDiscoveryPromptResultId = $executor->lastPromptResultId();
+            }
+            $this->lastDiscoveryPromptResultIds = $executor->lastPromptResultIds();
         }
-
-        $this->logicalDiscoveryCalls++;
-        $invalidRaw = is_string($first['value'])
-            ? $first['value']
-            : (string) json_encode($first['value'], JSON_UNESCAPED_UNICODE);
-        $repairBrief = NewContentSuggestionStructuredResult::repairBrief(
-            $invalidRaw,
-            $contentType,
-            max(1, $count),
-            $allowedClusterRefs,
-        );
-        // Preserve cross-batch exclusions — repair previously wiped continuation (run20 PR1117).
-        $continuationBlock = NewContentCrossBatchContinuationPolicy::extractBlockFromBrief($brief);
-        if ($continuationBlock !== '') {
-            $repairBrief = rtrim($repairBrief)."\n\n".$continuationBlock;
-        }
-        $repairVariables = $legacyVariables;
-        $repairVariables['brief'] = $repairBrief;
-        $repairVariables['user_brief'] = $repairBrief;
-        $repairVariables['planning_context'] = $repairBrief;
-        $repairVariables['notes'] = 'REPAIR: return JSON only. Do not add new suggestions.';
-
-        $second = $this->runDiscoveryPrompt(
-            $repairVariables,
-            $seedTopic,
-            max(1, $count),
-            $repairBrief,
-            $primaryLanguage,
-            $contentType,
-            $actorId,
-            $siteId,
-            $automationMeta,
-        );
-
-        $repairedAccepted = $this->acceptStructuredDiscoveryValue($second['value'], max(1, $count));
-        if ($repairedAccepted === null) {
-            $repaired = NewContentSuggestionStructuredResult::decode($second['value']);
-            $this->lastDiscoveryPromptResultId = $second['prompt_result_id'] ?? $first['prompt_result_id'];
-            throw new InvalidArgumentException(
-                'Planner structured output invalid after repair ('.(string) ($repaired['code'] ?? 'invalid').'): '
-                .(string) ($repaired['error'] ?? 'decode failed'),
-            );
-        }
-
-        $this->lastDiscoveryPromptResultId = $second['prompt_result_id'] ?? $first['prompt_result_id'];
 
         return [
-            'value' => $repairedAccepted,
-            'prompt_result_id' => $second['prompt_result_id'] ?? $first['prompt_result_id'],
+            'value' => $result['value'],
+            'prompt_result_id' => $result['prompt_result_id'],
+            'prompt_result_ids' => $result['prompt_result_ids'],
         ];
     }
 
-    /**
-     * Decode + importer-schema gate. Returns decoded value or null when repair is warranted.
-     */
-    private function acceptStructuredDiscoveryValue(mixed $raw, int $requested): mixed
+    private function discoveryExecutor(): PlanningDiscoveryPromptExecutor
     {
-        $decoded = NewContentSuggestionStructuredResult::decode($raw);
-        if (! $decoded['ok']) {
-            return null;
-        }
-
-        $value = $decoded['value'];
-        $parsed = $this->parser->parse($value, $requested);
-        if (count($parsed['candidates']) > 0) {
-            return $value;
-        }
-
-        // Valid empty array / empty envelope — not a schema failure.
-        if ((int) $parsed['generated'] === 0) {
-            return $value;
-        }
-
-        // Non-empty payload but zero importable rows → repair formatting once.
-        return null;
-    }
-
-    /**
-     * @param  array<string, mixed>  $legacyVariables
-     * @return array{value: mixed, prompt_result_id: int|null}
-     */
-    private function runDiscoveryPrompt(
-        array $legacyVariables,
-        string $seedTopic,
-        int $count,
-        string $brief,
-        string $primaryLanguage,
-        string $contentType,
-        ?int $actorId,
-        int $siteId,
-        array $automationPolicyMeta = [],
-    ): array {
-        $context = array_filter([
-            'site_id' => $siteId > 0 ? $siteId : null,
-            'actor_id' => $actorId !== null && $actorId > 0 ? $actorId : null,
-            'locale' => $primaryLanguage,
-            'site_locale' => $primaryLanguage,
-        ], static fn (mixed $v): bool => $v !== null);
-
-        $settings = [];
-        if ($automationPolicyMeta !== []) {
-            $settings['automation_policy'] = $automationPolicyMeta;
-        }
-
-        $envelope = PromptHookExecutionInput::fromArray([
-            'context' => $context,
-            'input' => [
-                'seed_topic' => $seedTopic,
-                'count' => max(1, $count),
-                'brief' => $brief,
-                'primary_language' => $primaryLanguage,
-                'post_type' => $contentType,
-                'content_type' => $contentType,
-            ],
-            'previous_outputs' => [],
-            'settings' => $settings,
-        ]);
-
-        $promptResultId = null;
-
-        $value = $this->promptHookBridge->run(
-            hookKey: 'keyword.discovery.structured',
-            version: '0.1.0',
-            envelope: $envelope,
-            legacyExecute: function () use ($legacyVariables, &$promptResultId): mixed {
-                $promptId = $this->workflowSettings->getProjectKeywordsPromptId();
-                if ($promptId === null) {
-                    throw new InvalidArgumentException(
-                        'Keyword Discovery prompt is not bound. Open Settings → Prompt Management / Workflows and ensure Keyword Discovery is provisioned.',
-                    );
-                }
-                $prompt = SeoPrompt::query()->find($promptId);
-                if (! $prompt instanceof SeoPrompt) {
-                    throw new InvalidArgumentException('Keyword Discovery prompt record is missing.');
-                }
-
-                $result = $this->promptRunner->run($prompt, $legacyVariables);
-                $promptResultId = $result->id !== null ? (int) $result->id : null;
-
-                return (string) ($result->output_text ?? '');
-            },
-            mapHookResult: function (PromptHookRuntimeResult $runtimeResult) use (&$promptResultId): mixed {
-                $metaId = $runtimeResult->meta['prompt_result_id'] ?? null;
-                if (is_numeric($metaId) && (int) $metaId > 0) {
-                    $promptResultId = (int) $metaId;
-                }
-
-                return $runtimeResult->output['value'] ?? null;
-            },
+        return $this->discoveryExecutor ??= new PlanningDiscoveryPromptExecutor(
+            new BridgePlanningPromptTransport($this->promptHookBridge, $this->promptRunner, $this->workflowSettings),
+            $this->parser,
         );
-
-        return [
-            'value' => $value,
-            'prompt_result_id' => ($promptResultId !== null && $promptResultId > 0) ? $promptResultId : null,
-        ];
     }
 
     /**
@@ -1605,6 +1613,56 @@ final class NewContentSuggestionPlannerService
             || str_contains($msg, 'structured attribution');
     }
 
+    public function classifyFailureStage(Throwable $e): string
+    {
+        if ($e instanceof NewContentPlannerPersistenceFailure) {
+            return self::STAGE_PERSISTENCE;
+        }
+        if ($e instanceof \ErrorException
+            || $e instanceof \Error
+            || $e instanceof \Illuminate\Database\QueryException
+        ) {
+            return self::STAGE_APPLICATION;
+        }
+        if ($e instanceof InvalidArgumentException) {
+            $msg = strtolower($e->getMessage());
+            if (str_contains($msg, 'structured attribution')) {
+                return self::STAGE_VALIDATION;
+            }
+            if (str_contains($msg, 'structured output')
+                || str_contains($msg, 'truncated')
+                || str_contains($msg, 'incomplete')
+                || str_contains($msg, 'invalid after repair')
+            ) {
+                return self::STAGE_PARSE;
+            }
+            if (str_contains($msg, 'prompt is not bound')
+                || str_contains($msg, 'prompt record is missing')
+                || str_contains($msg, 'primary language is not configured')
+                || str_contains($msg, 'no site_id snapshot')
+            ) {
+                return self::STAGE_CONFIGURATION;
+            }
+        }
+
+        return self::STAGE_PROVIDER;
+    }
+
+    /**
+     * @return array{failure_stage: string, exception_class: string, error_message: string}
+     */
+    private function failureDetails(Throwable $e, ?string $stage = null): array
+    {
+        $origin = $e instanceof NewContentPlannerPersistenceFailure ? $e->original : $e;
+        $message = trim($origin->getMessage());
+
+        return [
+            'failure_stage' => $stage ?? $this->classifyFailureStage($e),
+            'exception_class' => $origin::class,
+            'error_message' => mb_substr($message !== '' ? $message : $origin::class, 0, 300),
+        ];
+    }
+
     private function isDeterministicApplicationError(Throwable $e): bool
     {
         if ($e instanceof \ErrorException
@@ -1646,7 +1704,26 @@ final class NewContentSuggestionPlannerService
             ? AiRoutesExhaustedException::CLASSIFICATION
             : 'generation_failed';
 
-        return [
+        $details = $this->failureDetails($e);
+        $extra = [
+            'failure_stage' => $details['failure_stage'],
+            'exception_class' => $details['exception_class'],
+            'error_message' => $details['error_message'],
+            'prompt_result_ids' => $this->lastDiscoveryPromptResultIds,
+        ];
+        if ($e instanceof NewContentPlannerPersistenceFailure) {
+            // Keep valid output + history so Retry persists it again with 0 AI calls.
+            $extra['pending_persistence'] = $e->pending();
+            $extra['error_code'] = 'persistence_failed';
+            $extra['stop_reason'] = NewContentPlannerRunOutcome::STOP_PERSISTENCE_FAILED;
+            foreach ($e->runState() as $key => $value) {
+                if (in_array($key, ['chunk_ledger', '_batch_trace'], true)) {
+                    $extra[$key] = $value;
+                }
+            }
+        }
+
+        return $extra + [
             'requested' => $requested,
             'generated' => 0,
             'valid' => 0,

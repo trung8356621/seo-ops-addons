@@ -10,6 +10,8 @@ use Omnichannel\Addons\ContentProjects\Models\SeoContentProjectPlannerRun;
 use Omnichannel\Addons\ContentProjects\Models\SeoProject;
 use Omnichannel\Addons\ContentProjects\Models\SeoProjectTask;
 use Omnichannel\Addons\ContentProjects\Services\ContentProject\Planner\ContentProjectPlannerRunService;
+use Omnichannel\Addons\ContentProjects\Services\ContentProject\SeoAudit\RewriteBrief\SeoAuditRewriteBriefFeature;
+use Omnichannel\Addons\ContentProjects\Services\ContentProject\SeoAudit\RewriteBrief\SeoAuditRewriteBriefPlanningStage;
 use Omnichannel\Addons\Seo\Services\SeoIssueProjectTaskAssignmentService;
 use Omnichannel\Addons\WordPress\Services\SitePrimaryLanguageService;
 use App\Models\Site;
@@ -27,7 +29,52 @@ final class SeoAuditSuggestionPlannerService
         private readonly SeoAuditSuggestionDecisionService $decisions,
         private readonly SeoIssueProjectTaskAssignmentService $assignment,
         private readonly ContentProjectPlannerRunService $plannerRuns,
+        private readonly ?SeoAuditRewriteBriefPlanningStage $rewriteBriefStage = null,
     ) {}
+
+    private function rewriteBriefStage(): SeoAuditRewriteBriefPlanningStage
+    {
+        return $this->rewriteBriefStage ?? app(SeoAuditRewriteBriefPlanningStage::class);
+    }
+
+    /**
+     * Shared Rewrite brief entry (Fill / Add selected / Idea candidates / MCP — all via this service).
+     * No-op when the feature flag is off or there is no new Rewrite task.
+     *
+     * @param  list<int>  $taskIds
+     * @param  list<array<string, mixed>>  $rows
+     * @return array<string, mixed>
+     */
+    private function planRewriteBriefs(SeoProject $project, Site $site, array $taskIds, ?int $plannerRunId, ?int $actorId, array $rows): array
+    {
+        if ($taskIds === [] || ! SeoAuditRewriteBriefFeature::enabled()) {
+            return ['planned' => 0, 'reason' => $taskIds === [] ? 'no_tasks' : 'disabled'];
+        }
+
+        $auditByArticle = [];
+        foreach ($rows as $row) {
+            if (! is_array($row)) {
+                continue;
+            }
+            $articleId = (int) ($row['article_id'] ?? 0);
+            if ($articleId <= 0) {
+                continue;
+            }
+            $auditByArticle[$articleId] = [
+                'codes' => array_values(array_map('strval', $row['reason_codes'] ?? [])),
+                'labels' => array_values(array_map('strval', $row['reason_labels'] ?? [])),
+                'summary' => (string) ($row['recommendation_summary'] ?? ''),
+            ];
+        }
+
+        try {
+            return $this->rewriteBriefStage()->plan($project, $site, $taskIds, $plannerRunId, $actorId, $auditByArticle);
+        } catch (\Throwable $e) {
+            report($e);
+
+            return ['planned' => 0, 'reason' => 'stage_failed', 'error' => mb_substr($e->getMessage(), 0, 200)];
+        }
+    }
 
     /**
      * @param  list<array{article_id:int, action?:string, reason_codes?:list<string>, recommendation_summary?:string}>  $rows
@@ -48,6 +95,7 @@ final class SeoAuditSuggestionPlannerService
         array $rows,
         ?int $actorId = null,
         ?int $plannerRunId = null,
+        bool $planRewriteBriefs = true,
     ): array {
         $totals = [
             'added' => 0,
@@ -159,6 +207,10 @@ final class SeoAuditSuggestionPlannerService
 
         $totals['task_ids'] = array_values(array_unique($taskIds));
 
+        if ($planRewriteBriefs) {
+            $totals['rewrite_brief'] = $this->planRewriteBriefs($project, $site, $totals['task_ids'], $plannerRunId, $actorId, $rows);
+        }
+
         return $totals;
     }
 
@@ -202,6 +254,7 @@ final class SeoAuditSuggestionPlannerService
             'article_id' => (int) $c['article_id'],
             'action' => (string) ($c['suggested_action'] ?? SeoAuditExistingContentSuggestionService::ACTION_IMPROVE),
             'reason_codes' => $c['reason_codes'] ?? [],
+            'reason_labels' => $c['reason_labels'] ?? [],
             'recommendation_summary' => (string) ($c['recommendation_summary'] ?? ''),
         ], $eligible);
 
@@ -222,7 +275,7 @@ final class SeoAuditSuggestionPlannerService
             $actorId,
         );
 
-        $totals = $this->addToDraftProject($project, $site, $rows, $actorId, (int) $run->getKey());
+        $totals = $this->addToDraftProject($project, $site, $rows, $actorId, (int) $run->getKey(), false);
         $added = (int) ($totals['added'] ?? 0);
         $unavailable = max(0, $cap - $added);
         $skipped = (int) ($totals['already_planned'] ?? 0)
@@ -242,6 +295,16 @@ final class SeoAuditSuggestionPlannerService
             ],
         );
         $run->save();
+
+        // After the run summary is saved: rewrite_brief state is merged into the same run row.
+        $totals['rewrite_brief'] = $this->planRewriteBriefs(
+            $project,
+            $site,
+            array_values(array_map('intval', $totals['task_ids'] ?? [])),
+            (int) $run->getKey(),
+            $actorId,
+            $rows,
+        );
 
         return array_merge($totals, [
             'requested' => $cap,
