@@ -17,11 +17,14 @@ use Throwable;
 
 /**
  * Rewrite orchestration step 2 (queued): run each pending/failed batch (≤ 5 articles) through the
- * shared Planning executor (Prompt #25, routing, parser, validation), map results by article_ref,
- * apply to the existing Draft task, record PromptResult ids per batch in PromptChunkLedger.
+ * shared Planning executor (Prompt #25 V2, routing, parser, validation), map results by article_ref,
+ * then persist: intake items → create the Draft task ONLY from a valid AI result
+ * (SeoAuditRewriteIntakePersister); legacy attach items → update the existing Draft task.
+ * PromptResult ids are recorded per batch in PromptChunkLedger.
  *
  * Retry is per item: only items still pending/failed (attempts < max) are re-sent; ready / user_override /
- * skipped items and completed batches are never re-run and no task is ever created here.
+ * skipped items and completed batches are never re-run. A persistence failure stores the validated AI row
+ * (pending_candidate) and is replayed WITHOUT a new AI call. Failed AI never falls back to a legacy Draft.
  */
 final class SeoAuditRewriteBriefService
 {
@@ -35,7 +38,26 @@ final class SeoAuditRewriteBriefService
         private readonly SeoAuditRewriteBriefState $state = new SeoAuditRewriteBriefState,
         private readonly ?\Closure $languageResolver = null,
         private readonly ?\Closure $focusKeywordResolver = null,
+        private readonly ?SeoAuditRewriteIntakePersister $intakePersister = null,
     ) {}
+
+    private function intakePersister(): SeoAuditRewriteIntakePersister
+    {
+        return $this->intakePersister ?? app(SeoAuditRewriteIntakePersister::class);
+    }
+
+    /**
+     * @param  array<string, mixed>  $batch
+     * @return list<string>
+     */
+    private static function batchItemKeys(array $batch): array
+    {
+        if (is_array($batch['item_keys'] ?? null)) {
+            return array_values(array_map('strval', $batch['item_keys']));
+        }
+
+        return array_values(array_map(static fn (mixed $id): string => (string) (int) $id, (array) ($batch['task_ids'] ?? [])));
+    }
 
     /**
      * @return array{processed_batches: int, needs_retry: bool, retry_delay_seconds: int, status: string|null}
@@ -80,10 +102,10 @@ final class SeoAuditRewriteBriefService
             $fresh = $this->state->forRun($plannerRunId, true) ?? [];
             $items = is_array($fresh['items'] ?? null) ? $fresh['items'] : [];
             $runnable = [];
-            foreach ((array) ($batch['task_ids'] ?? []) as $taskId) {
-                $item = $items[(string) (int) $taskId] ?? null;
+            foreach (self::batchItemKeys(is_array($batch) ? $batch : []) as $key) {
+                $item = $items[$key] ?? null;
                 if (is_array($item) && $this->isRunnable($item)) {
-                    $runnable[(int) $taskId] = $item;
+                    $runnable[$key] = $item;
                 }
             }
             if ($runnable !== []) {
@@ -145,26 +167,49 @@ final class SeoAuditRewriteBriefService
 
     /**
      * @param  array<string, mixed>  $batch
-     * @param  array<int, array<string, mixed>>  $runnable  task_id => item
+     * @param  array<string, array<string, mixed>>  $runnable  item key => item
      */
     private function runBatch(int $plannerRunId, string $batchKey, int $mergeOrder, array $batch, array $runnable, ?int $actorId): void
     {
+        // Persistence-only failures: replay the stored validated AI row — never call AI again.
+        $outcomes = [];
+        foreach ($runnable as $key => $item) {
+            if (SeoAuditRewriteBriefState::isIntakeItem($item) && is_array($item['pending_candidate'] ?? null)) {
+                $outcomes[(string) $key] = $this->persistIntake($plannerRunId, $item, $item['pending_candidate'], $actorId, $item['prompt_result_id'] ?? null);
+                unset($runnable[$key]);
+            }
+        }
+        if ($runnable === []) {
+            $this->recordItemOutcomes($plannerRunId, $batchKey, $mergeOrder, null, $outcomes, []);
+
+            return;
+        }
+
         $siteId = (int) ($batch['site_id'] ?? 0);
         $contentType = (string) ($batch['content_type'] ?? 'post');
         $site = $siteId > 0 ? Site::query()->find($siteId) : null;
         $language = $site instanceof Site ? $this->resolveLanguage($site) : null;
 
         if (! $site instanceof Site || $language === null) {
-            $this->recordItemOutcomes($plannerRunId, $batchKey, $mergeOrder, null, array_fill_keys(
-                array_keys($runnable),
-                ['status' => SeoAuditRewriteBriefState::ITEM_FAILED, 'error' => 'Primary language / site is not configured.', 'final' => true],
+            $this->recordItemOutcomes($plannerRunId, $batchKey, $mergeOrder, null, $outcomes + array_fill_keys(
+                array_map('strval', array_keys($runnable)),
+                ['status' => SeoAuditRewriteBriefState::ITEM_FAILED, 'error' => 'Primary language / site is not configured.', 'final' => true, 'failure_stage' => 'configuration'],
             ), []);
 
             return;
         }
 
-        $tasks = SeoProjectTask::query()
-            ->whereIn('id', array_keys($runnable))
+        $attachTaskIds = [];
+        $intakeArticleIds = [];
+        foreach ($runnable as $key => $item) {
+            if (SeoAuditRewriteBriefState::isIntakeItem($item)) {
+                $intakeArticleIds[] = (int) ($item['article_id'] ?? 0);
+            } else {
+                $attachTaskIds[] = (int) ($item['task_id'] ?? $key);
+            }
+        }
+        $tasks = $attachTaskIds === [] ? collect() : SeoProjectTask::query()
+            ->whereIn('id', $attachTaskIds)
             ->with([
                 'article',
                 'article.seoProfile',
@@ -172,18 +217,38 @@ final class SeoAuditRewriteBriefService
             ])
             ->get()
             ->keyBy(static fn (SeoProjectTask $t): int => (int) $t->getKey());
+        $articles = $intakeArticleIds === [] ? collect() : SeoArticle::query()
+            ->whereIn('id', $intakeArticleIds)
+            ->notContentArchived()
+            ->with([
+                'seoProfile',
+                'articleMetas' => static fn ($q) => $q->whereIn('meta_key', ['wp_permalink']),
+            ])
+            ->get()
+            ->keyBy(static fn (SeoArticle $a): int => (int) $a->getKey());
 
         $entries = [];
-        $outcomes = [];
-        foreach ($runnable as $taskId => $item) {
-            $task = $tasks->get($taskId);
-            if (! $task instanceof SeoProjectTask) {
-                $outcomes[$taskId] = ['status' => SeoAuditRewriteBriefState::ITEM_SKIPPED, 'error' => 'Task no longer exists.', 'final' => true];
+        foreach ($runnable as $key => $item) {
+            $key = (string) $key;
+            $task = null;
+            if (SeoAuditRewriteBriefState::isIntakeItem($item)) {
+                $article = $articles->get((int) ($item['article_id'] ?? 0));
+                if (! $article instanceof SeoArticle) {
+                    $outcomes[$key] = ['status' => SeoAuditRewriteBriefState::ITEM_SKIPPED, 'error' => 'Article no longer exists or was archived.', 'final' => true];
 
-                continue;
+                    continue;
+                }
+            } else {
+                $task = $tasks->get((int) ($item['task_id'] ?? $key));
+                if (! $task instanceof SeoProjectTask) {
+                    $outcomes[$key] = ['status' => SeoAuditRewriteBriefState::ITEM_SKIPPED, 'error' => 'Task no longer exists.', 'final' => true];
+
+                    continue;
+                }
+                $article = $task->article instanceof SeoArticle ? $task->article : null;
             }
-            $article = $task->article instanceof SeoArticle ? $task->article : null;
             $entries[] = [
+                'key' => $key,
                 'task' => $task,
                 'article' => $article,
                 'item' => $item,
@@ -204,7 +269,7 @@ final class SeoAuditRewriteBriefService
         $input = $this->inputBuilder->build($entries, (string) ($site->domain ?? ''), $language, $contentType);
         $inputHash = hash('sha256', $input['brief'].'|'.$input['count']);
 
-        $this->markItemsRunning($plannerRunId, array_values($input['ref_to_task']));
+        $this->markItemsRunning($plannerRunId, array_values($input['ref_to_item']));
 
         $promptIds = [];
         try {
@@ -225,20 +290,26 @@ final class SeoAuditRewriteBriefService
             $lastId = $response['prompt_result_id'];
             $mapped = $this->mapper->map($response['value'], $input['allowed_refs']);
 
-            foreach ($input['ref_to_task'] as $ref => $taskId) {
-                $item = $runnable[$taskId];
+            foreach ($input['ref_to_item'] as $ref => $key) {
+                $item = $runnable[$key];
                 $row = $mapped['results'][$ref] ?? null;
                 if ($row === null) {
-                    $outcomes[$taskId] = [
+                    $outcomes[$key] = [
                         'status' => SeoAuditRewriteBriefState::ITEM_FAILED,
                         'error' => (string) ($mapped['errors'][$ref] ?? SeoAuditRewriteBriefResultMapper::ERROR_MISSING),
+                        'failure_stage' => SeoAuditRewriteBriefState::STAGE_VALIDATION,
                         'prompt_result_id' => $lastId,
                     ];
 
                     continue;
                 }
-                $status = $this->applier->apply((int) $taskId, (string) ($item['snapshot_hash'] ?? ''), $row);
-                $outcomes[$taskId] = [
+                if (SeoAuditRewriteBriefState::isIntakeItem($item)) {
+                    $outcomes[$key] = $this->persistIntake($plannerRunId, $item, $row, $actorId, $lastId);
+
+                    continue;
+                }
+                $status = $this->applier->apply((int) ($item['task_id'] ?? $key), (string) ($item['snapshot_hash'] ?? ''), $row);
+                $outcomes[$key] = [
                     'status' => $status,
                     'error' => $status === SeoAuditRewriteBriefState::ITEM_SKIPPED ? 'Task left Draft before AI brief was applied.' : null,
                     'final' => true,
@@ -252,10 +323,12 @@ final class SeoAuditRewriteBriefService
         } catch (Throwable $e) {
             $promptIds = $this->executor->lastPromptResultIds();
             $final = $this->isDeterministic($e);
-            foreach ($input['ref_to_task'] as $taskId) {
-                $outcomes[$taskId] = [
+            $stage = $this->aiFailureStage($e);
+            foreach ($input['ref_to_item'] as $key) {
+                $outcomes[$key] = [
                     'status' => SeoAuditRewriteBriefState::ITEM_FAILED,
                     'error' => mb_substr(trim($e->getMessage()) !== '' ? $e->getMessage() : $e::class, 0, 300),
+                    'failure_stage' => $stage,
                     'final' => $final,
                     'prompt_result_id' => $promptIds !== [] ? $promptIds[count($promptIds) - 1] : null,
                 ];
@@ -266,16 +339,70 @@ final class SeoAuditRewriteBriefService
     }
 
     /**
-     * @param  list<int>  $taskIds
+     * Intake persistence for one validated AI row. Persistence exceptions keep the row for replay.
+     *
+     * @param  array<string, mixed>  $item
+     * @param  array<string, mixed>  $row
+     * @return array<string, mixed>
      */
-    private function markItemsRunning(int $plannerRunId, array $taskIds): void
+    private function persistIntake(int $plannerRunId, array $item, array $row, ?int $actorId, mixed $promptResultId): array
     {
-        $this->state->mutate($plannerRunId, static function (?array $s) use ($taskIds): ?array {
+        $extras = [
+            'prompt_result_id' => $promptResultId !== null ? (int) $promptResultId : null,
+            'suggestion_reason' => (string) ($row['suggestion_reason'] ?? ''),
+            'source_signal' => (string) ($row['source_signal'] ?? ''),
+            'dna_phrases' => is_array($row['dna_phrases'] ?? null) ? array_values($row['dna_phrases']) : [],
+            'gallery_description' => (string) ($row['gallery_description'] ?? ''),
+        ];
+        try {
+            $persisted = $this->intakePersister()->persist($plannerRunId, $item, $row, $actorId);
+        } catch (Throwable $e) {
+            report($e);
+
+            return $extras + [
+                'status' => SeoAuditRewriteBriefState::ITEM_FAILED,
+                'error' => mb_substr(trim($e->getMessage()) !== '' ? $e->getMessage() : $e::class, 0, 300),
+                'failure_stage' => SeoAuditRewriteBriefState::STAGE_PERSISTENCE,
+                'exception' => $e::class,
+                'pending_candidate' => $row,
+            ];
+        }
+
+        return $extras + [
+            'status' => $persisted['status'],
+            'error' => $persisted['error'],
+            'failure_stage' => $persisted['stage'],
+            'task_id' => $persisted['task_id'],
+            'final' => $persisted['status'] !== SeoAuditRewriteBriefState::ITEM_FAILED,
+            'pending_candidate' => null,
+        ];
+    }
+
+    private function aiFailureStage(Throwable $e): string
+    {
+        $msg = strtolower($e->getMessage());
+        if (str_contains($msg, 'structured attribution')) {
+            return SeoAuditRewriteBriefState::STAGE_VALIDATION;
+        }
+        if (str_contains($msg, 'structured output') || str_contains($msg, 'truncated')
+            || str_contains($msg, 'incomplete') || str_contains($msg, 'invalid after repair') || str_contains($msg, 'json')) {
+            return SeoAuditRewriteBriefState::STAGE_PARSE;
+        }
+
+        return SeoAuditRewriteBriefState::STAGE_PROVIDER;
+    }
+
+    /**
+     * @param  list<string>  $itemKeys
+     */
+    private function markItemsRunning(int $plannerRunId, array $itemKeys): void
+    {
+        $this->state->mutate($plannerRunId, static function (?array $s) use ($itemKeys): ?array {
             if (! is_array($s)) {
                 return null;
             }
-            foreach ($taskIds as $taskId) {
-                $key = (string) $taskId;
+            foreach ($itemKeys as $key) {
+                $key = (string) $key;
                 $status = (string) ($s['items'][$key]['status'] ?? '');
                 if (in_array($status, [SeoAuditRewriteBriefState::ITEM_PENDING, SeoAuditRewriteBriefState::ITEM_FAILED], true)) {
                     $s['items'][$key]['status'] = SeoAuditRewriteBriefState::ITEM_RUNNING;
@@ -289,7 +416,7 @@ final class SeoAuditRewriteBriefService
     /**
      * Merge outcomes into fresh state (a concurrent user_override is never downgraded) + ledger.
      *
-     * @param  array<int, array<string, mixed>>  $outcomes
+     * @param  array<string, array<string, mixed>>  $outcomes  item key => outcome
      * @param  list<int>  $promptIds
      */
     private function recordItemOutcomes(
@@ -305,8 +432,9 @@ final class SeoAuditRewriteBriefService
                 return null;
             }
             $allGood = true;
-            foreach ($outcomes as $taskId => $outcome) {
-                $key = (string) $taskId;
+            $s['task_items'] = is_array($s['task_items'] ?? null) ? $s['task_items'] : [];
+            foreach ($outcomes as $key => $outcome) {
+                $key = (string) $key;
                 if (! is_array($s['items'][$key] ?? null)) {
                     continue;
                 }
@@ -328,10 +456,25 @@ final class SeoAuditRewriteBriefService
                 } else {
                     $item['attempts'] = (int) ($item['attempts'] ?? 0) + 1;
                 }
-                foreach (['suggestion_reason', 'source_signal', 'dna_phrases', 'gallery_description'] as $extra) {
+                foreach (['suggestion_reason', 'source_signal', 'dna_phrases', 'gallery_description', 'failure_stage', 'exception'] as $extra) {
                     if (array_key_exists($extra, $outcome)) {
                         $item[$extra] = $outcome[$extra];
                     }
+                }
+                if ($status !== SeoAuditRewriteBriefState::ITEM_FAILED) {
+                    $item['failure_stage'] = null;
+                    unset($item['exception']);
+                }
+                if (array_key_exists('pending_candidate', $outcome)) {
+                    if (is_array($outcome['pending_candidate'])) {
+                        $item['pending_candidate'] = $outcome['pending_candidate'];
+                    } else {
+                        unset($item['pending_candidate']);
+                    }
+                }
+                if ((int) ($outcome['task_id'] ?? 0) > 0) {
+                    $item['task_id'] = (int) $outcome['task_id'];
+                    $s['task_items'][(string) (int) $outcome['task_id']] = $key;
                 }
                 $item['applied_at'] = $status === SeoAuditRewriteBriefState::ITEM_READY ? gmdate('c') : ($item['applied_at'] ?? null);
                 $s['items'][$key] = $item;
@@ -346,7 +489,7 @@ final class SeoAuditRewriteBriefService
             $allIds = array_values(array_unique(array_map('intval', array_merge($previousIds, $promptIds))));
             $ledger->planChunk($batchKey, (string) ($inputHash ?? ''), $mergeOrder, null, [
                 'prompt_result_ids' => $allIds,
-                'task_ids' => array_values(array_map('intval', $s['batches'][$batchKey]['task_ids'] ?? array_keys($outcomes))),
+                'item_keys' => SeoAuditRewriteBriefService::batchKeysForLedger(is_array($s['batches'][$batchKey] ?? null) ? $s['batches'][$batchKey] : [], array_keys($outcomes)),
                 'attempt_count' => (int) ($previous['attempt_count'] ?? 0) + 1,
             ]);
             if ($allGood) {
@@ -364,7 +507,7 @@ final class SeoAuditRewriteBriefService
     }
 
     /**
-     * @return array{needs_retry: bool, retry_delay_seconds: int, status: string}
+     * @return array{needs_retry: bool, retry_delay_seconds: int, status: string, notify?: array{created: int, failed: int, skipped: int}}
      */
     private function finalize(int $plannerRunId): array
     {
@@ -406,10 +549,48 @@ final class SeoAuditRewriteBriefService
             }
             $s['status'] = $result['status'];
 
+            // One summary notification per intake round once nothing is left to retry.
+            if (! $result['needs_retry']) {
+                $created = 0;
+                $failed = 0;
+                $skipped = 0;
+                $unnotified = false;
+                foreach ((array) ($s['items'] ?? []) as $key => $item) {
+                    if (! is_array($item) || ! SeoAuditRewriteBriefState::isIntakeItem($item) || ! empty($item['notified'])) {
+                        continue;
+                    }
+                    $unnotified = true;
+                    $status = (string) ($item['status'] ?? '');
+                    if ($status === SeoAuditRewriteBriefState::ITEM_READY) {
+                        $created++;
+                    } elseif ($status === SeoAuditRewriteBriefState::ITEM_SKIPPED) {
+                        $skipped++;
+                    } else {
+                        $failed++;
+                    }
+                    $s['items'][$key]['notified'] = true;
+                }
+                if ($unnotified) {
+                    $result['notify'] = ['created' => $created, 'failed' => $failed, 'skipped' => $skipped];
+                }
+            }
+
             return $s;
         });
 
         return $result;
+    }
+
+    /**
+     * @param  array<string, mixed>  $batch
+     * @param  list<int|string>  $fallback
+     * @return list<string>
+     */
+    public static function batchKeysForLedger(array $batch, array $fallback): array
+    {
+        $keys = self::batchItemKeys($batch);
+
+        return $keys !== [] ? $keys : array_values(array_map('strval', $fallback));
     }
 
     private function resolveLanguage(Site $site): ?string

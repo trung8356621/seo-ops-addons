@@ -26,6 +26,10 @@ use Illuminate\Support\Facades\DB;
  *
  * A task belongs to the AI Rewrite brief flow iff it has an item entry. Such a task may only be
  * split/executed when its item is approved (ready | user_override) and secondary_description is non-empty.
+ *
+ * Intake mode (current entry points): items are keyed "article:<id>" with mode=intake and NO task exists
+ * until the AI result is valid; the persister then creates the Draft task and records
+ * task_items["<task_id>"] = "article:<id>". Legacy attach items (keyed by task id) keep working.
  */
 final class SeoAuditRewriteBriefState
 {
@@ -49,6 +53,23 @@ final class SeoAuditRewriteBriefState
 
     public const MAX_ATTEMPTS_PER_ITEM = 3;
 
+    /** Item created from selected article ids — the Draft task is persisted only after a valid AI result. */
+    public const MODE_INTAKE = 'intake';
+
+    /** Legacy: item attached to an already-created Draft task (runs registered before intake mode). */
+    public const MODE_ATTACH = 'attach';
+
+    public const STAGE_PROVIDER = 'provider';
+
+    public const STAGE_PARSE = 'parse';
+
+    public const STAGE_VALIDATION = 'validation';
+
+    public const STAGE_PERSISTENCE = 'persistence';
+
+    /** Look-back window for intake items still waiting on AI (dedup + suggestions availability). */
+    public const INTAKE_LOOKBACK_DAYS = 7;
+
     public const RUN_QUEUED = 'queued';
 
     public const RUN_RUNNING = 'running';
@@ -68,6 +89,69 @@ final class SeoAuditRewriteBriefState
 
     /** @var array<int, int|null> task_id => planner_run_id */
     private array $taskRunCache = [];
+
+    public static function intakeKey(int $articleId): string
+    {
+        return 'article:'.$articleId;
+    }
+
+    /**
+     * @param  array<string, mixed>  $item
+     */
+    public static function isIntakeItem(array $item): bool
+    {
+        return (string) ($item['mode'] ?? self::MODE_ATTACH) === self::MODE_INTAKE;
+    }
+
+    /**
+     * Intake item still waiting for a Draft task (pending / running / failed with retries left).
+     *
+     * @param  array<string, mixed>  $item
+     */
+    public static function isOpenIntakeItem(array $item): bool
+    {
+        if (! self::isIntakeItem($item) || (int) ($item['task_id'] ?? 0) > 0) {
+            return false;
+        }
+        $status = (string) ($item['status'] ?? self::ITEM_PENDING);
+        if (in_array($status, [self::ITEM_PENDING, self::ITEM_RUNNING], true)) {
+            return true;
+        }
+
+        return $status === self::ITEM_FAILED && (int) ($item['attempts'] ?? 0) < self::MAX_ATTEMPTS_PER_ITEM;
+    }
+
+    /**
+     * Article ids of a project still queued for AI Rewrite intake (no Draft task yet).
+     *
+     * @return list<int>
+     */
+    public function openIntakeArticleIds(int $projectId): array
+    {
+        if ($projectId <= 0) {
+            return [];
+        }
+        try {
+            $runs = SeoContentProjectPlannerRun::query()
+                ->where('project_id', $projectId)
+                ->where('updated_at', '>=', now()->subDays(self::INTAKE_LOOKBACK_DAYS))
+                ->where('result_summary', 'like', '%"'.self::MODE_INTAKE.'"%')
+                ->get(['id', 'result_summary']);
+        } catch (\Throwable) {
+            return [];
+        }
+        $ids = [];
+        foreach ($runs as $run) {
+            $state = self::fromRun($run);
+            foreach ((array) ($state['items'] ?? []) as $item) {
+                if (is_array($item) && self::isOpenIntakeItem($item) && (int) ($item['article_id'] ?? 0) > 0) {
+                    $ids[(int) $item['article_id']] = true;
+                }
+            }
+        }
+
+        return array_map('intval', array_keys($ids));
+    }
 
     /**
      * @return list<string>
@@ -202,9 +286,24 @@ final class SeoAuditRewriteBriefState
             return null;
         }
         $state = $this->forRun($runId);
-        $item = $state['items'][(string) $taskId] ?? null;
+        $key = self::itemKeyForTask(is_array($state) ? $state : [], $taskId);
+        $item = $key !== null ? ($state['items'][$key] ?? null) : null;
 
         return is_array($item) ? $item : null;
+    }
+
+    /**
+     * @param  array<string, mixed>  $state
+     */
+    public static function itemKeyForTask(array $state, int $taskId): ?string
+    {
+        $direct = (string) $taskId;
+        if (is_array($state['items'][$direct] ?? null)) {
+            return $direct;
+        }
+        $mapped = $state['task_items'][$direct] ?? null;
+
+        return is_string($mapped) && is_array($state['items'][$mapped] ?? null) ? $mapped : null;
     }
 
     public function isFlowTask(SeoProjectTask $task): bool
@@ -264,8 +363,8 @@ final class SeoAuditRewriteBriefState
             return;
         }
         $this->mutate($runId, static function (?array $state) use ($taskId): ?array {
-            $key = (string) $taskId;
-            if (! is_array($state) || ! is_array($state['items'][$key] ?? null)) {
+            $key = is_array($state) ? self::itemKeyForTask($state, $taskId) : null;
+            if ($key === null) {
                 return null;
             }
             $status = (string) ($state['items'][$key]['status'] ?? '');

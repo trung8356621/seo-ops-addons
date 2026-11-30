@@ -278,6 +278,58 @@
                     </button>
                 </div>
             </div>
+
+            {{-- Rewrite theo Article ID: exact IDs → preview → Shared Planning intake (Prompt #25 V2, ≤ 5/batch). --}}
+            <div class="cp-plan-sticky-cta cp-plan-sticky-cta--improve" data-rewrite-by-id="1">
+                <div class="flex w-full flex-col gap-2">
+                    <label class="cp-plan-qty__label" for="cp-rewrite-article-ids">Rewrite theo Article ID</label>
+                    <div class="flex flex-wrap items-center gap-2">
+                        <input
+                            id="cp-rewrite-article-ids"
+                            type="text"
+                            wire:model="rewriteArticleIdsInput"
+                            wire:keydown.enter.prevent="previewRewriteArticleIds"
+                            placeholder="VD: 3089, 3114, 3115, 3121, 3196"
+                            class="fi-input block min-w-0 flex-1 rounded-lg border-gray-300 text-sm dark:border-gray-600 dark:bg-gray-800"
+                            @disabled(! $canWrite)
+                        />
+                        <button type="button" class="fi-btn fi-btn-color-gray fi-size-sm" wire:click="previewRewriteArticleIds" wire:loading.attr="disabled" wire:target="previewRewriteArticleIds,confirmRewriteArticleIds" @disabled(! $canWrite)>
+                            Xem trước
+                        </button>
+                    </div>
+                    @if (($this->rewriteIdPreview ?? []) !== [])
+                        @php
+                            $eligibleCount = count(array_filter($this->rewriteIdPreview, static fn ($r) => ! empty($r['eligible'])));
+                        @endphp
+                        <ul class="divide-y divide-gray-100 rounded-lg border border-gray-200 text-xs dark:divide-white/10 dark:border-white/10" data-rewrite-id-preview="1">
+                            @foreach ($this->rewriteIdPreview as $previewRow)
+                                <li class="flex items-start justify-between gap-2 px-2 py-1.5" data-article-id="{{ $previewRow['article_id'] }}">
+                                    <span class="min-w-0">
+                                        <span class="font-mono font-semibold">#{{ $previewRow['article_id'] }}</span>
+                                        <span class="text-gray-700 dark:text-gray-200">{{ $previewRow['title'] !== '' ? $previewRow['title'] : '—' }}</span>
+                                    </span>
+                                    @if ($previewRow['eligible'])
+                                        <span class="shrink-0 rounded bg-emerald-50 px-1.5 py-0.5 text-emerald-700 dark:bg-emerald-500/10 dark:text-emerald-300">Hợp lệ</span>
+                                    @else
+                                        <span class="shrink-0 rounded bg-amber-50 px-1.5 py-0.5 text-amber-700 dark:bg-amber-500/10 dark:text-amber-300">{{ $previewRow['reason'] }}</span>
+                                    @endif
+                                </li>
+                            @endforeach
+                        </ul>
+                        <p class="text-xs text-gray-500">AI tạo title, keyword và Content Brief (tối đa 5 bài/lần gọi). Nháp chỉ xuất hiện trong Draft sau khi AI trả kết quả hợp lệ.</p>
+                        <button
+                            type="button"
+                            class="cp-plan-btn cp-plan-btn--improve"
+                            wire:click="confirmRewriteArticleIds"
+                            wire:loading.attr="disabled"
+                            wire:target="confirmRewriteArticleIds"
+                            @disabled(! $canWrite || $eligibleCount === 0)
+                        >
+                            Tạo nháp Rewrite ({{ $eligibleCount }} bài)
+                        </button>
+                    @endif
+                </div>
+            </div>
         </div>
 
         {{-- Site Planning: 2nd column (wider usable matrix) --}}

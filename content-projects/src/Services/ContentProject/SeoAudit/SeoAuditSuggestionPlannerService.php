@@ -5,18 +5,18 @@ declare(strict_types=1);
 namespace Omnichannel\Addons\ContentProjects\Services\ContentProject\SeoAudit;
 
 use Omnichannel\Addons\Content\Models\SeoArticle;
-use Omnichannel\Addons\ContentProjects\Models\SeoContentProjectItemOrigin;
 use Omnichannel\Addons\ContentProjects\Models\SeoContentProjectPlannerRun;
 use Omnichannel\Addons\ContentProjects\Models\SeoProject;
 use Omnichannel\Addons\ContentProjects\Models\SeoProjectTask;
 use Omnichannel\Addons\ContentProjects\Services\ContentProject\Planner\ContentProjectPlannerRunService;
 use Omnichannel\Addons\ContentProjects\Services\ContentProject\SeoAudit\RewriteBrief\SeoAuditRewriteBriefFeature;
 use Omnichannel\Addons\ContentProjects\Services\ContentProject\SeoAudit\RewriteBrief\SeoAuditRewriteBriefPlanningStage;
+use Omnichannel\Addons\ContentProjects\Services\ContentProject\SeoAudit\RewriteBrief\SeoAuditRewriteBriefState;
+use Omnichannel\Addons\ContentProjects\Services\ContentProject\ContentProjectTaskPostTypeRecheckService;
 use Omnichannel\Addons\Seo\Services\SeoIssueProjectTaskAssignmentService;
 use Omnichannel\Addons\WordPress\Services\SitePrimaryLanguageService;
 use App\Models\Site;
 use Illuminate\Support\Collection;
-use Illuminate\Support\Facades\DB;
 
 /**
  * Write path: Existing Content suggestions → Draft Content Project items.
@@ -30,7 +30,19 @@ final class SeoAuditSuggestionPlannerService
         private readonly SeoIssueProjectTaskAssignmentService $assignment,
         private readonly ContentProjectPlannerRunService $plannerRuns,
         private readonly ?SeoAuditRewriteBriefPlanningStage $rewriteBriefStage = null,
+        private readonly ?SeoAuditDraftOriginRecorder $originRecorder = null,
+        private readonly ?SeoAuditRewriteBriefState $rewriteBriefState = null,
     ) {}
+
+    private function originRecorder(): SeoAuditDraftOriginRecorder
+    {
+        return $this->originRecorder ?? new SeoAuditDraftOriginRecorder($this->decisions);
+    }
+
+    private function rewriteBriefState(): SeoAuditRewriteBriefState
+    {
+        return $this->rewriteBriefState ?? new SeoAuditRewriteBriefState;
+    }
 
     private function rewriteBriefStage(): SeoAuditRewriteBriefPlanningStage
     {
@@ -38,41 +50,26 @@ final class SeoAuditSuggestionPlannerService
     }
 
     /**
-     * Shared Rewrite brief entry (Fill / Add selected / Idea candidates / MCP — all via this service).
-     * No-op when the feature flag is off or there is no new Rewrite task.
+     * Shared Rewrite entry (Tạo nháp cải thiện / Thêm vào Draft / Thêm đã chọn / Fill MCP / Idea candidates):
+     * queue the selected article ids for the Shared Planning Pipeline (Prompt #25 V2, ≤ 5 per request).
+     * No Draft task is created here — only after a valid AI result (SeoAuditRewriteIntakePersister).
+     * A stage failure queues nothing and never falls back to a legacy Draft.
      *
-     * @param  list<int>  $taskIds
-     * @param  list<array<string, mixed>>  $rows
+     * @param  list<array<string, mixed>>  $rewriteRows  pre-validated rows from addToDraftProject
      * @return array<string, mixed>
      */
-    private function planRewriteBriefs(SeoProject $project, Site $site, array $taskIds, ?int $plannerRunId, ?int $actorId, array $rows): array
+    private function queueRewriteIntake(SeoProject $project, Site $site, array $rewriteRows, ?int $plannerRunId, ?int $actorId): array
     {
-        if ($taskIds === [] || ! SeoAuditRewriteBriefFeature::enabled()) {
-            return ['planned' => 0, 'reason' => $taskIds === [] ? 'no_tasks' : 'disabled'];
-        }
-
-        $auditByArticle = [];
-        foreach ($rows as $row) {
-            if (! is_array($row)) {
-                continue;
-            }
-            $articleId = (int) ($row['article_id'] ?? 0);
-            if ($articleId <= 0) {
-                continue;
-            }
-            $auditByArticle[$articleId] = [
-                'codes' => array_values(array_map('strval', $row['reason_codes'] ?? [])),
-                'labels' => array_values(array_map('strval', $row['reason_labels'] ?? [])),
-                'summary' => (string) ($row['recommendation_summary'] ?? ''),
-            ];
+        if ($rewriteRows === []) {
+            return ['queued' => 0, 'reason' => 'no_rewrite_rows'];
         }
 
         try {
-            return $this->rewriteBriefStage()->plan($project, $site, $taskIds, $plannerRunId, $actorId, $auditByArticle);
+            return $this->rewriteBriefStage()->planIntake($project, $site, $rewriteRows, $plannerRunId, $actorId);
         } catch (\Throwable $e) {
             report($e);
 
-            return ['planned' => 0, 'reason' => 'stage_failed', 'error' => mb_substr($e->getMessage(), 0, 200)];
+            return ['queued' => 0, 'reason' => 'stage_failed', 'error' => mb_substr($e->getMessage(), 0, 200)];
         }
     }
 
@@ -86,8 +83,12 @@ final class SeoAuditSuggestionPlannerService
      *   domain_mismatch:int,
      *   overflow:int,
      *   duplicate:int,
+     *   queued_rewrite:int,
      *   task_ids: list<int>
      * }
+     *
+     * When the AI Rewrite brief flag is on, Rewrite rows are NOT persisted here: they are validated and
+     * queued (queued_rewrite); the Draft task appears only after a valid AI result. Improve is unchanged.
      */
     public function addToDraftProject(
         SeoProject $project,
@@ -105,6 +106,7 @@ final class SeoAuditSuggestionPlannerService
             'domain_mismatch' => 0,
             'overflow' => 0,
             'duplicate' => 0,
+            'queued_rewrite' => 0,
             'task_ids' => [],
         ];
 
@@ -113,6 +115,12 @@ final class SeoAuditSuggestionPlannerService
 
             return $totals;
         }
+
+        $rewriteIntake = SeoAuditRewriteBriefFeature::enabled();
+        $openIntake = $rewriteIntake
+            ? array_fill_keys($this->rewriteBriefState()->openIntakeArticleIds((int) $project->getKey()), true)
+            : [];
+        $rewriteRows = [];
 
         $siteId = (int) $site->getKey();
         if ($siteId <= 0) {
@@ -168,6 +176,29 @@ final class SeoAuditSuggestionPlannerService
                 );
             }
 
+            if ($rewriteIntake && $taskType === SeoProjectTask::TYPE_REWRITE) {
+                // Validate only — persistence waits for a valid AI result (title + keyword + Content Brief).
+                if (isset($openIntake[$articleId]) || $this->assignment->articleAssignedContentProjectId($article) !== null) {
+                    $totals['already_planned']++;
+
+                    continue;
+                }
+                $openIntake[$articleId] = true;
+                $rewriteRows[] = [
+                    'article_id' => $articleId,
+                    'site_id' => $siteId,
+                    'post_type' => (string) app(ContentProjectTaskPostTypeRecheckService::class)->resolveCanonicalForArticle($article),
+                    'note' => $note,
+                    'audit' => [
+                        'codes' => $reasonCodes,
+                        'labels' => array_values(array_map('strval', $row['reason_labels'] ?? [])),
+                        'summary' => $note,
+                    ],
+                ];
+
+                continue;
+            }
+
             $summary = $this->assignment->assignArticles(
                 Collection::make([$article]),
                 (int) $project->getKey(),
@@ -208,7 +239,11 @@ final class SeoAuditSuggestionPlannerService
         $totals['task_ids'] = array_values(array_unique($taskIds));
 
         if ($planRewriteBriefs) {
-            $totals['rewrite_brief'] = $this->planRewriteBriefs($project, $site, $totals['task_ids'], $plannerRunId, $actorId, $rows);
+            $totals['rewrite_brief'] = $this->queueRewriteIntake($project, $site, $rewriteRows, $plannerRunId, $actorId);
+            $totals['queued_rewrite'] = (int) ($totals['rewrite_brief']['queued'] ?? 0);
+        } else {
+            // Caller (fillSuggestions) queues after its run summary is saved.
+            $totals['rewrite_rows'] = $rewriteRows;
         }
 
         return $totals;
@@ -276,8 +311,10 @@ final class SeoAuditSuggestionPlannerService
         );
 
         $totals = $this->addToDraftProject($project, $site, $rows, $actorId, (int) $run->getKey(), false);
+        $rewriteRows = is_array($totals['rewrite_rows'] ?? null) ? $totals['rewrite_rows'] : [];
+        unset($totals['rewrite_rows']);
         $added = (int) ($totals['added'] ?? 0);
-        $unavailable = max(0, $cap - $added);
+        $unavailable = max(0, $cap - $added - count($rewriteRows));
         $skipped = (int) ($totals['already_planned'] ?? 0)
             + (int) ($totals['dismissed_skipped'] ?? 0)
             + (int) ($totals['ineligible'] ?? 0);
@@ -288,6 +325,7 @@ final class SeoAuditSuggestionPlannerService
                 'kind' => SeoContentProjectPlannerRun::KIND_EXECUTED,
                 'matched_count' => $matched,
                 'added_count' => $added,
+                'queued_rewrite_count' => count($rewriteRows),
                 'skipped_count' => $skipped,
                 'unavailable_count' => $unavailable,
                 'already_planned' => (int) ($totals['already_planned'] ?? 0),
@@ -297,14 +335,8 @@ final class SeoAuditSuggestionPlannerService
         $run->save();
 
         // After the run summary is saved: rewrite_brief state is merged into the same run row.
-        $totals['rewrite_brief'] = $this->planRewriteBriefs(
-            $project,
-            $site,
-            array_values(array_map('intval', $totals['task_ids'] ?? [])),
-            (int) $run->getKey(),
-            $actorId,
-            $rows,
-        );
+        $totals['rewrite_brief'] = $this->queueRewriteIntake($project, $site, $rewriteRows, (int) $run->getKey(), $actorId);
+        $totals['queued_rewrite'] = (int) ($totals['rewrite_brief']['queued'] ?? 0);
 
         return array_merge($totals, [
             'requested' => $cap,
@@ -327,32 +359,7 @@ final class SeoAuditSuggestionPlannerService
         ?int $actorId,
         ?int $plannerRunId = null,
     ): void {
-        $siteId = (int) $site->getKey();
-        DB::connection('omi_seo_ai')->transaction(function () use ($project, $siteId, $task, $articleId, $reasonCodes, $actorId, $plannerRunId): void {
-            SeoContentProjectItemOrigin::query()->updateOrCreate(
-                ['project_task_id' => (int) $task->getKey()],
-                [
-                    'project_id' => (int) $project->getKey(),
-                    'planner_run_id' => $plannerRunId !== null && $plannerRunId > 0 ? $plannerRunId : null,
-                    'source_type' => SeoContentProjectItemOrigin::SOURCE_SEO_AUDIT,
-                    'source_article_id' => $articleId,
-                    'source_finding_ids' => [],
-                    'reason_codes' => array_values($reasonCodes),
-                    'source_fingerprint' => SeoContentProjectItemOrigin::fingerprint(
-                        SeoContentProjectItemOrigin::SOURCE_SEO_AUDIT,
-                        $articleId,
-                        $reasonCodes,
-                    ),
-                    'created_at' => now(),
-                ],
-            );
-
-            $this->decisions->markAccepted($project, $articleId, $actorId, meta: [
-                'task_id' => (int) $task->getKey(),
-                'task_type' => (string) $task->type,
-                'planner_run_id' => $plannerRunId,
-            ], siteId: $siteId > 0 ? $siteId : null);
-        });
+        $this->originRecorder()->record($project, (int) $site->getKey(), $task, $articleId, $reasonCodes, $actorId, $plannerRunId);
     }
 
     private function resolvedPrimaryLanguage(Site $site): ?string

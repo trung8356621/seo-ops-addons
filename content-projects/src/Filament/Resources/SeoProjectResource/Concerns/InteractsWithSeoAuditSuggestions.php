@@ -21,6 +21,8 @@ use Omnichannel\Addons\ContentProjects\Services\ContentProject\Application\Conte
 use Omnichannel\Addons\ContentProjects\Services\ContentProject\Application\ContentProjectCommandBus;
 use Omnichannel\Addons\ContentProjects\Services\ContentProject\Planner\ContentProjectPlannerRunService;
 use Omnichannel\Addons\ContentProjects\Services\ContentProject\SeoAudit\SeoAuditExistingContentSuggestionService;
+use Omnichannel\Addons\ContentProjects\Services\ContentProject\SeoAudit\RewriteBrief\SeoAuditRewriteBriefFeature;
+use Omnichannel\Addons\ContentProjects\Services\ContentProject\SeoAudit\RewriteBrief\SeoAuditRewriteBriefState;
 use Omnichannel\Addons\ContentProjects\Services\ContentProject\SeoAudit\SeoAuditSuggestionFilterSet;
 use Omnichannel\Addons\SearchFoundation\Filament\Resources\DomainResource;
 use Omnichannel\Addons\Seo\Support\SeoAccessControl;
@@ -42,6 +44,15 @@ use Throwable;
 trait InteractsWithSeoAuditSuggestions
 {
     public string $workspaceTab = 'items';
+
+    /** Exact Article IDs for "Rewrite theo Article ID" (Draft planner). */
+    public string $rewriteArticleIdsInput = '';
+
+    /** @var list<array{article_id: int, title: string, url: string, eligible: bool, reason: string}> */
+    public array $rewriteIdPreview = [];
+
+    /** @var list<int> ids the preview was built for (confirm requires the same list) */
+    public array $rewriteIdPreviewIds = [];
 
     /** Future: new|performance — v1 Existing only. */
     public string $suggestionLane = 'existing';
@@ -554,6 +565,15 @@ trait InteractsWithSeoAuditSuggestions
             }
         }
 
+        // Selected on another page / previous search: resolve those ids too (never drop silently).
+        $missing = array_values(array_diff($ids, array_keys($rowsById)));
+        $selectionSite = $this->resolveSeoAuditWorkingSite();
+        if ($missing !== [] && $selectionSite instanceof Site) {
+            foreach (app(SeoAuditExistingContentSuggestionService::class)->candidatesForArticleIds($project, $selectionSite, $missing) as $aid => $row) {
+                $rowsById[(int) $aid] = $row;
+            }
+        }
+
         $commandRows = [];
         foreach ($ids as $articleId) {
             $row = $rowsById[$articleId] ?? null;
@@ -569,6 +589,7 @@ trait InteractsWithSeoAuditSuggestions
                 'article_id' => $articleId,
                 'action' => $action,
                 'reason_codes' => is_array($row['reason_codes'] ?? null) ? $row['reason_codes'] : [],
+                'reason_labels' => is_array($row['reason_labels'] ?? null) ? $row['reason_labels'] : [],
                 'recommendation_summary' => (string) ($row['recommendation_summary'] ?? ''),
             ];
         }
@@ -605,6 +626,128 @@ trait InteractsWithSeoAuditSuggestions
             $this->refreshDraftPlanningSnapshotAfterMutation();
         } elseif ($result?->success) {
             $this->clearSuggestionSelection();
+            $this->resetSuggestionsPage();
+        }
+    }
+
+    /**
+     * Preview exactly the typed Article IDs (no AI call, no write).
+     */
+    public function previewRewriteArticleIds(): void
+    {
+        $this->rewriteIdPreview = [];
+        $this->rewriteIdPreviewIds = [];
+        $project = $this->resolvePlannerProject();
+        if (! $project instanceof SeoProject || ! $project->isDraftPlanning()) {
+            $this->notifySuggestionsNotDraft();
+
+            return;
+        }
+        $ids = SeoAuditExistingContentSuggestionService::parseArticleIdList($this->rewriteArticleIdsInput);
+        if ($ids === []) {
+            Notification::make()->title('Nhập Article ID (ví dụ: 3089, 3114, 3115)')->warning()->send();
+
+            return;
+        }
+        $site = $this->resolveSeoAuditWorkingSite();
+        if (! $site instanceof Site) {
+            Notification::make()->title(__('seo-content-ai::filament.projects.planner_generate_blocked'))->warning()->send();
+
+            return;
+        }
+
+        $candidates = app(SeoAuditExistingContentSuggestionService::class)->candidatesForArticleIds($project, $site, $ids);
+        $queued = array_fill_keys((new SeoAuditRewriteBriefState)->openIntakeArticleIds((int) $project->getKey()), true);
+        $rows = [];
+        foreach ($ids as $id) {
+            $row = $candidates[$id] ?? null;
+            $reason = '';
+            if (! is_array($row)) {
+                $reason = 'Không thuộc site '.((string) ($site->domain ?? '')).' hoặc đã lưu trữ';
+            } elseif (isset($queued[$id])) {
+                $reason = 'Đang chờ AI Rewrite brief';
+            } elseif ((bool) ($row['add_disabled'] ?? false)) {
+                $reason = match ((string) ($row['state'] ?? '')) {
+                    SeoAuditExistingContentSuggestionService::STATE_PLANNED => 'Đã có trong Draft này',
+                    SeoAuditExistingContentSuggestionService::STATE_PLANNED_OTHER => 'Đã thuộc project '.(string) ($row['planned_project_name'] ?? ''),
+                    default => 'Đã bị loại khỏi gợi ý',
+                };
+            }
+            $rows[] = [
+                'article_id' => $id,
+                'title' => is_array($row) ? (string) ($row['title'] ?? '') : '',
+                'url' => is_array($row) ? (string) ($row['public_url'] ?? '') : '',
+                'eligible' => $reason === '',
+                'reason' => $reason,
+            ];
+        }
+        $this->rewriteIdPreview = $rows;
+        $this->rewriteIdPreviewIds = $ids;
+    }
+
+    /**
+     * Queue exactly the previewed eligible Article IDs as Rewrite → Shared Planning intake (Prompt #25 V2).
+     * Draft items appear only after a valid AI result.
+     */
+    public function confirmRewriteArticleIds(): void
+    {
+        $project = $this->resolvePlannerProject();
+        if (! $project instanceof SeoProject || ! $project->isDraftPlanning()) {
+            $this->notifySuggestionsNotDraft();
+
+            return;
+        }
+        if (! SeoAuditRewriteBriefFeature::enabled()) {
+            Notification::make()->title('AI Rewrite brief V2 đang tắt — không tạo nháp Rewrite theo ID.')->warning()->send();
+
+            return;
+        }
+        $ids = SeoAuditExistingContentSuggestionService::parseArticleIdList($this->rewriteArticleIdsInput);
+        if ($ids === [] || $ids !== array_values(array_map('intval', $this->rewriteIdPreviewIds))) {
+            Notification::make()->title('Danh sách ID đã thay đổi — bấm "Xem trước" lại trước khi tạo.')->warning()->send();
+
+            return;
+        }
+        $site = $this->resolveSeoAuditWorkingSite();
+        if (! $site instanceof Site) {
+            return;
+        }
+        $candidates = app(SeoAuditExistingContentSuggestionService::class)->candidatesForArticleIds($project, $site, $ids);
+        $eligibleIds = [];
+        foreach ($this->rewriteIdPreview as $preview) {
+            if (! empty($preview['eligible'])) {
+                $eligibleIds[] = (int) $preview['article_id'];
+            }
+        }
+        $rows = [];
+        foreach ($eligibleIds as $id) {
+            $row = $candidates[$id] ?? null;
+            if (! is_array($row) || (bool) ($row['add_disabled'] ?? false)) {
+                continue;
+            }
+            $rows[] = [
+                'article_id' => $id,
+                'action' => SeoAuditExistingContentSuggestionService::ACTION_REWRITE,
+                'reason_codes' => is_array($row['reason_codes'] ?? null) ? $row['reason_codes'] : [],
+                'reason_labels' => is_array($row['reason_labels'] ?? null) ? $row['reason_labels'] : [],
+                'recommendation_summary' => (string) ($row['recommendation_summary'] ?? ''),
+            ];
+        }
+        if ($rows === []) {
+            Notification::make()->title('Không có Article ID hợp lệ để tạo nháp Rewrite.')->warning()->send();
+
+            return;
+        }
+
+        $result = $this->dispatchSuggestionCommand(new AddSeoAuditSuggestionsCommand(
+            (int) $project->getKey(),
+            (int) $site->getKey(),
+            $rows,
+        ));
+        if ($result?->success) {
+            $this->rewriteArticleIdsInput = '';
+            $this->rewriteIdPreview = [];
+            $this->rewriteIdPreviewIds = [];
             $this->resetSuggestionsPage();
         }
     }

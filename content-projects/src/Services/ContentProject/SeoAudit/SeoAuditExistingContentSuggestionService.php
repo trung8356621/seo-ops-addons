@@ -4,6 +4,8 @@ declare(strict_types=1);
 
 namespace Omnichannel\Addons\ContentProjects\Services\ContentProject\SeoAudit;
 
+use Omnichannel\Addons\ContentProjects\Services\ContentProject\SeoAudit\RewriteBrief\SeoAuditRewriteBriefState;
+
 use Omnichannel\Addons\Content\Enums\ContentType;
 use Omnichannel\Addons\Content\Models\SeoArticle;
 use Omnichannel\Addons\Content\Filament\Resources\ArticleResource;
@@ -93,7 +95,12 @@ final class SeoAuditExistingContentSuggestionService
         $this->applyStateSqlScope($base, $project, $filters);
 
         $search = trim((string) ($filters['search'] ?? ''));
-        if ($search !== '') {
+        $exactIds = self::parseArticleIdList($search);
+        if ($exactIds !== []) {
+            // Exact Article ID selection (e.g. "4308, 4446 #4501"): show exactly these articles,
+            // independent of issue / score presets (site, archive, state scopes still apply).
+            $base->whereIn('articles.id', $exactIds);
+        } elseif ($search !== '') {
             $like = '%'.$search.'%';
             $base->where(function (Builder $q) use ($like): void {
                 $q->where('articles.title', 'like', $like)
@@ -117,6 +124,12 @@ final class SeoAuditExistingContentSuggestionService
         $onlyWithIssues = (bool) ($filters['only_with_issues'] ?? true);
         if ($onlyWithIssues && $issueKeys === [] && ! $filterLow && $scoreMax === null) {
             $filterLow = true;
+        }
+        if ($exactIds !== []) {
+            $issueKeys = [];
+            $filterLow = false;
+            $scoreMax = null;
+            $scoreMin = null;
         }
 
         $query = $this->auditScan->buildFilteredQuery($base, $issueKeys, $filterLow, false);
@@ -187,6 +200,63 @@ final class SeoAuditExistingContentSuggestionService
             $raw->currentPage(),
             ['path' => request()->url(), 'query' => request()->query()],
         );
+    }
+
+    /**
+     * "4308, 4446 #4501" → [4308, 4446, 4501]. Non-ID text → [] (normal title/slug search).
+     *
+     * @return list<int>
+     */
+    public static function parseArticleIdList(string $search): array
+    {
+        $search = trim($search);
+        if ($search === '' || preg_match('/^#?\d+(?:[\s,;]+#?\d+)*$/', $search) !== 1) {
+            return [];
+        }
+        preg_match_all('/\d+/', $search, $m);
+        $ids = array_values(array_unique(array_filter(array_map('intval', $m[0]), static fn (int $id): bool => $id > 0)));
+
+        return array_slice($ids, 0, 200);
+    }
+
+    /**
+     * Candidate rows for explicit Article IDs (selection kept across pages / searches).
+     *
+     * @param  list<int>  $articleIds
+     * @return array<int, array<string, mixed>>  article_id => candidate row
+     */
+    public function candidatesForArticleIds(SeoProject $project, Site $site, array $articleIds): array
+    {
+        $articleIds = array_values(array_unique(array_filter(array_map('intval', $articleIds), static fn (int $id): bool => $id > 0)));
+        if ($articleIds === [] || (int) $site->getKey() <= 0) {
+            return [];
+        }
+        $articles = SeoArticle::query()
+            ->where('articles.site_id', (int) $site->getKey())
+            ->whereIn('articles.id', $articleIds)
+            ->notContentArchived()
+            ->with([
+                'site:id,domain',
+                'articleMetas' => static function ($relation): void {
+                    $relation->whereIn('meta_key', [
+                        SeoScoringRulesRegistry::META_KEY_VIOLATIONS,
+                        'wp_permalink',
+                        'seo_focus_keyword',
+                        ArticleContentClassification::META_CONTENT_TYPE,
+                        ArticleContentClassification::META_WP_IS_TERM,
+                        ArticleContentClassification::META_WP_POST_TYPE,
+                        ArticleSeoAuditSkipService::META_KEY,
+                    ]);
+                },
+                'seoProfile:article_id,seo_score',
+            ])
+            ->get();
+        $out = [];
+        foreach ($this->mapCandidates($project, $articles) as $row) {
+            $out[(int) ($row['article_id'] ?? 0)] = $row;
+        }
+
+        return $out;
     }
 
     /**
@@ -630,6 +700,12 @@ final class SeoAuditExistingContentSuggestionService
                 ->whereNull('archived_at')
                 ->whereNotNull('article_id');
         });
+
+        // AI Rewrite intake: articles queued for the AI brief have no Draft task yet — not available again.
+        $queued = (new SeoAuditRewriteBriefState)->openIntakeArticleIds($projectId);
+        if ($queued !== []) {
+            $base->whereNotIn('articles.id', $queued);
+        }
     }
 
     private function resolvePostTypeSlug(SeoArticle $article): string

@@ -85,7 +85,8 @@ final class FillSeoAuditSuggestionsHandler extends AbstractPublishingHandler
 
             $requested = (int) ($summary['requested'] ?? $command->limit);
             $added = (int) ($summary['added'] ?? 0);
-            $unavailable = (int) ($summary['unavailable'] ?? max(0, $requested - $added));
+            $queued = (int) ($summary['queued_rewrite'] ?? 0);
+            $unavailable = (int) ($summary['unavailable'] ?? max(0, $requested - $added - $queued));
 
             $message = sprintf(
                 '%d requested · %d added · %d unavailable under current filters · %d already planned skipped · %d rejected skipped',
@@ -95,14 +96,21 @@ final class FillSeoAuditSuggestionsHandler extends AbstractPublishingHandler
                 (int) ($summary['already_planned'] ?? 0),
                 (int) ($summary['dismissed_skipped'] ?? 0),
             );
+            if ($queued > 0) {
+                $message .= sprintf(
+                    ' · %d Rewrite queued for AI brief (Draft items appear only after a valid AI result)',
+                    $queued,
+                );
+            }
 
             $metadata = array_merge($summary, [
                 'added' => $added,
+                'queued_rewrite' => $queued,
                 'requested' => $requested,
                 'site_id' => $siteId,
             ]);
 
-            if ($added <= 0) {
+            if ($added <= 0 && $queued <= 0) {
                 return ContentProjectActionResult::fail(
                     ContentProjectActionCodes::SUGGESTIONS_NONE_ADDED,
                     $message,
@@ -111,7 +119,7 @@ final class FillSeoAuditSuggestionsHandler extends AbstractPublishingHandler
                 );
             }
 
-            if ($added < $requested) {
+            if ($added + $queued < $requested) {
                 return ContentProjectActionResult::ok(
                     ContentProjectActionCodes::SUGGESTIONS_ADDED,
                     $message,

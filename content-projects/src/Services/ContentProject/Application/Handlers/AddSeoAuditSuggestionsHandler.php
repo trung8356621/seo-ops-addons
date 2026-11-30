@@ -78,6 +78,7 @@ final class AddSeoAuditSuggestionsHandler extends AbstractPublishingHandler
             $summary = $this->planner->addToDraftProject($project, $site, $command->rows, $actor->actorId);
 
             $added = (int) ($summary['added'] ?? 0);
+            $queued = (int) ($summary['queued_rewrite'] ?? 0);
             $message = sprintf(
                 'Added: %d · Already planned: %d · Dismissed skipped: %d · Ineligible: %d',
                 $added,
@@ -85,13 +86,20 @@ final class AddSeoAuditSuggestionsHandler extends AbstractPublishingHandler
                 (int) ($summary['dismissed_skipped'] ?? 0),
                 (int) ($summary['ineligible'] ?? 0),
             );
+            if ($queued > 0) {
+                $message .= sprintf(
+                    ' · Rewrite queued for AI brief: %d (Draft items appear only after a valid AI result)',
+                    $queued,
+                );
+            }
 
             $metadata = array_merge($summary, [
                 'added' => $added,
+                'queued_rewrite' => $queued,
                 'site_id' => $siteId,
             ]);
 
-            if ($added <= 0) {
+            if ($added <= 0 && $queued <= 0) {
                 return ContentProjectActionResult::fail(
                     ContentProjectActionCodes::SUGGESTIONS_NONE_ADDED,
                     $message,

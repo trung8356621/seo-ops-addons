@@ -66,5 +66,40 @@ final class GenerateSeoAuditRewriteBriefsJob implements ShouldBeUniqueUntilProce
             self::dispatch($this->plannerRunId, $this->actorId)
                 ->delay(now()->addSeconds(max(1, (int) $result['retry_delay_seconds'])));
         }
+
+        if (is_array($result['notify'] ?? null)) {
+            $this->notifyActor($result['notify']);
+        }
+    }
+
+    /**
+     * @param  array{created: int, failed: int, skipped: int}  $summary
+     */
+    private function notifyActor(array $summary): void
+    {
+        if ($this->actorId <= 0) {
+            return;
+        }
+        try {
+            if (! \Illuminate\Support\Facades\Schema::hasTable('notifications')) {
+                return;
+            }
+            $user = \App\Models\User::query()->find($this->actorId);
+            if ($user === null) {
+                return;
+            }
+            $body = sprintf(
+                'Đã tạo %d nháp Rewrite có Content Brief AI. Lỗi AI (không tạo nháp): %d. Bỏ qua: %d.',
+                (int) $summary['created'],
+                (int) $summary['failed'],
+                (int) $summary['skipped'],
+            );
+            $notification = \Filament\Notifications\Notification::make()
+                ->title('AI Rewrite brief — run #'.$this->plannerRunId)
+                ->body($body);
+            ((int) $summary['failed'] > 0 ? $notification->warning() : $notification->success())->sendToDatabase($user);
+        } catch (\Throwable $e) {
+            report($e);
+        }
     }
 }

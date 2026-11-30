@@ -335,6 +335,7 @@ final class IdeaCandidateDraftPlannerService
             'added' => (int) ($summary['added'] ?? 0),
             'duplicate_skipped' => (int) ($summary['already_planned'] ?? 0) + (int) ($summary['duplicate'] ?? 0),
             'ineligible' => (int) ($summary['ineligible'] ?? 0),
+            'queued_rewrite' => (int) ($summary['queued_rewrite'] ?? 0),
             'task_ids' => $taskIds,
             'action' => $action,
         ];

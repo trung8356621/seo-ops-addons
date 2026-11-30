@@ -45,7 +45,8 @@ final class SeoAuditRewriteBriefInputBuilder
     }
 
     /**
-     * @param  list<array{task: SeoProjectTask, article: SeoArticle|null, item: array<string, mixed>, focus_keyword?: string|null, permalink?: string|null, seo_score?: int|null}>  $entries
+     * @param  list<array{key?: string, task?: SeoProjectTask|null, article: SeoArticle|null, item: array<string, mixed>, focus_keyword?: string|null, permalink?: string|null, seo_score?: int|null}>  $entries
+     *         intake entries carry no task (Draft task is created only after a valid AI result)
      * @return array{
      *   brief: string,
      *   seed_topic: string,
@@ -53,6 +54,7 @@ final class SeoAuditRewriteBriefInputBuilder
      *   content_type: string,
      *   allowed_refs: list<string>,
      *   ref_to_task: array<string, int>,
+     *   ref_to_item: array<string, string>,
      *   legacy_variables: array<string, string>
      * }
      */
@@ -69,17 +71,21 @@ final class SeoAuditRewriteBriefInputBuilder
 
         $refs = [];
         $refToTask = [];
+        $refToItem = [];
         foreach ($entries as $entry) {
-            $task = $entry['task'];
+            $task = ($entry['task'] ?? null) instanceof SeoProjectTask ? $entry['task'] : null;
             $article = $entry['article'] ?? null;
             $item = $entry['item'];
-            $articleId = (int) ($item['article_id'] ?? $task->article_id ?? 0);
+            $articleId = (int) ($item['article_id'] ?? $task?->article_id ?? 0);
             if ($articleId <= 0) {
                 continue;
             }
             $ref = self::articleRef($articleId);
             $refs[] = $ref;
-            $refToTask[$ref] = (int) $task->getKey();
+            if ($task !== null) {
+                $refToTask[$ref] = (int) $task->getKey();
+            }
+            $refToItem[$ref] = (string) ($entry['key'] ?? ($task !== null ? (string) $task->getKey() : $ref));
 
             foreach ($this->articleBlock($ref, $task, $article, $item, $entry) as $line) {
                 $lines[] = $line;
@@ -104,6 +110,7 @@ final class SeoAuditRewriteBriefInputBuilder
             'content_type' => $contentType,
             'allowed_refs' => $refs,
             'ref_to_task' => $refToTask,
+            'ref_to_item' => $refToItem,
             // Same Prompt Management variable set as Create (Prompt #25 has no Create/Rewrite branch).
             'legacy_variables' => [
                 'seed_topic' => $seedTopic,
@@ -182,7 +189,7 @@ final class SeoAuditRewriteBriefInputBuilder
      * @param  array<string, mixed>  $entry
      * @return list<string>
      */
-    private function articleBlock(string $ref, SeoProjectTask $task, ?SeoArticle $article, array $item, array $entry): array
+    private function articleBlock(string $ref, ?SeoProjectTask $task, ?SeoArticle $article, array $item, array $entry): array
     {
         $snapshot = $this->existingSnapshot(
             $article,
@@ -190,7 +197,7 @@ final class SeoAuditRewriteBriefInputBuilder
             isset($entry['permalink']) ? (string) $entry['permalink'] : null,
             isset($entry['seo_score']) && $entry['seo_score'] !== null ? (int) $entry['seo_score'] : null,
         );
-        $postType = SeoProjectTask::normalizePostType($task->post_type ?? null);
+        $postType = SeoProjectTask::normalizePostType($task?->post_type ?? ($item['post_type'] ?? null));
 
         $lines = [
             '- article_ref='.$ref.' · post_type='.($postType !== '' ? $postType : 'post'),
