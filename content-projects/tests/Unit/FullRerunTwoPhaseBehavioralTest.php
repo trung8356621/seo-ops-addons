@@ -20,8 +20,8 @@ use Omnichannel\Addons\ContentProjects\Services\CreateArticlesFromTaskService;
 use Omnichannel\Addons\ContentProjects\Services\WorkflowRoles\WorkflowExecutionRoleResolver;
 use Omnichannel\Addons\ContentProjects\Services\WorkflowRoles\WorkflowExecutionSnapshotBuilder;
 use Omnichannel\Addons\ContentProjects\Support\TaskTestContext;
-use PHPUnit\Framework\TestCase;
 use ReflectionClass;
+use Tests\TestCase;
 
 /**
  * Behavioral FULL RERUN via real runOutlineThenArticleForContext().
