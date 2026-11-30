@@ -78,7 +78,9 @@ final class DefaultKeywordDiscoveryPromptInstallerTest extends TestCase
         self::assertArrayHasKey('content_type', $spec['input_schema']);
         self::assertArrayHasKey('post_type', $spec['input_schema']);
         self::assertArrayHasKey('seed_topic', $spec['input_schema']);
-        self::assertStringContainsString('gsc_signal', (string) $spec['canonical_default']['markdown']);
+        // Prompt #25 V2: business-only body; source_signal enum + JSON shape live in the backend OUTPUT CONTRACT.
+        self::assertStringNotContainsString('OUTPUT CONTRACT', (string) $spec['canonical_default']['markdown']);
+        self::assertStringContainsString('{{brief}}', (string) $spec['canonical_default']['markdown']);
         self::assertStringContainsString('description', (string) $spec['canonical_default']['markdown']);
 
         $loader = new PromptHookDefinitionLoader(

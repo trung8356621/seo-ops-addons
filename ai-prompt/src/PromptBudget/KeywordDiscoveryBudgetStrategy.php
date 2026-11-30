@@ -18,7 +18,12 @@ final class KeywordDiscoveryBudgetStrategy implements PromptSplitStrategy
 
     public const MAX_BATCH = 25;
 
-    public const TOKENS_PER_IDEA = 180;
+    /**
+     * Output reserve per suggestion. Prompt #25 V2 asks for an actionable Content Brief with no fixed
+     * sentence count (parser caps description at 2000 chars ≈ 600–700 tokens) + keyword/title/reason/DNA.
+     * Previous 180 matched the retired "1–3 sentence" brief and would truncate V2 output.
+     */
+    public const TOKENS_PER_IDEA = 700;
 
     public function hookKey(): string
     {

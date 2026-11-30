@@ -2171,6 +2171,11 @@ class PromptRunnerService
             if ($target < 1) {
                 throw new AiRouteCapabilitySkipException('keyword_batch_does_not_fit_model', null);
             }
+            // Exact-count batches (SEO Audit Rewrite: one result per article_ref) cannot be shrunk —
+            // skip to the next route that fits instead of contradicting the brief's ref list.
+            if ($target < $requested && (string) ($variables['_planning_exact_count'] ?? '') === '1') {
+                throw new AiRouteCapabilitySkipException('keyword_batch_does_not_fit_model', null);
+            }
             if ($target < $requested) {
                 $routeVariables = $variables;
                 $routeVariables['count'] = (string) $target;

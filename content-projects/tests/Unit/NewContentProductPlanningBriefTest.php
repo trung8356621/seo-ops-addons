@@ -56,7 +56,7 @@ final class NewContentProductPlanningBriefTest extends TestCase
 
         self::assertStringContainsString('OUTPUT CONTRACT', $brief);
         self::assertStringContainsString('Mode: POST', $brief);
-        self::assertStringContainsString('article brief that disambiguates', $brief);
+        self::assertStringContainsString('article content brief that disambiguates', $brief);
         self::assertStringContainsString('Do not invent articles; propose planning suggestions only.', $brief);
         self::assertStringContainsString('Existing published article titles (coverage evidence):', $brief);
         self::assertStringContainsString('Rewrite/Improve', $brief);
@@ -146,22 +146,20 @@ final class NewContentProductPlanningBriefTest extends TestCase
         self::assertSame('0.1.0', $spec['version']);
 
         $markdown = (string) ($spec['canonical_default']['markdown'] ?? '');
-        self::assertStringContainsString('OUTPUT CONTRACT — STRICT', $markdown);
-        self::assertStringContainsString('FIRST non-whitespace character', $markdown);
-        self::assertStringContainsString('Do all evaluation internally', $markdown);
-        self::assertStringContainsString('POST mode', $markdown);
-        self::assertStringContainsString('PRODUCT mode', $markdown);
+        // Prompt #25 V2: business-only body (Post + Product), JSON OUTPUT CONTRACT owned by the backend brief.
+        self::assertStringNotContainsString('OUTPUT CONTRACT', $markdown);
+        self::assertStringContainsString('For Post:', $markdown);
+        self::assertStringContainsString('For Product:', $markdown);
+        self::assertStringContainsString('Plan a product page, not an informational article about a product.', $markdown);
         self::assertStringContainsString('product_type', $markdown);
         self::assertStringContainsString('gallery_description', $markdown);
-        self::assertStringContainsString('PRODUCT CONTENT BRIEF', $markdown);
-        self::assertStringContainsString('article planning brief', $markdown);
-        self::assertStringContainsString('Product-page Draft planning candidates', $markdown);
-        self::assertStringNotContainsString('product-oriented content ideas for a product flow', $markdown);
+        self::assertStringContainsString('Do not generate product-only fields.', $markdown);
+        self::assertStringContainsString('Follow the supplied output contract exactly.', $markdown);
         self::assertStringNotContainsString('think step by step', mb_strtolower($markdown));
         self::assertStringNotContainsString('explain your reasoning', mb_strtolower($markdown));
 
         $installerMarkdown = DefaultKeywordDiscoveryPromptInstaller::canonicalDefaultMarkdown();
-        self::assertStringContainsString('PRODUCT mode', $installerMarkdown);
+        self::assertSame($markdown, $installerMarkdown);
         self::assertStringContainsString('{{brief}}', $installerMarkdown);
 
         // Safety: installer still requires explicit restore to overwrite existing markdown.

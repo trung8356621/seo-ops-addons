@@ -57,15 +57,18 @@ final class DraftPlanningDescriptionTest extends TestCase
         );
 
         self::assertStringContainsString('description =', $intel);
-        self::assertStringContainsString('1–3 sentence', $intel);
+        // Prompt #25 V2: no fixed sentence count for the Content Brief.
+        self::assertStringNotContainsString('1–3 sentence', $intel);
         self::assertStringContainsString('"description"', $contract);
         self::assertStringContainsString('OUTPUT CONTRACT', $contract);
         self::assertStringContainsString('description', $hook);
-        self::assertStringContainsString('disambiguates short', $hook);
+        self::assertStringContainsString('Resolve ambiguous wording', $hook);
         self::assertStringContainsString('legacy_prompt_content', $hook);
         self::assertStringContainsString('gsc_signal', $hook);
         self::assertStringContainsString('canonical_default', $hook);
-        self::assertStringContainsString('OUTPUT CONTRACT — STRICT', $hook);
+        // Single OUTPUT CONTRACT: appended by the backend brief, not in Prompt #25 V2 body.
+        self::assertStringContainsString('appends OUTPUT CONTRACT', $hook);
+        self::assertStringNotContainsString('OUTPUT CONTRACT — STRICT', $hook);
     }
 
     public function test_seo_audit_assignment_sets_description_from_notes(): void

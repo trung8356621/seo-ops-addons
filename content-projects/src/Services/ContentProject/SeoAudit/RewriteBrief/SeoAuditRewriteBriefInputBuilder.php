@@ -117,6 +117,8 @@ final class SeoAuditRewriteBriefInputBuilder
                 'primary_language' => $primaryLanguage,
                 'post_type' => $contentType,
                 'content_type' => $contentType,
+                // Runner must not shrink count below the article_ref list (skip route instead).
+                '_planning_exact_count' => '1',
             ],
         ];
     }
