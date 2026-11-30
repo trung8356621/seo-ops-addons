@@ -126,6 +126,7 @@ class CreateArticlesFromTaskService
             try {
                 $context = $this->inputResolver->resolve(null, $keyword, $keyword, $scope)
                     ->withProjectTaskType(SeoProjectTask::TYPE_CREATE);
+                $context = $this->applyPreOutlineTitleSuggestion($context, $task);
                 $result = $this->runArticleWritingForContext(
                     $context,
                     $task,
@@ -471,21 +472,7 @@ class CreateArticlesFromTaskService
         $context = $this->protectExistingArticleMetadata($context);
         $task = $this->resolvePublishWorkflowTask();
 
-        if ((bool) config('specialized-workflow.requests_enabled', false)
-            && (bool) config('specialized-workflow.metadata_enabled', false)
-            && ! ($context->article instanceof SeoArticle && $context->article->exists)
-        ) {
-            $snapshot = $this->workflowSnapshotBuilder->fromTask($task);
-            $suggestedTitle = app(\Omnichannel\Addons\Content\Services\SpecializedWorkflow\ArticleMetadataWorkflowIntegration::class)
-                ->suggestTitle($context->variables, $snapshot->specializedFeatureRequests());
-            if (is_string($suggestedTitle) && trim($suggestedTitle) !== '') {
-                $context = $context->withVariables(array_merge($context->variables, [
-                    'post_title' => trim($suggestedTitle),
-                    'title' => trim($suggestedTitle),
-                    '_phase2_title_suggested_before_outline' => '1',
-                ]));
-            }
-        }
+        $context = $this->applyPreOutlineTitleSuggestion($context, $task);
 
         $resolvedSiteId = (int) ($context->siteId ?? $siteId);
         $this->assertSiteAccessible($resolvedSiteId);
@@ -1553,6 +1540,30 @@ class CreateArticlesFromTaskService
         }
 
         return $context->withVariables(array_merge($context->variables, $protected));
+    }
+
+    private function applyPreOutlineTitleSuggestion(TaskTestContext $context, SeoTask $task): TaskTestContext
+    {
+        if (! (bool) config('specialized-workflow.requests_enabled', false)
+            || ! (bool) config('specialized-workflow.metadata_enabled', false)
+            || ($context->article instanceof SeoArticle && $context->article->exists)
+            || (string) ($context->variables['_phase2_title_suggested_before_outline'] ?? '') === '1'
+        ) {
+            return $context;
+        }
+
+        $snapshot = $this->workflowSnapshotBuilder->fromTask($task);
+        $suggestedTitle = app(\Omnichannel\Addons\Content\Services\SpecializedWorkflow\ArticleMetadataWorkflowIntegration::class)
+            ->suggestTitle($context->variables, $snapshot->specializedFeatureRequests());
+        if (! is_string($suggestedTitle) || trim($suggestedTitle) === '') {
+            return $context;
+        }
+
+        return $context->withVariables(array_merge($context->variables, [
+            'post_title' => trim($suggestedTitle),
+            'title' => trim($suggestedTitle),
+            '_phase2_title_suggested_before_outline' => '1',
+        ]));
     }
 
     protected function assertSiteAccessible(int $siteId): void

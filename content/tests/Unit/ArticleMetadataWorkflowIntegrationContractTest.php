@@ -15,6 +15,7 @@ final class ArticleMetadataWorkflowIntegrationContractTest extends TestCase
         $service = (string) file_get_contents(ProjectRoot::addonsPath().'/content/src/Services/SpecializedWorkflow/ArticleMetadataWorkflowIntegration.php');
 
         self::assertStringContainsString('suggestTitle($context->variables', $create);
+        self::assertStringContainsString('applyPreOutlineTitleSuggestion($context, $task)', $create);
         self::assertStringContainsString('_phase2_title_suggested_before_outline', $create);
         self::assertStringContainsString("['title']['requested']", $service);
         self::assertStringContainsString('article.title_suggestion', $service);

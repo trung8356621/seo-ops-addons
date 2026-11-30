@@ -820,6 +820,22 @@ final class TaskWorkflowTestRunner
                 ];
             }
 
+            if ($this->promptHookKey($prompt) === 'article.title_suggestion'
+                && (string) ($variables['_phase2_title_suggested_before_outline'] ?? '') === '1'
+            ) {
+                return [
+                    'node_id' => $nodeId,
+                    'type' => $type,
+                    'title' => $title,
+                    'status' => 'skipped',
+                    'skip_reason' => 'specialized_title_preexecuted',
+                    'prompt_id' => $prompt->id,
+                    'prompt_name' => (string) $prompt->name,
+                    'hook_key' => 'article.title_suggestion',
+                    'message' => 'Title Suggestion đã hoàn tất trước Outline.',
+                ];
+            }
+
             if ($this->isProductGalleryPromptNode($nodeId, $prompt, $edges)) {
                 if (! $this->isProductWorkflowContext($context, $state)) {
                     return [
