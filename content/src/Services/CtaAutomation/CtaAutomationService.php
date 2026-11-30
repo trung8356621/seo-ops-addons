@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace Omnichannel\Addons\Content\Services\CtaAutomation;
 
 use App\Models\Site;
+use Illuminate\Support\Facades\Cache;
 use Omnichannel\Addons\Content\Models\SeoArticle;
 use Omnichannel\Addons\Content\Models\SeoArticleCtaRun;
 
@@ -383,10 +384,39 @@ final class CtaAutomationService
     /**
      * @return array<string, mixed>
      */
-    public function attachGenerated(SeoArticle $article): array
+    public function attachGenerated(SeoArticle $article, ?string $idempotencyKey = null, ?string $sourceFingerprint = null): array
     {
         $html = (string) ($article->body ?? '');
-        $preview = $this->preview($article, $html, 'generate');
+        if (str_contains($html, 'data-cta-run="')) {
+            return ['status' => 'already_applied', 'mode' => 'generate'];
+        }
+
+        $sourceFingerprint = trim((string) $sourceFingerprint) !== ''
+            ? trim((string) $sourceFingerprint)
+            : CtaHtmlFingerprint::hash($html);
+        $idempotencyKey = trim((string) $idempotencyKey) !== ''
+            ? trim((string) $idempotencyKey)
+            : hash('sha256', (int) $article->getKey().'|'.$sourceFingerprint.'|cta_terminal_v1');
+        $lock = Cache::lock('article-cta-terminal:'.(int) $article->getKey().':'.$idempotencyKey, 300);
+
+        try {
+            return $lock->block(5, function () use ($article, $html, $idempotencyKey): array {
+                $existing = $this->runs->findIdempotent($article, $idempotencyKey);
+                if ($existing instanceof SeoArticleCtaRun) {
+                    return ['status' => (string) $existing->status, 'run_id' => (string) $existing->id, 'mode' => 'generate'];
+                }
+
+                return $this->attachGeneratedClaimed($article, $html, $idempotencyKey);
+            });
+        } catch (\Illuminate\Contracts\Cache\LockTimeoutException) {
+            return ['status' => 'in_flight', 'mode' => 'generate'];
+        }
+    }
+
+    /** @return array<string, mixed> */
+    private function attachGeneratedClaimed(SeoArticle $article, string $html, string $idempotencyKey): array
+    {
+        $preview = $this->preview($article, $html, 'generate', $idempotencyKey);
         if (($preview['success'] ?? false) !== true) {
             return [
                 'status' => 'failed',

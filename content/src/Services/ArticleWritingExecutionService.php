@@ -664,7 +664,7 @@ class ArticleWritingExecutionService
                 $persistHistory['faq_workflow'] = $this->applyFaqWorkflow($freshArticle, $variables);
                 $freshArticle = $freshArticle->fresh() ?? $freshArticle;
                 $persistHistory['metadata_workflow'] = $this->applyMetaDescriptionWorkflow($freshArticle, $variables);
-                $persistHistory['cta_automation'] = $this->attachGeneratedCtas($freshArticle);
+                $persistHistory['cta_automation'] = $this->attachGeneratedCtas($freshArticle, $variables);
             }
         }
 
@@ -900,7 +900,7 @@ class ArticleWritingExecutionService
                     $history['faq_workflow'] = $this->applyFaqWorkflow($ctaArticle, $variables);
                     $ctaArticle = $ctaArticle->fresh() ?? $ctaArticle;
                     $history['metadata_workflow'] = $this->applyMetaDescriptionWorkflow($ctaArticle, $variables);
-                    $history['cta_automation'] = $this->attachGeneratedCtas($ctaArticle);
+                    $history['cta_automation'] = $this->attachGeneratedCtas($ctaArticle, $variables);
                 }
             }
         }
@@ -1387,15 +1387,40 @@ class ArticleWritingExecutionService
      *
      * @return array<string, mixed>
      */
-    private function attachGeneratedCtas(SeoArticle $article): array
+    /** @param array<string, mixed> $variables */
+    private function attachGeneratedCtas(SeoArticle $article, array $variables = []): array
     {
         if (config('semantic.enabled') !== true) {
             return ['status' => 'skipped'];
         }
 
         try {
+            $terminalEnabled = (bool) config('specialized-workflow.requests_enabled', false)
+                && (bool) config('specialized-workflow.cta_terminal_enabled', false);
+            if (! $terminalEnabled) {
+                return app(\Omnichannel\Addons\Content\Services\CtaAutomation\CtaAutomationService::class)
+                    ->attachGenerated($article);
+            }
+
+            // Capture before CTA mutation. Resume sees data-cta-run and never re-fingerprints mutated HTML.
+            $sourceFingerprint = \Omnichannel\Addons\Content\Services\CtaAutomation\CtaHtmlFingerprint::hash(
+                (string) ($article->body ?? ''),
+            );
+            $runIdentity = trim((string) (
+                $variables['source_run_id']
+                ?? $variables['run_id']
+                ?? $variables['flow_data_hash']
+                ?? 'direct'
+            ));
+            $idempotencyKey = hash('sha256', implode('|', [
+                (string) $article->getKey(),
+                $runIdentity,
+                $sourceFingerprint,
+                'cta_terminal_v1',
+            ]));
+
             return app(\Omnichannel\Addons\Content\Services\CtaAutomation\CtaAutomationService::class)
-                ->attachGenerated($article);
+                ->attachGenerated($article, $idempotencyKey, $sourceFingerprint);
         } catch (\Throwable $exception) {
             return [
                 'status' => 'failed',
