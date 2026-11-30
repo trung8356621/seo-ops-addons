@@ -299,6 +299,48 @@ MD;
         self::assertSame('AI_FOCUS', $focus);
     }
 
+    public function test_successful_regenerate_restores_inline_image_before_body_persist(): void
+    {
+        $figure = '<figure class="wp-block-image alignwide" data-media="keep"><img src="https://cdn.test/coat.jpg" class="wp-image-701" alt="Áo khoác" width="900"><figcaption>Chú thích giữ nguyên</figcaption></figure>';
+        $article = $this->makeArticle(
+            14332,
+            '<h2>Chọn áo khoác phù hợp</h2><p>Nội dung cũ</p>'.$figure,
+            'Bài có ảnh',
+        );
+        $article->articleMetas()->create([
+            'meta_key' => 'wp_featured_image_url',
+            'meta_value' => 'https://cdn.test/featured.jpg',
+        ]);
+        $publisher = $this->publisher();
+        $publisher->interceptBodyWriteForTests(static fn (array $input, array $state, callable $legacyWrite): array => $legacyWrite());
+
+        $result = $publisher->publishArticle(
+            $article->fresh() ?? $article,
+            "# Bài có ảnh\n\n## Cách chọn áo khoác phù hợp\n\nNội dung mới sau regeneration.",
+            ['_protect_article_title' => '1', '_item_title_protection' => 'existing_article'],
+        );
+
+        self::assertTrue($result['success']);
+        $fresh = $article->fresh();
+        self::assertStringContainsString($figure, (string) $fresh?->body);
+        self::assertSame(1, substr_count((string) $fresh?->body, 'cdn.test/coat.jpg'));
+        self::assertSame(
+            'https://cdn.test/featured.jpg',
+            (string) ($fresh?->articleMetas()->where('meta_key', 'wp_featured_image_url')->value('meta_value') ?? ''),
+        );
+    }
+
+    public function test_generation_failure_does_not_change_original_body_or_inline_images(): void
+    {
+        $original = '<h2>Ảnh gốc</h2><figure><img src="/original.jpg" class="wp-image-9" alt="Original"></figure>';
+        $article = $this->makeArticle(14333, $original, 'Original');
+
+        $result = $this->publisher()->publishArticle($article, '');
+
+        self::assertFalse($result['success']);
+        self::assertSame($original, (string) ($article->fresh()?->body ?? ''));
+    }
+
     public function test_full_regenerate_preserves_distinct_article_and_legacy_seo_titles(): void
     {
         $article = $this->makeArticle(14327, '<p>OLD</p>', 'Article Title Kept');

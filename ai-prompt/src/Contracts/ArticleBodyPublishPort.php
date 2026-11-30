@@ -18,7 +18,8 @@ interface ArticleBodyPublishPort
      *     content_hash: string,
      *     faqs: list<array<string, mixed>>,
      *     meta_description: ?string,
-     *     h1_title: string
+     *     h1_title: string,
+     *     image_preservation?: array<string, mixed>
      * }
      */
     public function prepareArticleContent(SeoArticle $article, string $aiOutput): array;

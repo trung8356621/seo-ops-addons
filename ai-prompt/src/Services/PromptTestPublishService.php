@@ -31,6 +31,7 @@ use Omnichannel\Addons\WordPress\Services\ArticleWordPressSyncFlagService;
 use Illuminate\Support\Str;
 use Omnichannel\Addons\AiPrompt\Support\ArticleWritingContract;
 use Omnichannel\Addons\Media\Services\ArticlePostImagesService;
+use Omnichannel\Addons\Media\Services\InlineArticleImagePreservationService;
 use Omnichannel\Addons\AiPrompt\Contracts\ArticleBodyPublishPort;
 
 final class PromptTestPublishService implements ArticleBodyPublishPort
@@ -109,7 +110,8 @@ final class PromptTestPublishService implements ArticleBodyPublishPort
      *     content_hash: string,
      *     faqs: list<array<string, mixed>>,
      *     meta_description: ?string,
-     *     h1_title: string
+     *     h1_title: string,
+     *     image_preservation: array<string, mixed>
      * }
      */
     public function prepareArticleContent(SeoArticle $article, string $aiOutput): array
@@ -130,6 +132,17 @@ final class PromptTestPublishService implements ArticleBodyPublishPort
         // (stripTransientEditorMarkup / CTA blank unwrap). Writer re-runs this
         // canonicalize idempotently.
         $html = app(ArticleEditorPersistService::class)->canonicalizeBodyForPersist($html);
+        $imagePreservation = app(InlineArticleImagePreservationService::class)->restore(
+            (string) ($article->body ?? ''),
+            $html,
+        );
+        $html = $imagePreservation['html'];
+        if ($imagePreservation['unmatched'] !== []) {
+            \Illuminate\Support\Facades\Log::warning('writing.inline_images.unmatched', [
+                'article_id' => (int) ($article->id ?? 0),
+                'unmatched' => $imagePreservation['unmatched'],
+            ]);
+        }
         $faqs = [];
 
         $this->assertNoUnexpectedContentLoss($article, $markdown, $html, $faqs);
@@ -143,6 +156,7 @@ final class PromptTestPublishService implements ArticleBodyPublishPort
                 ? (trim((string) $import['meta_description']) !== '' ? trim((string) $import['meta_description']) : null)
                 : null,
             'h1_title' => trim((string) ($import['h1_title'] ?? '')),
+            'image_preservation' => $imagePreservation,
         ];
     }
 
