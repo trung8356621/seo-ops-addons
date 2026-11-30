@@ -348,6 +348,27 @@ MD;
         );
     }
 
+    public function test_terminal_workflows_reuse_task_context_variables_after_body_persist(): void
+    {
+        $source = (string) file_get_contents(
+            dirname(__DIR__, 2).'/src/Services/ArticleWritingExecutionService.php',
+        );
+        $start = strpos($source, 'private function finalizeWorkflowSteps(');
+        $end = strpos($source, 'private function ensureGeneratedContentPersisted(', (int) $start);
+        self::assertNotFalse($start);
+        self::assertNotFalse($end);
+        $method = substr($source, (int) $start, (int) $end - (int) $start);
+
+        self::assertStringContainsString(
+            '$variables = is_array($taskContext->variables) ? $taskContext->variables : [];',
+            $method,
+        );
+        self::assertStringContainsString('applyFeaturedSnippetWorkflow($ctaArticle, $variables)', $method);
+        self::assertStringContainsString('applyFaqWorkflow($ctaArticle, $variables)', $method);
+        self::assertStringContainsString('applyMetaDescriptionWorkflow($ctaArticle, $variables)', $method);
+        self::assertStringContainsString('attachGeneratedCtas($ctaArticle, $variables)', $method);
+    }
+
     private function publisher(): PromptTestPublishService
     {
         putenv('AUTOMATION_MIGRATION_EMERGENCY_LEGACY=true');

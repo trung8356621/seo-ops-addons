@@ -127,6 +127,7 @@ final class ArticleWritingFullPathPersistIntegrationTest extends TestCase
         ] as $table) {
             Schema::connection($this->connection)->dropIfExists($table);
         }
+        Schema::dropIfExists('prompt_results');
         parent::tearDown();
     }
 
@@ -437,6 +438,7 @@ final class ArticleWritingFullPathPersistIntegrationTest extends TestCase
         ] as $table) {
             Schema::connection($this->connection)->dropIfExists($table);
         }
+        Schema::dropIfExists('prompt_results');
 
         Schema::connection($this->connection)->create('articles', function (Blueprint $table): void {
             $table->id();
@@ -465,32 +467,8 @@ final class ArticleWritingFullPathPersistIntegrationTest extends TestCase
             $table->timestamps();
         });
 
-        Schema::connection($this->connection)->create('prompt_results', function (Blueprint $table): void {
-            $table->id();
-            $table->unsignedBigInteger('prompt_id')->nullable();
-            $table->unsignedBigInteger('prompt_version_id')->nullable();
-            $table->unsignedBigInteger('user_id')->nullable();
-            $table->unsignedBigInteger('site_id')->nullable();
-            $table->string('status')->nullable();
-            $table->json('input_snapshot')->nullable();
-            $table->longText('output_text')->nullable();
-            $table->json('token_usage')->nullable();
-            $table->text('error_message')->nullable();
-            $table->timestamp('started_at')->nullable();
-            $table->timestamp('finished_at')->nullable();
-            $table->string('canonical_prompt_key')->nullable();
-            $table->string('stage')->nullable();
-            $table->string('compiled_prompt_hash')->nullable();
-            $table->unsignedBigInteger('content_project_id')->nullable();
-            $table->unsignedBigInteger('project_item_id')->nullable();
-            $table->unsignedBigInteger('run_id')->nullable();
-            $table->string('node_id')->nullable();
-            $table->unsignedInteger('retry_attempt')->nullable();
-            $table->string('correlation_id')->nullable();
-            $table->string('failure_category')->nullable();
-            $table->string('failure_code')->nullable();
-            $table->timestamps();
-        });
+        $this->createPromptResultsTable($this->connection);
+        $this->createPromptResultsTable((string) config('database.default'));
 
         Schema::connection($this->connection)->create('seo_prompt_result_links', function (Blueprint $table): void {
             $table->id();
@@ -518,6 +496,36 @@ final class ArticleWritingFullPathPersistIntegrationTest extends TestCase
             $table->json('output_snapshot')->nullable();
             $table->timestamp('started_at')->nullable();
             $table->timestamp('finished_at')->nullable();
+            $table->timestamps();
+        });
+    }
+
+    private function createPromptResultsTable(string $connection): void
+    {
+        Schema::connection($connection)->create('prompt_results', function (Blueprint $table): void {
+            $table->id();
+            $table->unsignedBigInteger('prompt_id')->nullable();
+            $table->unsignedBigInteger('prompt_version_id')->nullable();
+            $table->unsignedBigInteger('user_id')->nullable();
+            $table->unsignedBigInteger('site_id')->nullable();
+            $table->string('status')->nullable();
+            $table->json('input_snapshot')->nullable();
+            $table->longText('output_text')->nullable();
+            $table->json('token_usage')->nullable();
+            $table->text('error_message')->nullable();
+            $table->timestamp('started_at')->nullable();
+            $table->timestamp('finished_at')->nullable();
+            $table->string('canonical_prompt_key')->nullable();
+            $table->string('stage')->nullable();
+            $table->string('compiled_prompt_hash')->nullable();
+            $table->unsignedBigInteger('content_project_id')->nullable();
+            $table->unsignedBigInteger('project_item_id')->nullable();
+            $table->unsignedBigInteger('run_id')->nullable();
+            $table->string('node_id')->nullable();
+            $table->unsignedInteger('retry_attempt')->nullable();
+            $table->string('correlation_id')->nullable();
+            $table->string('failure_category')->nullable();
+            $table->string('failure_code')->nullable();
             $table->timestamps();
         });
     }

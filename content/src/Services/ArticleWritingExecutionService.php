@@ -705,6 +705,7 @@ class ArticleWritingExecutionService
         array $steps,
         ArticleWritingExecutionContext $context,
     ): ArticleWritingExecutionResult {
+        $variables = is_array($taskContext->variables) ? $taskContext->variables : [];
         $failed = collect($steps)->contains(
             static fn (array $step): bool => in_array((string) ($step['status'] ?? ''), ['failed', 'blocked'], true),
         );
@@ -722,7 +723,7 @@ class ArticleWritingExecutionService
         $history = $this->historyMetadata(
             $writing,
             $owner,
-            is_array($taskContext->variables) ? $taskContext->variables : [],
+            $variables,
         );
         $history = array_merge($history, $this->lengthValidationFromSteps($steps));
 
@@ -829,7 +830,7 @@ class ArticleWritingExecutionService
             $persistGate = $this->ensureGeneratedContentPersisted(
                 $steps,
                 $article instanceof SeoArticle ? $article : null,
-                is_array($taskContext->variables) ? $taskContext->variables : [],
+                $variables,
             );
             if ($persistGate['status'] === ArticleWritingExecutionResult::PERSIST_IGNORED_STALE) {
                 return new ArticleWritingExecutionResult(
