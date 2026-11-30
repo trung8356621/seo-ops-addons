@@ -44,6 +44,14 @@ final class ArticleFaqGeneratorService
     {
         $faqs = $this->runFaqGeneration($article, $editorHtml);
 
+        if ($faqs === []) {
+            return [
+                'faq_count' => 0,
+                'faqs' => $this->faqEditor->payloadForArticle($article),
+                'editor_html' => $this->contentFaq->removePlannedFaqSlot($editorHtml !== '' ? $editorHtml : (string) ($article->body ?? '')),
+            ];
+        }
+
         return [
             'faq_count' => count($faqs),
             'faqs' => $faqs,
@@ -83,7 +91,7 @@ final class ArticleFaqGeneratorService
             app(ArticleFaqWordPressRestoreService::class)->persistWordPressSourceSnapshot($article, $baseHtml);
         }
 
-        $newHtml = $this->contentFaq->injectFaqPlaceholderInEditorHtml($baseHtml);
+        $newHtml = $this->contentFaq->materializePlannedFaqSlot($baseHtml);
         $this->contentFaq->persistArticleBodyHtml(
             $article,
             $newHtml,

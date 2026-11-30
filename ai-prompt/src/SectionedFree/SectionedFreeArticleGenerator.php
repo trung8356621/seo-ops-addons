@@ -175,7 +175,10 @@ final class SectionedFreeArticleGenerator
             // MULTIPLE_PASS: FAQ answers are owned by article.faq.generate (micro prompt).
             // Writing only reserves the FAQ slot — no AI section call.
             if ($writingSplit && $unit->role === SectionedFreeSectionUnit::ROLE_FAQ) {
-                $output = '[omi_faq]';
+                $phase2Faq = function_exists('app') && app()->bound('config')
+                    && (bool) config('specialized-workflow.requests_enabled', false)
+                    && (bool) config('specialized-workflow.faq_enabled', false);
+                $output = $phase2Faq ? '<!-- omi:faq-slot -->' : '[omi_faq]';
                 $state->markCompleted($unit->sectionId, $output, 1, [
                     'model' => null,
                     'provider' => null,
@@ -191,7 +194,7 @@ final class SectionedFreeArticleGenerator
                     'emit_parent_heading' => $unit->emitParentHeading,
                     'parent_h2' => $unit->parentH2,
                 ]);
-                $previousSummary = '[omi_faq]';
+                $previousSummary = $output;
 
                 continue;
             }

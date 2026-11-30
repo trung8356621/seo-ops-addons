@@ -1007,9 +1007,13 @@ class CreateArticlesFromTaskService
             ? $this->roleResolver->findNode($task, WorkflowExecutionRole::ArticleContentGenerate)
             : null;
 
-        $wfSnap = $this->workflowSnapshotBuilder->fromTask($task)->toArray();
+        $workflowSnapshot = $this->workflowSnapshotBuilder->fromTask($task);
+        $wfSnap = $workflowSnapshot->toArray();
         $variables['workflow_execution_snapshot'] = $wfSnap;
         $variables['flow_data_hash'] = $wfSnap['flow_data_hash'] ?? null;
+        if ((bool) config('specialized-workflow.requests_enabled', false)) {
+            $variables['specialized_features'] = $workflowSnapshot->specializedFeatureRequests();
+        }
         if ($contentNodeId !== null) {
             $variables['content_node_id'] = $contentNodeId;
         }

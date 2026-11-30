@@ -403,6 +403,24 @@ final class ArticleContentFaqService
         return $this->ensureEditorPlaceholderMarkup($stripped);
     }
 
+    public function materializePlannedFaqSlot(string $html): string
+    {
+        $slot = '<!-- omi:faq-slot -->';
+        if (str_contains($html, $slot)) {
+            $html = str_replace($slot, WorkflowParserService::FAQ_SHORTCODE_PLACEHOLDER, $html);
+
+            return $this->ensureEditorPlaceholderMarkup($html);
+        }
+
+        // Safe fallback: the shortcode is appended after the verified article body.
+        return $this->injectFaqPlaceholderInEditorHtml($html);
+    }
+
+    public function removePlannedFaqSlot(string $html): string
+    {
+        return trim(str_replace('<!-- omi:faq-slot -->', '', $html));
+    }
+
     private function ensureEditorPlaceholderMarkup(string $html): string
     {
         $token = WorkflowParserService::FAQ_SHORTCODE_PLACEHOLDER;

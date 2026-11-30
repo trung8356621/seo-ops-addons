@@ -659,6 +659,8 @@ class ArticleWritingExecutionService
         if ($ok) {
             $freshArticle = $article->fresh();
             if ($freshArticle instanceof SeoArticle) {
+                $persistHistory['faq_workflow'] = $this->applyFaqWorkflow($freshArticle, $variables);
+                $freshArticle = $freshArticle->fresh() ?? $freshArticle;
                 $persistHistory['cta_automation'] = $this->attachGeneratedCtas($freshArticle);
             }
         }
@@ -890,6 +892,8 @@ class ArticleWritingExecutionService
                 ]);
                 $ctaArticle = $fresh ?? $article;
                 if ($ctaArticle instanceof SeoArticle) {
+                    $history['faq_workflow'] = $this->applyFaqWorkflow($ctaArticle, $variables);
+                    $ctaArticle = $ctaArticle->fresh() ?? $ctaArticle;
                     $history['cta_automation'] = $this->attachGeneratedCtas($ctaArticle);
                 }
             }
@@ -1392,6 +1396,17 @@ class ArticleWritingExecutionService
                 'message' => $exception->getMessage(),
             ];
         }
+    }
+
+    /** @param array<string, mixed> $variables @return array<string, mixed> */
+    private function applyFaqWorkflow(SeoArticle $article, array $variables): array
+    {
+        $features = is_array($variables['specialized_features'] ?? null)
+            ? $variables['specialized_features']
+            : [];
+
+        return app(\Omnichannel\Addons\Content\Services\SpecializedWorkflow\ArticleFaqWorkflowIntegration::class)
+            ->apply($article, $features);
     }
 
     /**
