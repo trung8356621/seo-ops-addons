@@ -78,6 +78,7 @@ final class SeoAuditRewriteEntryPointContractTest extends TestCase
         self::assertStringContainsString('public function previewRewriteArticleIds(): void', $ui);
         self::assertMatchesRegularExpression('/function confirmRewriteArticleIds\(\).*?SeoAuditRewriteBriefFeature::enabled\(\).*?rewriteIdPreviewIds.*?ACTION_REWRITE.*?new AddSeoAuditSuggestionsCommand\(/s', $ui);
         self::assertStringContainsString('candidatesForArticleIds(', $ui, 'Selections outside the current page are resolved, not dropped.');
+        self::assertMatchesRegularExpression('/function previewRewriteArticleIds\(\).*?->articleAssignedContentProjectId\(/s', $ui, 'Preview uses the persistence duplicate rule.');
 
         $blade = (string) file_get_contents(dirname(__DIR__, 3).'/seo-content-ai-compat/resources/views/components/content-project-draft-planner.blade.php');
         self::assertStringContainsString('data-rewrite-by-id="1"', $blade);

@@ -25,6 +25,8 @@ use Omnichannel\Addons\ContentProjects\Services\ContentProject\SeoAudit\RewriteB
 use Omnichannel\Addons\ContentProjects\Services\ContentProject\SeoAudit\RewriteBrief\SeoAuditRewriteBriefState;
 use Omnichannel\Addons\ContentProjects\Services\ContentProject\SeoAudit\SeoAuditSuggestionFilterSet;
 use Omnichannel\Addons\SearchFoundation\Filament\Resources\DomainResource;
+use Omnichannel\Addons\Content\Models\SeoArticle;
+use Omnichannel\Addons\Seo\Services\SeoIssueProjectTaskAssignmentService;
 use Omnichannel\Addons\Seo\Support\SeoAccessControl;
 use Omnichannel\Addons\Seo\Support\SeoScoringRulesRegistry;
 use Omnichannel\Addons\WordPress\Services\SitePrimaryLanguageService;
@@ -658,14 +660,21 @@ trait InteractsWithSeoAuditSuggestions
 
         $candidates = app(SeoAuditExistingContentSuggestionService::class)->candidatesForArticleIds($project, $site, $ids);
         $queued = array_fill_keys((new SeoAuditRewriteBriefState)->openIntakeArticleIds((int) $project->getKey()), true);
+        $assignment = app(SeoIssueProjectTaskAssignmentService::class);
+        $articles = SeoArticle::query()->whereIn('id', $ids)->get()->keyBy(static fn (SeoArticle $a): int => (int) $a->getKey());
         $rows = [];
         foreach ($ids as $id) {
             $row = $candidates[$id] ?? null;
             $reason = '';
+            $article = $articles->get($id);
+            // Same duplicate rule as persistence (assignArticles → articleAssignedContentProjectId).
+            $assignedProjectId = $article instanceof SeoArticle ? $assignment->articleAssignedContentProjectId($article) : null;
             if (! is_array($row)) {
                 $reason = 'Không thuộc site '.((string) ($site->domain ?? '')).' hoặc đã lưu trữ';
             } elseif (isset($queued[$id])) {
                 $reason = 'Đang chờ AI Rewrite brief';
+            } elseif ($assignedProjectId !== null && ! (bool) ($row['add_disabled'] ?? false)) {
+                $reason = 'Đã được gán vào project #'.$assignedProjectId;
             } elseif ((bool) ($row['add_disabled'] ?? false)) {
                 $reason = match ((string) ($row['state'] ?? '')) {
                     SeoAuditExistingContentSuggestionService::STATE_PLANNED => 'Đã có trong Draft này',

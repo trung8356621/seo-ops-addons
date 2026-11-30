@@ -386,9 +386,14 @@ final class SeoIssueProjectTaskAssignmentService
         return $this->resolveArticleProjectSourceContent($article);
     }
 
+    /**
+     * Project of the article's ACTIVE task (archived tasks no longer hold the article).
+     * Shared by Preview ("Rewrite theo Article ID") and persistence (assignArticles).
+     */
     public function articleAssignedContentProjectId(SeoArticle $article): ?int
     {
         $directProjectId = SeoProjectTask::query()
+            ->active()
             ->where('article_id', (int) $article->id)
             ->value('project_id');
         if ($directProjectId !== null) {
@@ -399,6 +404,7 @@ final class SeoIssueProjectTaskAssignmentService
         $articleSiteId = $this->resolveArticleSiteId($article) ?? 0;
 
         $query = SeoProjectTask::query()
+            ->active()
             ->whereIn('type', [SeoProjectTask::TYPE_REWRITE, SeoProjectTask::TYPE_IMPROVE])
             ->whereRaw('LOWER(TRIM(source_content)) = ?', [$needle]);
 
