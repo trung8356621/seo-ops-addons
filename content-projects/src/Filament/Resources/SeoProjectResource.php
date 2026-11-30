@@ -2155,6 +2155,133 @@ class SeoProjectResource extends SeoPanelResource
             });
     }
 
+    /**
+     * Manager-only canonical test run with immutable Outline/Writing definitions.
+     */
+    public static function makeScopedPromptTestRunAction(SeoProject $project): \Filament\Actions\Action
+    {
+        return \Filament\Actions\Action::make('scoped_prompt_test_run')
+            ->label('Scoped Prompt test run')
+            ->icon('heroicon-o-beaker')
+            ->color('warning')
+            ->visible(fn (): bool => SeoAccessControl::canManageContentProjectWorkflow()
+                && ! $project->isDraftPlanning()
+                && ! $project->isProjectArchived())
+            ->modalHeading('Canonical pipeline · scoped Prompt Definitions')
+            ->modalDescription('Runs one isolated project item. The selected immutable versions are snapshotted before dispatch; active Prompt Definitions are not changed.')
+            ->form([
+                Forms\Components\Select::make('task_id')
+                    ->label('Isolated project item')
+                    ->options(fn (): array => SeoProjectTask::query()
+                        ->where('project_id', (int) $project->getKey())
+                        ->planned()
+                        ->whereNull('article_id')
+                        ->orderBy('target_date')
+                        ->orderBy('id')
+                        ->get(['id', 'title', 'keyword'])
+                        ->mapWithKeys(static fn (SeoProjectTask $task): array => [
+                            (int) $task->id => sprintf(
+                                '#%d · %s',
+                                (int) $task->id,
+                                trim((string) ($task->title ?: $task->keyword)) ?: 'Untitled item',
+                            ),
+                        ])
+                        ->all())
+                    ->searchable()
+                    ->required(),
+                Forms\Components\Select::make(\Omnichannel\Addons\AiPrompt\Services\ScopedPromptDefinitionResolver::OUTLINE_VERSION_INPUT)
+                    ->label('Outline Definition version')
+                    ->options(fn (): array => static::scopedPromptVersionOptions('outline'))
+                    ->searchable()
+                    ->live()
+                    ->required(),
+                Forms\Components\Select::make(\Omnichannel\Addons\AiPrompt\Services\ScopedPromptDefinitionResolver::WRITING_VERSION_INPUT)
+                    ->label('Writing Definition version')
+                    ->options(fn (): array => static::scopedPromptVersionOptions('writing'))
+                    ->searchable()
+                    ->live()
+                    ->required(),
+                Forms\Components\Placeholder::make('scoped_prompt_snapshot_preview')
+                    ->label('Immutable run snapshot')
+                    ->content(function (Get $get): string {
+                        $outlineId = (int) $get(\Omnichannel\Addons\AiPrompt\Services\ScopedPromptDefinitionResolver::OUTLINE_VERSION_INPUT);
+                        $writingId = (int) $get(\Omnichannel\Addons\AiPrompt\Services\ScopedPromptDefinitionResolver::WRITING_VERSION_INPUT);
+                        if ($outlineId <= 0 || $writingId <= 0) {
+                            return 'Select both versions to preview their IDs and SHA-256 hashes before dispatch.';
+                        }
+
+                        try {
+                            $snapshot = app(\Omnichannel\Addons\AiPrompt\Services\ScopedPromptDefinitionResolver::class)
+                                ->snapshotFromInput([
+                                    \Omnichannel\Addons\AiPrompt\Services\ScopedPromptDefinitionResolver::OUTLINE_VERSION_INPUT => $outlineId,
+                                    \Omnichannel\Addons\AiPrompt\Services\ScopedPromptDefinitionResolver::WRITING_VERSION_INPUT => $writingId,
+                                ]);
+
+                            return sprintf(
+                                "Outline #%d · %s\nWriting #%d · %s",
+                                (int) ($snapshot['outline']['prompt_version_id'] ?? 0),
+                                (string) ($snapshot['outline']['content_sha256'] ?? ''),
+                                (int) ($snapshot['writing']['prompt_version_id'] ?? 0),
+                                (string) ($snapshot['writing']['content_sha256'] ?? ''),
+                            );
+                        } catch (\Throwable $exception) {
+                            return $exception->getMessage();
+                        }
+                    }),
+            ])
+            ->requiresConfirmation()
+            ->action(function (array $data) use ($project): void {
+                $taskId = (int) ($data['task_id'] ?? 0);
+                $task = SeoProjectTask::query()
+                    ->where('project_id', (int) $project->getKey())
+                    ->planned()
+                    ->whereKey($taskId)
+                    ->whereNull('article_id')
+                    ->first();
+                if (! $task instanceof SeoProjectTask) {
+                    throw ValidationException::withMessages([
+                        'task_id' => 'The selected item is no longer isolated or available.',
+                    ]);
+                }
+
+                $run = static::startGeneratePendingItems($project, SeoProjectRun::MODE_TEST, [
+                    'use_php_engine' => true,
+                    'task_ids' => [$taskId],
+                    \Omnichannel\Addons\AiPrompt\Services\ScopedPromptDefinitionResolver::OUTLINE_VERSION_INPUT => (int) ($data[\Omnichannel\Addons\AiPrompt\Services\ScopedPromptDefinitionResolver::OUTLINE_VERSION_INPUT] ?? 0),
+                    \Omnichannel\Addons\AiPrompt\Services\ScopedPromptDefinitionResolver::WRITING_VERSION_INPUT => (int) ($data[\Omnichannel\Addons\AiPrompt\Services\ScopedPromptDefinitionResolver::WRITING_VERSION_INPUT] ?? 0),
+                ]);
+
+                Notification::make()
+                    ->title('Scoped Prompt run started')
+                    ->body(sprintf('Run #%d · item #%d', (int) $run->id, $taskId))
+                    ->success()
+                    ->send();
+            });
+    }
+
+    /** @return array<int, string> */
+    public static function scopedPromptVersionOptions(string $scope): array
+    {
+        $hooks = $scope === 'outline'
+            ? ['article.outline.generate', 'article.outline.structure.generate']
+            : ['article.content.generate'];
+
+        return \Omnichannel\Addons\AiPrompt\Models\PromptVersion::query()
+            ->whereIn('hook_key', $hooks)
+            ->orderByDesc('id')
+            ->get(['id', 'prompt_id', 'version_label', 'markdown_content'])
+            ->mapWithKeys(static fn (\Omnichannel\Addons\AiPrompt\Models\PromptVersion $version): array => [
+                (int) $version->id => sprintf(
+                    '#%d · Prompt #%d · %s · %s',
+                    (int) $version->id,
+                    (int) $version->prompt_id,
+                    trim((string) ($version->version_label ?? '')) ?: 'unlabeled',
+                    hash('sha256', (string) ($version->markdown_content ?? '')),
+                ),
+            ])
+            ->all();
+    }
+
     public static function runWorkflowModalDescription(SeoProject $project, ?int $pendingLimit = null): HtmlString
     {
         $base = $pendingLimit !== null

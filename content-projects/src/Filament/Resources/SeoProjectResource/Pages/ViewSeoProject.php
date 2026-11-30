@@ -1017,6 +1017,7 @@ class ViewSeoProject extends Page
                     $project,
                     fn (): array => ['generate_post_images' => $this->generatePostImages],
                 ),
+                SeoProjectResource::makeScopedPromptTestRunAction($project),
             ])
                 ->label(__('More'))
                 ->icon('heroicon-m-ellipsis-vertical')
