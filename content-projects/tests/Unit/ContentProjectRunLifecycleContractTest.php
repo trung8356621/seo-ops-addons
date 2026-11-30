@@ -172,6 +172,9 @@ final class ContentProjectRunLifecycleContractTest extends TestCase
         self::assertStringContainsString('finalizeStoppingAfterDeadWorker', $engine);
         self::assertStringContainsString('failed_worker_lost', $engine);
         self::assertStringContainsString('ERROR_CODE_WORKER_LOST', $engine);
+        self::assertStringContainsString('ContentProjectDispatchQueuePayloadInspector', $engine);
+        self::assertStringContainsString('SeoProjectRunItemStatus::Pending->value', $engine);
+        self::assertStringContainsString('queue_payload_confirmed_missing', $engine);
         // Confirmed death must NOT call dispatchNextArticle inside declareWorkerLost.
         $method = $this->methodBody($engine, 'declareWorkerLostIfConfirmed');
         self::assertStringNotContainsString('dispatchNextArticle', $method);

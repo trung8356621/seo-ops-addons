@@ -1720,6 +1720,9 @@ final class ContentProjectRunEngine
         $active = is_array($engine['active_dispatch'] ?? null) ? $engine['active_dispatch'] : null;
         $ages = is_array($active) ? $this->dispatchAges($active) : null;
         $processing = $this->activeProcessingCount($run);
+        $queuePayloadMissing = is_array($active)
+            ? app(ContentProjectDispatchQueuePayloadInspector::class)->isConfirmedMissing($active)
+            : false;
         $status = $this->statusMapper->runFromDb((string) $run->status);
 
         $pendingArticleIds = array_map(
@@ -1762,7 +1765,7 @@ final class ContentProjectRunEngine
             $blockers[] = 'no_active_dispatch';
         } else {
             $workerDeath = $ages !== null && ($ages['worker_death_expired'] ?? false);
-            if ($processing > 0 && $workerDeath) {
+            if ($workerDeath && ($processing > 0 || $queuePayloadMissing)) {
                 $eligible = true;
                 $recommended = 'declare_worker_lost';
             } else {
@@ -1797,6 +1800,7 @@ final class ContentProjectRunEngine
             'heartbeat_age_seconds' => $ages['heartbeat_age_seconds'] ?? null,
             'worker_death_expired' => $ages['worker_death_expired'] ?? false,
             'processing_count' => $processing,
+            'queue_payload_confirmed_missing' => $queuePayloadMissing,
             'pending_article_items' => $pendingArticleIds,
             'pending_helper_items' => $pendingHelperIds,
             'token' => is_array($active) ? ($active['token'] ?? null) : null,
@@ -1818,7 +1822,7 @@ final class ContentProjectRunEngine
                 ],
                 'worker_lost' => [
                     'hard_lease_expired',
-                    'item_still_processing',
+                    'item_processing_or_pending_with_queue_payload_confirmed_missing',
                     'same_dispatch_token',
                     'run_non_terminal',
                 ],
@@ -2139,9 +2143,19 @@ final class ContentProjectRunEngine
             ->whereKey($runItemId)
             ->lockForUpdate()
             ->first();
-        if (! $item instanceof SeoProjectRunItem
-            || (int) $item->run_id !== (int) $locked->id
-            || (string) $item->status !== SeoProjectRunItemStatus::Processing->value
+        if (! $item instanceof SeoProjectRunItem || (int) $item->run_id !== (int) $locked->id) {
+            return null;
+        }
+        $itemStatus = (string) $item->status;
+        if (! in_array($itemStatus, [
+            SeoProjectRunItemStatus::Pending->value,
+            SeoProjectRunItemStatus::Processing->value,
+        ], true)) {
+            return null;
+        }
+        if (
+            $itemStatus === SeoProjectRunItemStatus::Pending->value
+            && ! app(ContentProjectDispatchQueuePayloadInspector::class)->isConfirmedMissing($active)
         ) {
             return null;
         }
