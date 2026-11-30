@@ -87,7 +87,10 @@ class AiConnectionResource extends SeoPanelResource
         }
 
         if ($record instanceof ApiConnectionListRow) {
-            return ApiConnectionProviders::isExternal((string) $record->getAttribute('provider'));
+            $provider = (string) $record->getAttribute('provider');
+
+            return ApiConnectionProviders::isExternal($provider)
+                || ApiConnectionProviders::isExternalAgent($provider);
         }
 
         return ApiConnectionProviders::isAi((string) $record->getAttribute('provider'));
@@ -127,6 +130,13 @@ class AiConnectionResource extends SeoPanelResource
             }
         }
 
+        if ($provider === ApiConnectionProviders::EXTERNAL_AGENT_MCP) {
+            $agentId = ApiConnectionListRow::extractExternalAgentId((string) $listRowId);
+            if ($agentId !== null) {
+                return static::getUrl('edit-external-agent', ['record' => $agentId]);
+            }
+        }
+
         return match ($provider) {
             ApiConnectionProviders::DATAFORSEO => static::getUrl('edit-dataforseo'),
             ApiConnectionProviders::SERPER,
@@ -150,7 +160,10 @@ class AiConnectionResource extends SeoPanelResource
         }
 
         if ($record instanceof ApiConnectionListRow) {
-            return ApiConnectionProviders::isExternal((string) $record->getAttribute('provider'));
+            $provider = (string) $record->getAttribute('provider');
+
+            return ApiConnectionProviders::isExternal($provider)
+                || ApiConnectionProviders::isExternalAgent($provider);
         }
 
         return false;
@@ -185,12 +198,14 @@ class AiConnectionResource extends SeoPanelResource
                         return match ($type) {
                             ApiConnectionType::Ai->value => __('seo-content-ai::filament.api_connections.type_ai'),
                             ApiConnectionType::Seo->value => __('seo-content-ai::filament.api_connections.type_seo'),
+                            ApiConnectionType::ExternalAgent->value => __('seo-content-ai::filament.api_connections.type_external_agent'),
                             default => (string) $type,
                         };
                     })
                     ->color(fn (?string $state): string => match ($state) {
                         ApiConnectionType::Ai->value => 'info',
                         ApiConnectionType::Seo->value => 'success',
+                        ApiConnectionType::ExternalAgent->value => 'warning',
                         default => 'gray',
                     })
                     ->sortable(),
@@ -300,6 +315,20 @@ class AiConnectionResource extends SeoPanelResource
                 && app(SeoExtendedProviderConnectionService::class)->deleteById($userId, $extId);
         }
 
+        if ($provider === ApiConnectionProviders::EXTERNAL_AGENT_MCP) {
+            $agentId = ApiConnectionListRow::extractExternalAgentId($rowId);
+            if ($agentId === null) {
+                return false;
+            }
+            $conn = \App\Models\ExternalAgentConnection::query()->find($agentId);
+            if (! $conn instanceof \App\Models\ExternalAgentConnection) {
+                return false;
+            }
+            $conn->delete();
+
+            return true;
+        }
+
         return false;
     }
 
@@ -337,6 +366,7 @@ class AiConnectionResource extends SeoPanelResource
             'edit-dataforseo' => Pages\EditDataForSeoApiConnection::route('/dataforseo/edit'),
             'edit-serp' => Pages\EditSerpProviderApiConnection::route('/serp/{provider}/edit'),
             'edit-extended' => Pages\EditExtendedProviderApiConnection::route('/extended/{provider}/edit'),
+            'edit-external-agent' => Pages\EditExternalAgentApiConnection::route('/external-agent/{record}/edit'),
             'edit' => Pages\EditAiConnection::route('/{record}/edit'),
         ];
     }

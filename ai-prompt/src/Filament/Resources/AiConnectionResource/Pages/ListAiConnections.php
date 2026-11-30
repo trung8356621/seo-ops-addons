@@ -97,7 +97,7 @@ class ListAiConnections extends ListRecords
 
     public function setConnectionTypeFilter(string $filter): void
     {
-        if (! in_array($filter, ['all', ApiConnectionType::Ai->value, ApiConnectionType::Seo->value], true)) {
+        if (! in_array($filter, ['all', ApiConnectionType::Ai->value, ApiConnectionType::Seo->value, ApiConnectionType::ExternalAgent->value], true)) {
             return;
         }
 
@@ -106,6 +106,35 @@ class ListAiConnections extends ListRecords
 
     public function toggleConnectionActive(string $recordKey): void
     {
+        $externalAgentId = \Omnichannel\Addons\AiPrompt\Models\ApiConnectionListRow::extractExternalAgentId($recordKey);
+        if ($externalAgentId !== null) {
+            $agentConn = \App\Models\ExternalAgentConnection::query()->find($externalAgentId);
+            if (! $agentConn instanceof \App\Models\ExternalAgentConnection) {
+                return;
+            }
+            if (! AiConnectionResource::canCreate()) {
+                Notification::make()
+                    ->title(__('seo-content-ai::filament.keyword.workspace_save_denied'))
+                    ->danger()
+                    ->send();
+
+                return;
+            }
+            $nextActive = ! $agentConn->isActive();
+            $updated = app(\App\Api\ExternalAgent\ExternalAgentConnectionManager::class)->setActive($agentConn, $nextActive);
+
+            Notification::make()
+                ->title($nextActive
+                    ? __('seo-content-ai::filament.api_connections.toast_activated', ['name' => $updated->name])
+                    : __('seo-content-ai::filament.api_connections.toast_deactivated', ['name' => $updated->name]))
+                ->success()
+                ->send();
+
+            $this->resetTable();
+
+            return;
+        }
+
         $connection = $this->resolveAiConnection($recordKey);
         if ($connection === null) {
             return;

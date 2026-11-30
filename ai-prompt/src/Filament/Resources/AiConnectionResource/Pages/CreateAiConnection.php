@@ -65,6 +65,12 @@ class CreateAiConnection extends SeoCreateRecord
             return;
         }
 
+        if (ApiConnectionProviders::isExternalAgent($provider)) {
+            $this->createExternalAgentConnection($data);
+
+            return;
+        }
+
         if (ApiConnectionProviders::isCustomFormMode($provider)) {
             $this->createCustomOpenAiConnection($data, $another);
 
@@ -166,6 +172,58 @@ class CreateAiConnection extends SeoCreateRecord
             } catch (\Throwable) {
             }
         }
+    }
+
+    /**
+     * @param  array<string, mixed>  $data
+     */
+    private function createExternalAgentConnection(array $data): void
+    {
+        if (! SeoAccessControl::canMutateInSeoPanel()) {
+            $this->denyMutation();
+
+            return;
+        }
+
+        $user = auth()->user();
+        $userId = $user instanceof \App\Models\User ? (int) $user->id : null;
+        $ownerId = $user instanceof \App\Models\User
+            ? app(\App\Core\Sites\SiteAccess::class)->accountSiteOwnerId($user)
+            : null;
+        $siteId = isset($data['external_agent_site_id']) && is_numeric($data['external_agent_site_id'])
+            ? (int) $data['external_agent_site_id']
+            : null;
+
+        try {
+            $created = app(\App\Api\ExternalAgent\ExternalAgentConnectionManager::class)->create(
+                name: (string) ($data['name'] ?? 'External Agent'),
+                scopes: $data['external_agent_scopes'] ?? \App\Api\ExternalAgent\ExternalAgentScopeCatalog::defaultScopes(),
+                userId: $userId,
+                accountOwnerId: $ownerId,
+                siteId: $siteId,
+                active: (string) ($data['external_agent_status'] ?? 'active') === 'active',
+            );
+        } catch (\InvalidArgumentException $e) {
+            Notification::make()
+                ->title($e->getMessage())
+                ->danger()
+                ->send();
+
+            return;
+        }
+
+        $connection = $created['connection'];
+        session()->flash('external_agent_revealed_id', (int) $connection->id);
+        session()->flash('external_agent_revealed_key', $created['raw_key']);
+
+        Notification::make()
+            ->title(__('seo-content-ai::filament.api_connections.external_agent_created'))
+            ->success()
+            ->send();
+
+        $this->redirect(AiConnectionResource::getUrl('edit-external-agent', [
+            'record' => $connection->id,
+        ]));
     }
 
     /**

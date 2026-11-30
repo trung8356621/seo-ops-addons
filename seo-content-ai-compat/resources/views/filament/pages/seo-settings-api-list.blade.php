@@ -26,6 +26,7 @@
                         'all' => __('seo-content-ai::filament.api_connections.type_filter_all'),
                         'ai' => __('seo-content-ai::filament.api_connections.type_ai'),
                         'seo' => __('seo-content-ai::filament.api_connections.type_seo'),
+                        'external_agent' => __('seo-content-ai::filament.api_connections.type_external_agent'),
                     ] as $filterKey => $filterLabel)
                         <button
                             type="button"

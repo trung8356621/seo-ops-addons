@@ -113,6 +113,9 @@ class SeoApiConnectionProviderCatalog
         return [
             __('seo-content-ai::filament.api_connections.group_ai_providers') => $ai,
             __('seo-content-ai::filament.api_connections.group_seo_providers') => $seo,
+            __('seo-content-ai::filament.api_connections.group_external_agents') => [
+                ApiConnectionProviders::EXTERNAL_AGENT_MCP => __('seo-content-ai::filament.api_connections.external_agent_provider_label'),
+            ],
         ];
     }
 

@@ -6,13 +6,16 @@
         $record = $getRecord();
         $isAi = $record instanceof \App\Models\ApiConnection
             && \Omnichannel\Addons\AiPrompt\Support\ApiConnectionProviders::isAi((string) $record->provider);
-        $active = $isAi && (string) $record->status === 'active';
-        $label = $isAi
+        $isExternalAgent = $record instanceof \Omnichannel\Addons\AiPrompt\Models\ApiConnectionListRow
+            && \Omnichannel\Addons\AiPrompt\Support\ApiConnectionProviders::isExternalAgent((string) $record->getAttribute('provider'));
+        $toggleable = $isAi || $isExternalAgent;
+        $active = $toggleable && (string) $record->getAttribute('status') === 'active';
+        $label = $toggleable
             ? ($active
                 ? __('seo-content-ai::filament.api_connections.status_active')
                 : __('seo-content-ai::filament.api_connections.status_inactive'))
             : \Omnichannel\Addons\AiPrompt\Filament\Resources\AiConnectionResource::formatStatusLabel((string) $record->getAttribute('status'));
-        $color = $isAi
+        $color = $toggleable
             ? ($active ? 'success' : 'gray')
             : match ((string) $record->getAttribute('status')) {
                 'active', 'connected' => 'success',
@@ -25,7 +28,7 @@
         {{ $label }}
     </x-filament::badge>
 
-    @if ($isAi)
+    @if ($toggleable)
         <button
             type="button"
             wire:click="toggleConnectionActive('{{ $record->getKey() }}')"

@@ -8,12 +8,14 @@ enum ApiConnectionType: string
 {
     case Ai = 'ai';
     case Seo = 'seo';
+    case ExternalAgent = 'external_agent';
 
     public function label(): string
     {
         return match ($this) {
             self::Ai => __('seo-content-ai::filament.api_connections.type_ai'),
             self::Seo => __('seo-content-ai::filament.api_connections.type_seo'),
+            self::ExternalAgent => __('seo-content-ai::filament.api_connections.type_external_agent'),
         };
     }
 }

@@ -20,6 +20,14 @@ final class ContentProjectsServiceProvider extends ServiceProvider
         $this->registerCapabilities();
         $this->registerWorkspaceCleanup();
         $this->registerLegacyAliases();
+        $this->app->bind(
+            \App\Api\ExternalAgent\Contracts\ExternalAgentObjectDataProvider::class,
+            \Omnichannel\Addons\ContentProjects\Services\ExternalAgent\ExternalAgentObjectDataService::class,
+        );
+        $this->app->bind(
+            \App\Api\ExternalAgent\Contracts\ExternalAgentResultWriteProvider::class,
+            \Omnichannel\Addons\ContentProjects\Services\ExternalAgent\ExternalAgentResultWriteService::class,
+        );
     }
 
     private function registerLegacyAliases(): void

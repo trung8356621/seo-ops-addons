@@ -4,6 +4,8 @@ declare(strict_types=1);
 
 namespace Omnichannel\Addons\AiPrompt\Models;
 
+use App\Models\ExternalAgentConnection;
+use Omnichannel\Addons\AiPrompt\Enums\ApiConnectionType;
 use Omnichannel\Addons\AiPrompt\Support\ApiConnectionProviders;
 use Omnichannel\Addons\SearchIntelligence\Models\SeoDataForSeoConnection;
 use Omnichannel\Addons\SearchIntelligence\Models\SeoExtendedProviderConnection;
@@ -117,6 +119,34 @@ final class ApiConnectionListRow extends Model
         $id = (int) substr($rowId, 4);
 
         return $id > 0 ? $id : null;
+    }
+
+    public static function extractExternalAgentId(string $rowId): ?int
+    {
+        if (! str_starts_with($rowId, 'ext_agent:')) {
+            return null;
+        }
+
+        $id = (int) substr($rowId, 10);
+
+        return $id > 0 ? $id : null;
+    }
+
+    public static function fromExternalAgent(ExternalAgentConnection $connection): self
+    {
+        $row = new self;
+        $row->forceFill([
+            'id' => 'ext_agent:'.$connection->id,
+            'name' => (string) $connection->name,
+            'provider' => ApiConnectionProviders::EXTERNAL_AGENT_MCP,
+            'connection_type' => ApiConnectionType::ExternalAgent->value,
+            'status' => (string) ($connection->status ?: 'inactive'),
+            'last_connected_at' => $connection->last_connected_at,
+            'key_revoked_at' => $connection->key_revoked_at,
+        ]);
+        $row->exists = true;
+
+        return $row;
     }
 
     public static function fromExtendedProvider(SeoExtendedProviderConnection $connection): self

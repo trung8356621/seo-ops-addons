@@ -38,6 +38,8 @@ final class ApiConnectionProviders
 
     public const SE_RANKING = 'seranking';
 
+    public const EXTERNAL_AGENT_MCP = 'external_agent_mcp';
+
     /**
      * @return array<string, string>
      */
@@ -61,6 +63,10 @@ final class ApiConnectionProviders
 
     public static function label(string $provider): string
     {
+        if ($provider === self::EXTERNAL_AGENT_MCP) {
+            return __('seo-content-ai::filament.api_connections.external_agent_provider_label');
+        }
+
         if (app(SeoProviderRegistry::class)->has($provider)) {
             return app(SeoProviderRegistry::class)->label($provider);
         }
@@ -140,6 +146,10 @@ final class ApiConnectionProviders
 
     public static function connectionType(string $provider): ApiConnectionType
     {
+        if ($provider === self::EXTERNAL_AGENT_MCP) {
+            return ApiConnectionType::ExternalAgent;
+        }
+
         $registry = app(SeoProviderRegistry::class);
 
         return $registry->has($provider)
@@ -147,9 +157,14 @@ final class ApiConnectionProviders
             : ApiConnectionType::Ai;
     }
 
+    public static function isExternalAgent(?string $provider): bool
+    {
+        return $provider === self::EXTERNAL_AGENT_MCP;
+    }
+
     public static function isAi(?string $provider): bool
     {
-        if ($provider === null || trim($provider) === '') {
+        if ($provider === null || trim($provider) === '' || self::isExternalAgent($provider)) {
             return false;
         }
 

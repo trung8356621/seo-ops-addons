@@ -45,6 +45,22 @@ final class AiPromptServiceProvider extends ServiceProvider
             \Omnichannel\Addons\AiPrompt\Contracts\ArticleBodyPublishPort::class,
             \Omnichannel\Addons\AiPrompt\Services\PromptTestPublishService::class,
         );
+        $this->app->bind(
+            \App\Api\ExternalAgent\Contracts\ExternalAgentPromptMcpProvider::class,
+            \Omnichannel\Addons\AiPrompt\Services\ExternalAgent\ExternalAgentPromptMcpService::class,
+        );
+        if (class_exists(\Omnichannel\Addons\ContentProjects\Services\ExternalAgent\ExternalAgentObjectDataService::class)) {
+            $this->app->bind(
+                \App\Api\ExternalAgent\Contracts\ExternalAgentObjectDataProvider::class,
+                \Omnichannel\Addons\ContentProjects\Services\ExternalAgent\ExternalAgentObjectDataService::class,
+            );
+        }
+        if (class_exists(\Omnichannel\Addons\ContentProjects\Services\ExternalAgent\ExternalAgentResultWriteService::class)) {
+            $this->app->bind(
+                \App\Api\ExternalAgent\Contracts\ExternalAgentResultWriteProvider::class,
+                \Omnichannel\Addons\ContentProjects\Services\ExternalAgent\ExternalAgentResultWriteService::class,
+            );
+        }
         $this->app->scoped(AiModelPriorityService::class);
         $this->app->scoped(\Omnichannel\Addons\AiPrompt\Services\ModelCapabilityRegistry::class);
         $this->app->scoped(\Omnichannel\Addons\AiPrompt\Services\ModelContextCapabilityResolver::class);

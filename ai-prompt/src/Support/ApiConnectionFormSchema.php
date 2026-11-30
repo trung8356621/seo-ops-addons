@@ -424,7 +424,72 @@ final class ApiConnectionFormSchema
                         ->native(false),
                 ])
                 ->columns(2),
+            Forms\Components\Section::make(__('seo-content-ai::filament.api_connections.external_agent_heading'))
+                ->description(__('seo-content-ai::filament.api_connections.external_agent_hint'))
+                ->visible(fn (Get $get): bool => ApiConnectionProviders::isExternalAgent($get('provider')))
+                ->schema([
+                    Forms\Components\TextInput::make('external_agent_mcp_url')
+                        ->label(__('seo-content-ai::filament.api_connections.external_agent_mcp_url'))
+                        ->default(fn (): string => app(\App\Api\ExternalAgent\ExternalAgentConnectionManager::class)->mcpServerUrl())
+                        ->readOnly()
+                        ->dehydrated(false)
+                        ->suffixAction(
+                            FormInputAction::make('copy_external_agent_mcp_url')
+                                ->label(__('seo-content-ai::filament.api_connections.copy'))
+                                ->icon('heroicon-o-clipboard-document')
+                                ->alpineClickHandler(function (): string {
+                                    $url = Js::from(app(\App\Api\ExternalAgent\ExternalAgentConnectionManager::class)->mcpServerUrl());
+                                    $message = Js::from(__('seo-content-ai::filament.api_connections.copied'));
+
+                                    return "(async () => { await navigator.clipboard.writeText({$url}); \$tooltip({$message}, { timeout: 1500 }); })()";
+                                })
+                        ),
+                    Forms\Components\Select::make('external_agent_site_id')
+                        ->label(__('seo-content-ai::filament.api_connections.external_agent_site_scope'))
+                        ->placeholder(__('seo-content-ai::filament.api_connections.external_agent_all_sites'))
+                        ->options(fn (): array => self::accessibleSiteOptions())
+                        ->searchable()
+                        ->native(false),
+                    Forms\Components\CheckboxList::make('external_agent_scopes')
+                        ->label(__('seo-content-ai::filament.api_connections.external_agent_scopes'))
+                        ->options(\App\Api\ExternalAgent\ExternalAgentScopeCatalog::labels())
+                        ->default(\App\Api\ExternalAgent\ExternalAgentScopeCatalog::defaultScopes())
+                        ->required(fn (Get $get): bool => ApiConnectionProviders::isExternalAgent($get('provider')))
+                        ->helperText(__('seo-content-ai::filament.api_connections.external_agent_scopes_help'))
+                        ->columnSpanFull(),
+                    Forms\Components\Select::make('external_agent_status')
+                        ->label(__('seo-content-ai::filament.ai_connection.status'))
+                        ->options([
+                            'active' => __('seo-content-ai::filament.api_connections.status_active'),
+                            'inactive' => __('seo-content-ai::filament.api_connections.status_inactive'),
+                        ])
+                        ->default('active')
+                        ->native(false),
+                ])
+                ->columns(2),
         ];
+    }
+
+    /**
+     * @return array<int, string>
+     */
+    private static function accessibleSiteOptions(): array
+    {
+        try {
+            $siteAccess = app(\App\Core\Sites\SiteAccess::class);
+            $user = auth()->user();
+            if (! $user instanceof \App\Models\User) {
+                return [];
+            }
+
+            return $siteAccess->accessibleSitesQuery($user)
+                ->orderBy('domain')
+                ->pluck('domain', 'id')
+                ->map(static fn (mixed $domain, mixed $id): string => (string) $domain.' (#'.(int) $id.')')
+                ->all();
+        } catch (\Throwable) {
+            return [];
+        }
     }
 
     /**
@@ -459,7 +524,9 @@ final class ApiConnectionFormSchema
         if ($provider === null || $provider === '' || ApiConnectionProviders::isCustomFormMode($provider)) {
             return false;
         }
-        if (ApiConnectionProviders::isExternal($provider) || ApiConnectionProviders::isSeo($provider)) {
+        if (ApiConnectionProviders::isExternal($provider)
+            || ApiConnectionProviders::isSeo($provider)
+            || ApiConnectionProviders::isExternalAgent($provider)) {
             return false;
         }
 
