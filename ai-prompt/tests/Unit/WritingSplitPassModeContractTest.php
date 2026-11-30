@@ -87,6 +87,29 @@ MD;
         self::assertSame('structured_outline_rows', $plan->meta['source'] ?? null);
     }
 
+    public function test_explicit_intro_marker_replaces_leading_topic_without_phantom_unit(): void
+    {
+        $outline = <<<'MD'
+Chủ đề đứng riêng trước marker
+
+[MỞ BÀI — KHÔNG HEADING]
+Số từ mục tiêu: 600
+Gợi ý triển khai: Mở đúng nhu cầu người đọc.
+
+## Phần nội dung thực
+Số từ mục tiêu: 1600
+Gợi ý triển khai: Trình bày nội dung chính.
+MD;
+
+        $rows = (new OutlineStructuredRowsNormalizer)->normalize($outline);
+        self::assertCount(2, $rows);
+        self::assertSame(OutlineStructuredRowsNormalizer::KIND_INTRO, $rows[0]['kind']);
+        self::assertSame('', $rows[0]['title']);
+        self::assertStringNotContainsString('Chủ đề đứng riêng', $rows[0]['note']);
+
+        self::assertSame(['intro', 'h2'], array_column($rows, 'kind'));
+    }
+
     public function test_conclusion_and_faq_not_duplicated_as_bare_h2(): void
     {
         $rows = (new OutlineStructuredRowsNormalizer)->normalize(self::SAMPLE_OUTLINE);

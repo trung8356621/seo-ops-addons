@@ -79,9 +79,11 @@ final class OutlineStructuredRowsNormalizer
             }
 
             if ($this->isIntroMarker($trimmed)) {
-                // If current row is already an intro row without content, don't split it into a second row
-                if ($current !== null && $current['kind'] === self::KIND_INTRO && trim((string) $current['note']) === '') {
-                    continue;
+                // An explicit intro marker owns the intro row. Discard a leading topic/title
+                // that was provisionally parsed as intro before the first structural marker.
+                if ($rows === [] && $current !== null && $current['kind'] === self::KIND_INTRO) {
+                    $current = null;
+                    $order = max(0, $order - 1);
                 }
                 $flush();
                 $order++;
