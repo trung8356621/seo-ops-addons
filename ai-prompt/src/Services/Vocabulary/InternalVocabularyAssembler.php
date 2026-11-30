@@ -205,7 +205,7 @@ final class InternalVocabularyAssembler
    */
   private function groupsFromDomainPromptContext(int $siteId): array
   {
-      if (! Schema::connection()->hasTable('sites')) {
+      if (! Schema::connection((new Site)->getConnectionName())->hasTable('sites')) {
           return [];
       }
 
