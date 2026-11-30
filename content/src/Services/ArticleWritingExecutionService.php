@@ -101,6 +101,13 @@ class ArticleWritingExecutionService
         $variables['prompt_owner_id'] = $owner['owner_id'];
         $variables['prompt_id'] = $owner['prompt_id'];
         $variables['hook_key'] = self::HOOK_KEY;
+        $scopedVersionId = $owner['prompt'] instanceof SeoPrompt
+            ? (int) ($owner['prompt']->getAttribute('scoped_prompt_version_id') ?? 0)
+            : 0;
+        if ($scopedVersionId > 0) {
+            $variables['scoped_prompt_version_id'] = $scopedVersionId;
+            $variables['scoped_prompt_content_sha256'] = (string) $owner['prompt']->getAttribute('scoped_prompt_content_sha256');
+        }
 
         $taskContext = $this->stampTaskContext($context->taskContext, $variables, $writing);
 
@@ -1204,13 +1211,22 @@ class ArticleWritingExecutionService
                 throw new \InvalidArgumentException('Workflow node thiếu prompt_id.');
             }
 
+            $prompt = $promptId !== null && $promptId > 0
+                ? SeoPrompt::query()->find($promptId)
+                : null;
+            if ($prompt instanceof SeoPrompt) {
+                $snapshot = is_array($variables[\Omnichannel\Addons\AiPrompt\Services\ScopedPromptDefinitionResolver::SNAPSHOT_KEY] ?? null)
+                    ? $variables[\Omnichannel\Addons\AiPrompt\Services\ScopedPromptDefinitionResolver::SNAPSHOT_KEY]
+                    : null;
+                $prompt = app(\Omnichannel\Addons\AiPrompt\Services\ScopedPromptDefinitionResolver::class)
+                    ->writingPromptOrFallback($prompt, $snapshot);
+            }
+
             return [
                 'type' => ArticleWritingPromptOwnerType::WorkflowNode,
-                'prompt_id' => $promptId,
+                'prompt_id' => $prompt instanceof SeoPrompt ? (int) $prompt->id : $promptId,
                 'owner_id' => $context->promptOwnerId ?? $context->contentNodeId,
-                'prompt' => $promptId !== null && $promptId > 0
-                    ? SeoPrompt::query()->find($promptId)
-                    : null,
+                'prompt' => $prompt,
             ];
         }
 

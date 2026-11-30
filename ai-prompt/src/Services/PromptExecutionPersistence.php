@@ -82,6 +82,18 @@ final class PromptExecutionPersistence
         $variables = is_array($snapshot['variables'] ?? null) ? $snapshot['variables'] : [];
 
         $promptId = (int) ($result->prompt_id ?? 0);
+        $scopedVersionId = (int) (
+            $snapshot['scoped_prompt_version_id']
+            ?? $variables['scoped_prompt_version_id']
+            ?? 0
+        );
+        if ($scopedVersionId > 0) {
+            $scopedVersion = PromptVersion::query()->find($scopedVersionId);
+            if (! $scopedVersion instanceof PromptVersion || (int) $scopedVersion->prompt_id !== $promptId) {
+                throw new \RuntimeException('Scoped Prompt Definition version does not match PromptResult.prompt_id.');
+            }
+            $result->prompt_version_id = $scopedVersionId;
+        }
         if ($promptId > 0 && empty($result->prompt_version_id)) {
             $prompt = $result->relationLoaded('prompt') && $result->prompt instanceof Prompt
                 ? $result->prompt

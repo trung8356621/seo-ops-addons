@@ -808,7 +808,7 @@ final class TaskWorkflowTestRunner
 
         if ($type === 'prompt') {
             $promptId = $node['data']['promptId'] ?? null;
-            $prompt = $this->resolvePrompt($promptId);
+            $prompt = $this->resolvePrompt($promptId, $context);
 
             if ($prompt === null) {
                 return [
@@ -818,6 +818,12 @@ final class TaskWorkflowTestRunner
                     'status' => 'failed',
                     'message' => $this->missingPromptMessage($promptId),
                 ];
+            }
+
+            $scopedPromptVersionId = (int) ($prompt->getAttribute('scoped_prompt_version_id') ?? 0);
+            if ($scopedPromptVersionId > 0) {
+                $variables['scoped_prompt_version_id'] = $scopedPromptVersionId;
+                $variables['scoped_prompt_content_sha256'] = (string) $prompt->getAttribute('scoped_prompt_content_sha256');
             }
 
             if ($this->promptHookKey($prompt) === 'article.title_suggestion'
@@ -1028,6 +1034,14 @@ final class TaskWorkflowTestRunner
                     // Outline is always Structure + Vocabulary (paid/free, single_pass/sectioned).
                     // generation_shape must NOT gate Outline orchestration — it applies to Content only.
                     if ($this->isOutlineRoleNode($node, $hookBinding->hookKey)) {
+                        $scopedDefinitions = is_array($context->variables[ScopedPromptDefinitionResolver::SNAPSHOT_KEY] ?? null)
+                            ? $context->variables[ScopedPromptDefinitionResolver::SNAPSHOT_KEY]
+                            : null;
+                        $scopedOutline = app(ScopedPromptDefinitionResolver::class)
+                            ->promptForScope($scopedDefinitions, 'outline');
+                        if ($scopedOutline instanceof SeoPrompt) {
+                            $nodeData['outline_prompt'] = $scopedOutline;
+                        }
                         $checkpoint = $this->resolveSplitOutlineCheckpoint($state, $context);
                         if ($checkpoint['body'] !== '') {
                             $contextExtras['reused_outline_markdown'] = $checkpoint['body'];
@@ -4351,24 +4365,46 @@ final class TaskWorkflowTestRunner
         return $normalized;
     }
 
-    private function resolvePrompt(mixed $promptId): ?SeoPrompt
+    private function resolvePrompt(mixed $promptId, ?TaskTestContext $context = null): ?SeoPrompt
     {
         if ($promptId === null || $promptId === '') {
             return null;
         }
 
         if (is_numeric($promptId)) {
-            return SeoPrompt::query()->find((int) $promptId);
+            $prompt = SeoPrompt::query()->find((int) $promptId);
+
+            return $this->resolveScopedWritingPrompt($prompt, $context);
         }
 
         $idString = (string) $promptId;
         if (preg_match('/^p(\d+)$/', $idString, $matches)) {
-            return SeoPrompt::query()->find((int) $matches[1]);
+            $prompt = SeoPrompt::query()->find((int) $matches[1]);
+
+            return $this->resolveScopedWritingPrompt($prompt, $context);
         }
 
-        return SeoPrompt::query()
+        $prompt = SeoPrompt::query()
             ->where('id', $idString)
             ->first();
+
+        return $this->resolveScopedWritingPrompt($prompt, $context);
+    }
+
+    private function resolveScopedWritingPrompt(?SeoPrompt $prompt, ?TaskTestContext $context): ?SeoPrompt
+    {
+        if (! $prompt instanceof SeoPrompt || ! $context instanceof TaskTestContext) {
+            return $prompt;
+        }
+        if ($this->promptHookKey($prompt) !== 'article.content.generate') {
+            return $prompt;
+        }
+
+        $snapshot = is_array($context->variables[ScopedPromptDefinitionResolver::SNAPSHOT_KEY] ?? null)
+            ? $context->variables[ScopedPromptDefinitionResolver::SNAPSHOT_KEY]
+            : null;
+
+        return app(ScopedPromptDefinitionResolver::class)->writingPromptOrFallback($prompt, $snapshot);
     }
 
     private function missingPromptMessage(mixed $promptId): string

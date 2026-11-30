@@ -53,6 +53,7 @@ final class SectionedFreeSectionCallRecorder
 
         return PromptResult::query()->create([
             'prompt_id' => $prompt->id,
+            'prompt_version_id' => (int) ($prompt->getAttribute('scoped_prompt_version_id') ?? 0) ?: null,
             'user_id' => (int) (auth()->id() ?? 0),
             'site_id' => (int) ($meta['site_id'] ?? 0),
             'status' => 'running',
@@ -102,6 +103,7 @@ final class SectionedFreeSectionCallRecorder
                     'hook_key' => self::HOOK_KEY,
                     'section_id' => $unit->sectionId,
                     'writing_contract' => \Omnichannel\Addons\AiPrompt\Support\ArticleWritingContract::BODY_ONLY_V1,
+                    'scoped_prompt_version_id' => (int) ($prompt->getAttribute('scoped_prompt_version_id') ?? 0) ?: null,
                     'article_id' => $articleId > 0 ? $articleId : null,
                 ],
             ], $preBoundary->toSnapshotFields()),

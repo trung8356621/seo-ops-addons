@@ -110,6 +110,7 @@ final class SectionedFreeHookOrchestrator
 
         $parentResult = PromptResult::query()->create([
             'prompt_id' => $prompt->id,
+            'prompt_version_id' => (int) ($prompt->getAttribute('scoped_prompt_version_id') ?? 0) ?: null,
             'user_id' => (int) (auth()->id() ?? 0),
             'site_id' => $siteId,
             'status' => 'running',
@@ -139,6 +140,8 @@ final class SectionedFreeHookOrchestrator
                         'writing_split_enabled' => true,
                         'writing_scope' => 'section',
                         'writing_contract' => \Omnichannel\Addons\AiPrompt\Support\ArticleWritingContract::BODY_ONLY_V1,
+                        'scoped_prompt_version_id' => (int) ($prompt->getAttribute('scoped_prompt_version_id') ?? 0) ?: null,
+                        'scoped_prompt_content_sha256' => (string) ($prompt->getAttribute('scoped_prompt_content_sha256') ?? '') ?: null,
                     ],
                     'compiled_prompt' => "Pass mode: MULTIPLE_PASS\nParent orchestrator running…",
                     'manual_compiled' => true,

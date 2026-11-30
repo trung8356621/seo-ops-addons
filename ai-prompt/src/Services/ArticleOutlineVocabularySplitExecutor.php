@@ -127,6 +127,12 @@ final class ArticleOutlineVocabularySplitExecutor
         }
 
         $vocabularyPrompt = $this->resolveVocabularyPrompt($nodeData);
+        $outlineVariables = $variables;
+        $scopedOutlineVersionId = (int) ($outlinePrompt->getAttribute('scoped_prompt_version_id') ?? 0);
+        if ($scopedOutlineVersionId > 0) {
+            $outlineVariables['scoped_prompt_version_id'] = $scopedOutlineVersionId;
+            $outlineVariables['scoped_prompt_content_sha256'] = (string) $outlinePrompt->getAttribute('scoped_prompt_content_sha256');
+        }
 
         $started = (int) round(microtime(true) * 1000);
         $outlineAiInvoked = false;
@@ -150,7 +156,7 @@ final class ArticleOutlineVocabularySplitExecutor
             try {
                 $outlineResult = $this->hookBindingExecutor->execute(
                     $outlinePrompt,
-                    $variables,
+                    $outlineVariables,
                     $baseContext,
                 );
                 $outlineAiInvoked = true;

@@ -101,6 +101,7 @@ final class ContentProjectRunSettings
         'global_generation_lock_token',
         'initiator_user_id',
         'writing_contract',
+        \Omnichannel\Addons\AiPrompt\Services\ScopedPromptDefinitionResolver::SNAPSHOT_KEY,
     ];
 
     /**

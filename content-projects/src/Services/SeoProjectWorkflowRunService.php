@@ -16,6 +16,7 @@ use Omnichannel\Addons\ContentProjects\Models\SeoProjectRunItem;
 use Omnichannel\Addons\ContentProjects\Models\SeoProjectTask;
 use Omnichannel\Addons\AiPrompt\Models\SeoTask;
 use Omnichannel\Addons\AiPrompt\Services\PromptResultLinkService;
+use Omnichannel\Addons\AiPrompt\Services\ScopedPromptDefinitionResolver;
 use Omnichannel\Addons\AiPrompt\Services\TaskTestInputResolver;
 use Omnichannel\Addons\Seo\Services\SeoCreateArticleSettingsService;
 use Omnichannel\Addons\Content\Services\ArticleEditorReadinessService;
@@ -46,6 +47,7 @@ final class SeoProjectWorkflowRunService
         private readonly SeoProjectTaskEventRecorder $eventRecorder,
         private readonly \Omnichannel\Addons\ContentProjects\Services\ContentProject\ContentProjectPostRunPipeline $postRunPipeline,
         private readonly \Omnichannel\Addons\ContentProjects\Services\RunEngine\ContentProjectTaskExecutionService $taskExecution,
+        private readonly ScopedPromptDefinitionResolver $scopedPrompts,
     ) {}
 
     public function startRun(SeoProject $project, string $mode, ?array $settings = null): SeoProjectRun
@@ -55,6 +57,16 @@ final class SeoProjectWorkflowRunService
         }
 
         $settings = is_array($settings) ? $settings : [];
+        $hasScopedPromptRequest = (int) ($settings[ScopedPromptDefinitionResolver::OUTLINE_VERSION_INPUT] ?? 0) > 0
+            || (int) ($settings[ScopedPromptDefinitionResolver::WRITING_VERSION_INPUT] ?? 0) > 0;
+        if ($hasScopedPromptRequest) {
+            if (! SeoAccessControl::canManageContentProjectWorkflow()) {
+                throw new \Illuminate\Auth\Access\AuthorizationException(
+                    'Bạn không có quyền chọn Prompt Definition riêng cho run.',
+                );
+            }
+            $settings[ScopedPromptDefinitionResolver::SNAPSHOT_KEY] = $this->scopedPrompts->snapshotFromInput($settings);
+        }
         // Snapshot article generation mode at run start (immutable mid-run).
         if (! array_key_exists(\Omnichannel\Addons\AiPrompt\Support\AiCostPolicy::SETTING_KEY, $settings)) {
             $settings = array_merge(
@@ -134,6 +146,13 @@ final class SeoProjectWorkflowRunService
     public function updateRunSettings(SeoProjectRun $run, array $settings): SeoProjectRun
     {
         $existing = is_array($run->settings) ? $run->settings : [];
+        if (array_key_exists(ScopedPromptDefinitionResolver::OUTLINE_VERSION_INPUT, $settings)
+            || array_key_exists(ScopedPromptDefinitionResolver::WRITING_VERSION_INPUT, $settings)
+            || (isset($settings[ScopedPromptDefinitionResolver::SNAPSHOT_KEY])
+                && $settings[ScopedPromptDefinitionResolver::SNAPSHOT_KEY] !== ($existing[ScopedPromptDefinitionResolver::SNAPSHOT_KEY] ?? null))
+        ) {
+            throw new \LogicException('Scoped Prompt Definitions are immutable after run creation.');
+        }
         $snapshot = ContentProjectRunSettings::snapshotForRun(array_merge($existing, $settings));
         $run->update(['settings' => $snapshot]);
 
@@ -741,6 +760,14 @@ final class SeoProjectWorkflowRunService
         $scope = $this->articleScopeForProject($taskSiteId);
 
         $runSettings = is_array($run->settings) ? $run->settings : [];
+        $scopedDefinitions = is_array($runSettings[ScopedPromptDefinitionResolver::SNAPSHOT_KEY] ?? null)
+            ? $runSettings[ScopedPromptDefinitionResolver::SNAPSHOT_KEY]
+            : null;
+        if ($scopedDefinitions !== null && (int) ($task->article_id ?? 0) > 0) {
+            throw new \RuntimeException(
+                'Scoped Prompt Definition runs require an isolated project item without an existing Article.',
+            );
+        }
         $fromStepRaw = $runSettings['rerun_from_step'] ?? null;
         $fromStep = \Omnichannel\Addons\ContentProjects\Enums\ContentProjectRerunFromStep::tryFromMixed($fromStepRaw);
         $includeDownstream = (bool) ($runSettings['rerun_include_downstream'] ?? false);
@@ -827,7 +854,7 @@ final class SeoProjectWorkflowRunService
                 default => 'paid_preferred',
             });
 
-            $context = $context->withVariables(array_merge($context->variables, [
+            $runVariables = [
                 'run_id' => (string) (int) $run->id,
                 'project_run_id' => (string) (int) $run->id,
                 'run_item_id' => (string) (int) $runItem->id,
@@ -839,7 +866,11 @@ final class SeoProjectWorkflowRunService
                 'ai_cost_policy' => $costPolicy,
                 'ai_generation_mode' => $aiGenMode,
                 '_item_generation_mode' => $itemGenMode,
-            ]));
+            ];
+            if ($scopedDefinitions !== null) {
+                $runVariables[ScopedPromptDefinitionResolver::SNAPSHOT_KEY] = $scopedDefinitions;
+            }
+            $context = $context->withVariables(array_merge($context->variables, $runVariables));
             $context = $this->bindPartialSplitResumeState($context, $runSettings, $fromStep);
             if ((int) ($task->article_id ?? 0) > 0) {
                 $this->storeArticleRunMeta((int) $task->article_id, $run, $task);
