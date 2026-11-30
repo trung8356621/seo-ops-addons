@@ -115,6 +115,7 @@
         'markUnreviewed' => (string) __('seo-content-ai::filament.projects.planning_mark_unreviewed'),
         'labelBulkSelected' => (string) __('seo-content-ai::filament.projects.planning_bulk_selected_count'),
         'labelBulkMarkReviewed' => (string) __('seo-content-ai::filament.projects.planning_bulk_mark_reviewed'),
+        'labelBulkMarkUnreviewed' => (string) __('seo-content-ai::filament.projects.planning_bulk_mark_unreviewed'),
         'labelBulkRemove' => (string) __('seo-content-ai::filament.projects.planning_bulk_remove'),
         'labelEditArticle' => (string) __('seo-content-ai::filament.projects.item_action_edit_article'),
         'labelOpenPublic' => (string) __('seo-content-ai::filament.projects.item_action_open_public'),
@@ -165,6 +166,7 @@
                 labelUnreviewed: cfg.labelUnreviewed || '',
                 labelBulkSelected: cfg.labelBulkSelected || ':count selected',
                 labelBulkMarkReviewed: cfg.labelBulkMarkReviewed || 'Review',
+                labelBulkMarkUnreviewed: cfg.labelBulkMarkUnreviewed || 'Unreview',
                 labelBulkRemove: cfg.labelBulkRemove || 'Delete',
                 labelEditArticle: cfg.labelEditArticle || 'Edit article',
                 labelOpenPublic: cfg.labelOpenPublic || 'Open public',
@@ -636,6 +638,58 @@
                             this.counts.unreviewed += 1;
                         });
                         this.applyVisibility();
+                    } finally {
+                        this.bulkBusy = false;
+                    }
+                },
+
+                async bulkMarkUnreviewed() {
+                    if (this.bulkBusy || this.selected.length === 0) {
+                        return;
+                    }
+                    // Only selected rows that are currently Reviewed are affected.
+                    const eligible = this.rows.filter((row) =>
+                        this.selected.includes(row.id) && row.planning_reviewed
+                    );
+                    if (eligible.length === 0) {
+                        return;
+                    }
+                    const ids = eligible.map((row) => row.id);
+                    eligible.forEach((row) => {
+                        row.planning_reviewed = false;
+                        this.counts.reviewed = Math.max(0, this.counts.reviewed - 1);
+                        this.counts.unreviewed += 1;
+                    });
+                    this.applyVisibility();
+                    const revert = (row) => {
+                        if (! row || row.planning_reviewed) {
+                            return;
+                        }
+                        row.planning_reviewed = true;
+                        this.counts.unreviewed = Math.max(0, this.counts.unreviewed - 1);
+                        this.counts.reviewed += 1;
+                    };
+                    this.bulkBusy = true;
+                    try {
+                        const result = await this.lw().markUnreviewedSelected(ids);
+                        const okIds = Array.isArray(result && result.unreviewed_ids)
+                            ? result.unreviewed_ids.map((id) => Number(id))
+                            : [];
+                        const okSet = new Set(okIds);
+                        ids.forEach((id) => {
+                            if (! okSet.has(id)) {
+                                revert(this.rows.find((r) => r.id === id));
+                            }
+                        });
+                        if (result && result.ok) {
+                            this.selected = this.selected.filter((id) => ! okSet.has(id));
+                        }
+                        this.syncSelectedToWire();
+                        this.applyVisibility();
+                    } catch (e) {
+                        ids.forEach((id) => revert(this.rows.find((r) => r.id === id)));
+                        this.applyVisibility();
+                        console.error(e);
                     } finally {
                         this.bulkBusy = false;
                     }
@@ -1149,6 +1203,22 @@
                     :class="{ 'opacity-50 pointer-events-none': bulkBusy }"
                     :disabled="bulkBusy"
                     wire:loading.attr="disabled"
+                    wire:target="markUnreviewedSelected"
+                    @click="bulkMarkUnreviewed()"
+                    data-draft-bulk-action="unreview"
+                >
+                    <span wire:loading.remove wire:target="markUnreviewedSelected" x-text="labelBulkMarkUnreviewed"></span>
+                    <span wire:loading wire:target="markUnreviewedSelected" class="inline-flex items-center gap-1">
+                        <svg class="h-4 w-4 animate-spin" xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24"><circle class="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" stroke-width="4"></circle><path class="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8v4a4 4 0 00-4 4H4z"></path></svg>
+                    </span>
+                </button>
+                <button
+                    type="button"
+                    class="cp-plan-btn cp-plan-btn--improve"
+                    style="width:auto;flex:0 0 auto;"
+                    :class="{ 'opacity-50 pointer-events-none': bulkBusy }"
+                    :disabled="bulkBusy"
+                    wire:loading.attr="disabled"
                     wire:target="moveToIdeaManagerSelected"
                     @click="bulkMoveToIdea()"
                     data-draft-bulk-action="move-to-idea"
@@ -1181,7 +1251,7 @@
     <x-seo-content-ai::list-table-loading-shell
         class="cp-plan-draft__body"
         preset="livewire-page"
-        targets="setDraftReviewFilter,setDraftTypeFilter,setDraftDomainFilter,draftReviewFilter,draftTypeFilter,draftDomainFilter,onDomainContextChanged,markReviewedSelected,archiveSelected,moveToIdeaManagerSelected,moveToIdeaManagerOne"
+        targets="setDraftReviewFilter,setDraftTypeFilter,setDraftDomainFilter,draftReviewFilter,draftTypeFilter,draftDomainFilter,onDomainContextChanged,markReviewedSelected,markUnreviewedSelected,archiveSelected,moveToIdeaManagerSelected,moveToIdeaManagerOne"
     >
         @if (! $hasDraft)
             <div class="cp-plan-draft__empty text-sm text-gray-500 dark:text-gray-400">

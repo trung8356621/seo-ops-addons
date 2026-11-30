@@ -670,6 +670,84 @@ final class ContentProjectSeoAuditPlanner extends SeoPanelPage
         ];
     }
 
+    /**
+     * Bulk revert selected Draft rows from planning-reviewed back to unreviewed (Hủy duyệt).
+     *
+     * Same field semantics as setPlanningReviewed($id, false): only clears
+     * planning_reviewed_at / planning_reviewed_by. Brief, keyword, title and all other
+     * task data are left untouched; Rewrite Brief guards still run at Split time.
+     *
+     * @return array{ok: bool, unreviewed_ids: list<int>}
+     */
+    public function markUnreviewedSelected(mixed $taskIds = null): array
+    {
+        abort_unless(SeoAccessControl::canManageContentProjectWorkflow(), 403);
+
+        $empty = ['ok' => false, 'unreviewed_ids' => []];
+
+        if (! $this->ensurePlanningReviewColumnAvailable()) {
+            return $empty;
+        }
+
+        try {
+            $project = $this->requireProject();
+        } catch (Halt) {
+            return $empty;
+        }
+
+        if (is_array($taskIds)) {
+            $this->selectedTaskIds = $this->normalizeSelectedIds($taskIds);
+        }
+
+        $ids = $this->normalizeSelectedIds($this->selectedTaskIds);
+        if ($ids === []) {
+            Notification::make()
+                ->title(__('seo-content-ai::filament.projects.queue_select_required'))
+                ->warning()
+                ->send();
+
+            return $empty;
+        }
+
+        /** @var list<SeoProjectTask> $tasks */
+        $tasks = SeoProjectTask::query()
+            ->where('project_id', (int) $project->getKey())
+            ->whereIn('id', $ids)
+            ->whereNotNull('planning_reviewed_at')
+            ->get()
+            ->all();
+
+        $unreviewedIds = [];
+        foreach ($tasks as $task) {
+            $task->planning_reviewed_at = null;
+            $task->planning_reviewed_by = null;
+            $task->save();
+            $unreviewedIds[] = (int) $task->getKey();
+        }
+
+        if ($unreviewedIds === []) {
+            Notification::make()
+                ->title(__('seo-content-ai::filament.projects.planning_bulk_mark_unreviewed_none'))
+                ->warning()
+                ->send();
+
+            return $empty;
+        }
+
+        Notification::make()
+            ->title(__('seo-content-ai::filament.projects.planning_bulk_mark_unreviewed_completed'))
+            ->body(__('seo-content-ai::filament.projects.planning_bulk_mark_unreviewed_body', [
+                'count' => count($unreviewedIds),
+            ]))
+            ->success()
+            ->send();
+
+        return [
+            'ok' => true,
+            'unreviewed_ids' => $unreviewedIds,
+        ];
+    }
+
     public function archiveSelected(mixed $taskIds = null): bool
     {
         if (is_array($taskIds)) {
