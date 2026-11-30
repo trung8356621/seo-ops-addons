@@ -805,17 +805,13 @@ final class ContentProjectRunEngine
                 dispatchToken: $dispatch['token'],
             );
         } else {
-            $pending = RunContentProjectArticleJob::dispatch(
+            RunContentProjectArticleJob::dispatch(
                 runId: $dispatch['run_id'],
                 taskId: $dispatch['task_id'],
                 runItemId: $dispatch['run_item_id'],
                 attempt: $dispatch['attempt'],
                 dispatchToken: $dispatch['token'],
             )->onQueue(ContentProjectRunEngineFeature::queueName());
-
-            if (! app()->runningInConsole()) {
-                $pending->afterResponse();
-            }
         }
 
         RuntimeLogger::info('content_project_run.article_dispatched', $dispatch + [

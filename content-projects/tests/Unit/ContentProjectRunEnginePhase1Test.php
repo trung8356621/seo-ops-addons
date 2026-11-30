@@ -276,6 +276,17 @@ final class ContentProjectRunEnginePhase1Test extends TestCase
         self::assertSame(1, $job->tries);
     }
 
+    public function test_article_dispatch_is_persisted_immediately_not_after_response(): void
+    {
+        $engine = $this->source('Services/RunEngine/ContentProjectRunEngine.php');
+        $start = strpos($engine, 'private function enqueueArticleJob');
+        self::assertNotFalse($start);
+        $chunk = substr($engine, $start, 2200);
+
+        self::assertStringContainsString('RunContentProjectArticleJob::dispatch(', $chunk);
+        self::assertStringNotContainsString('->afterResponse()', $chunk);
+    }
+
     public function test_status_command_is_read_only(): void
     {
         $source = $this->source('Console/ContentProjectRunStatusCommand.php');
