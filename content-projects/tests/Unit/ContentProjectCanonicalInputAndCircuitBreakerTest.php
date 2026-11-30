@@ -12,10 +12,10 @@ use PHPUnit\Framework\TestCase;
 
 final class ContentProjectCanonicalInputAndCircuitBreakerTest extends TestCase
 {
-    public function test_rewrite_input_prefers_focus_keyword_then_title(): void
+    public function test_rewrite_input_keeps_existing_title_and_focus_keyword_then_falls_back_to_title(): void
     {
         self::assertSame(
-            'ABC',
+            "Tiêu đề bài hiện có: Old Title\nTừ khóa chính: ABC",
             ContentProjectTaskCanonicalInputBuilder::forRewrite([
                 'focus_keyword' => 'ABC',
                 'post_title' => 'Old Title',

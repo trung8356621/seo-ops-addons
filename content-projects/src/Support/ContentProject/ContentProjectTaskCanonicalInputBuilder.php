@@ -13,6 +13,10 @@ use Omnichannel\Addons\ContentProjects\Models\SeoProjectTask;
 final class ContentProjectTaskCanonicalInputBuilder
 {
     /**
+     * Subject for REWRITE: the existing article title carries the search intent and specific
+     * entities (e.g. "TOP 8 …", a named product model); the focus keyword is the SEO anchor.
+     * Only these two are used — audit-generated reasons are not planning input.
+     *
      * @param  array<string, mixed>  $variables
      */
     public static function forRewrite(array $variables): string
@@ -22,15 +26,22 @@ final class ContentProjectTaskCanonicalInputBuilder
                 ? (string) $variables['focus_keyword']
                 : (isset($variables['keyword']) ? (string) $variables['keyword'] : null),
         );
-        if ($keyword !== '') {
-            return $keyword;
-        }
-
-        return ContentProjectItemIdentity::normalize(
+        $title = ContentProjectItemIdentity::normalize(
             isset($variables['post_title'])
                 ? (string) $variables['post_title']
                 : (isset($variables['title']) ? (string) $variables['title'] : null),
         );
+        if ($keyword === '') {
+            return $title;
+        }
+
+        $lines = [];
+        if ($title !== '' && mb_strtolower($title) !== mb_strtolower($keyword)) {
+            $lines[] = 'Tiêu đề bài hiện có: '.$title;
+        }
+        $lines[] = 'Từ khóa chính: '.$keyword;
+
+        return implode("\n", $lines);
     }
 
     /**

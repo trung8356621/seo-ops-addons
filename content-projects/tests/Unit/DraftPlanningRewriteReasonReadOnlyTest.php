@@ -135,7 +135,7 @@ final class DraftPlanningRewriteReasonReadOnlyTest extends TestCase
     public function test_rewrite_generation_input_unchanged_ignores_description(): void
     {
         self::assertSame(
-            'focus-kw',
+            "Tiêu đề bài hiện có: Title\nTừ khóa chính: focus-kw",
             ContentProjectTaskCanonicalInputBuilder::forRewrite([
                 'focus_keyword' => 'focus-kw',
                 'post_title' => 'Title',

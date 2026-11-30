@@ -43,31 +43,18 @@ final class ContentProjectRewriteKeywordCanonicalizer
             return $context;
         }
 
-        $projectKeyword = ContentProjectGenerationKeyword::effective($task);
         $article->loadMissing('articleMetas');
+        $target = $this->selectTarget($task, $article);
 
-        $currentKeyword = ContentProjectItemIdentity::normalize(
-            $this->seoAnalyzer->resolveFocusKeywordForArticle($article),
-        );
-        $title = ContentProjectItemIdentity::normalize(
-            $article->title !== null ? (string) $article->title : null,
-        );
-
-        if ($projectKeyword !== '') {
-            $storedKeyword = Keyword::preparePhraseForStorage($projectKeyword);
-            $this->persistProjectKeywordLocally($article, $storedKeyword);
+        if (ContentProjectGenerationKeyword::effective($task) !== '') {
+            $this->persistProjectKeywordLocally($article, $target);
             $article = $article->fresh('articleMetas') ?? $article;
             $verified = ContentProjectItemIdentity::normalize(
                 $this->seoAnalyzer->resolveFocusKeywordForArticle($article),
             );
-            if (mb_strtolower($verified) !== mb_strtolower($storedKeyword)) {
+            if (mb_strtolower($verified) !== mb_strtolower($target)) {
                 throw new \RuntimeException(self::ERROR_MESSAGE);
             }
-            $target = $storedKeyword;
-        } elseif ($currentKeyword !== '') {
-            $target = $currentKeyword;
-        } else {
-            $target = $title;
         }
 
         $variables = $context->variables;
@@ -79,6 +66,30 @@ final class ContentProjectRewriteKeywordCanonicalizer
         return $context
             ->withArticle($article, $context->isNewArticle, $context->matchedBy)
             ->withVariables($variables);
+    }
+
+    /**
+     * Rewrite keyword target without side effects (shared by the Generator and the External Agent):
+     * Content Project effective keyword (storage-normalized) → article focus keyword → article title.
+     */
+    public function selectTarget(SeoProjectTask $task, SeoArticle $article): string
+    {
+        $projectKeyword = ContentProjectGenerationKeyword::effective($task);
+        if ($projectKeyword !== '') {
+            return Keyword::preparePhraseForStorage($projectKeyword);
+        }
+
+        $article->loadMissing('articleMetas');
+        $currentKeyword = ContentProjectItemIdentity::normalize(
+            $this->seoAnalyzer->resolveFocusKeywordForArticle($article),
+        );
+        if ($currentKeyword !== '') {
+            return $currentKeyword;
+        }
+
+        return ContentProjectItemIdentity::normalize(
+            $article->title !== null ? (string) $article->title : null,
+        );
     }
 
     private function persistProjectKeywordLocally(SeoArticle $article, string $keyword): void
