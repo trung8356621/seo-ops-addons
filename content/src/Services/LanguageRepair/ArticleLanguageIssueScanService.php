@@ -50,6 +50,7 @@ final class ArticleLanguageIssueScanService
         $scanUuid = (string) Str::uuid();
         $candidates = $this->detectBlocks($bodyHtml, $language, $protectedTerms);
         $now = now();
+        $context = $this->withCarriedProvenance((int) $article->getKey(), $context);
 
         Cache::lock('content:language-issue-scan:'.(int) $article->getKey(), 15)->block(5, function () use (
             $article,
@@ -121,6 +122,61 @@ final class ArticleLanguageIssueScanService
             'content_fingerprint' => $contentFingerprint,
             'scan_uuid' => $scanUuid,
         ];
+    }
+
+    /**
+     * Rescan the body exactly as stored in `articles.body` (after any writer canonicalization).
+     * Used after post-Writing body mutations (e.g. generated CTA insertion) so block locators
+     * and content fingerprints describe the final persisted body.
+     *
+     * @param array<string, mixed> $context
+     * @return array{scanned: bool, issue_count: int, content_fingerprint: string, scan_uuid: string|null}
+     */
+    public function rescanPersistedBody(SeoArticle $article, array $context = []): array
+    {
+        $persisted = SeoArticle::query()->whereKey((int) $article->getKey())->first();
+        if (! $persisted instanceof SeoArticle) {
+            throw new \RuntimeException('Article #'.(int) $article->getKey().' not found for language issue rescan.');
+        }
+
+        return $this->scan($persisted, (string) ($persisted->body ?? ''), $context);
+    }
+
+    /**
+     * Keep generation provenance when a rescan caller (CTA terminal, manual rescan) does not know it:
+     * reuse the run / prompt result recorded by the article's latest pending issue.
+     *
+     * @param array<string, mixed> $context
+     * @return array<string, mixed>
+     */
+    private function withCarriedProvenance(int $articleId, array $context): array
+    {
+        $hasRun = (int) ($context['project_run_id'] ?? $context['run_id'] ?? 0) > 0;
+        $hasPrompt = (int) ($context['prompt_result_id'] ?? $context['_prompt_result_id'] ?? 0) > 0;
+        if ($hasRun && $hasPrompt) {
+            return $context;
+        }
+
+        $previous = SeoArticleLanguageIssue::query()
+            ->where('article_id', $articleId)
+            ->where('status', 'pending')
+            ->where(static function ($query): void {
+                $query->whereNotNull('generation_run_id')->orWhereNotNull('prompt_result_id');
+            })
+            ->orderByDesc('last_detected_at')
+            ->orderByDesc('id')
+            ->first(['generation_run_id', 'prompt_result_id']);
+        if ($previous === null) {
+            return $context;
+        }
+        if (! $hasRun && (int) $previous->generation_run_id > 0) {
+            $context['project_run_id'] = (int) $previous->generation_run_id;
+        }
+        if (! $hasPrompt && (int) $previous->prompt_result_id > 0) {
+            $context['prompt_result_id'] = (int) $previous->prompt_result_id;
+        }
+
+        return $context;
     }
 
     /** @param list<string> $protectedTerms @return list<array{block_type: string, locator: string, text: string, scripts: list<string>, tokens: list<string>}> */

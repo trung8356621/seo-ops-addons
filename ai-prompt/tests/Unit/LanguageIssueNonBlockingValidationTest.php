@@ -57,6 +57,18 @@ final class LanguageIssueNonBlockingValidationTest extends TestCase
         }
     }
 
+    public function test_article_14429_devanagari_drift_is_non_blocking_like_other_local_drift(): void
+    {
+        $output = 'Áo hoodie oversized phối với gile len oversized tạo hiệu ứng layer ढीला, phù hợp phong cách streetwear. '
+            .str_repeat('Thông tin phù hợp và rõ ràng. ', 130);
+
+        self::assertGreaterThan(120, (new SectionedFreeSectionValidator())->assertAcceptable($output, $this->unit(), 'vi'));
+
+        config()->set('language-repair.non_blocking', false);
+        $this->expectException(PromptRunException::class);
+        (new SectionedFreeSectionValidator())->assertAcceptable($output, $this->unit(), 'vi');
+    }
+
     public function test_non_blocking_keeps_broad_language_drift_blocking(): void
     {
         $this->expectException(PromptRunException::class);

@@ -41,6 +41,73 @@ final class UnexpectedUnicodeScriptDetectorTest extends TestCase
         self::assertSame([], $detector->detect('https://example.test/変-hinh', 'vi'));
     }
 
+    public function test_detects_article_14429_devanagari_contamination(): void
+    {
+        $text = 'Áo hoodie oversized (dáng rộng, mũ lớn) phối với gile len oversized tạo hiệu ứng layer ढीला, '
+            .'phù hợp phong cách streetwear; lưu ý kéo dây mũ và túi kangaroo gọn gàng.';
+
+        $issues = (new UnexpectedUnicodeScriptDetector())->detect($text, 'vi');
+
+        self::assertCount(1, $issues);
+        self::assertSame('devanagari', $issues[0]['script']);
+        self::assertSame('ढीला', $issues[0]['token']);
+        self::assertSame(4, $issues[0]['char_count']);
+        self::assertStringContainsString('layer ढीला', $issues[0]['sample']);
+    }
+
+    /** @return array<string, array{string, string}> */
+    public static function newlySupportedScripts(): array
+    {
+        return [
+            'greek word' => ['hiệu ứng λόγος rõ', 'greek'],
+            'armenian' => ['chất liệu բարև bền', 'armenian'],
+            'georgian' => ['balo ბალო nhẹ', 'georgian'],
+            'devanagari' => ['layer ढीला thoải mái', 'devanagari'],
+            'bengali' => ['màu রঙ đẹp', 'bengali'],
+            'gurmukhi' => ['túi ਬੈਗ vải', 'gurmukhi'],
+            'gujarati' => ['quai થેલી chắc', 'gujarati'],
+            'oriya' => ['vải ବ୍ୟାଗ dày', 'oriya'],
+            'tamil' => ['đường may ஹலோ kép', 'tamil'],
+            'telugu' => ['khóa సంచి kéo', 'telugu'],
+            'kannada' => ['ngăn ಚೀಲ phụ', 'kannada'],
+            'malayalam' => ['dây ബാഗ് đeo', 'malayalam'],
+            'sinhala' => ['túi බෑගය vải', 'sinhala'],
+            'khmer' => ['balo កាបូប học sinh', 'khmer'],
+            'lao' => ['túi ກະເປົາ đeo', 'lao'],
+            'myanmar' => ['vải အိတ် bố', 'myanmar'],
+            'ethiopic' => ['màu ቦርሳ trầm', 'ethiopic'],
+        ];
+    }
+
+    #[\PHPUnit\Framework\Attributes\DataProvider('newlySupportedScripts')]
+    public function test_newly_supported_scripts_are_detected_in_vietnamese(string $text, string $script): void
+    {
+        $issues = (new UnexpectedUnicodeScriptDetector())->detect($text, 'vi');
+
+        self::assertCount(1, $issues, $text);
+        self::assertSame($script, $issues[0]['script']);
+    }
+
+    public function test_target_language_scripts_and_technical_symbols_are_not_flagged(): void
+    {
+        $detector = new UnexpectedUnicodeScriptDetector();
+
+        self::assertSame([], $detector->detect('नमस्ते, यह बैग हल्का है।', 'hi'));
+        self::assertSame([], $detector->detect('यह बैग हल्का है।', 'mr'));
+        self::assertSame([], $detector->detect('Η τσάντα είναι ελαφριά.', 'el'));
+        self::assertSame([], $detector->detect('இந்த பை இலகுவானது.', 'ta'));
+        self::assertSame([], $detector->detect('ব্যাগটি হালকা।', 'bn'));
+        self::assertSame([], $detector->detect('ჩანთა მსუბუქია.', 'ka'));
+        self::assertSame([], $detector->detect('កាបូបនេះស្រាល។', 'km'));
+        self::assertSame([], $detector->detect('ቦርሳው ቀላል ነው።', 'am'));
+        // Lone Greek letters are technical symbols, not language drift.
+        self::assertSame([], $detector->detect('Điện trở 10 Ω, hằng số π, sợi 5 μm và hệ số α = 0,3.', 'vi'));
+        // Existing protections still apply to the new scripts.
+        self::assertSame([], $detector->detect('https://example.test/ढीला', 'vi'));
+        self::assertSame([], $detector->detect('Tên mẫu ढीला', 'vi', [], ['Tên mẫu ढीला']));
+        self::assertSame([], $detector->detect('Outline gốc có ढीला nên giữ nguyên ढीला.', 'vi', ['ढीला']));
+    }
+
     public function test_detects_all_known_canary_language_drift_fragments(): void
     {
         $issues = (new UnexpectedUnicodeScriptDetector())->detect(

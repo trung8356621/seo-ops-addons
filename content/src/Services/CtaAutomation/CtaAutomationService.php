@@ -6,7 +6,9 @@ namespace Omnichannel\Addons\Content\Services\CtaAutomation;
 
 use App\Models\Site;
 use Illuminate\Support\Facades\Cache;
+use Illuminate\Support\Facades\Log;
 use Omnichannel\Addons\Content\Models\SeoArticle;
+use Omnichannel\Addons\Content\Services\LanguageRepair\ArticleLanguageIssueScanService;
 use Omnichannel\Addons\Content\Models\SeoArticleCtaRun;
 
 /**
@@ -413,6 +415,27 @@ final class CtaAutomationService
         }
     }
 
+    /**
+     * BLR-A: the Writing publish scan ran before the CTA body write. Rescan the persisted body so
+     * block locators and content fingerprints match the final body (CTA blocks shift <p> ordinals).
+     * Never fails the CTA step; detection flags are honored by the scanner itself.
+     */
+    private function refreshLanguageIssuesAfterCta(SeoArticle $article, string $ctaRunId): void
+    {
+        try {
+            app(ArticleLanguageIssueScanService::class)->rescanPersistedBody($article, [
+                'source' => 'cta_terminal',
+                'cta_run_id' => $ctaRunId,
+            ]);
+        } catch (\Throwable $exception) {
+            Log::warning('writing.language_issue.rescan_after_cta_failed', [
+                'article_id' => (int) $article->getKey(),
+                'cta_run_id' => $ctaRunId,
+                'message' => $exception->getMessage(),
+            ]);
+        }
+    }
+
     /** @return array<string, mixed> */
     private function attachGeneratedClaimed(SeoArticle $article, string $html, string $idempotencyKey): array
     {
@@ -441,6 +464,7 @@ final class CtaAutomationService
         $article->body = (string) $applied['html'];
         $article->save();
         $this->confirmApplied($article, (string) ($preview['run_id'] ?? ''), (string) $applied['html']);
+        $this->refreshLanguageIssuesAfterCta($article, (string) ($preview['run_id'] ?? ''));
 
         return ['status' => 'applied', 'run_id' => $preview['run_id'] ?? null, 'mode' => 'generate', 'placements' => count($ids)];
     }

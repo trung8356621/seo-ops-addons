@@ -19,7 +19,32 @@ final class UnexpectedUnicodeScriptDetector
         'arabic' => '\\p{Arabic}',
         'thai' => '\\p{Thai}',
         'hebrew' => '\\p{Hebrew}',
+        'greek' => '\\p{Greek}',
+        'armenian' => '\\p{Armenian}',
+        'georgian' => '\\p{Georgian}',
+        'devanagari' => '\\p{Devanagari}',
+        'bengali' => '\\p{Bengali}',
+        'gurmukhi' => '\\p{Gurmukhi}',
+        'gujarati' => '\\p{Gujarati}',
+        'oriya' => '\\p{Oriya}',
+        'tamil' => '\\p{Tamil}',
+        'telugu' => '\\p{Telugu}',
+        'kannada' => '\\p{Kannada}',
+        'malayalam' => '\\p{Malayalam}',
+        'sinhala' => '\\p{Sinhala}',
+        'khmer' => '\\p{Khmer}',
+        'lao' => '\\p{Lao}',
+        'myanmar' => '\\p{Myanmar}',
+        'ethiopic' => '\\p{Ethiopic}',
     ];
+
+    /**
+     * Scripts whose single letters are routine technical symbols in any language
+     * (π, Ω, μ, α, β, Δ, λ …). A lone character is kept; longer runs are still flagged.
+     *
+     * @var list<string>
+     */
+    private const SYMBOL_SCRIPTS = ['greek'];
 
     /**
      * @param  list<string>  $allowedContextTexts
@@ -36,6 +61,14 @@ final class UnexpectedUnicodeScriptDetector
         $allowedScripts = $this->allowedScripts($language);
         $allowedChars = $this->allowedForeignCharacters($allowedContextTexts);
         $protected = $this->protectedRanges($text);
+        // PCRE2 \p{Script} matches Script_Extensions: shared marks (e.g. the danda "।") belong to several
+        // scripts. Characters valid in the target language are never foreign, and each character is
+        // reported by the first script that claims it.
+        $targetClass = implode('', array_map(
+            static fn (string $script): string => self::SCRIPT_PATTERNS[$script],
+            array_values(array_filter($allowedScripts, static fn (string $script): bool => isset(self::SCRIPT_PATTERNS[$script]))),
+        ));
+        $claimed = [];
         $issues = [];
 
         foreach (self::SCRIPT_PATTERNS as $script => $unicodeClass) {
@@ -52,11 +85,24 @@ final class UnexpectedUnicodeScriptDetector
                     continue;
                 }
 
-                $unexpected = implode('', array_values(array_filter(
-                    preg_split('//u', $token, -1, PREG_SPLIT_NO_EMPTY) ?: [],
-                    static fn (string $character): bool => ! isset($allowedChars[$character]),
-                )));
+                $unexpected = '';
+                $cursor = $offset;
+                foreach (preg_split('//u', $token, -1, PREG_SPLIT_NO_EMPTY) ?: [] as $character) {
+                    $position = $cursor;
+                    $cursor += strlen($character);
+                    if (isset($allowedChars[$character]) || isset($claimed[$position])) {
+                        continue;
+                    }
+                    if ($targetClass !== '' && preg_match('/['.$targetClass.']/u', $character) === 1) {
+                        continue;
+                    }
+                    $claimed[$position] = true;
+                    $unexpected .= $character;
+                }
                 if ($unexpected === '' || $this->isProtectedEntity($text, $token, $offset, $protectedTerms)) {
+                    continue;
+                }
+                if (in_array($script, self::SYMBOL_SCRIPTS, true) && mb_strlen($unexpected) === 1) {
                     continue;
                 }
 
@@ -87,7 +133,24 @@ final class UnexpectedUnicodeScriptDetector
             'ru', 'uk', 'bg', 'sr' => ['cyrillic'],
             'ar', 'fa' => ['arabic'],
             'th' => ['thai'],
-            'he' => ['hebrew'],
+            'he', 'yi' => ['hebrew'],
+            'el' => ['greek'],
+            'hy' => ['armenian'],
+            'ka' => ['georgian'],
+            'hi', 'mr', 'ne', 'sa' => ['devanagari'],
+            'bn', 'as' => ['bengali'],
+            'pa' => ['gurmukhi'],
+            'gu' => ['gujarati'],
+            'or' => ['oriya'],
+            'ta' => ['tamil'],
+            'te' => ['telugu'],
+            'kn' => ['kannada'],
+            'ml' => ['malayalam'],
+            'si' => ['sinhala'],
+            'km' => ['khmer'],
+            'lo' => ['lao'],
+            'my' => ['myanmar'],
+            'am', 'ti' => ['ethiopic'],
             default => [],
         };
     }
@@ -100,7 +163,7 @@ final class UnexpectedUnicodeScriptDetector
             if (! is_string($text) || $text === '') {
                 continue;
             }
-            if (preg_match_all('/[\\p{Han}\\p{Hiragana}\\p{Katakana}\\p{Hangul}\\p{Cyrillic}\\p{Arabic}\\p{Thai}\\p{Hebrew}]/u', $text, $matches) === false) {
+            if (preg_match_all('/['.implode('', self::SCRIPT_PATTERNS).']/u', $text, $matches) === false) {
                 continue;
             }
             foreach ($matches[0] ?? [] as $character) {
