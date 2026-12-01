@@ -394,6 +394,10 @@ final class PromptTestPublishService implements ArticleBodyPublishPort
             ];
         }
 
+        // Body commit verified — retain original inline images the regeneration could not place
+        // (article media library, for manual insertion). Never blocks the verified body write.
+        $this->retainUnmatchedInlineImages($fresh, $prepared['image_preservation'] ?? [], $persistedBody);
+
         // Body commit verified — only now commit ancillary AI state.
         $ancillary = $this->commitAncillaryAfterBodyVerified(
             $fresh,
@@ -419,6 +423,31 @@ final class PromptTestPublishService implements ArticleBodyPublishPort
             'ancillary_status' => $ancillary['status'],
             'ancillary_failures' => $ancillary['failures'],
         ];
+    }
+
+    /**
+     * @param  array<string, mixed>  $imagePreservation
+     */
+    private function retainUnmatchedInlineImages(SeoArticle $article, array $imagePreservation, string $persistedBody): void
+    {
+        $unmatched = is_array($imagePreservation['unmatched'] ?? null) ? $imagePreservation['unmatched'] : [];
+        try {
+            $retention = app(\Omnichannel\Addons\Media\Services\RewriteUnmatchedImageRetentionService::class)
+                ->retain($article, $unmatched, $persistedBody);
+            if ($unmatched !== [] || $retention['released'] > 0) {
+                \Illuminate\Support\Facades\Log::info('writing.inline_images.retained', [
+                    'article_id' => (int) $article->id,
+                    'matched' => count((array) ($imagePreservation['matched'] ?? [])),
+                    'unmatched' => count($unmatched),
+                ] + $retention);
+            }
+        } catch (\Throwable $exception) {
+            \Illuminate\Support\Facades\Log::warning('writing.inline_images.retain_failed', [
+                'article_id' => (int) $article->id,
+                'unmatched' => count($unmatched),
+                'error' => $exception->getMessage(),
+            ]);
+        }
     }
 
     /**

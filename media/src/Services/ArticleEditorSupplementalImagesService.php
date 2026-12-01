@@ -94,6 +94,33 @@ final class ArticleEditorSupplementalImagesService
             ]);
         }
 
+        // Original inline images a Rewrite could not place with confidence — offered for manual
+        // insertion (Images tab + media picker «Trong bài»); disappear once back in the body.
+        foreach (app(RewriteUnmatchedImageRetentionService::class)->availableFor($article) as $entry) {
+            $url = trim((string) ($entry['src'] ?? ''));
+            $wpId = (int) ($entry['wp_attachment_id'] ?? 0);
+            $heading = trim((string) ($entry['source_heading'] ?? ''));
+            $append($rows, $seen, [
+                'key' => 'rewrite_unmatched_'.(string) ($entry['key'] ?? md5($url)),
+                'block_id' => '',
+                'wp_attachment_id' => $wpId > 0 ? $wpId : null,
+                'seo_media_id' => null,
+                'src' => $url,
+                'wp_url' => str_contains($url, '/storage/uploads/seo_media/') ? '' : $url,
+                'local_src' => str_contains($url, '/storage/uploads/seo_media/') ? $url : '',
+                'slug' => trim((string) pathinfo(parse_url($url, PHP_URL_PATH) ?? $url, PATHINFO_FILENAME)),
+                'alt' => (string) ($entry['alt'] ?? ''),
+                'title' => (string) ($entry['title'] ?? ''),
+                'caption' => (string) ($entry['caption'] ?? ''),
+                'align' => 'none',
+                'origin' => 'rewrite_unmatched',
+                'origin_label' => $heading !== ''
+                    ? 'Ảnh gốc chưa chèn — '.$heading
+                    : 'Ảnh gốc chưa chèn — Mở bài',
+                'source_heading' => $heading,
+            ]);
+        }
+
         return $rows;
     }
 

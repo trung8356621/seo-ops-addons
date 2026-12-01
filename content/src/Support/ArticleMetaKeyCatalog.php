@@ -81,6 +81,14 @@ final class ArticleMetaKeyCatalog
                 'writers' => ['ArticleMediaLocalService'],
                 'readers' => ['ArticleFeaturedImageResolver', 'MediaLibraryArticleResolver'],
             ],
+            'media_rewrite_unmatched_images' => [
+                'purpose' => 'Original inline images a body regeneration (Rewrite) could not place; offered for manual insertion',
+                'class' => self::CLASS_CANONICAL,
+                'cleanup' => false,
+                'canonical_replacement' => null,
+                'writers' => ['RewriteUnmatchedImageRetentionService'],
+                'readers' => ['ArticleEditorSupplementalImagesService'],
+            ],
             'wp_post_images' => [
                 'purpose' => 'Cached body/post image inventory JSON (not featured)',
                 'class' => self::CLASS_CACHE,
