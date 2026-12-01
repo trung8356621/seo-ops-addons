@@ -43,6 +43,16 @@ final class SeoPromptPartsCompiler
     ];
 
     /**
+     * Structural `## <heading>` lines this compiler renders for each part role.
+     *
+     * @return list<string>
+     */
+    public static function roleHeadings(): array
+    {
+        return array_values(self::ROLE_HEADINGS);
+    }
+
+    /**
      * @param  array<string, string>  $variables
      * @param  list<string>  $deduplicateKeys
      */

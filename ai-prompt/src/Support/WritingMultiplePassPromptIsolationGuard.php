@@ -6,6 +6,7 @@ namespace Omnichannel\Addons\AiPrompt\Support;
 
 use Omnichannel\Addons\AiPrompt\Exceptions\PromptRunException;
 use Omnichannel\Addons\AiPrompt\SectionedFree\SectionedFreeSectionUnit;
+use Omnichannel\Addons\AiPrompt\Services\SeoPromptPartsCompiler;
 
 /**
  * Isolation for MULTIPLE_PASS compiled Writing prompts (SAME SeoPrompt + section scope).
@@ -76,9 +77,18 @@ final class WritingMultiplePassPromptIsolationGuard
         $outsideSlice = $this->withoutCurrentOutlineSlice($compiledPrompt);
         $leaked = [];
         foreach ($foreign as $title) {
-            if ($this->appearsAsMarkdownHeading($outsideSlice, $title)) {
-                $leaked[] = $title;
+            if (! $this->appearsAsMarkdownHeading($outsideSlice, $title)) {
+                continue;
             }
+            // An outline H2 that equals a Prompt Parts role heading (e.g. `## Bối cảnh`)
+            // always matches the compiler's own structural heading. Count it as leaked
+            // only when that outline section's guidance also appears outside the slice.
+            if ($this->isPromptPartsRoleHeading($title)
+                && ! $this->outlineSectionBodyAppears($full, $title, $outsideSlice)
+            ) {
+                continue;
+            }
+            $leaked[] = $title;
         }
 
         if ($leaked !== []) {
@@ -179,6 +189,54 @@ final class WritingMultiplePassPromptIsolationGuard
         $quotedRaw = preg_quote(trim($title), '/');
 
         return preg_match('/^##\s+'.$quotedRaw.'\s*$/mu', $prompt) === 1;
+    }
+
+    private function isPromptPartsRoleHeading(string $title): bool
+    {
+        return $this->titleInList($title, SeoPromptPartsCompiler::roleHeadings());
+    }
+
+    /**
+     * True when a substantive guidance line from the outline section under `## $title`
+     * appears in $haystack. A section with no substantive line is treated as appearing
+     * (cannot be disambiguated → keep the strict behaviour).
+     */
+    private function outlineSectionBodyAppears(string $fullOutline, string $title, string $haystack): bool
+    {
+        $needle = mb_strtolower($this->normalizeHeadingTitle($title));
+        $inSection = false;
+        $samples = [];
+        foreach (preg_split('/\R/u', $fullOutline) ?: [] as $line) {
+            if (preg_match('/^(#{1,2})\s+(.+?)\s*$/u', $line, $m) === 1) {
+                $inSection = $m[1] === '##'
+                    && mb_strtolower($this->normalizeHeadingTitle((string) $m[2])) === $needle;
+
+                continue;
+            }
+            if (! $inSection) {
+                continue;
+            }
+            $text = trim($line);
+            if (mb_strlen($text) < 20
+                || str_starts_with($text, '#')
+                || preg_match('/^(Số từ mục tiêu|Target words?)\s*:/iu', $text) === 1
+            ) {
+                continue;
+            }
+            $samples[] = $text;
+        }
+
+        if ($samples === []) {
+            return true;
+        }
+
+        foreach ($samples as $sample) {
+            if (str_contains($haystack, $sample)) {
+                return true;
+            }
+        }
+
+        return false;
     }
 
     private function withoutCurrentOutlineSlice(string $prompt): string
