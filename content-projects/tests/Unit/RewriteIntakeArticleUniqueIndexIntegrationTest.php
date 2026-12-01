@@ -13,6 +13,7 @@ use Omnichannel\Addons\ContentProjects\Models\SeoProject;
 use Omnichannel\Addons\ContentProjects\Models\SeoProjectTask;
 use Omnichannel\Addons\ContentProjects\Services\ContentProject\SeoAudit\RewriteBrief\SeoAuditRewriteBriefState;
 use Omnichannel\Addons\ContentProjects\Services\ContentProject\SeoAudit\RewriteBrief\SeoAuditRewriteIntakePersister;
+use Omnichannel\Addons\ContentProjects\Services\SeoProjectArticleOwnerSyncService;
 use Omnichannel\Addons\ContentProjects\Services\SeoProjectTaskUniqueWriter;
 use Omnichannel\Addons\Seo\Services\SeoIssueProjectTaskAssignmentService;
 use Tests\TestCase;
@@ -145,7 +146,7 @@ final class RewriteIntakeArticleUniqueIndexIntegrationTest extends TestCase
         ]);
         foreach ([3089, 3114, 3196] as $id) {
             DB::connection('omi_seo_ai')->table('articles')->insert([
-                'id' => $id, 'site_id' => self::SITE, 'title' => 'Bài '.$id, 'slug' => 'bai-'.$id, 'body' => '<p>x</p>', 'language' => 'vi',
+                'id' => $id, 'site_id' => self::SITE, 'user_id' => 10, 'title' => 'Bài '.$id, 'slug' => 'bai-'.$id, 'body' => '<p>x</p>', 'language' => 'vi',
             ]);
             DB::connection('omi_seo_ai')->table('article_meta')->insert(['article_id' => $id, 'meta_key' => 'seo_focus_keyword', 'meta_value' => 'focus '.$id]);
         }
@@ -162,6 +163,7 @@ final class RewriteIntakeArticleUniqueIndexIntegrationTest extends TestCase
         self::assertSame(3089, (int) $new->article_id);
         self::assertSame(self::DRAFT, (int) $new->project_id);
         self::assertSame('Brief 3089', $new->secondary_description);
+        self::assertSame(10, (int) DB::connection('omi_seo_ai')->table('articles')->where('id', 3089)->value('user_id'), 'Rewrite keeps the article owner (writer = executor only).');
 
         $old = DB::connection('omi_seo_ai')->table('seo_project_tasks')->find($archived);
         self::assertNull($old->article_id, 'Archived holder released.');
@@ -315,6 +317,31 @@ final class RewriteIntakeArticleUniqueIndexIntegrationTest extends TestCase
     private function candidate(int $articleId): array
     {
         return ['keyword' => 'kw '.$articleId, 'title' => 'Title '.$articleId, 'description' => 'Brief '.$articleId];
+    }
+
+    public function test_owner_sync_skips_rewrite_but_keeps_create_and_improve(): void
+    {
+        DB::connection('omi_seo_ai')->table('seo_project_tasks')->insert([
+            ['project_id' => self::DRAFT, 'site_id' => self::SITE, 'article_id' => 3089, 'type' => 'rewrite', 'status' => 'pending', 'source_key' => 'r'],
+            ['project_id' => self::DRAFT, 'site_id' => self::SITE, 'article_id' => 3114, 'type' => 'Viết lại (Sửa bài lỗi)', 'status' => 'pending', 'source_key' => 'l'],
+            ['project_id' => self::DRAFT, 'site_id' => self::SITE, 'article_id' => 3196, 'type' => 'improve', 'status' => 'pending', 'source_key' => 'i'],
+        ]);
+        DB::connection('omi_seo_ai')->table('seo_projects')->where('id', self::DRAFT)->update(['site_id' => self::SITE]);
+        $project = SeoProject::query()->findOrFail(self::DRAFT);
+        $sync = app(SeoProjectArticleOwnerSyncService::class);
+
+        self::assertSame([3196], $sync->linkedArticleIds($project));
+        self::assertSame(1, $sync->syncProjectArticles($project));
+        self::assertFalse($sync->assignWriterToArticle($project, 3089));
+        self::assertFalse($sync->assignWriterToArticle($project, 3114));
+        $owners = DB::connection('omi_seo_ai')->table('articles')->pluck('user_id', 'id')->map(static fn ($v) => (int) $v)->all();
+        self::assertSame([3089 => 10, 3114 => 10, 3196 => 1], $owners);
+
+        // Create keeps the sync: a generated article bound to a create task gets the writer.
+        DB::connection('omi_seo_ai')->table('articles')->insert(['id' => 4000, 'site_id' => self::SITE, 'user_id' => 10, 'title' => 'New']);
+        DB::connection('omi_seo_ai')->table('seo_project_tasks')->insert(['project_id' => self::DRAFT, 'site_id' => self::SITE, 'article_id' => 4000, 'type' => 'create', 'status' => 'completed', 'source_key' => 'c']);
+        self::assertTrue($sync->assignWriterToArticle($project, 4000));
+        self::assertSame(1, (int) DB::connection('omi_seo_ai')->table('articles')->where('id', 4000)->value('user_id'));
     }
 
     public function test_project_model_is_draft(): void

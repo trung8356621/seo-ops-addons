@@ -6,12 +6,20 @@ namespace Omnichannel\Addons\ContentProjects\Services;
 
 use Omnichannel\Addons\Content\Models\SeoArticle;
 use Omnichannel\Addons\ContentProjects\Models\SeoProject;
+use Omnichannel\Addons\ContentProjects\Models\SeoProjectTask;
 use Omnichannel\Addons\ContentProjects\Support\ContentProject\ContentProjectWriterAssignment;
 
+/**
+ * Rewrite tasks never change article ownership: their article_id is the existing source article and the
+ * task writer only executes the rewrite. Create / Improve keep the owner sync.
+ */
 final class SeoProjectArticleOwnerSyncService
 {
+    /** Stored type values that mean Rewrite (incl. legacy label). */
+    public const REWRITE_TYPES = [SeoProjectTask::TYPE_REWRITE, 'Viết lại (Sửa bài lỗi)'];
+
     /**
-     * Gán owner (user_id) của mọi bài viết liên kết task về Assign writer của project.
+     * Gán owner (user_id) của mọi bài viết liên kết task (trừ Rewrite) về Assign writer của project.
      */
     public function syncProjectArticles(SeoProject $project): int
     {
@@ -38,6 +46,10 @@ final class SeoProjectArticleOwnerSyncService
             return false;
         }
 
+        if (SeoProjectTask::query()->where('article_id', $articleId)->whereIn('type', self::REWRITE_TYPES)->exists()) {
+            return false;
+        }
+
         if (ContentProjectWriterAssignment::isUnassigned($project)) {
             return false;
         }
@@ -58,6 +70,9 @@ final class SeoProjectArticleOwnerSyncService
         return self::normalizeArticleIds(
             $project->tasks()
                 ->whereNotNull('article_id')
+                ->where(static function ($query): void {
+                    $query->whereNull('type')->orWhereNotIn('type', self::REWRITE_TYPES);
+                })
                 ->pluck('article_id'),
         );
     }
