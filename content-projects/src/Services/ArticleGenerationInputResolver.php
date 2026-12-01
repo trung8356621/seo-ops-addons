@@ -422,11 +422,14 @@ class ArticleGenerationInputResolver
      */
     protected function fetchSuccessfulRunItems(int $articleId, ?int $preferRunId): \Illuminate\Support\Collection
     {
+        // Paused = outline checkpoint (review / outline-only rerun): its Phase-1 steps hold the
+        // completed Outline + Vocabulary artifact that «Tiếp tục sau review» must resume from.
         $query = SeoProjectRunItem::query()
             ->where('article_id', $articleId)
             ->whereIn('status', [
                 SeoProjectRunItemStatus::Success->value,
                 SeoProjectRunItemStatus::Failed->value,
+                SeoProjectRunItemStatus::Paused->value,
             ])
             ->orderByDesc('id')
             ->limit(50);
