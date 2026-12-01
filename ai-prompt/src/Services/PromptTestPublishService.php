@@ -137,7 +137,10 @@ final class PromptTestPublishService implements ArticleBodyPublishPort
             (string) ($article->body ?? ''),
             $html,
         );
-        $html = $imagePreservation['html'];
+        // Restored original markup (e.g. WordPress `<img ... />`) is not yet in the stored
+        // representation. Re-canonicalize (idempotent) so the expected hash equals the body
+        // the writer persists after its own canonicalizeBodyForPersist().
+        $html = app(ArticleEditorPersistService::class)->canonicalizeBodyForPersist($imagePreservation['html']);
         if ($imagePreservation['unmatched'] !== []) {
             \Illuminate\Support\Facades\Log::warning('writing.inline_images.unmatched', [
                 'article_id' => (int) ($article->id ?? 0),
