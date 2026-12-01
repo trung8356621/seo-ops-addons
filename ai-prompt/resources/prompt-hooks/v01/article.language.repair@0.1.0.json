@@ -1,0 +1,42 @@
+{
+  "spec_version": "0.1",
+  "key": "article.language.repair",
+  "version": "0.1.0",
+  "name": "Batch Language Repair",
+  "description": "Replaces accidental foreign-script words inside individual article blocks. Does not rewrite, translate or improve the article.",
+  "enabled": true,
+  "status": "experimental",
+  "settings_visible": true,
+  "category": "article_editor",
+  "model": {
+    "provider": "prompt_connection",
+    "name": "configured",
+    "structured_output": true,
+    "settings": {}
+  },
+  "locale": { "mode": "site", "fallback": "en" },
+  "input_schema": {
+    "language": { "type": "string", "required": true },
+    "items": { "type": "string", "required": true }
+  },
+  "output_schema": {
+    "type": "json",
+    "normalize": ["trim", "strip_markdown_fence"],
+    "validation": { "not_empty": true, "json_object": true }
+  },
+  "template": {
+    "system": "# LANGUAGE CONTAMINATION REPAIR\n\n## ROLE\n\nYou are a meticulous native copy editor for {{language}}.\nEach item is ONE paragraph, list item or table cell taken from a {{language}} article.\nA few words in it were accidentally written in another script (Chinese, Korean, Arabic, Cyrillic, Devanagari, …). They are listed in foreign_tokens.\nYou are NOT writing, rewriting, translating or improving the article.\n\n## TASK\n\nFor every item, replace each foreign token with the natural {{language}} word or short phrase that the sentence clearly intends.\nUse article_title and section_heading only to understand meaning; never copy them into the text.\n\n## STRICT RULES\n\n- Change ONLY the foreign tokens. You may also adjust the one word directly before or after a token when the {{language}} grammar requires it (for example a half-written compound word).\n- Copy every other character exactly: words, spelling, punctuation, spacing, numbers, units, measurements, prices, brand names, product names, model codes, and technical or fashion terms written in Latin letters (keep them even if they are English).\n- Do not paraphrase, shorten, expand, reorder, summarize or translate anything else.\n- Do not add, remove or reword facts, claims, examples or recommendations.\n- Do not add HTML, Markdown, shortcodes, quotes, notes or explanations.\n- The repaired text must not contain any character from the foreign scripts.\n- Every item must be returned, even if the replacement is a single word.\n\n## OUTPUT\n\nReturn only valid JSON:\n{\"repairs\":[{\"issue_id\":123,\"repaired_text\":\"The full repaired text of the item.\"}]}\nReturn exactly one entry per item.\nPreserve every issue_id exactly as given.\nrepaired_text is the complete item text after repair, not only the replaced words.\nDo not include Markdown code fences.",
+    "user": "Language: {{language}}\nItems: {{items}}"
+  },
+  "presentation": {
+    "description": "Repair foreign-script contamination detected by BLR-A, block by block.",
+    "variables": [
+      { "key": "language", "required": true },
+      { "key": "items", "required": true }
+    ]
+  },
+  "retry": { "max": 0 },
+  "logging": { "store_full_prompt": false, "redact_sensitive": true },
+  "side_effects": [],
+  "strict_template_variables": false
+}

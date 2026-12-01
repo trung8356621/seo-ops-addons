@@ -3,9 +3,16 @@
 declare(strict_types=1);
 
 return [
-    // BLR-A only records issues. It never dispatches a repair request.
+    // BLR-A records issues only.
     'detection_enabled' => env('SEO_LANGUAGE_ISSUE_DETECTION_ENABLED', false),
     'shadow_mode' => env('SEO_LANGUAGE_ISSUE_SHADOW_MODE', true),
     'non_blocking' => env('SEO_LANGUAGE_ISSUE_NON_BLOCKING', false),
     'batch_threshold' => 6,
+
+    // BLR-B/C: manual commands only; real model calls and body writes require this flag.
+    'repair_enabled' => env('SEO_LANGUAGE_REPAIR_ENABLED', false),
+    'routing_policy' => env('SEO_LANGUAGE_REPAIR_ROUTING_POLICY', 'free_only'),
+    'batch_max_issues' => 20,
+    'max_attempts' => 2,
+    'apply_article_statuses' => ['draft'],
 ];

@@ -34,6 +34,8 @@ final class ContentServiceProvider extends ServiceProvider
         if ($this->app->runningInConsole()) {
             $this->commands([
                 \Omnichannel\Addons\Content\Console\RescanArticleLanguageIssuesCommand::class,
+                \Omnichannel\Addons\Content\Console\RunLanguageRepairCommand::class,
+                \Omnichannel\Addons\Content\Console\ApplyLanguageRepairBatchCommand::class,
             ]);
         }
     }
