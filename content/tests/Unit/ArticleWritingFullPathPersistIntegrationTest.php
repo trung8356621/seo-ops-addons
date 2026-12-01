@@ -120,6 +120,7 @@ final class ArticleWritingFullPathPersistIntegrationTest extends TestCase
         foreach ([
             'seo_prompt_result_links',
             'seo_project_run_items',
+            'seo_project_tasks',
             'prompt_results',
             'article_meta',
             'wordpress_article_links',
@@ -439,6 +440,16 @@ final class ArticleWritingFullPathPersistIntegrationTest extends TestCase
             Schema::connection($this->connection)->dropIfExists($table);
         }
         Schema::dropIfExists('prompt_results');
+
+        // Body writers consult Rewrite ownership (seo_project_tasks.article_id / type).
+        Schema::connection($this->connection)->dropIfExists('seo_project_tasks');
+        Schema::connection($this->connection)->create('seo_project_tasks', function (Blueprint $table): void {
+            $table->id();
+            $table->unsignedBigInteger('article_id')->nullable();
+            $table->string('type', 32)->nullable();
+            $table->timestamps();
+            $table->softDeletes();
+        });
 
         Schema::connection($this->connection)->create('articles', function (Blueprint $table): void {
             $table->id();

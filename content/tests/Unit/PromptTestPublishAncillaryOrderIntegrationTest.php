@@ -245,6 +245,42 @@ MD;
         self::assertSame('user', (string) ($task?->title_protection ?? ''));
     }
 
+    /**
+     * E2E Run #58: workflow final save (Writing → publishArticle) changed Rewrite article owners
+     * (#3089 Trang Nguyễn → MANAGER, #3196 Hệ thống → MANAGER). Create keeps actor = owner.
+     */
+    public function test_publish_article_keeps_rewrite_owner_and_sets_actor_for_create(): void
+    {
+        \Illuminate\Support\Facades\Auth::setUser(new \Illuminate\Auth\GenericUser(['id' => 7]));
+        $markdown = "# New Title\n\nDeterministic generated body for ownership regression without FAQ or meta blocks.";
+        $legacy = static fn (array $input, array $state, callable $legacyWrite): array => $legacyWrite();
+
+        foreach ([3089 => 10, 3196 => null] as $id => $owner) {
+            $article = $this->makeArticle($id, '<p>OLD '.$id.'</p>', 'Old '.$id);
+            $article->forceFill(['user_id' => $owner])->save();
+            \Illuminate\Support\Facades\DB::connection($this->connection)->table('seo_project_tasks')
+                ->insert(['project_id' => 2523, 'article_id' => $id, 'type' => 'rewrite']);
+
+            $publisher = $this->publisher();
+            $publisher->interceptBodyWriteForTests($legacy);
+            $result = $publisher->publishArticle($article->fresh() ?? $article, $markdown);
+
+            self::assertTrue($result['success'], (string) ($result['message'] ?? ''));
+            $fresh = SeoArticle::query()->find($id);
+            self::assertNotSame('<p>OLD '.$id.'</p>', (string) $fresh?->body, 'Body was regenerated.');
+            self::assertSame($owner, $fresh?->user_id !== null ? (int) $fresh->user_id : null, 'Rewrite owner unchanged for #'.$id);
+        }
+
+        $create = $this->makeArticle(4000, '', 'Draft');
+        $create->forceFill(['user_id' => 10])->save();
+        \Illuminate\Support\Facades\DB::connection($this->connection)->table('seo_project_tasks')
+            ->insert(['project_id' => 2523, 'article_id' => 4000, 'type' => 'create']);
+        $publisher = $this->publisher();
+        $publisher->interceptBodyWriteForTests($legacy);
+        self::assertTrue($publisher->publishArticle($create->fresh() ?? $create, $markdown)['success']);
+        self::assertSame(7, (int) SeoArticle::query()->find(4000)?->user_id, 'Create unchanged: actor becomes owner.');
+    }
+
     public function test_prepare_article_content_is_pure_no_db_writes(): void
     {
         $article = $this->makeArticle(1, '<p>old</p>', 'T');
@@ -465,6 +501,8 @@ MD;
         Schema::connection($this->connection)->create('seo_project_tasks', function (Blueprint $table): void {
             $table->id();
             $table->unsignedBigInteger('project_id')->nullable();
+            $table->unsignedBigInteger('article_id')->nullable();
+            $table->string('type', 32)->nullable();
             $table->string('title_protection')->nullable();
             $table->timestamps();
             $table->softDeletes();

@@ -11,6 +11,7 @@ use Omnichannel\Addons\Content\Services\ArticleEditor\Document\ArticleEditorDocu
 use Omnichannel\Addons\Content\Services\ArticleEditor\Document\ArticleEditorDocumentWriter;
 use Omnichannel\Addons\ContentProjects\Services\ContentProject\ContentProjectArticleMembership;
 use Omnichannel\Addons\ContentProjects\Services\ContentProject\ContentProjectPublishingQueueService;
+use Omnichannel\Addons\ContentProjects\Support\ContentProject\RewriteArticleOwnershipPolicy;
 use Omnichannel\Addons\Content\Support\ArticleEditorContentLifecycle;
 use Omnichannel\Addons\Content\Support\ArticleEditorSaveContext;
 use Omnichannel\Addons\Content\Support\ArticleEditorSessionErrorCode;
@@ -196,14 +197,14 @@ final class ArticleEditorPersistService
         $wpCache = app(\Omnichannel\Addons\WordPress\Services\ArticleWpContentCacheService::class);
 
         // articles.body is always the editor SoT — never keep body null when saving HTML.
-        $payload = [
+        // Rewrite keeps the original owner (article.content.update / editor / AI history apply).
+        $payload = RewriteArticleOwnershipPolicy::withOwner([
             'title' => trim($context->title),
             'slug' => $slug !== '' ? $slug : null,
             'status' => $context->status,
             'published_at' => $publishAt,
             'body' => $html,
-            'user_id' => auth()->id(),
-        ];
+        ], (int) $article->id, auth()->id() !== null ? (int) auth()->id() : null);
 
         if ($derivedFromJson && $this->documentWriter->columnsReady($article)) {
             $payload['editor_document'] = $article->editor_document;

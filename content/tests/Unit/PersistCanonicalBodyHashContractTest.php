@@ -39,7 +39,7 @@ final class PersistCanonicalBodyHashContractTest extends TestCase
 
     protected function tearDown(): void
     {
-        foreach (['article_faqs', 'article_meta', 'wordpress_article_links', 'articles'] as $table) {
+        foreach (['seo_project_tasks', 'article_faqs', 'article_meta', 'wordpress_article_links', 'articles'] as $table) {
             Schema::connection($this->connection)->dropIfExists($table);
         }
         parent::tearDown();
@@ -224,6 +224,16 @@ final class PersistCanonicalBodyHashContractTest extends TestCase
         Schema::connection($this->connection)->dropIfExists('article_meta');
         Schema::connection($this->connection)->dropIfExists('wordpress_article_links');
         Schema::connection($this->connection)->dropIfExists('articles');
+
+        // Body writers consult Rewrite ownership (seo_project_tasks.article_id / type).
+        Schema::connection($this->connection)->dropIfExists('seo_project_tasks');
+        Schema::connection($this->connection)->create('seo_project_tasks', function (Blueprint $table): void {
+            $table->id();
+            $table->unsignedBigInteger('article_id')->nullable();
+            $table->string('type', 32)->nullable();
+            $table->timestamps();
+            $table->softDeletes();
+        });
 
         Schema::connection($this->connection)->create('articles', function (Blueprint $table): void {
             $table->id();

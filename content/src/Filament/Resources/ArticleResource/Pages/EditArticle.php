@@ -6437,9 +6437,11 @@ class EditArticle extends SeoEditRecord
 
     protected function mutateFormDataBeforeSave(array $data): array
     {
-        $data['user_id'] = auth()->id();
-
-        return $data;
+        return \Omnichannel\Addons\ContentProjects\Support\ContentProject\RewriteArticleOwnershipPolicy::withOwner(
+            $data,
+            (int) $this->record->getKey(),
+            auth()->id() !== null ? (int) auth()->id() : null,
+        );
     }
 
     private function syncPublishDatePartsFromRecord(): void

@@ -8,6 +8,7 @@ use Omnichannel\Addons\Content\Models\SeoArticle;
 use Omnichannel\Addons\ContentProjects\Models\SeoProject;
 use Omnichannel\Addons\ContentProjects\Models\SeoProjectTask;
 use Omnichannel\Addons\ContentProjects\Support\ContentProject\ContentProjectWriterAssignment;
+use Omnichannel\Addons\ContentProjects\Support\ContentProject\RewriteArticleOwnershipPolicy;
 
 /**
  * Rewrite tasks never change article ownership: their article_id is the existing source article and the
@@ -16,7 +17,7 @@ use Omnichannel\Addons\ContentProjects\Support\ContentProject\ContentProjectWrit
 final class SeoProjectArticleOwnerSyncService
 {
     /** Stored type values that mean Rewrite (incl. legacy label). */
-    public const REWRITE_TYPES = [SeoProjectTask::TYPE_REWRITE, 'Viết lại (Sửa bài lỗi)'];
+    public const REWRITE_TYPES = RewriteArticleOwnershipPolicy::REWRITE_TYPES;
 
     /**
      * Gán owner (user_id) của mọi bài viết liên kết task (trừ Rewrite) về Assign writer của project.
@@ -46,7 +47,7 @@ final class SeoProjectArticleOwnerSyncService
             return false;
         }
 
-        if (SeoProjectTask::query()->where('article_id', $articleId)->whereIn('type', self::REWRITE_TYPES)->exists()) {
+        if (RewriteArticleOwnershipPolicy::preservesOwner($articleId)) {
             return false;
         }
 

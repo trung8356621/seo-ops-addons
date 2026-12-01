@@ -26,6 +26,7 @@ use Omnichannel\Addons\Content\Services\LanguageRepair\ArticleLanguageIssueScanS
 use Omnichannel\Addons\Content\Services\SeoFaqPersistenceService;
 use Omnichannel\Addons\SearchIntelligence\Support\KeywordFocusAttach;
 use Omnichannel\Addons\Content\Support\MarkdownOutlineParser;
+use Omnichannel\Addons\ContentProjects\Support\ContentProject\RewriteArticleOwnershipPolicy;
 use Omnichannel\Addons\SearchFoundation\Support\MarkdownSemanticKeywordsParser;
 use Omnichannel\Addons\WordPress\Services\ArticleWordPressSyncFlagService;
 use Illuminate\Support\Str;
@@ -262,11 +263,11 @@ final class PromptTestPublishService implements ArticleBodyPublishPort
         $title = $this->resolvePublishTitle($article, $variables, $prepared['markdown'], $h1Title);
         $slug = $this->resolveSlugForPublish($article, $variables, $title);
 
-        $update = [
+        // Rewrite keeps the original owner; Create / Improve keep the actor as owner.
+        $update = RewriteArticleOwnershipPolicy::withOwner([
             'title' => $title,
             'body' => $html,
-            'user_id' => auth()->id(),
-        ];
+        ], (int) $article->id, auth()->id() !== null ? (int) auth()->id() : null);
         if ($slug !== null) {
             $update['slug'] = $slug;
         }
