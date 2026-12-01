@@ -886,6 +886,7 @@ final class SeoProjectWorkflowRunService
             } else {
                 $result = $this->articleRunner->runPublishWorkflowForContext($context, $taskSiteId);
             }
+            $result = $this->guardRewriteSuccessRequiresWriting($task, $result);
             $steps = is_array($result['steps'] ?? null) ? $result['steps'] : [];
             $stepStats = $this->summarizeStepStats($steps);
             $ranAt = now();
@@ -1894,6 +1895,47 @@ final class SeoProjectWorkflowRunService
         }
 
         return $context->withVariables($variables);
+    }
+
+    /**
+     * A Rewrite run reports content generation only when Writing produced a persist outcome
+     * (applied / ignored_stale). A "success" without it (e.g. an Outline-only graph run) would
+     * mark the task Generated while the article still holds the original body.
+     *
+     * @param  array<string, mixed>  $result
+     * @return array<string, mixed>
+     */
+    private function guardRewriteSuccessRequiresWriting(SeoProjectTask $task, array $result): array
+    {
+        if (($result['success'] ?? false) !== true
+            || \Omnichannel\Addons\ContentProjects\Support\ContentProject\ContentProjectOutlineReviewCheckpoint::isPausedResult($result)
+            || SeoProjectTask::normalizeType((string) ($task->type ?? '')) !== SeoProjectTask::TYPE_REWRITE
+        ) {
+            return $result;
+        }
+
+        $persistStatus = strtolower(trim((string) ($result['persist_status'] ?? '')));
+        if (in_array($persistStatus, ['applied', 'ignored_stale'], true)) {
+            return $result;
+        }
+
+        $message = 'Rewrite: Writing was not executed — article body was not regenerated.';
+        Log::warning('seo.project_run.rewrite_writing_not_executed', [
+            'task_id' => (int) $task->id,
+            'article_id' => (int) ($task->article_id ?? 0),
+            'persist_status' => $persistStatus,
+        ]);
+
+        return array_merge($result, [
+            'success' => false,
+            'message' => $message,
+            'error_code' => 'rewrite_writing_not_executed',
+            'failed_step' => [
+                'title' => 'Writing',
+                'prompt_name' => '',
+                'message' => $message,
+            ],
+        ]);
     }
 
     /**

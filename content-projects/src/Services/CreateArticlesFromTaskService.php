@@ -298,9 +298,14 @@ class CreateArticlesFromTaskService
         );
 
         // Outline-only + Review checkpoint: stay waiting for review (do not auto-start Content).
+        // Outline-only when Writing is still required (Rewrite: body is still the source article;
+        // Create: no body yet) also stops at the outline checkpoint — never "Generated".
         if (
             ($result['success'] ?? false) === true
-            && ContentProjectOutlineReviewCheckpoint::isEnabledForContext($context)
+            && (
+                ContentProjectOutlineReviewCheckpoint::isEnabledForContext($context)
+                || $this->outlineOnlyRerunRequiresWriting($projectType, (int) ($result['article_id'] ?? 0))
+            )
         ) {
             $projectTask = ContentProjectOutlineReviewCheckpoint::resolveProjectTask($context);
             if ($projectTask instanceof SeoProjectTask) {
@@ -314,6 +319,25 @@ class CreateArticlesFromTaskService
         }
 
         return $result;
+    }
+
+    /**
+     * Outline-only rerun leaves Writing pending: Rewrite always (the body is still the source
+     * article until Writing applies the rewrite), Create when the article has no body yet.
+     */
+    private function outlineOnlyRerunRequiresWriting(string $projectType, int $articleId): bool
+    {
+        if ($projectType === SeoProjectTask::TYPE_REWRITE) {
+            return true;
+        }
+
+        if ($projectType !== SeoProjectTask::TYPE_CREATE || $articleId <= 0) {
+            return false;
+        }
+
+        $article = SeoArticle::query()->find($articleId);
+
+        return $article instanceof SeoArticle && trim((string) ($article->body ?? '')) === '';
     }
 
     public function runPublishWorkflowForContext(TaskTestContext $context, int $siteId): array
@@ -407,30 +431,21 @@ class CreateArticlesFromTaskService
         }
 
         try {
-            // CREATE (and checkpoint / full rerun) always uses two-phase Outline→Content
-            // so the Content-dispatch seam can re-read review_checkpoint_enabled after
-            // Outline persist — including when the flag is toggled ON mid-Outline.
-            // Do not use PublishGraph here: it has no post-Outline pause seam.
+            // CREATE / REWRITE Full Generate (and checkpoint / full rerun) always use two-phase
+            // Outline→Vocabulary→Content so the Content-dispatch seam can re-read
+            // review_checkpoint_enabled after Outline persist — including when the flag is toggled
+            // ON mid-Outline. Do not use PublishGraph here: it has no post-Outline pause seam.
+            // REWRITE must not jump straight to Content: the source article's stored outline is the
+            // pre-rewrite one. Writing-only from the latest outline is the explicit «Article» step rerun.
             if (
                 $projectType === SeoProjectTask::TYPE_CREATE
+                || $projectType === SeoProjectTask::TYPE_REWRITE
                 || ContentProjectOutlineReviewCheckpoint::isEnabledForContext($context)
                 || (string) ($context->variables['rerun_scope'] ?? '') === 'full'
             ) {
                 return $this->runOutlineThenArticleForContext(
                     $this->withForcedAiRegenerate($context, 'outline'),
                     $resolvedSiteId,
-                );
-            }
-
-            if ($projectType === SeoProjectTask::TYPE_REWRITE) {
-                // «Tạo lại bài từ dàn ý» — content node only, không chạy lại outline.
-                return $this->runArticleWritingForContext(
-                    $context,
-                    $task,
-                    $resolvedSiteId,
-                    $keyword,
-                    ArticleWritingExecutionMode::ContentNode,
-                    ArticleWritingSourceType::Outline,
                 );
             }
 
