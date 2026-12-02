@@ -15,6 +15,7 @@ use Omnichannel\Addons\SearchIntelligence\Models\SeoKeywordGroup;
 use Omnichannel\Addons\SearchIntelligence\Models\SeoKeywordGroupKeyword;
 use Omnichannel\Addons\SearchIntelligence\Services\Semantic\TopicGroup\TopicGroupArticleRetriever;
 use Omnichannel\Addons\Seo\Services\Linking\InternalLinkV2Guard;
+use Omnichannel\Addons\Seo\Support\AnchorPhraseQuality;
 use Throwable;
 
 /**
@@ -22,26 +23,6 @@ use Throwable;
  */
 final class InternalLinkV2Suggester
 {
-    /** @var list<string> */
-    private const GENERIC_ANCHORS = [
-        'doanh nghiệp',
-        'chất liệu',
-        'liên hệ ngay',
-        'sản phẩm',
-        'khách hàng',
-        'liên hệ',
-        'xem thêm',
-        'tại đây',
-        'công ty',
-        'dịch vụ',
-    ];
-
-    /** @var list<string> */
-    private const STOP_TOKENS = [
-        'và', 'của', 'cho', 'với', 'các', 'những', 'một', 'này', 'trong', 'để', 'là', 'có',
-        'được', 'khi', 'từ', 'theo', 'về', 'trên', 'dưới', 'ngay', 'hơn', 'rất', 'the', 'and', 'for',
-    ];
-
     /** Topic-group query contract max. Ranker embeds this text; it is not cut to 4,000 characters. */
     private const SEMANTIC_TEXT_LIMIT = 65536;
 
@@ -689,39 +670,7 @@ final class InternalLinkV2Suggester
 
     private function isGenericAnchor(string $anchor): bool
     {
-        $normalized = mb_strtolower(trim($anchor));
-        if ($normalized === '' || in_array($normalized, self::GENERIC_ANCHORS, true)) {
-            return true;
-        }
-        $tokens = $this->distinctiveTokens($normalized);
-        if (count($tokens) >= 2) {
-            return false;
-        }
-        if (count($tokens) === 1 && mb_strlen($tokens[0]) >= 10) {
-            return false;
-        }
-
-        return true;
-    }
-
-    /**
-     * @return list<string>
-     */
-    private function distinctiveTokens(string $text): array
-    {
-        $parts = preg_split('/[^\p{L}\p{N}]+/u', mb_strtolower($text)) ?: [];
-        $tokens = [];
-        foreach ($parts as $part) {
-            if ($part === '' || mb_strlen($part) < 3 || in_array($part, self::STOP_TOKENS, true)) {
-                continue;
-            }
-            if (in_array($part, self::GENERIC_ANCHORS, true)) {
-                continue;
-            }
-            $tokens[] = $part;
-        }
-
-        return array_values(array_unique($tokens));
+        return AnchorPhraseQuality::isGenericAnchor($anchor);
     }
 
     /**

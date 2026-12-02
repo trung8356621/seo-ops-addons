@@ -19,6 +19,7 @@ final class ContentServiceProvider extends ServiceProvider
     {
         $this->mergeConfigFrom(dirname(__DIR__).'/config/language-repair.php', 'language-repair');
         $this->mergeConfigFrom(dirname(__DIR__).'/config/specialized-workflow.php', 'specialized-workflow');
+        $this->mergeConfigFrom(dirname(__DIR__).'/config/semantic-tags.php', 'semantic_tags');
         // Extra early provider (seo-content-ai compat). WordPress addon is DB-gated
         // and may not bind the catalog before EditArticle resolves this port.
         $this->app->singleton(

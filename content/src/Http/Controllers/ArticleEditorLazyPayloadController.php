@@ -7,6 +7,9 @@ namespace Omnichannel\Addons\Content\Http\Controllers;
 use Omnichannel\Addons\Content\Models\SeoArticle;
 use Omnichannel\Addons\Content\Services\ArticleEditorLinksPayloadService;
 use Omnichannel\Addons\Content\Services\ArticleEditorSeoPayloadService;
+use Omnichannel\Addons\Content\Services\InternalLink\SemanticTag\SemanticTagConfirmGate;
+use Omnichannel\Addons\Content\Services\InternalLink\SemanticTag\SemanticTagDiscoveryService;
+use Omnichannel\Addons\Content\Services\InternalLink\SemanticTag\SemanticTagTargetService;
 use Omnichannel\Addons\Media\Services\ArticleEditorMediaAiService;
 use Omnichannel\Addons\Media\Services\ArticleEditorSupplementalImagesService;
 use Omnichannel\Addons\Content\Services\ArticleFaqEditorService;
@@ -212,6 +215,58 @@ final class ArticleEditorLazyPayloadController extends Controller
                 ArticleEditorLinksPayloadService::normalizeScope((string) $request->input('scope', 'both')),
             ),
         ]);
+    }
+
+    /**
+     * Task 2A: Semantic Tag discovery for the live editor content. Writes no business data.
+     */
+    public function semanticTagsDiscover(SeoArticle $article, Request $request): JsonResponse
+    {
+        abort_unless(SeoAccessControl::canAccessArticle($article), 403);
+
+        $result = app(SemanticTagDiscoveryService::class)->discover(
+            $article,
+            $this->submittedEditorContent($request) ?? (string) ($article->body ?? ''),
+            $request->boolean('refresh'),
+        );
+
+        return response()->json(['success' => true, 'status' => $result['status'], 'reason' => $result['reason'] ?? null, 'data' => $result['data']]);
+    }
+
+    /**
+     * Task 2A: target articles for one (user-edited) tag. Read-only.
+     */
+    public function semanticTagsTargets(SeoArticle $article, Request $request): JsonResponse
+    {
+        abort_unless(SeoAccessControl::canAccessArticle($article), 403);
+
+        $tag = $request->input('tag', []);
+        $existing = $request->input('existing_internal', []);
+        $result = app(SemanticTagTargetService::class)->targets(
+            $article,
+            $this->submittedEditorContent($request) ?? (string) ($article->body ?? ''),
+            is_array($tag) ? $tag : [],
+            is_array($existing) ? array_values($existing) : [],
+            $request->filled('limit') ? (int) $request->input('limit') : null,
+        );
+
+        return response()->json(['success' => true, 'status' => $result['status'], 'reason' => $result['reason'] ?? null, 'data' => $result['data']]);
+    }
+
+    /**
+     * Task 2A: persist the tag after the link was SAVED (document_version acknowledged).
+     */
+    public function semanticTagsConfirm(SeoArticle $article, Request $request): JsonResponse
+    {
+        abort_unless(SeoAccessControl::canAccessArticle($article), 403);
+
+        [$status, $body] = app(SemanticTagConfirmGate::class)->confirm(
+            $article,
+            $request->only(['document_version', 'link', 'tag']),
+            auth()->id() !== null ? (int) auth()->id() : null,
+        );
+
+        return response()->json(['success' => $status === 200] + ($status === 200 ? ['data' => $body] : $body), $status);
     }
 
     private function submittedEditorContent(Request $request): ?string

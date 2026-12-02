@@ -1,0 +1,570 @@
+<?php
+
+declare(strict_types=1);
+
+namespace Omnichannel\Addons\Content\Tests\Unit;
+
+use Illuminate\Database\Schema\Blueprint;
+use Illuminate\Http\Client\Request;
+use Illuminate\Support\Facades\Bus;
+use Illuminate\Support\Facades\Cache;
+use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Http;
+use Illuminate\Support\Facades\Route;
+use Illuminate\Support\Facades\Schema;
+use Omnichannel\Addons\Content\Models\SeoArticle;
+use Omnichannel\Addons\Content\Services\InternalLink\SemanticTag\SemanticTagConfirmGate;
+use Omnichannel\Addons\Content\Services\InternalLink\SemanticTag\SemanticTagDiscoveryService;
+use Omnichannel\Addons\Content\Services\InternalLink\SemanticTag\SemanticTagSiteEvidence;
+use Omnichannel\Addons\Content\Services\InternalLink\SemanticTag\SemanticTagTargetService;
+use Omnichannel\Addons\SearchFoundation\Models\Keyword;
+use Omnichannel\Addons\SearchIntelligence\Contracts\SemanticTagReadModel;
+use Omnichannel\Addons\SearchIntelligence\Jobs\SyncVocabularySemanticIndexJob;
+use Omnichannel\Addons\SearchIntelligence\Models\SeoSemanticTag;
+use Omnichannel\Addons\SearchIntelligence\Models\SeoSemanticTagKeyword;
+use Tests\TestCase;
+
+/**
+ * Task 2A — discover / targets / confirm against an in-memory schema; Semantic service faked.
+ * Covers: no business writes on discovery, site + language isolation, V2 eligibility + guard, anchors from
+ * members only, confirm after save (version / link / target checks), idempotency, races, no role promotion.
+ */
+final class SemanticTagServicesTest extends TestCase
+{
+    private const C = 'omi_seo_ai';
+
+    private const TABLES = [
+        'seo_semantic_tag_keywords', 'seo_semantic_tags', 'seo_link_maps', 'seo_keyword_group_keywords',
+        'seo_site_keywords', 'keyword_meta', 'keywords', 'seo_article_headings', 'publishing_article_states',
+        'article_meta', 'articles',
+    ];
+
+    /** @var list<array{path: string, body: array<string, mixed>}> */
+    private array $semanticCalls = [];
+
+    protected function setUp(): void
+    {
+        parent::setUp();
+        $this->createSchema();
+        config([
+            'semantic.enabled' => true,
+            'semantic.url' => 'http://semantic.test',
+            'semantic.vocabulary_retrieval.enabled' => true,
+            'semantic_tags.enabled' => true,
+            'cache.default' => 'array',
+        ]);
+        Cache::flush();
+        $this->seedSites();
+    }
+
+    protected function tearDown(): void
+    {
+        foreach (self::TABLES as $table) {
+            Schema::connection(self::C)->dropIfExists($table);
+        }
+        parent::tearDown();
+    }
+
+    // ------------------------------------------------------------------------------------------ discovery
+    public function test_discover_returns_contract_and_writes_no_business_data(): void
+    {
+        $this->fakeSemantic();
+        $before = $this->businessCounts();
+        $article = SeoArticle::query()->findOrFail(1);
+
+        $result = app(SemanticTagDiscoveryService::class)->discover($article, $this->sourceHtml());
+
+        $this->assertSame('ok', $result['status']);
+        $data = $result['data'];
+        $this->assertSame(64, strlen($data['content_hash']));
+        $byPhrase = array_column($data['candidates'], null, 'phrase');
+        $this->assertSame(101, $byPhrase['khóa kéo']['keyword_id']);
+        $this->assertTrue($byPhrase['khóa kéo']['system_tag']);
+        $this->assertSame([9], $byPhrase['khóa kéo']['keyword_group_ids']);
+        $this->assertGreaterThan(0, $byPhrase['khóa kéo']['occurrence_count']);
+        foreach (['ref', 'phrase', 'sources', 'keyword_id', 'system_tag', 'keyword_group_ids', 'linkable',
+            'occurrence_count', 'linked_occurrences', 'context', 'signals'] as $field) {
+            $this->assertArrayHasKey($field, $data['candidates'][0]);
+        }
+        $this->assertNotEmpty($data['tags']);
+        foreach (['ref', 'label', 'member_refs', 'rank_score', 'cohesion', 'persisted_tag_id'] as $field) {
+            $this->assertArrayHasKey($field, $data['tags'][0]);
+        }
+        $this->assertSame($before, $this->businessCounts());
+        $this->assertSame(['/v1/semantic-tags/discover'], array_column($this->semanticCalls, 'path'));
+
+        // keyword of ANOTHER site with the same phrase is never attached (site isolation)
+        $sent = $this->semanticCalls[0]['body'];
+        $this->assertSame('1', $sent['scope_ref']);
+        $this->assertNotContains(201, array_column($sent['phrases'], 'keyword_id'));
+    }
+
+    public function test_discover_keeps_all_groups_and_maps_persisted_tag(): void
+    {
+        $tagId = (int) DB::connection(self::C)->table('seo_semantic_tags')->insertGetId([
+            'site_id' => 1, 'language' => 'vi', 'label' => 'Khóa kéo', 'label_key' => 'khóa kéo', 'source' => 'confirmed',
+        ]);
+        DB::connection(self::C)->table('seo_semantic_tag_keywords')->insert(['site_id' => 1, 'tag_id' => $tagId, 'keyword_id' => 101]);
+        $otherSiteTag = (int) DB::connection(self::C)->table('seo_semantic_tags')->insertGetId([
+            'site_id' => 2, 'language' => 'vi', 'label' => 'Khóa kéo', 'label_key' => 'khóa kéo', 'source' => 'confirmed',
+        ]);
+        DB::connection(self::C)->table('seo_semantic_tag_keywords')->insert(['site_id' => 2, 'tag_id' => $otherSiteTag, 'keyword_id' => 101]);
+        $this->fakeSemantic(groups: 12);
+
+        $data = app(SemanticTagDiscoveryService::class)->discover(SeoArticle::query()->findOrFail(1), $this->sourceHtml())['data'];
+
+        $this->assertGreaterThanOrEqual(2, count($data['tags']));
+        $persisted = array_values(array_filter(array_column($data['tags'], 'persisted_tag_id')));
+        $this->assertSame([$tagId], array_values(array_unique($persisted)));
+        $scores = array_column($data['tags'], 'rank_score');
+        $sorted = $scores;
+        rsort($sorted);
+        $this->assertSame($sorted, $scores); // ordered, never filtered
+    }
+
+    public function test_discover_degrades_when_semantic_is_down(): void
+    {
+        Http::fake(['semantic.test/*' => Http::response('down', 503)]);
+        $result = app(SemanticTagDiscoveryService::class)->discover(SeoArticle::query()->findOrFail(1), $this->sourceHtml());
+
+        $this->assertSame('unavailable', $result['status']);
+        $this->assertNotEmpty($result['data']['candidates']);
+        $this->assertSame([], $result['data']['tags']);
+    }
+
+    public function test_evidence_cache_invalidates_on_title_update_and_delete(): void
+    {
+        $evidence = new SemanticTagSiteEvidence();
+        $first = $evidence->forSite(1, 'vi');
+        $this->assertContains('cách thay khóa kéo balo', $first['titles']);
+
+        DB::connection(self::C)->table('articles')->where('id', 3)->update(['title' => 'Bảo quản balo da', 'updated_at' => now()->addMinute()]);
+        $second = (new SemanticTagSiteEvidence())->forSite(1, 'vi');
+        $this->assertNotSame($first['signature'], $second['signature']);
+        $this->assertNotContains('cách thay khóa kéo balo', $second['titles']);
+
+        DB::connection(self::C)->table('articles')->where('id', 3)->delete();
+        $third = (new SemanticTagSiteEvidence())->forSite(1, 'vi');
+        $this->assertNotContains('bảo quản balo da', $third['titles']);
+        $this->assertNotContains('balo english title', $third['titles']); // other language never mixed in
+    }
+
+    // ------------------------------------------------------------------------------------------ targets
+    public function test_targets_pool_respects_site_language_eligibility_and_guard(): void
+    {
+        $this->fakeSemantic();
+        DB::connection(self::C)->table('seo_link_maps')->insert([
+            'source_article_id' => 1, 'target_article_id' => 4, 'link_type' => 'internal', 'anchor_text' => 'x',
+        ]);
+        $article = SeoArticle::query()->findOrFail(1);
+
+        $result = app(SemanticTagTargetService::class)->targets($article, $this->sourceHtml(), [
+            'label' => 'Khóa kéo', 'phrases' => ['khóa kéo', 'đầu khóa kéo', 'răng cưa nhôm'],
+        ]);
+
+        $this->assertSame('ok', $result['status']);
+        $sent = $this->semanticCalls[0]['body'];
+        $refs = array_column($sent['candidates'], 'ref');
+        $this->assertContains('article:3', $refs);
+        $this->assertNotContains('article:1', $refs);  // self
+        $this->assertNotContains('article:5', $refs);  // other site
+        $this->assertNotContains('article:6', $refs);  // other language
+        $this->assertNotContains('article:7', $refs);  // unpublished
+        $this->assertNotContains('article:8', $refs);  // no permalink
+        $already = array_column($sent['candidates'], 'already_linked_from_source', 'ref');
+        $this->assertTrue($already['article:4']);
+        $this->assertContains(['target_article_id' => 4, 'reason' => 'duplicate_source_target'], $result['data']['rejected']);
+
+        $ids = array_column($result['data']['results'], 'target_article_id');
+        $this->assertSame(array_values(array_unique($ids)), $ids);
+        $this->assertNotContains(4, $ids);
+        foreach ($result['data']['results'] as $row) {
+            foreach ($row['anchors'] as $anchor) {
+                // anchors are group members with an unlinked occurrence; 'răng cưa nhôm' is not in the article
+                $this->assertContains($anchor['phrase'], ['khóa kéo', 'đầu khóa kéo']);
+                $this->assertGreaterThan(0, $anchor['occurrence_count']);
+            }
+        }
+        $this->assertSame(['khóa kéo', 'đầu khóa kéo', 'răng cưa nhôm'], $sent['query_phrases']);
+    }
+
+    public function test_targets_without_unlinked_member_occurrence_makes_no_semantic_call(): void
+    {
+        $this->fakeSemantic();
+        $html = '<p>Dùng <a href="https://s1.test/x">khóa kéo</a> tốt.</p>';
+        $result = app(SemanticTagTargetService::class)->targets(SeoArticle::query()->findOrFail(1), $html, ['phrases' => ['khóa kéo']]);
+
+        $this->assertSame('empty', $result['status']);
+        $this->assertSame('no_unlinked_anchor', $result['reason']);
+        $this->assertSame([], $this->semanticCalls);
+    }
+
+    public function test_targets_degrade_when_semantic_is_down(): void
+    {
+        Http::fake(['semantic.test/*' => Http::response('down', 503)]);
+        $result = app(SemanticTagTargetService::class)->targets(SeoArticle::query()->findOrFail(1), $this->sourceHtml(), ['phrases' => ['khóa kéo']]);
+
+        $this->assertSame('unavailable', $result['status']);
+        $this->assertSame([], $result['data']['results']);
+    }
+
+    // ------------------------------------------------------------------------------------------ confirm
+    public function test_confirm_creates_tag_keywords_and_memberships_then_is_idempotent(): void
+    {
+        Bus::fake([SyncVocabularySemanticIndexJob::class]);
+        $this->saveLinkedBody();
+        $payload = $this->confirmPayload(['khóa kéo', 'đầu khóa kéo', 'răng cưa nhôm']);
+
+        [$status, $body] = $this->gate()->confirm(SeoArticle::query()->findOrFail(1), $payload, 7);
+
+        $this->assertSame(200, $status, json_encode($body));
+        $this->assertTrue($body['created_tag']);
+        $this->assertSame(1, $body['created_keywords']);         // 'đầu khóa kéo' is new, 'khóa kéo' reused
+        $this->assertSame(2, $body['memberships_added']);
+        $this->assertSame([['phrase' => 'răng cưa nhôm', 'reason' => 'phrase_not_in_article']], $body['skipped_phrases']);
+        $new = Keyword::query()->where('phrase', 'đầu khóa kéo')->firstOrFail();
+        $this->assertSame(Keyword::TYPE_SUGGEST, $new->type);
+        $this->assertSame('1', $this->meta((int) $new->id, 'site.1.system_tag.vocabulary'));
+        $this->assertNull($this->meta((int) $new->id, 'site.1.target_url'));
+        $tag = SeoSemanticTag::query()->findOrFail($body['tag_id']);
+        $this->assertSame([1, 'vi', 'khóa kéo', 101], [$tag->site_id, $tag->language, $tag->label_key, $tag->label_keyword_id]);
+        Bus::assertDispatched(SyncVocabularySemanticIndexJob::class, static fn (SyncVocabularySemanticIndexJob $j): bool => $j->siteId === 1);
+
+        // existing Focus keyword untouched (no role promotion, no target URL)
+        $focus = Keyword::query()->findOrFail(101);
+        $this->assertSame('normal', $focus->type);
+        $this->assertSame('https://s1.test/old', $this->meta(101, 'site.1.target_url'));
+
+        [$status2, $again] = $this->gate()->confirm(SeoArticle::query()->findOrFail(1), $payload, 7);
+        $this->assertSame(200, $status2);
+        $this->assertSame([false, 0, 0, $body['tag_id']], [$again['created_tag'], $again['created_keywords'], $again['memberships_added'], $again['tag_id']]);
+        $this->assertSame(1, SeoSemanticTag::query()->count());
+        $this->assertSame(2, SeoSemanticTagKeyword::query()->count());
+    }
+
+    public function test_confirm_rejects_unsaved_version_and_missing_link(): void
+    {
+        $this->saveLinkedBody();
+        $payload = $this->confirmPayload(['khóa kéo']);
+
+        [$status, $body] = $this->gate()->confirm(SeoArticle::query()->findOrFail(1), array_merge($payload, ['document_version' => 99]), 7);
+        $this->assertSame([409, 'document_version_behind'], [$status, $body['error']]);
+
+        $payload['link']['href'] = 'https://s1.test/khac';
+        [$status, $body] = $this->gate()->confirm(SeoArticle::query()->findOrFail(1), $payload, 7);
+        $this->assertSame([422, 'target_mismatch'], [$status, $body['error']]);
+
+        DB::connection(self::C)->table('articles')->where('id', 1)->update(['body' => $this->sourceHtml(), 'document_version' => 6]);
+        [$status, $body] = $this->gate()->confirm(SeoArticle::query()->findOrFail(1), $this->confirmPayload(['khóa kéo']), 7);
+        $this->assertSame([422, 'link_not_persisted'], [$status, $body['error']]);
+        $this->assertSame(0, SeoSemanticTag::query()->count());
+        $this->assertSame(0, DB::connection(self::C)->table('keywords')->where('phrase', 'đầu khóa kéo')->count());
+    }
+
+    public function test_confirm_accepts_newer_saved_version_when_link_still_present(): void
+    {
+        Bus::fake();
+        $this->saveLinkedBody(version: 9);
+        [$status, $body] = $this->gate()->confirm(SeoArticle::query()->findOrFail(1), $this->confirmPayload(['khóa kéo']), 7);
+
+        $this->assertSame(200, $status, json_encode($body));
+        $this->assertSame(9, $body['document_version']);
+    }
+
+    public function test_confirm_scope_checks(): void
+    {
+        $this->saveLinkedBody();
+        $foreign = (int) DB::connection(self::C)->table('seo_semantic_tags')->insertGetId([
+            'site_id' => 2, 'language' => 'vi', 'label' => 'x', 'label_key' => 'x', 'source' => 'confirmed',
+        ]);
+        $payload = $this->confirmPayload(['khóa kéo']);
+        $payload['tag']['persisted_tag_id'] = $foreign;
+        [$status, $body] = $this->gate()->confirm(SeoArticle::query()->findOrFail(1), $payload, 7);
+        $this->assertSame([422, 'site_or_language_mismatch'], [$status, $body['error']]);
+
+        $payload = $this->confirmPayload(['đầu khóa kéo']); // anchor 'khóa kéo' not in the group
+        [$status, $body] = $this->gate()->confirm(SeoArticle::query()->findOrFail(1), $payload, 7);
+        $this->assertSame([422, 'anchor_not_in_group'], [$status, $body['error']]);
+
+        $payload = $this->confirmPayload(['khóa kéo']);
+        $payload['link']['target_article_id'] = 6; // other language article
+        [$status, $body] = $this->gate()->confirm(SeoArticle::query()->findOrFail(1), $payload, 7);
+        $this->assertSame(422, $status);
+        $this->assertContains($body['error'], ['site_or_language_mismatch', 'target_mismatch']);
+        $this->assertSame(0, SeoSemanticTagKeyword::query()->count());
+    }
+
+    public function test_concurrent_confirm_reuses_tag_created_by_the_other_request(): void
+    {
+        Bus::fake();
+        $this->saveLinkedBody();
+        // the "other" request committed first with the same natural key
+        $winner = (int) DB::connection(self::C)->table('seo_semantic_tags')->insertGetId([
+            'site_id' => 1, 'language' => 'vi', 'label' => 'Khóa Kéo', 'label_key' => 'khóa kéo', 'source' => 'confirmed',
+        ]);
+        DB::connection(self::C)->table('seo_semantic_tag_keywords')->insert(['site_id' => 1, 'tag_id' => $winner, 'keyword_id' => 101]);
+
+        [$status, $body] = $this->gate()->confirm(SeoArticle::query()->findOrFail(1), $this->confirmPayload(['khóa kéo', 'đầu khóa kéo']), 7);
+
+        $this->assertSame(200, $status, json_encode($body));
+        $this->assertSame([$winner, false, 1], [$body['tag_id'], $body['created_tag'], $body['memberships_added']]);
+        $this->assertSame(1, SeoSemanticTag::query()->count());
+        $this->expectException(\Illuminate\Database\UniqueConstraintViolationException::class);
+        DB::connection(self::C)->table('seo_semantic_tag_keywords')->insert(['site_id' => 1, 'tag_id' => $winner, 'keyword_id' => 101]);
+    }
+
+    public function test_label_key_is_diacritic_sensitive_and_case_insensitive(): void
+    {
+        $this->assertSame('vải bố', \Omnichannel\Addons\SearchIntelligence\Services\SemanticTag\SemanticTagLabelKey::of('  Vải   BỐ '));
+        $db = DB::connection(self::C);
+        $db->table('seo_semantic_tags')->insert(['site_id' => 1, 'language' => 'vi', 'label' => 'Vải', 'label_key' => 'vải', 'source' => 'confirmed']);
+        $db->table('seo_semantic_tags')->insert(['site_id' => 1, 'language' => 'vi', 'label' => 'Vai', 'label_key' => 'vai', 'source' => 'confirmed']);
+        $this->assertSame(2, $db->table('seo_semantic_tags')->where('site_id', 1)->count());
+        $source = (string) file_get_contents(dirname(__DIR__, 3).'/search-intelligence/database/migrations/2026_12_03_120000_create_seo_semantic_tags.php');
+        $this->assertStringContainsString("collation('utf8mb4_bin')", $source);
+        $this->expectException(\Illuminate\Database\UniqueConstraintViolationException::class);
+        $db->table('seo_semantic_tags')->insert(['site_id' => 1, 'language' => 'vi', 'label' => 'VẢI', 'label_key' => 'vải', 'source' => 'confirmed']);
+    }
+
+    public function test_read_model_is_site_and_language_scoped(): void
+    {
+        $tagId = (int) DB::connection(self::C)->table('seo_semantic_tags')->insertGetId([
+            'site_id' => 1, 'language' => 'en', 'label' => 'zip', 'label_key' => 'zip', 'source' => 'confirmed',
+        ]);
+        DB::connection(self::C)->table('seo_semantic_tag_keywords')->insert(['site_id' => 1, 'tag_id' => $tagId, 'keyword_id' => 101]);
+        $read = app(SemanticTagReadModel::class);
+
+        $this->assertSame([], $read->tagsForKeywords(1, 'vi', [101]));
+        $this->assertNull($read->find(2, 'en', $tagId));
+        $this->assertSame([101], $read->find(1, 'en', $tagId)['keyword_ids']);
+    }
+
+    public function test_routes_are_registered(): void
+    {
+        foreach (['discover', 'targets', 'confirm'] as $action) {
+            $route = Route::getRoutes()->getByName('seo.articles.editor.links.semantic-tags.'.$action);
+            $this->assertNotNull($route, $action);
+            $this->assertSame(['POST'], array_values(array_diff($route->methods(), ['HEAD'])));
+        }
+    }
+
+    // ------------------------------------------------------------------------------------------ helpers
+    private function gate(): SemanticTagConfirmGate
+    {
+        return app(SemanticTagConfirmGate::class);
+    }
+
+    /** @param list<string> $phrases */
+    private function confirmPayload(array $phrases): array
+    {
+        return [
+            'document_version' => 6,
+            'link' => ['href' => 'https://s1.test/cach-thay-khoa-keo', 'anchor_text' => 'khóa kéo', 'target_article_id' => 3],
+            'tag' => ['persisted_tag_id' => null, 'label' => 'Khóa kéo', 'phrases' => $phrases],
+        ];
+    }
+
+    private function saveLinkedBody(int $version = 6): void
+    {
+        $html = '<p>Balo dùng <a href="https://s1.test/cach-thay-khoa-keo">khóa kéo</a> răng cưa. Đầu khóa kéo bằng kim loại.</p>'
+            .'<p>Khóa kéo YKK chạy êm, đầu khóa kéo không gỉ.</p>';
+        DB::connection(self::C)->table('articles')->where('id', 1)->update(['body' => $html, 'document_version' => $version]);
+    }
+
+    private function sourceHtml(): string
+    {
+        return '<h2>Khóa kéo balo</h2><p>Balo dùng khóa kéo răng cưa. Đầu khóa kéo bằng kim loại, khóa kéo YKK chạy êm.</p>'
+            .'<p>Vải oxford chống nước. Vải polyester nhẹ. Đầu khóa kéo không gỉ. Quai đeo êm vai, quai đeo bản rộng.</p>';
+    }
+
+    private function meta(int $keywordId, string $key): ?string
+    {
+        $v = DB::connection(self::C)->table('keyword_meta')->where('keyword_id', $keywordId)->where('meta_key', $key)->value('meta_value');
+
+        return $v === null ? null : (string) $v;
+    }
+
+    /** @return array<string, int> */
+    private function businessCounts(): array
+    {
+        $out = [];
+        foreach (['keywords', 'keyword_meta', 'seo_semantic_tags', 'seo_semantic_tag_keywords', 'seo_link_maps', 'seo_keyword_group_keywords'] as $t) {
+            $out[$t] = DB::connection(self::C)->table($t)->count();
+        }
+
+        return $out;
+    }
+
+    private function fakeSemantic(int $groups = 2): void
+    {
+        $this->semanticCalls = [];
+        Http::fake(function (Request $request) use ($groups) {
+            $path = (string) parse_url($request->url(), PHP_URL_PATH);
+            $body = $request->data();
+            $this->semanticCalls[] = ['path' => $path, 'body' => $body];
+            if ($path === '/v1/semantic-tags/discover') {
+                $refs = array_column($body['phrases'], 'ref');
+                $chunks = array_chunk($refs, max(2, (int) ceil(count($refs) / $groups)));
+                $out = [];
+                foreach ($chunks as $i => $members) {
+                    if (count($members) >= 2) {
+                        $out[] = ['ref' => 't:'.$i, 'label_ref' => $members[0], 'member_refs' => $members, 'multi_refs' => [],
+                            'cohesion' => 0.5 + $i / 100, 'min_similarity' => 0.3];
+                    }
+                }
+                // put the 'khóa kéo' candidate into the first group
+                $kk = array_values(array_filter($body['phrases'], static fn (array $p): bool => $p['text'] === 'khóa kéo'));
+                if ($kk !== [] && $out !== [] && ! in_array($kk[0]['ref'], $out[0]['member_refs'], true)) {
+                    $out[0]['member_refs'][] = $kk[0]['ref'];
+                }
+
+                return Http::response(['groups' => $out, 'unassigned_refs' => [],
+                    'embedding_cache' => ['hits' => 1, 'misses' => 2, 'embedded' => 2], 'timings_ms' => ['embed' => 1]]);
+            }
+            if ($path === '/v1/semantic-tags/targets') {
+                $suggestions = [];
+                $rejected = [];
+                foreach ($body['candidates'] as $c) {
+                    if ($c['already_linked_from_source']) {
+                        $rejected[] = ['ref' => $c['ref'], 'reason' => 'duplicate_source_target'];
+
+                        continue;
+                    }
+                    $suggestions[] = ['ref' => $c['ref'], 'url' => $c['url'], 'score' => 0.9,
+                        'components' => ['relevance' => 0.8, 'cosine' => 0.6, 'lexical' => 0.15],
+                        'evidence' => ['lexical_matches' => str_contains(mb_strtolower($c['title']), 'khóa kéo') ? ['khóa kéo'] : []]];
+                }
+
+                return Http::response(['source_ref' => $body['source_ref'], 'suggestions' => $suggestions, 'rejected' => $rejected,
+                    'deferred_refs' => [], 'metrics' => [], 'embedding' => ['cached' => 1], 'timings_ms' => []]);
+            }
+
+            return Http::response('unexpected', 500);
+        });
+    }
+
+    private function seedSites(): void
+    {
+        $db = DB::connection(self::C);
+        $articles = [
+            [1, 1, 'Balo khóa kéo bền', 'vi'],
+            [3, 1, 'Cách thay khóa kéo balo', 'vi'],
+            [4, 1, 'Đầu khóa kéo kim loại', 'vi'],
+            [5, 2, 'Khóa kéo site khác', 'vi'],
+            [6, 1, 'Balo english title', 'en'],
+            [7, 1, 'Khóa kéo nháp', 'vi'],
+            [8, 1, 'Khóa kéo chưa có link', 'vi'],
+        ];
+        foreach ($articles as [$id, $site, $title, $lang]) {
+            $db->table('articles')->insert(['id' => $id, 'site_id' => $site, 'title' => $title, 'language' => $lang,
+                'body' => '<p>x</p>', 'document_version' => 6, 'created_at' => now(), 'updated_at' => now()]);
+            $db->table('publishing_article_states')->insert(['article_id' => $id,
+                'publication_status' => $id === 7 ? 'draft' : 'published', 'published_at' => $id === 7 ? null : now()]);
+            if ($id !== 8) {
+                $db->table('article_meta')->insert(['article_id' => $id, 'meta_key' => 'wp_permalink',
+                    'meta_value' => $id === 3 ? 'https://s1.test/cach-thay-khoa-keo' : "https://s{$site}.test/a{$id}"]);
+            }
+        }
+        $db->table('seo_article_headings')->insert(['article_id' => 3, 'heading_text' => 'Đầu khóa kéo', 'level' => 2, 'sort_order' => 1]);
+        $db->table('keywords')->insert([
+            ['id' => 101, 'phrase' => 'khóa kéo', 'type' => 'normal', 'created_at' => now(), 'updated_at' => now()],
+            ['id' => 102, 'phrase' => 'vải oxford', 'type' => 'suggest', 'created_at' => now(), 'updated_at' => now()],
+            ['id' => 201, 'phrase' => 'quai đeo', 'type' => 'normal', 'created_at' => now(), 'updated_at' => now()],
+        ]);
+        $db->table('keyword_meta')->insert([
+            ['keyword_id' => 101, 'meta_key' => 'site.1.target_url', 'meta_value' => 'https://s1.test/old'],
+            ['keyword_id' => 101, 'meta_key' => 'site.1.system_tag.vocabulary', 'meta_value' => '1'],
+            ['keyword_id' => 102, 'meta_key' => 'site.1.system_tag.vocabulary', 'meta_value' => '1'],
+            ['keyword_id' => 201, 'meta_key' => 'site.2.target_url', 'meta_value' => 'https://s2.test/q'],
+        ]);
+        $db->table('seo_keyword_group_keywords')->insert(['site_id' => 1, 'group_id' => 9, 'keyword_id' => 101, 'language' => 'vi', 'source' => 'semantic']);
+    }
+
+    private function createSchema(): void
+    {
+        $schema = Schema::connection(self::C);
+        foreach (self::TABLES as $table) {
+            $schema->dropIfExists($table);
+        }
+        $schema->create('articles', function (Blueprint $t): void {
+            $t->id();
+            $t->unsignedBigInteger('site_id')->nullable();
+            $t->unsignedBigInteger('user_id')->nullable();
+            $t->string('title')->nullable();
+            $t->string('language')->nullable();
+            $t->longText('body')->nullable();
+            $t->string('status')->nullable();
+            $t->unsignedInteger('document_version')->default(1);
+            $t->timestamps();
+            $t->softDeletes();
+        });
+        $schema->create('article_meta', function (Blueprint $t): void {
+            $t->id();
+            $t->unsignedBigInteger('article_id');
+            $t->string('meta_key');
+            $t->text('meta_value')->nullable();
+            $t->timestamps();
+        });
+        $schema->create('publishing_article_states', function (Blueprint $t): void {
+            $t->id();
+            $t->unsignedBigInteger('article_id');
+            $t->string('platform')->default('primary');
+            $t->string('publication_status')->nullable();
+            $t->timestamp('published_at')->nullable();
+            $t->timestamps();
+        });
+        $schema->create('seo_article_headings', function (Blueprint $t): void {
+            $t->id();
+            $t->unsignedBigInteger('article_id');
+            $t->string('heading_text', 255);
+            $t->string('heading_slug')->nullable();
+            $t->unsignedTinyInteger('level')->default(2);
+            $t->unsignedInteger('sort_order')->default(0);
+            $t->unsignedBigInteger('parent_id')->nullable();
+            $t->timestamps();
+        });
+        $schema->create('keywords', function (Blueprint $t): void {
+            $t->id();
+            $t->string('phrase')->unique();
+            $t->string('type')->default('normal');
+            $t->string('source')->nullable();
+            $t->boolean('source_locked')->default(false);
+            $t->string('review_status')->default('active');
+            $t->timestamps();
+        });
+        $schema->create('keyword_meta', function (Blueprint $t): void {
+            $t->id();
+            $t->unsignedBigInteger('keyword_id')->index();
+            $t->string('meta_key', 191);
+            $t->longText('meta_value')->nullable();
+            $t->timestamps();
+            $t->unique(['keyword_id', 'meta_key']);
+        });
+        $schema->create('seo_site_keywords', function (Blueprint $t): void {
+            $t->id();
+            $t->unsignedBigInteger('site_id');
+            $t->unsignedBigInteger('keyword_id');
+            $t->timestamps();
+        });
+        $schema->create('seo_keyword_group_keywords', function (Blueprint $t): void {
+            $t->id();
+            $t->unsignedBigInteger('site_id');
+            $t->unsignedBigInteger('group_id');
+            $t->unsignedBigInteger('keyword_id');
+            $t->string('language', 16)->default('');
+            $t->string('source', 32)->default('semantic');
+            $t->timestamps();
+        });
+        $schema->create('seo_link_maps', function (Blueprint $t): void {
+            $t->id();
+            $t->unsignedBigInteger('keyword_id')->nullable();
+            $t->unsignedBigInteger('source_article_id')->nullable();
+            $t->unsignedBigInteger('target_article_id')->nullable();
+            $t->string('anchor_text')->nullable();
+            $t->string('link_type')->default('internal');
+            $t->timestamps();
+        });
+        $migration = require dirname(__DIR__, 3).'/search-intelligence/database/migrations/2026_12_03_120000_create_seo_semantic_tags.php';
+        $migration->up();
+    }
+}

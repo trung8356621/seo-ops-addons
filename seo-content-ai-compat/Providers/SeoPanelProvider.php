@@ -508,6 +508,15 @@ class SeoPanelProvider extends PanelProvider
                 Route::post('/{article}/editor/links/suggestions', [ArticleEditorLazyPayloadController::class, 'linksSuggestions'])
                     ->whereNumber('article')
                     ->name('seo.articles.editor.links-suggestions.post');
+                Route::post('/{article}/editor/links/semantic-tags/discover', [ArticleEditorLazyPayloadController::class, 'semanticTagsDiscover'])
+                    ->whereNumber('article')
+                    ->name('seo.articles.editor.links.semantic-tags.discover');
+                Route::post('/{article}/editor/links/semantic-tags/targets', [ArticleEditorLazyPayloadController::class, 'semanticTagsTargets'])
+                    ->whereNumber('article')
+                    ->name('seo.articles.editor.links.semantic-tags.targets');
+                Route::post('/{article}/editor/links/semantic-tags/confirm', [ArticleEditorLazyPayloadController::class, 'semanticTagsConfirm'])
+                    ->whereNumber('article')
+                    ->name('seo.articles.editor.links.semantic-tags.confirm');
                 Route::get('/{article}/editor/settings', [ArticleEditorLazyPayloadController::class, 'settings'])
                     ->whereNumber('article')
                     ->name('seo.articles.editor.settings');
