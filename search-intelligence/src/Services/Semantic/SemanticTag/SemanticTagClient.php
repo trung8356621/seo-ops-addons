@@ -23,7 +23,7 @@ final class SemanticTagClient
 
     public static function enabled(): bool
     {
-        return (bool) config('semantic.enabled', false) && (bool) config('semantic_tags.enabled', true);
+        return (bool) config('semantic.enabled', false) && (bool) config('semantic_tags.enabled', false);
     }
 
     /**

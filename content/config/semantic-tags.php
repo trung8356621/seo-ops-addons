@@ -7,7 +7,7 @@ declare(strict_types=1);
  * Thresholds validated in SEO-OPS-Internal-Link-2A-Final-Validation-2026-12-02 §3.8.
  */
 return [
-    'enabled' => (bool) env('SEMANTIC_TAGS_ENABLED', true),
+    'enabled' => (bool) env('SEMANTIC_TAGS_ENABLED', false),
     'timeout_seconds' => (int) env('SEMANTIC_TAGS_TIMEOUT', 20),
 
     // discovery
