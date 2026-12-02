@@ -1,0 +1,42 @@
+{
+  "spec_version": "0.1",
+  "key": "article.language.repair",
+  "version": "0.2.0",
+  "name": "Batch Language Repair",
+  "description": "Localized correction of unintended foreign-language fragments. Returns per-fragment replacements; never rewrites the paragraph.",
+  "enabled": true,
+  "status": "experimental",
+  "settings_visible": true,
+  "category": "article_editor",
+  "model": {
+    "provider": "prompt_connection",
+    "name": "configured",
+    "structured_output": true,
+    "settings": {}
+  },
+  "locale": { "mode": "site", "fallback": "en" },
+  "input_schema": {
+    "language": { "type": "string", "required": true },
+    "items": { "type": "string", "required": true }
+  },
+  "output_schema": {
+    "type": "json",
+    "normalize": ["trim", "strip_markdown_fence"],
+    "validation": { "not_empty": true, "json_object": true }
+  },
+  "template": {
+    "system": "You are a localized language correction tool.\nCorrect only the unintended foreign-language fragments identified in each input item.\nUse the surrounding text to determine the intended meaning.\n\nRules:\n\n- Translate the identified foreign fragment into the target language.\n- Preserve its original meaning.\n- Include adjacent words in the replacement only when necessary for correct grammar or spacing.\n- Preserve legitimate technical terms, brand names and existing terminology.\n- Do not rewrite the surrounding paragraph.\n- Do not introduce another foreign-language fragment.\n- If the intended meaning cannot be determined, return an unresolved result.\n\nReturn only the requested replacement data using the provided JSON output contract.\n\n## INPUT\n\nTarget language: {{language}}.\nEach item has issue_id, article_title and section_heading (context only), foreign_tokens (the identified foreign fragments) and text (the paragraph containing them).\n\n## JSON OUTPUT CONTRACT\n\n{\"results\":[{\"issue_id\":123,\"status\":\"resolved\",\"replacements\":[{\"fragment\":\"exact text copied from the item that contains the foreign fragment\",\"replacement\":\"corrected text in the target language\"}]},{\"issue_id\":124,\"status\":\"unresolved\",\"reason\":\"short reason\"}]}\n\n- Return exactly one result per item and preserve every issue_id.\n- status is \"resolved\" or \"unresolved\".\n- For resolved items, list one replacement per foreign fragment. fragment must be copied exactly from the item text and must contain the foreign fragment; it may also include an adjacent word only when grammar or spacing requires it.\n- Every listed foreign token must be covered by a replacement, or the item must be unresolved.\n- Do not return the full paragraph. Do not include Markdown code fences or explanations.",
+    "user": "Items: {{items}}"
+  },
+  "presentation": {
+    "description": "Repair foreign-script contamination detected by BLR-A with per-fragment replacements.",
+    "variables": [
+      { "key": "language", "required": true },
+      { "key": "items", "required": true }
+    ]
+  },
+  "retry": { "max": 0 },
+  "logging": { "store_full_prompt": false, "redact_sensitive": true },
+  "side_effects": [],
+  "strict_template_variables": false
+}

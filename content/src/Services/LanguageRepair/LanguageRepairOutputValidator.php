@@ -21,7 +21,7 @@ final class LanguageRepairOutputValidator
      */
     public function validate(array $items, string $rawOutput): array
     {
-        $entries = $this->decode($rawOutput);
+        [$entries, $format] = $this->decodeWithFormat($rawOutput);
         $results = [];
         if ($entries === null) {
             foreach ($items as $item) {
@@ -56,7 +56,9 @@ final class LanguageRepairOutputValidator
 
                 continue;
             }
-            $results[$id] = $this->validateOne($item, $byId[$id]);
+            $results[$id] = $format === 'results'
+                ? $this->validateResult($item, $byId[$id])
+                : $this->validateOne($item, $byId[$id]);
         }
 
         return ['decoded' => true, 'results' => $results];
@@ -108,17 +110,97 @@ final class LanguageRepairOutputValidator
         return ['ok' => true, 'code' => null, 'repaired_text' => $repaired, 'edits' => $diff['edits']];
     }
 
-    /** @return list<mixed>|null */
-    private function decode(string $raw): ?array
+    /**
+     * Contract 0.2.0 (per-fragment replacements, may be unresolved). The replacements are applied
+     * to the exact source text by code, then judged by the same rules as a full repaired text.
+     *
+     * @param array{issue_id: int, text: string, target_language: string, protected_terms?: list<string>} $item
+     * @param array<string, mixed> $entry
+     * @return array{ok: bool, code: string|null, repaired_text: string|null, edits: list<array<string, mixed>>}
+     */
+    public function validateResult(array $item, array $entry): array
+    {
+        $status = strtolower(trim((string) ($entry['status'] ?? '')));
+        if ($status === 'unresolved') {
+            return $this->reject('unresolved');
+        }
+        if ($status !== 'resolved') {
+            return $this->reject('invalid_status');
+        }
+        $replacements = $entry['replacements'] ?? null;
+        if (! is_array($replacements) || $replacements === [] || ! array_is_list($replacements)) {
+            return $this->reject('replacements_missing');
+        }
+
+        $source = ArticleTextBlockIndex::normalize($item['text']);
+        $protected = $item['protected_terms'] ?? [];
+        $foreign = [];
+        foreach ($this->detector->detect($source, $item['target_language'], [], $protected) as $issue) {
+            foreach (preg_split('//u', (string) $issue['token'], -1, PREG_SPLIT_NO_EMPTY) ?: [] as $character) {
+                $foreign[$character] = true;
+            }
+        }
+
+        $spans = [];
+        foreach ($replacements as $replacement) {
+            $fragment = is_array($replacement) ? ($replacement['fragment'] ?? null) : null;
+            $value = is_array($replacement) ? ($replacement['replacement'] ?? null) : null;
+            if (! is_string($fragment) || $fragment === '' || ! is_string($value)) {
+                return $this->reject('replacement_invalid');
+            }
+            $count = substr_count($source, $fragment);
+            if ($count === 0) {
+                return $this->reject('fragment_not_found');
+            }
+            if ($count > 1) {
+                return $this->reject('fragment_ambiguous');
+            }
+            $hasForeign = false;
+            foreach (preg_split('//u', $fragment, -1, PREG_SPLIT_NO_EMPTY) ?: [] as $character) {
+                if (isset($foreign[$character])) {
+                    $hasForeign = true;
+                    break;
+                }
+            }
+            if (! $hasForeign) {
+                return $this->reject('fragment_without_foreign_token');
+            }
+            $start = (int) strpos($source, $fragment);
+            $spans[] = ['start' => $start, 'end' => $start + strlen($fragment), 'value' => $value];
+        }
+
+        usort($spans, static fn (array $a, array $b): int => $a['start'] <=> $b['start']);
+        for ($i = 1; $i < count($spans); $i++) {
+            if ($spans[$i]['start'] < $spans[$i - 1]['end']) {
+                return $this->reject('fragments_overlap');
+            }
+        }
+        $repaired = $source;
+        foreach (array_reverse($spans) as $span) {
+            $repaired = substr($repaired, 0, $span['start']).$span['value'].substr($repaired, $span['end']);
+        }
+
+        // Same rules as the full-text contract: no remaining contamination (every token covered),
+        // numbers, markup and the ±1-word repair window.
+        return $this->validateOne($item, ['repaired_text' => $repaired]);
+    }
+
+    /** @return array{0: list<mixed>|null, 1: string|null} */
+    private function decodeWithFormat(string $raw): array
     {
         $text = trim($raw);
         $text = preg_replace('/^```(?:json)?\s*|\s*```$/i', '', $text) ?? $text;
         $decoded = json_decode(trim($text), true);
-        if (! is_array($decoded) || ! is_array($decoded['repairs'] ?? null) || ! array_is_list($decoded['repairs'])) {
-            return null;
+        if (! is_array($decoded)) {
+            return [null, null];
+        }
+        foreach (['results', 'repairs'] as $format) {
+            if (is_array($decoded[$format] ?? null) && array_is_list($decoded[$format])) {
+                return [$decoded[$format], $format];
+            }
         }
 
-        return $decoded['repairs'];
+        return [null, null];
     }
 
     /** @return list<string> */

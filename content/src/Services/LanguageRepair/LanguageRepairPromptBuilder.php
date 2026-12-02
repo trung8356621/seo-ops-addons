@@ -13,7 +13,7 @@ final class LanguageRepairPromptBuilder
 {
     public const HOOK_KEY = 'article.language.repair';
 
-    public const HOOK_VERSION = '0.1.0';
+    public const HOOK_VERSION = '0.2.0';
 
     private const LANGUAGE_NAMES = [
         'vi' => 'Vietnamese',

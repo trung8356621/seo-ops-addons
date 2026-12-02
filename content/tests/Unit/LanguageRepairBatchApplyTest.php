@@ -141,7 +141,8 @@ final class LanguageRepairBatchApplyTest extends TestCase
 
         self::assertStringContainsString('"issue_id":'.$items[0]['issue_id'], $prompt);
         self::assertStringContainsString('Vietnamese', $prompt);
-        self::assertStringContainsString('repairs', $prompt);
+        self::assertStringContainsString('"replacements"', $prompt);
+        self::assertStringContainsString('"unresolved"', $prompt);
         self::assertStringNotContainsString('Đoạn sạch không liên quan', $prompt, 'clean blocks are never sent');
         self::assertStringNotContainsString('seo_ops_cta', $prompt, 'CTA markup is never sent');
     }
@@ -243,6 +244,32 @@ final class LanguageRepairBatchApplyTest extends TestCase
         $this->gateway->respondWithRaw('still not json');
         $this->batches()->dispatch($fourth, $this->batches()->prepare($fourth), $this->gateway);
         self::assertSame(6, SeoArticleLanguageIssue::query()->where('status', 'rejected')->where('attempt_count', 2)->count());
+    }
+
+    public function test_replacement_contract_and_unresolved_through_dispatch(): void
+    {
+        $this->seedArticles(6);
+        $batch = $this->batches()->claim($this->group(5));
+        $items = $this->batches()->prepare($batch);
+        $byArticle = collect($items)->keyBy('article_id');
+        $results = [];
+        foreach ($items as $item) {
+            $results[] = $item['article_id'] === 14427
+                ? ['issue_id' => $item['issue_id'], 'status' => 'resolved', 'replacements' => [['fragment' => 'dễ穿脱', 'replacement' => 'dễ mang vào, tháo ra']]]
+                : ['issue_id' => $item['issue_id'], 'status' => 'unresolved', 'reason' => 'meaning unclear'];
+        }
+        $this->gateway->respondWith(['results' => $results]);
+
+        $dispatch = $this->batches()->dispatch($batch, $items, $this->gateway);
+
+        self::assertSame(1, $dispatch['ready']);
+        $ready = json_decode((string) $this->issueFor(14427)->repair_output, true);
+        self::assertSame('Mule đế thấp dễ mang vào, tháo ra và vẫn giữ được nét sang trọng.', $ready['repaired_text']);
+        $unresolved = $this->issueFor(14426);
+        self::assertSame('pending', $unresolved->status);
+        self::assertSame(1, $unresolved->attempt_count, 'unresolved consumes one validation attempt');
+        self::assertSame('unresolved', json_decode((string) $unresolved->repair_output, true)['rejected_code']);
+        self::assertNotNull($byArticle[14426]);
     }
 
     public function test_output_budget_is_sized_from_the_payload_and_capped(): void
