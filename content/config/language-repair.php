@@ -15,4 +15,6 @@ return [
     'batch_max_issues' => 20,
     'max_attempts' => 2,
     'apply_article_statuses' => ['draft'],
+    // Sent as the provider `reasoning` parameter only to candidates that support it.
+    'candidate_reasoning' => ['effort' => 'low'],
 ];

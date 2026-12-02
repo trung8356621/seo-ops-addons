@@ -17,6 +17,7 @@ use Omnichannel\Addons\AiPrompt\Support\AiExecutionProfile;
 use Omnichannel\Addons\AiPrompt\Support\AiProviderTerminalReasonNormalizer;
 use Omnichannel\Addons\AiPrompt\Support\ApiConnectionProviders;
 use Omnichannel\Addons\AiPrompt\Support\AiLatencyDiag;
+use Omnichannel\Addons\AiPrompt\Support\CandidateReasoningControl;
 use RuntimeException;
 
 /**
@@ -249,6 +250,20 @@ final class CanonicalAiTextExecutionService
         ]);
         // Production path must never bypass verified budget gate.
         unset($callOptions['allow_unverified_outbound']);
+
+        // Opt-in per-candidate reasoning control (no-op unless the caller passed candidate_reasoning).
+        if (array_key_exists(CandidateReasoningControl::OPTION, $options)) {
+            $reasoning = (new CandidateReasoningControl())->apply($callOptions, $options, $routed);
+            $callOptions = $reasoning['options'];
+            \Illuminate\Support\Facades\Log::info('ai.request.candidate_reasoning', [
+                'hook_key' => $hookKey,
+                'provider' => (string) $routed->connection->provider,
+                'model' => $routed->model,
+                'status' => $reasoning['status'],
+                'reasoning' => $callOptions['reasoning'] ?? null,
+                'max_output' => $callOptions['max_output'] ?? null,
+            ]);
+        }
 
         [$text, $usage] = $this->callProvider($routed->connection, $compiledPrompt, $routed->model, $callOptions);
 

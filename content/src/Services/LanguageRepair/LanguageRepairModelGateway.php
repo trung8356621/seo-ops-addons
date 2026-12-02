@@ -51,14 +51,7 @@ class LanguageRepairModelGateway
         $prompt = $this->ensurePrompt($ownerId);
         $historyId = $this->openHistory($context, $policy, $prompt);
         $budget = max(256, min(LanguageRepairOutputBudget::CAP, (int) ($context['output_budget'] ?? 2048)));
-        $options = [
-            // Per-call BLR budget (payload + reasoning headroom); executor defaults stay global.
-            'max_output' => $budget,
-            'desired_output_tokens' => $budget,
-        ];
-        if ($historyId !== null) {
-            $options['prompt_result_id'] = $historyId;
-        }
+        $options = $this->requestOptions($budget, $historyId);
 
         try {
             $result = $this->executor->executeCompiled(
@@ -108,6 +101,29 @@ class LanguageRepairModelGateway
                 'is_free' => $result->candidate?->isFree,
             ],
         ];
+    }
+
+    /**
+     * BLR executor options: per-call output budget (payload + reasoning headroom) and an opt-in
+     * reasoning control the executor applies only to candidates that support it.
+     *
+     * @return array<string, mixed>
+     */
+    public function requestOptions(int $budget, ?int $historyId): array
+    {
+        $options = [
+            'max_output' => $budget,
+            'desired_output_tokens' => $budget,
+        ];
+        $reasoning = config('language-repair.candidate_reasoning', ['effort' => 'low']);
+        if (is_array($reasoning) && $reasoning !== []) {
+            $options[\Omnichannel\Addons\AiPrompt\Support\CandidateReasoningControl::OPTION] = $reasoning;
+        }
+        if ($historyId !== null) {
+            $options['prompt_result_id'] = $historyId;
+        }
+
+        return $options;
     }
 
     /**
