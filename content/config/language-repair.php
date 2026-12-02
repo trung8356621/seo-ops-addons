@@ -16,6 +16,6 @@ return [
     'request_max_issues' => 5,
     'max_attempts' => 2,
     'apply_article_statuses' => ['draft'],
-    // Sent as the provider `reasoning` parameter only to candidates that support it.
-    'candidate_reasoning' => ['effort' => 'low'],
+    // Sent as the provider `reasoning` parameter only to candidates that support it (BLR: reasoning off).
+    'candidate_reasoning' => ['enabled' => false],
 ];

@@ -83,12 +83,32 @@ final class CandidateReasoningControlTest extends TestCase
         self::assertStringContainsString(": 2048));", $executor, 'global default ceiling unchanged');
     }
 
-    public function test_blr_gateway_requests_low_effort_and_keeps_its_budget(): void
+    public function test_disabled_reasoning_reaches_only_compatible_candidates(): void
+    {
+        $control = new CandidateReasoningControl();
+        $request = [CandidateReasoningControl::OPTION => ['enabled' => false]];
+        $call = ['max_output' => 4854, CandidateReasoningControl::OPTION => ['enabled' => false]];
+
+        $supported = $control->apply($call, $request, $this->candidate('openrouter', 'nvidia/nemotron-3.5-lightning:free', 11));
+        self::assertSame('applied', $supported['status']);
+        self::assertSame(['max_output' => 4854, 'reasoning' => ['enabled' => false]], $supported['options']);
+
+        foreach ([
+            $this->candidate('openrouter', 'some/plain-model:free', 12),
+            $this->candidate('claude', 'claude-sonnet', 13),
+        ] as $candidate) {
+            $result = $control->apply($call, $request, $candidate);
+            self::assertSame('unsupported', $result['status']);
+            self::assertSame(['max_output' => 4854], $result['options']);
+        }
+    }
+
+    public function test_blr_gateway_disables_reasoning_and_keeps_its_budget(): void
     {
         $gateway = (new \ReflectionClass(LanguageRepairModelGateway::class))->newInstanceWithoutConstructor();
         $options = $gateway->requestOptions(3967, 5727);
 
-        self::assertSame(['effort' => 'low'], $options[CandidateReasoningControl::OPTION]);
+        self::assertSame(['enabled' => false], $options[CandidateReasoningControl::OPTION]);
         self::assertSame(3967, $options['max_output']);
         self::assertSame(5727, $options['prompt_result_id']);
         self::assertArrayNotHasKey('reasoning', $options, 'never sent blindly to every candidate');

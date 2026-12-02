@@ -115,7 +115,7 @@ class LanguageRepairModelGateway
             'max_output' => $budget,
             'desired_output_tokens' => $budget,
         ];
-        $reasoning = config('language-repair.candidate_reasoning', ['effort' => 'low']);
+        $reasoning = config('language-repair.candidate_reasoning', ['enabled' => false]);
         if (is_array($reasoning) && $reasoning !== []) {
             $options[\Omnichannel\Addons\AiPrompt\Support\CandidateReasoningControl::OPTION] = $reasoning;
         }
