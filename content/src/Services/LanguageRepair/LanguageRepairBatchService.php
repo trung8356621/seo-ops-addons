@@ -29,9 +29,30 @@ final class LanguageRepairBatchService
         private readonly ArticleTextBlockIndex $index = new ArticleTextBlockIndex(),
     ) {}
 
+    /** Maximum issues sent in ONE model request (independent of the group eligibility threshold). */
     public function maxIssuesPerBatch(): int
     {
-        return max(1, min(50, (int) config('language-repair.batch_max_issues', 20)));
+        return max(1, min(50, (int) config('language-repair.request_max_issues', 5)));
+    }
+
+    /**
+     * Group eligibility on the whole pending set (threshold, default 6, or forced), evaluated once
+     * per run before partitioning into request-sized batches.
+     *
+     * @param  array{target_language: string, routing_owner_type: string, routing_owner_id: int|null, security_scope: string}  $group
+     * @param  list<int>  $articleIds
+     * @param  list<int>  $excludeIds
+     * @return array{eligible: bool, available: int}
+     */
+    public function eligibility(array $group, bool $force = false, array $articleIds = [], array $excludeIds = []): array
+    {
+        $query = $this->groupQuery($group, $articleIds);
+        if ($excludeIds !== []) {
+            $query->whereNotIn('id', $excludeIds);
+        }
+        $available = $query->count();
+
+        return ['eligible' => $available > 0 && $this->queue->isEligible($available, $force), 'available' => $available];
     }
 
     public function maxAttempts(): int
@@ -40,22 +61,34 @@ final class LanguageRepairBatchService
     }
 
     /**
-     * Claim up to batch_max_issues pending high-confidence issues of exactly one group.
-     * The group must hold ≥ threshold pending issues (within the article filter) unless forced.
+     * Claim up to request_max_issues pending high-confidence issues of exactly one group.
+     * Without $eligibilityEstablished the group must hold ≥ threshold pending issues (within the
+     * article filter) unless forced. A run that already established eligibility passes true so the
+     * final remainder (< threshold) is still processed. $excludeIds keeps issues already handled in
+     * this run (e.g. released after an infrastructure failure) out of later batches: no hidden retry.
      *
      * @param  array{target_language: string, routing_owner_type: string, routing_owner_id: int|null, security_scope: string}  $group
      * @param  list<int>  $articleIds  optional canary filter
+     * @param  list<int>  $excludeIds
      */
-    public function claim(array $group, bool $force = false, array $articleIds = []): ?SeoArticleLanguageRepairBatch
-    {
+    public function claim(
+        array $group,
+        bool $force = false,
+        array $articleIds = [],
+        array $excludeIds = [],
+        bool $eligibilityEstablished = false,
+    ): ?SeoArticleLanguageRepairBatch {
         $lock = Cache::lock('content:language-repair:claim:'.$this->groupKey($group), 30);
 
-        return $lock->block(10, function () use ($group, $force, $articleIds): ?SeoArticleLanguageRepairBatch {
-            return DB::connection(self::CONNECTION)->transaction(function () use ($group, $force, $articleIds): ?SeoArticleLanguageRepairBatch {
+        return $lock->block(10, function () use ($group, $force, $articleIds, $excludeIds, $eligibilityEstablished): ?SeoArticleLanguageRepairBatch {
+            return DB::connection(self::CONNECTION)->transaction(function () use ($group, $force, $articleIds, $excludeIds, $eligibilityEstablished): ?SeoArticleLanguageRepairBatch {
                 $pending = $this->groupQuery($group, $articleIds);
                 $available = (clone $pending)->count();
-                if (! $this->queue->isEligible($available, $force) || $available === 0) {
+                if ($available === 0 || (! $eligibilityEstablished && ! $this->queue->isEligible($available, $force))) {
                     return null;
+                }
+                if ($excludeIds !== []) {
+                    $pending->whereNotIn('id', $excludeIds);
                 }
 
                 $ids = (clone $pending)

@@ -15,7 +15,8 @@ final class RunLanguageRepairCommand extends Command
         {--article=* : Canary filter: only these Article IDs}
         {--force : Allow a group below the batch threshold}
         {--dry-run : Claim, revalidate and print the prompt inside a rolled-back transaction; no AI, no writes}
-        {--no-apply : Persist validated outputs only (apply later with content:language-repair:apply)}';
+        {--no-apply : Persist validated outputs only (apply later with content:language-repair:apply)}
+        {--max-batches= : Process at most this many request batches per group (canary)}';
 
     protected $description = 'BLR-B/C: repair foreign-script contamination for eligible language-issue groups.';
 
@@ -35,6 +36,7 @@ final class RunLanguageRepairCommand extends Command
             (bool) $this->option('force'),
             $dryRun,
             ! (bool) $this->option('no-apply'),
+            $this->option('max-batches') !== null ? max(1, (int) $this->option('max-batches')) : null,
         );
 
         if ($reports === []) {

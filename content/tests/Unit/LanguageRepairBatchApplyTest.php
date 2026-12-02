@@ -34,7 +34,7 @@ final class LanguageRepairBatchApplyTest extends TestCase
         config()->set('language-repair.detection_enabled', true);
         config()->set('language-repair.non_blocking', true);
         config()->set('language-repair.batch_threshold', 6);
-        config()->set('language-repair.batch_max_issues', 20);
+        config()->set('language-repair.request_max_issues', 20);
         config()->set('language-repair.max_attempts', 2);
         config()->set('language-repair.repair_enabled', true);
         $this->createSchema();
@@ -263,6 +263,104 @@ final class LanguageRepairBatchApplyTest extends TestCase
         ]);
         self::assertGreaterThan(2048 + 800, $canary);
         self::assertSame(8192, \Omnichannel\Addons\Content\Services\LanguageRepair\LanguageRepairOutputBudget::forItems([['text' => str_repeat('x', 40000)]]));
+    }
+
+    // ---------------------------------------------------------------- eligibility vs request size
+
+    public function test_group_eligibility_uses_the_threshold_not_the_request_size(): void
+    {
+        config()->set('language-repair.request_max_issues', 5);
+        $this->seedArticles(5);
+        $notEligible = app(LanguageRepairRunner::class)->run(5, 'vi', [], false, false, false);
+        self::assertSame('not_eligible', $notEligible[0]['status']);
+        self::assertSame(0, $this->gateway->calls);
+
+        $this->seedArticle(14430, 5, self::BODIES[14430]);
+        $report = app(LanguageRepairRunner::class)->run(5, 'vi', [], false, false, false)[0];
+
+        self::assertSame(6, $report['eligibility']['available']);
+        self::assertSame([5, 1], array_map(static fn (array $b): int => count($b['issue_ids']), $report['batches']), 'final remainder (< 6) is processed');
+        self::assertSame(2, $this->gateway->calls, 'one model request per bounded batch');
+        self::assertSame('group_exhausted', $report['stopped']);
+        self::assertSame(0, $report['remaining_unprocessed']);
+    }
+
+    public function test_eligible_group_is_partitioned_into_bounded_cross_article_batches(): void
+    {
+        config()->set('language-repair.request_max_issues', 5);
+        $this->seedArticles(6);
+        for ($id = 14431; $id <= 14436; $id++) {
+            $this->seedArticle($id, 5, '<p>Mở đầu.</p><p>Màu 대비 nhẹ cho bài '.$id.'.</p>');
+        }
+
+        $report = app(LanguageRepairRunner::class)->run(5, 'vi', [], false, false, false)[0];
+
+        $sizes = array_map(static fn (array $b): int => count($b['issue_ids']), $report['batches']);
+        self::assertSame([5, 5, 2], $sizes);
+        $all = array_merge(...array_column($report['batches'], 'issue_ids'));
+        self::assertSame(count($all), count(array_unique($all)), 'no issue appears in two batches');
+        self::assertCount(12, $all);
+        $firstBatchArticles = SeoArticleLanguageIssue::query()->whereIn('id', $report['batches'][0]['issue_ids'])->distinct()->pluck('article_id')->all();
+        self::assertGreaterThan(1, count($firstBatchArticles), 'batches are not restricted to one article');
+        foreach ($report['batches'] as $batch) {
+            $row = SeoArticleLanguageRepairBatch::query()->findOrFail($batch['batch_id']);
+            self::assertSame([5, 'vi', 'site', 'default', false], [$row->routing_owner_id, $row->target_language, $row->routing_owner_type, $row->security_scope, $row->forced]);
+        }
+    }
+
+    public function test_max_batches_processes_only_the_first_bounded_batch(): void
+    {
+        config()->set('language-repair.request_max_issues', 5);
+        $this->seedArticles(6);
+        for ($id = 14431; $id <= 14433; $id++) {
+            $this->seedArticle($id, 5, '<p>Mở đầu.</p><p>Màu 대비 nhẹ cho bài '.$id.'.</p>');
+        }
+
+        $report = app(LanguageRepairRunner::class)->run(5, 'vi', [], false, false, false, 1)[0];
+
+        self::assertCount(1, $report['batches']);
+        self::assertCount(5, $report['batches'][0]['issue_ids']);
+        self::assertSame('max_batches_reached', $report['stopped']);
+        self::assertSame(4, $report['remaining_unprocessed']);
+        self::assertSame(1, $this->gateway->calls);
+        $untouched = SeoArticleLanguageIssue::query()->whereNotIn('id', $report['batches'][0]['issue_ids'])->get();
+        self::assertCount(4, $untouched);
+        self::assertSame([0], $untouched->pluck('attempt_count')->unique()->values()->all(), 'later batches untouched');
+        self::assertSame([null], $untouched->pluck('repair_output')->unique()->values()->all());
+    }
+
+    public function test_released_issues_are_not_reclaimed_within_the_same_run(): void
+    {
+        config()->set('language-repair.request_max_issues', 5);
+        $this->seedArticles(6);
+        for ($id = 14431; $id <= 14434; $id++) {
+            $this->seedArticle($id, 5, '<p>Mở đầu.</p><p>Màu 대비 nhẹ cho bài '.$id.'.</p>');
+        }
+        $this->gateway->failWith('no_model_available', 9100);
+
+        $report = app(LanguageRepairRunner::class)->run(5, 'vi', [], false, false, false)[0];
+
+        self::assertSame([5, 5], array_map(static fn (array $b): int => count($b['issue_ids']), $report['batches']));
+        self::assertSame(2, $this->gateway->calls, 'infrastructure failure: no automatic retry inside the run');
+        $all = array_merge(...array_column($report['batches'], 'issue_ids'));
+        self::assertSame(count($all), count(array_unique($all)));
+        self::assertSame(10, SeoArticleLanguageIssue::query()->where('status', 'pending')->where('attempt_count', 0)->count(), 'infrastructure failures consume no attempts');
+    }
+
+    public function test_concurrent_style_claims_never_overlap(): void
+    {
+        config()->set('language-repair.request_max_issues', 5);
+        $this->seedArticles(6);
+        $first = $this->batches()->claim($this->group(5), false, [], [], true);
+        $second = $this->batches()->claim($this->group(5), false, [], [], true);
+        $third = $this->batches()->claim($this->group(5), false, [], [], true);
+
+        $a = SeoArticleLanguageIssue::query()->where('repair_batch_id', $first->id)->pluck('id')->all();
+        $b = SeoArticleLanguageIssue::query()->where('repair_batch_id', $second->id)->pluck('id')->all();
+        self::assertCount(5, $a);
+        self::assertCount(1, $b);
+        self::assertSame([], array_intersect($a, $b));
+        self::assertNull($third, 'nothing left to claim');
     }
 
     // ---------------------------------------------------------------- BLR-C apply + verify
