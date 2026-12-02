@@ -76,18 +76,10 @@ final class CtaAutomationService
             }
         }
 
-        $placements = $this->guardPlacements(
+        $placements = $this->assignAliases($this->guardPlacements(
             is_array($plan['placements'] ?? null) ? $plan['placements'] : [],
             $sectionRows,
-        );
-        $used = [];
-        foreach ($placements as $index => $placement) {
-            $alias = $this->shortcodes->assign((string) $placement['intent'], $enabled, $used);
-            $placements[$index]['alias'] = $alias;
-            if ($alias !== null) {
-                $used[] = $alias;
-            }
-        }
+        ), $enabled);
 
         $run = $this->runs->create($article, [
             'mode' => $mode,
@@ -469,6 +461,295 @@ final class CtaAutomationService
         return ['status' => 'applied', 'run_id' => $preview['run_id'] ?? null, 'mode' => 'generate', 'placements' => count($ids)];
     }
 
+    /**
+     * @param  list<array<string, mixed>>  $placements
+     * @param  list<string>  $enabled
+     * @return list<array<string, mixed>>
+     */
+    private function assignAliases(array $placements, array $enabled): array
+    {
+        $used = [];
+        foreach ($placements as $index => $placement) {
+            $alias = $this->shortcodes->assign((string) $placement['intent'], $enabled, $used);
+            $placements[$index]['alias'] = $alias;
+            if ($alias !== null) {
+                $used[] = $alias;
+            }
+        }
+
+        return $placements;
+    }
+
+    // ---------------------------------------------------------------------------------------------
+    // External Agent: SEO-OPS plans / validates / persists, the agent only writes the CTA sentences.
+    // ---------------------------------------------------------------------------------------------
+
+    public const EXTERNAL_IDEMPOTENCY_SUFFIX = 'cta_external_v1';
+
+    /**
+     * Deterministic CTA plan for a (transient) body: the steps preview() runs before its AI call
+     * (sections → legacy detection → semantic planner → guard → aliases) plus the compiled prompt.
+     * No CTA run, no write, no Model API call.
+     *
+     * decision: generate | no_placement | already_applied | semantic_unavailable
+     *
+     * @return array<string, mixed>
+     */
+    public function planForExternal(SeoArticle $article, string $html): array
+    {
+        $language = $this->language($article);
+        $tone = $this->tone($article);
+        $site = $this->site($article);
+        $business = $this->businessContext($site);
+        $enabled = $this->shortcodes->enabledAliases($site);
+        $base = ['language' => $language, 'tone' => $tone, 'business_context' => $business, 'enabled_aliases' => $enabled,
+            'template_sha256' => $this->generator->templateSha256(), 'placements' => [], 'sections' => [], 'compiled_prompt' => null];
+
+        if (str_contains($html, 'data-cta-run="')) {
+            return $this->sealExternalPlan(['decision' => 'already_applied'] + $base);
+        }
+        $sectionRows = $this->sections->extract($html);
+        $detected = $this->legacy->detect($html);
+        try {
+            $semantic = $this->planner->plan($this->plannerPayload($article, $sectionRows, $detected));
+        } catch (\Throwable $exception) {
+            return $this->sealExternalPlan(['decision' => 'semantic_unavailable', 'error' => $exception->getMessage()] + $base);
+        }
+        $placements = $this->assignAliases($this->guardPlacements(
+            is_array($semantic['placements'] ?? null) ? $semantic['placements'] : [],
+            $sectionRows,
+        ), $enabled);
+
+        $occurrence = [];
+        $sections = [];
+        foreach ($sectionRows as $section) {
+            $heading = trim((string) $section['heading']);
+            $occurrence[$heading] = ($occurrence[$heading] ?? 0) + 1;
+            $sections[] = ['section_id' => (string) $section['section_id'], 'heading' => $heading, 'heading_occurrence' => $occurrence[$heading],
+                'word_count' => (int) $section['word_count'], 'start_word' => (int) $section['start_word']];
+        }
+        $bySection = array_column($sections, null, 'section_id');
+        $clean = [];
+        foreach ($placements as $placement) {
+            $section = $bySection[(string) $placement['section_id']] ?? [];
+            $clean[] = [
+                'placement_id' => (string) $placement['placement_id'],
+                'section_id' => (string) $placement['section_id'],
+                'intent' => (string) $placement['intent'],
+                'alias' => $placement['alias'] ?? null,
+                'heading' => (string) ($section['heading'] ?? ''),
+                'heading_occurrence' => (int) ($section['heading_occurrence'] ?? 1),
+            ];
+        }
+        $plan = ['decision' => $clean === [] ? 'no_placement' : 'generate', 'placements' => $clean, 'sections' => $sections] + $base;
+        if ($clean !== []) {
+            $plan['compiled_prompt'] = $this->generator->compile($language, $tone, $business, $placements, $sectionRows);
+        }
+
+        return $this->sealExternalPlan($plan);
+    }
+
+    /**
+     * cta_plan_sha256 covers everything that decides the plan and the output contract: decision,
+     * sections, placements (ids / sections / intents / aliases), compile inputs and the hook template.
+     *
+     * @param  array<string, mixed>  $plan
+     * @return array<string, mixed>
+     */
+    private function sealExternalPlan(array $plan): array
+    {
+        $plan['cta_plan_sha256'] = hash('sha256', (string) json_encode([
+            $plan['decision'], $plan['sections'], $plan['placements'], $plan['language'], $plan['tone'],
+            $plan['business_context'], $plan['enabled_aliases'], $plan['template_sha256'],
+            $plan['compiled_prompt'] !== null ? hash('sha256', (string) $plan['compiled_prompt']) : null,
+        ], JSON_UNESCAPED_UNICODE));
+
+        return $plan;
+    }
+
+    /**
+     * Validate agent CTA output against a plan with the internal validator (no write).
+     *
+     * @param  array<string, mixed>  $plan  planForExternal()
+     * @param  list<array<string, mixed>>  $ctas
+     * @return array{ok: bool, errors: list<array{placement_id: string, code: string}>, ctas: list<array{placement_id: string, section_id: string, text: string}>}
+     */
+    public function validateExternalOutput(array $plan, array $ctas): array
+    {
+        $expected = [];
+        foreach ((array) ($plan['placements'] ?? []) as $placement) {
+            $expected[] = ['placement_id' => (string) $placement['placement_id'], 'section_id' => (string) $placement['section_id'], 'alias' => $placement['alias'] ?? null];
+        }
+
+        return app(CtaOutputValidator::class)->validate($expected, $ctas, (string) ($plan['language'] ?? 'vi'));
+    }
+
+    /**
+     * Persist validated External Agent CTA texts with the internal run / renderer / apply / confirm /
+     * LanguageRepair path. Idempotent ($idempotencyKey, data-cta-run). Business failures (stale sections,
+     * unresolved shortcode, renderer refusal) return status "failed" with a failed run; persistence
+     * exceptions propagate to the caller (partial write recovery).
+     *
+     * @param  array<string, mixed>  $plan
+     * @param  list<array{placement_id: string, section_id: string, text: string}>  $ctas
+     * @return array<string, mixed>
+     */
+    public function applyExternal(SeoArticle $article, array $plan, array $ctas, string $idempotencyKey): array
+    {
+        $html = (string) ($article->body ?? '');
+        $existing = $this->runs->findIdempotent($article, $idempotencyKey);
+        if ($existing instanceof SeoArticleCtaRun) {
+            return ['status' => (string) $existing->status, 'run_id' => (string) $existing->id, 'replayed' => true];
+        }
+        if (str_contains($html, 'data-cta-run="')) {
+            return ['status' => 'already_applied'];
+        }
+
+        // Map the planned sections onto the persisted body by heading + occurrence (never trust ids).
+        $sectionRows = $this->sections->extract($html);
+        $occurrence = [];
+        $actualByHeading = [];
+        foreach ($sectionRows as $section) {
+            $heading = trim((string) $section['heading']);
+            $occurrence[$heading] = ($occurrence[$heading] ?? 0) + 1;
+            $actualByHeading[$heading.'#'.$occurrence[$heading]] = $section;
+        }
+        $textById = [];
+        foreach ($ctas as $cta) {
+            $textById[(string) $cta['placement_id']] = (string) $cta['text'];
+        }
+        $placements = [];
+        foreach ((array) ($plan['placements'] ?? []) as $placement) {
+            $section = $actualByHeading[(string) $placement['heading'].'#'.(int) ($placement['heading_occurrence'] ?? 1)] ?? null;
+            if ($section === null || (int) $section['word_count'] <= 0) {
+                return $this->recordExternalFailure($article, $idempotencyKey, 'stale_body', $plan);
+            }
+            $placement['section_id'] = (string) $section['section_id'];
+            $placements[] = $placement;
+        }
+
+        $changes = [];
+        foreach ($placements as $placement) {
+            $placementId = (string) $placement['placement_id'];
+            $text = trim((string) ($textById[$placementId] ?? ''));
+            if ($text === '') {
+                continue;
+            }
+            $changes[] = [
+                'id' => 'insert_'.$placementId,
+                'kind' => 'insert',
+                'section_id' => $placement['section_id'],
+                'heading' => (string) $placement['heading'],
+                'original' => null,
+                'replacement' => $text,
+                'intent' => $placement['intent'],
+                'alias' => $placement['alias'],
+                'position' => 'section_end',
+                'placement_id' => $placementId,
+                'origin' => 'generated',
+                'style' => $this->defaultStyle((string) $placement['intent']),
+            ];
+        }
+        if ($changes === []) {
+            return ['status' => 'empty'];
+        }
+        $selected = [];
+        $styles = [];
+        foreach ($changes as $change) {
+            $selected[(string) $change['id']] = true;
+            $styles[(string) $change['id']] = (string) $change['style'];
+        }
+        $run = $this->runs->create($article, [
+            'mode' => 'generate',
+            'status' => 'ready',
+            'source_fingerprint' => CtaHtmlFingerprint::hash($html),
+            'idempotency_key' => $idempotencyKey,
+            'generation_started_at' => now(),
+            'generation_completed_at' => now(),
+            'plan' => [
+                'placements' => $placements,
+                'legacy' => [],
+                'sections' => array_map(static fn (array $section): array => [
+                    'section_id' => $section['section_id'],
+                    'heading' => $section['heading'],
+                    'word_count' => $section['word_count'],
+                ], $sectionRows),
+                'source' => 'external_agent',
+                'cta_plan_sha256' => $plan['cta_plan_sha256'] ?? null,
+            ],
+            'review' => [],
+            'changes' => $changes,
+            'summary' => $this->summary([], [], $changes, []),
+            'selections' => ['selected' => $selected, 'styles' => $styles],
+            'provider' => 'external_agent',
+            'prompt_hook' => CtaTextGenerator::HOOK_KEY,
+            'prompt_version' => '0.1.0',
+        ]);
+
+        $applied = $this->apply($article, $html, (string) $run->id, array_keys($selected), [], true);
+        if (($applied['success'] ?? false) !== true) {
+            $run->status = 'failed';
+            $run->error_code = (string) ($applied['status'] ?? 'apply_incomplete');
+            $run->save();
+
+            return ['status' => 'failed', 'run_id' => (string) $run->id, 'message' => (string) ($applied['message'] ?? $run->error_code)];
+        }
+        $article->body = (string) $applied['html'];
+        $article->save();
+        $this->confirmApplied($article, (string) $run->id, (string) $applied['html']);
+        $this->refreshLanguageIssuesAfterCta($article, (string) $run->id);
+
+        return ['status' => 'applied', 'run_id' => (string) $run->id, 'placements' => count($changes)];
+    }
+
+    /**
+     * Failed CTA outcome of an External Agent request (inference failed, semantic unavailable, stale
+     * body): recorded as a failed run like the internal pipeline. Idempotent.
+     *
+     * @param  array<string, mixed>  $plan
+     * @return array<string, mixed>
+     */
+    public function recordExternalFailure(SeoArticle $article, string $idempotencyKey, string $errorCode, array $plan = []): array
+    {
+        $existing = $this->runs->findIdempotent($article, $idempotencyKey);
+        if ($existing instanceof SeoArticleCtaRun) {
+            return ['status' => 'failed', 'run_id' => (string) $existing->id, 'message' => (string) ($existing->error_code ?? $errorCode), 'replayed' => true];
+        }
+        $run = $this->runs->create($article, [
+            'mode' => 'generate',
+            'status' => 'failed',
+            'error_code' => mb_substr($errorCode, 0, 60),
+            'source_fingerprint' => CtaHtmlFingerprint::hash((string) ($article->body ?? '')),
+            'idempotency_key' => $idempotencyKey,
+            'generation_started_at' => now(),
+            'generation_completed_at' => now(),
+            'plan' => ['placements' => $plan['placements'] ?? [], 'legacy' => [], 'sections' => [], 'source' => 'external_agent', 'cta_plan_sha256' => $plan['cta_plan_sha256'] ?? null],
+            'summary' => $this->summary([], [], [], []),
+            'changes' => [],
+            'review' => [],
+            'provider' => 'external_agent',
+            'prompt_hook' => CtaTextGenerator::HOOK_KEY,
+            'prompt_version' => '0.1.0',
+        ]);
+
+        return ['status' => 'failed', 'run_id' => (string) $run->id, 'message' => $errorCode];
+    }
+
+    /** AI History parent link of a run (External Agent writes its PromptResult after the run). */
+    public function linkRunHistory(SeoArticle $article, string $runId, int $promptResultId): void
+    {
+        $run = $this->runs->findForArticle($article, $runId);
+        if ($run instanceof SeoArticleCtaRun && (int) ($run->prompt_result_id ?? 0) !== $promptResultId) {
+            $run->prompt_result_id = $promptResultId;
+            $run->save();
+        }
+    }
+
+    public static function externalIdempotencyKey(int $articleId, string $requestId): string
+    {
+        return hash('sha256', $articleId.'|'.$requestId.'|'.self::EXTERNAL_IDEMPOTENCY_SUFFIX);
+    }
+
     public function latestRun(SeoArticle $article): ?SeoArticleCtaRun
     {
         try {
@@ -613,6 +894,10 @@ final class CtaAutomationService
             $placementId = (string) ($placement['placement_id'] ?? '');
             $intent = (string) ($placement['intent'] ?? '');
             if ($placementId === '' || isset($seen[$placementId]) || ! isset($known[$sectionId])) {
+                continue;
+            }
+            // No CTA in a section without CTA-eligible text (FAQ position, snippet / managed blocks only).
+            if ((int) ($known[$sectionId]['word_count'] ?? 0) <= 0) {
                 continue;
             }
             if (! in_array($intent, ['product_discovery', 'service_discovery', 'comparison', 'consultation', 'conversion'], true)) {

@@ -30,7 +30,7 @@ final class LegacyCtaDetector
             $occurrence = 0;
             foreach ($section['nodes'] as $child) {
                 $tag = strtolower($child->tagName);
-                if (in_array($tag, ['h2', 'h3'], true) || $this->isManual($child) || $this->isManaged($child)) {
+                if (in_array($tag, ['h2', 'h3'], true) || $this->isManual($child) || $this->isManaged($child) || CtaSectionMap::isProtected($child)) {
                     continue;
                 }
                 $text = trim(preg_replace('/\s+/u', ' ', $child->textContent ?? '') ?? '');

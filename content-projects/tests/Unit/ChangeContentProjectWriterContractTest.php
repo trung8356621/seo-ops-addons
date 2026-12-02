@@ -76,4 +76,30 @@ final class ChangeContentProjectWriterContractTest extends TestCase
         self::assertStringContainsString('canMutateContentProjects', $source);
         self::assertStringContainsString('new_writer_id', $source);
     }
+
+    public function test_swap_mode_lives_inside_the_same_change_writer_modal(): void
+    {
+        $source = (string) file_get_contents(
+            (string) (new ReflectionClass(SeoProjectResource::class))->getFileName(),
+        );
+
+        $changePos = (int) strpos($source, "Action::make('change_writer')");
+        $archivePos = (int) strpos($source, "Action::make('archive_project')");
+        $modal = substr($source, $changePos, $archivePos - $changePos);
+
+        // Opt-in checkbox, off by default; selector + preview only when checked.
+        self::assertStringContainsString("Checkbox::make('swap_writers')", $modal);
+        self::assertMatchesRegularExpression("/Checkbox::make\\('swap_writers'\\)[\\s\\S]{0,300}->default\\(false\\)/", $modal);
+        self::assertStringContainsString("Select::make('swap_project_id')", $modal);
+        self::assertStringContainsString('changeWriterSwapCandidates', $modal);
+        // Selector only when the Writer has 2+ same-month projects; 1 → auto-selected target.
+        self::assertStringContainsString('>= 2', $modal);
+        self::assertStringContainsString("Hidden::make('swap_target_id')", $modal);
+        self::assertStringContainsString('syncChangeWriterSwapTarget', $modal);
+        self::assertStringContainsString("Placeholder::make('swap_preview')", $modal);
+        self::assertStringContainsString("Hidden::make('expected_current_writer_id')", $modal);
+        // Unchecked path still dispatches the original single-change command.
+        self::assertStringContainsString("if ((bool) (\$data['swap_writers'] ?? false))", $modal);
+        self::assertSame(1, substr_count($source, "Action::make('change_writer')"));
+    }
 }

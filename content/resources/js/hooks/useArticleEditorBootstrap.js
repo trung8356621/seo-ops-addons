@@ -219,7 +219,10 @@ export default function useArticleEditorBootstrap({ analyzedBlocksRef, articleId
             content: effectiveInitialHtml,
             version: serverContentHash,
             document_version: window.__SEO_EDITOR_DOCUMENT_VERSION__ ?? null,
+            system_content_newer: window.__SEO_EDITOR_SYSTEM_CONTENT_NEWER__ === true,
         };
+        // Content base for server saves: only a silently restored draft may lag the acknowledged version.
+        window.__SEO_EDITOR_CONTENT_BASE_VERSION__ = null;
         const decision = classifyBootstrapDraftRecovery(draft, serverState);
         const hardReadonly = Boolean(sessionReadOnly || window.__SEO_EDITOR_READ_ONLY__);
 
@@ -286,6 +289,10 @@ export default function useArticleEditorBootstrap({ analyzedBlocksRef, articleId
                 postImagesRef.current,
             );
             setBlocks(restoredBlocks);
+            // Server rejects this content if its base predates a newer AI/system body (backstop).
+            window.__SEO_EDITOR_CONTENT_BASE_VERSION__ = Number(draft.base_document_version) > 0
+                ? Number(draft.base_document_version)
+                : null;
             setSeoStale(true);
             markSeoAnalysisReady?.(false);
             // Silent Case C — keep dirty draft until server ACK; no modal/toast.

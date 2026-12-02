@@ -142,9 +142,32 @@ class CtaTextGenerator
         return strtr($template, $replacements);
     }
 
+    /** Identity of the versioned hook template compile() uses (External Agent fingerprint / plan hash). */
+    public function templateSha256(): string
+    {
+        $path = self::templatePath();
+
+        return is_file($path) ? (string) hash_file('sha256', $path) : hash('sha256', 'cta_prompt_missing');
+    }
+
+    /** Raw template (system + user, placeholders unresolved) for the External Agent prompt bundle. */
+    public function rawTemplate(): string
+    {
+        try {
+            return $this->template();
+        } catch (RuntimeException) {
+            return '';
+        }
+    }
+
+    private static function templatePath(): string
+    {
+        return dirname(__DIR__, 4).'/ai-prompt/resources/prompt-hooks/v01/article.cta.generate@0.1.0.json';
+    }
+
     private function template(): string
     {
-        $path = dirname(__DIR__, 4).'/ai-prompt/resources/prompt-hooks/v01/article.cta.generate@0.1.0.json';
+        $path = self::templatePath();
         if (! is_file($path)) {
             throw new RuntimeException('cta_prompt_missing');
         }

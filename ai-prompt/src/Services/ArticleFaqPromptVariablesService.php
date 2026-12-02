@@ -7,6 +7,7 @@ namespace Omnichannel\Addons\AiPrompt\Services;
 use Omnichannel\Addons\Content\Models\SeoArticle;
 use Omnichannel\Addons\AiPrompt\Services\SeoPromptSettingsService;
 use Omnichannel\Addons\Content\Support\ArticlePostTypeResolver;
+use Omnichannel\Addons\AiPrompt\Support\FaqPromptSource;
 use Illuminate\Support\Str;
 
 /**
@@ -55,6 +56,99 @@ final class ArticleFaqPromptVariablesService
         );
 
         return $variables;
+    }
+
+    /**
+     * Canonical variables of the FAQ prompt (article.faq.generate) for every FAQ entrypoint: internal
+     * Generator, External Agent (transient Article) and Editor Generate / Renew.
+     *
+     * Sources, in order of authority:
+     *  - body: $context['body'] (Editor HTML / transient body after the Featured Snippet) else the Article body;
+     *  - title; main keyword = seo_focus_keyword, else $context['keyword'];
+     *  - site context from the domain prompt context (domain, company, website type, site description);
+     *  - tone: $context['tone'] (item run), else the owning Content Project Task's resolved tone, else
+     *    the Settings tone;
+     *  - language of the article / site.
+     * The Meta Description is never used. Target audience is only set when the system holds it
+     * ($context['target_audience']); nothing is inferred.
+     *
+     * @param  array{body?: string, tone?: string, keyword?: string, target_audience?: string, existing_faqs?: string, mode?: string, faq_question?: string, faq_answer?: string}  $context
+     * @return array<string, mixed>
+     */
+    public function buildForFaqGeneration(SeoArticle $article, array $context = []): array
+    {
+        $article->loadMissing(['site', 'articleMetas']);
+
+        $postType = ArticlePostTypeResolver::resolve($article);
+        $promptVars = $this->promptSettings->promptVariables($postType);
+        $site = $this->sitePromptContext->promptVariablesForSite($article->site);
+
+        $title = trim((string) ($article->title ?? ''));
+        $keyword = trim((string) ($article->articleMetas->firstWhere('meta_key', 'seo_focus_keyword')?->meta_value ?? ''));
+        if ($keyword === '') {
+            $keyword = trim((string) ($context['keyword'] ?? ''));
+        }
+        $bodyHtml = trim((string) ($context['body'] ?? ''));
+        if ($bodyHtml === '') {
+            $bodyHtml = (string) ($article->body ?? '');
+        }
+        $bodyText = FaqPromptSource::bodyText($bodyHtml);
+        $mode = ($context['mode'] ?? '') === FaqPromptSource::MODE_RENEW ? FaqPromptSource::MODE_RENEW : FaqPromptSource::MODE_GENERATE;
+        $audience = trim((string) ($context['target_audience'] ?? ''));
+        $tone = $this->effectiveFaqTone($article, (string) ($context['tone'] ?? ''), (string) ($promptVars['tone'] ?? ''));
+
+        $variables = array_merge($promptVars, $site, [
+            'post_title' => $title,
+            'post_content' => $bodyText,
+            'focus_keyword' => $keyword,
+            'target_audience' => $audience,
+            'tone' => $tone,
+            'faq_mode' => $mode,
+            'faq_question' => trim((string) ($context['faq_question'] ?? '')),
+            'faq_answer' => trim((string) ($context['faq_answer'] ?? '')),
+            'existing_faqs' => trim((string) ($context['existing_faqs'] ?? '')),
+            'language' => app(PromptLanguageVariableService::class)->resolve($article->site, (string) ($article->language ?? '')),
+        ]);
+        if ($article->getKey() !== null) {
+            $variables['article_id'] = (int) $article->getKey();
+        }
+        $variables['input'] = FaqPromptSource::build([
+            'mode' => $mode,
+            'title' => $title,
+            'keyword' => $keyword,
+            'site_domain' => (string) ($site['site_domain'] ?? ''),
+            'company' => (string) ($site['site_company_short_identity'] ?? ''),
+            'website_type' => (string) ($site['site_website_type'] ?? ''),
+            'site_description' => (string) ($site['site_short_description'] ?? ''),
+            'target_audience' => $audience,
+            'existing_faqs' => $variables['existing_faqs'],
+            'faq_question' => $variables['faq_question'],
+            'faq_answer' => $variables['faq_answer'],
+            'body_text' => $bodyText,
+        ]);
+
+        return $variables;
+    }
+
+    private function effectiveFaqTone(SeoArticle $article, string $itemTone, string $settingsTone): string
+    {
+        $tone = trim($itemTone);
+        if ($tone === '' && $article->getKey() !== null && class_exists(\Omnichannel\Addons\ContentProjects\Models\SeoProjectTask::class)) {
+            try {
+                $tone = trim((string) \Omnichannel\Addons\ContentProjects\Models\SeoProjectTask::query()
+                    ->where('article_id', (int) $article->getKey())
+                    ->whereNotNull('resolved_tone')
+                    ->orderByDesc('id')
+                    ->value('resolved_tone'));
+            } catch (\Throwable) {
+                $tone = '';
+            }
+        }
+        if ($tone === '') {
+            $tone = $settingsTone;
+        }
+
+        return $this->sitePromptContext->resolveToneForSite($article->site, $tone);
     }
 
     private function resolveArticleDescription(SeoArticle $article): string

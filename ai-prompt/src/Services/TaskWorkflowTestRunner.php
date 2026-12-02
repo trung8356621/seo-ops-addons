@@ -842,6 +842,21 @@ final class TaskWorkflowTestRunner
                 ];
             }
 
+            $deferredFeature = $this->specializedFeatureOwningNode($prompt, $variables);
+            if ($deferredFeature !== null) {
+                return [
+                    'node_id' => $nodeId,
+                    'type' => $type,
+                    'title' => $title,
+                    'status' => 'skipped',
+                    'skip_reason' => 'specialized_integration_owns_hook',
+                    'prompt_id' => $prompt->id,
+                    'prompt_name' => (string) $prompt->name,
+                    'hook_key' => $deferredFeature['hook_key'],
+                    'message' => 'Bước '.$deferredFeature['feature'].' do Specialized Workflow chạy sau khi lưu bài (tránh gọi AI hai lần).',
+                ];
+            }
+
             if ($this->isProductGalleryPromptNode($nodeId, $prompt, $edges)) {
                 if (! $this->isProductWorkflowContext($context, $state)) {
                     return [
@@ -3278,6 +3293,44 @@ final class TaskWorkflowTestRunner
     private function nodeExecutionRoleValue(array $node): ?string
     {
         return WorkflowExecutionRole::tryFromMixed($node['data']['execution_role'] ?? null)?->value;
+    }
+
+    /**
+     * FAQ / Featured Snippet / Meta Description prompt nodes are executed by the specialized workflow
+     * integrations (ArticleWritingExecutionService, after the body is persisted) whenever the run carries
+     * the request for that feature and its Phase 2 flag is on. Running the node generically as well would
+     * call the model twice (and could feed its output to later nodes). Only in exactly that case the
+     * generic execution is skipped; workflows / runs without the request keep executing the node.
+     *
+     * @param  array<string, mixed>  $variables
+     * @return array{feature: string, hook_key: string}|null
+     */
+    private function specializedFeatureOwningNode(SeoPrompt $prompt, array $variables): ?array
+    {
+        $hook = trim((string) ($prompt->hook_key ?? ''));
+        if (str_contains($hook, '@')) {
+            $hook = trim(explode('@', $hook, 2)[0]);
+        }
+        $map = [
+            'article.faq.generate' => ['faq', 'faq_enabled'],
+            'article.featured_snippet.generate' => ['featured_snippet', 'featured_snippet_enabled'],
+            'article.meta_description_suggestion' => ['meta_description', 'metadata_enabled'],
+        ];
+        if (! isset($map[$hook])) {
+            return null;
+        }
+        [$feature, $flag] = $map[$hook];
+        if (! (bool) config('specialized-workflow.requests_enabled', false)
+            || ! (bool) config('specialized-workflow.'.$flag, false)
+        ) {
+            return null;
+        }
+        $features = is_array($variables['specialized_features'] ?? null) ? $variables['specialized_features'] : [];
+        if (! (bool) ($features[$feature]['requested'] ?? false)) {
+            return null;
+        }
+
+        return ['feature' => $feature, 'hook_key' => $hook];
     }
 
     private function promptHookKey(SeoPrompt $prompt): ?string

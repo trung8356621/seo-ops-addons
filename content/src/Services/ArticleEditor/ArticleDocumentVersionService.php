@@ -148,6 +148,70 @@ final class ArticleDocumentVersionService
     }
 
     /**
+     * True when a non-editor writer (AI generation, External Agent, WP/system body write) replaced the
+     * body after the last Editor save: JSON marked stale, or last AI content newer than the last manual save.
+     */
+    public function systemContentNewerThanEditorSave(SeoArticle $article): bool
+    {
+        if ((string) ($article->editor_document_status ?? '') === \Omnichannel\Addons\Content\Services\ArticleEditor\Document\ArticleEditorDocumentSchema::STATUS_STALE) {
+            return true;
+        }
+
+        $ai = $article->last_ai_content_at ?? null;
+        $manual = $article->last_manual_saved_at ?? null;
+        if (! $ai instanceof \DateTimeInterface) {
+            return false;
+        }
+
+        return ! $manual instanceof \DateTimeInterface || $ai > $manual;
+    }
+
+    /**
+     * Content-base concurrency guard. expected_document_version only proves which version the TAB
+     * acknowledged; content_base_version is the version the submitted CONTENT was written against
+     * (older for a recovered local draft). Refuse when that base predates a newer system/AI body.
+     *
+     * @param  array<string, mixed>  $context
+     *
+     * @throws ArticleEditorSessionException
+     */
+    public function assertContentBase(SeoArticle $article, int|string|null $contentBaseVersion, array $context = []): void
+    {
+        if ($contentBaseVersion === null || $contentBaseVersion === '' || ! is_numeric($contentBaseVersion)) {
+            return;
+        }
+
+        $base = (int) $contentBaseVersion;
+        $actual = $this->current($article);
+        if ($base <= 0 || $base >= $actual || ! $this->systemContentNewerThanEditorSave($article)) {
+            return;
+        }
+
+        RuntimeLogger::warning('seo.editor.content_base_behind_system_write', [
+            'article_id' => (int) $article->getKey(),
+            'content_base_version' => $base,
+            'actual' => $actual,
+            'editor_session_id' => $context['editor_session_id'] ?? null,
+            'operation' => $context['operation'] ?? 'assert_content_base',
+        ]);
+
+        throw ArticleEditorSessionException::make(
+            \Omnichannel\Addons\Content\Support\ArticleEditorSessionErrorCode::DOCUMENT_VERSION_CONFLICT,
+            'Local content is based on an older version than the AI/system content now saved; refusing overwrite.',
+            [
+                'reason' => 'content_base_behind_system_write',
+                'content_base_version' => $base,
+                'expected_document_version' => $base,
+                'actual_document_version' => $actual,
+                'actual_content_hash' => hash('sha256', trim((string) ($article->body ?? ''))),
+                'editor_session_id' => $context['editor_session_id'] ?? null,
+                'operation' => $context['operation'] ?? 'assert_content_base',
+            ],
+            409,
+        );
+    }
+
+    /**
      * @return array<string, mixed>|null
      */
     public function lastBump(int $articleId): ?array

@@ -16,6 +16,16 @@ final class SeoArticleRevisionService
 {
     private const MAX_REVISIONS_PER_ARTICLE = 15;
 
+    /** seo_meta.conflict_backup: unsaved local draft kept as a backup, NOT applied to the article. */
+    public const CONFLICT_LOCAL_BACKUP = 'local_draft_unapplied';
+
+    /** seo_meta.conflict_backup: server version backed up before the local draft replaced it. */
+    public const CONFLICT_SERVER_BACKUP = 'server_before_local';
+
+    public const CONFLICT_CHOICE_LOCAL = 'local';
+
+    public const CONFLICT_CHOICE_SERVER = 'server';
+
     public function __construct(
         private readonly WordPressArticleContentService $wordPressContent,
     ) {}
@@ -194,6 +204,193 @@ final class SeoArticleRevisionService
         $this->persistSeoMetaFromRevision($article, $seoMeta);
 
         return $article->fresh();
+    }
+
+    /**
+     * Edit conflict resolution (Article Revisions conflict mode). Never merges, never publishes.
+     *
+     * Under the article write lock + row lock, re-checks document_version against the version the
+     * user compared (no silent overwrite when the server moved meanwhile), then:
+     * - local:  backup current server version → store local draft → restore it via the regular
+     *           revision restore path (article gets a new document_version);
+     * - server: store the local draft as an unapplied backup; article untouched.
+     * Either way the version that was not chosen stays restorable from Article Revisions.
+     *
+     * @param  array{title?: string|null, slug?: string|null, content?: string|null, saved_at?: string|null, base_document_version?: int|null}  $local
+     * @return array{choice: string, document_version: int, local_revision_id: int|null, server_backup_revision_id: int|null}
+     *
+     * @throws \Omnichannel\Addons\Content\Services\ArticleEditor\ArticleEditorSessionException
+     */
+    public function resolveEditConflict(
+        SeoArticle $article,
+        string $choice,
+        int $expectedDocumentVersion,
+        array $local,
+        ?int $userId = null,
+    ): array {
+        if (! in_array($choice, [self::CONFLICT_CHOICE_LOCAL, self::CONFLICT_CHOICE_SERVER], true)) {
+            throw new \InvalidArgumentException('Unknown conflict choice.');
+        }
+        $localContent = trim((string) ($local['content'] ?? ''));
+        if ($localContent === '') {
+            throw new \InvalidArgumentException('Local draft content is empty.');
+        }
+
+        $articleId = (int) $article->getKey();
+        $sessions = app(ArticleEditorSessionService::class);
+        $versions = app(\Omnichannel\Addons\Content\Services\ArticleEditor\ArticleDocumentVersionService::class);
+
+        $run = function () use ($articleId, $choice, $expectedDocumentVersion, $local, $localContent, $userId, $sessions, $versions): array {
+            return \Illuminate\Support\Facades\DB::connection('omi_seo_ai')->transaction(function () use (
+                $articleId,
+                $choice,
+                $expectedDocumentVersion,
+                $local,
+                $localContent,
+                $userId,
+                $sessions,
+                $versions,
+            ): array {
+                $fresh = SeoArticle::query()->lockForUpdate()->findOrFail($articleId);
+                $sessions->assertArticleEditable($fresh);
+                // Another user's live editor session still owns the article → refuse.
+                $sessions->assertNoActiveEditorSession($fresh, 'edit_conflict_resolve');
+                // Final server revision check: what the user compared must still be current.
+                $versions->assertExpected($fresh, $expectedDocumentVersion, [
+                    'operation' => 'edit_conflict_resolve.'.$choice,
+                    'article_id' => $articleId,
+                ]);
+
+                $server = $this->buildArticleCompareSnapshot($fresh);
+                $localTitle = trim((string) ($local['title'] ?? ''));
+                $localSlug = trim((string) ($local['slug'] ?? ''));
+                $title = $localTitle !== '' ? $localTitle : $server['title'];
+                // Fields the local draft does not carry keep the server value (no implicit merge of body).
+                $localMeta = array_merge($server['seo_meta'], [
+                    'seo_title' => $title,
+                    'slug' => $localSlug !== '' ? $localSlug : (string) ($server['seo_meta']['slug'] ?? ''),
+                    'conflict_backup' => self::CONFLICT_LOCAL_BACKUP,
+                    'source' => 'local_draft',
+                    'local_saved_at' => is_string($local['saved_at'] ?? null) ? $local['saved_at'] : null,
+                    'base_document_version' => is_numeric($local['base_document_version'] ?? null)
+                        ? (int) $local['base_document_version']
+                        : null,
+                    'conflict_server_document_version' => $expectedDocumentVersion,
+                ]);
+
+                $localRevision = $this->captureAfterSave($fresh, $title, $localContent, $localMeta, $userId, force: true);
+
+                if ($choice === self::CONFLICT_CHOICE_SERVER) {
+                    \App\Support\RuntimeLogger::info('seo.editor.conflict_resolved', [
+                        'article_id' => $articleId,
+                        'choice' => $choice,
+                        'document_version' => $versions->current($fresh),
+                        'local_revision_id' => $localRevision?->id,
+                    ]);
+
+                    return [
+                        'choice' => $choice,
+                        'document_version' => $versions->current($fresh),
+                        'local_revision_id' => $localRevision !== null ? (int) $localRevision->id : null,
+                        'server_backup_revision_id' => null,
+                    ];
+                }
+
+                $serverBackup = null;
+                if ($server['content'] !== '') {
+                    $serverBackup = $this->captureAfterSave($fresh, $server['title'], $server['content'], array_merge($server['seo_meta'], [
+                        'conflict_backup' => self::CONFLICT_SERVER_BACKUP,
+                        'source' => 'server',
+                        'document_version' => $expectedDocumentVersion,
+                        'editor_document' => is_array($fresh->editor_document) ? $fresh->editor_document : null,
+                        'editor_document_schema_version' => (int) ($fresh->editor_document_schema_version ?? 0) ?: null,
+                        'editor_document_hash' => (string) ($fresh->editor_document_hash ?? '') ?: null,
+                    ]), $userId, force: true);
+                }
+
+                if ($localRevision === null) {
+                    throw new \RuntimeException('Could not store local draft revision.');
+                }
+
+                $restored = $this->restoreRevisionToArticle($fresh, $localRevision);
+
+                // The local revision is now the applied version: no longer an "unapplied" backup.
+                $appliedMeta = is_array($localRevision->seo_meta) ? $localRevision->seo_meta : [];
+                unset($appliedMeta['conflict_backup']);
+                $appliedMeta['conflict_resolution'] = 'local_applied';
+                $appliedMeta['document_version'] = $versions->current($restored);
+                $localRevision->update(['seo_meta' => $appliedMeta]);
+
+                \App\Support\RuntimeLogger::info('seo.editor.conflict_resolved', [
+                    'article_id' => $articleId,
+                    'choice' => $choice,
+                    'document_version' => $versions->current($restored),
+                    'local_revision_id' => (int) $localRevision->id,
+                    'server_backup_revision_id' => $serverBackup?->id,
+                ]);
+
+                return [
+                    'choice' => $choice,
+                    'document_version' => $versions->current($restored),
+                    'local_revision_id' => (int) $localRevision->id,
+                    'server_backup_revision_id' => $serverBackup !== null ? (int) $serverBackup->id : null,
+                ];
+            });
+        };
+
+        try {
+            return \Omnichannel\Addons\Agent\Automation\Support\ActionSupport::withArticleLock($articleId, $run);
+        } catch (\RuntimeException $exception) {
+            if ($exception->getMessage() !== 'article_write_busy') {
+                throw $exception;
+            }
+
+            throw \Omnichannel\Addons\Content\Services\ArticleEditor\ArticleEditorSessionException::make(
+                'article_write_busy',
+                'Article is currently being updated.',
+                ['article_id' => $articleId],
+                409,
+            );
+        }
+    }
+
+    /**
+     * Current server version facts for the compare page — only verified data.
+     *
+     * @return array{document_version: int, updated_at: string|null, saved_by: string|null, source: string}
+     */
+    public function currentVersionMeta(SeoArticle $article): array
+    {
+        $version = max(1, (int) ($article->document_version ?? 1));
+        $savedBy = null;
+        $source = null;
+        foreach ($this->listForArticle((int) $article->id) as $revision) {
+            $meta = is_array($revision->seo_meta) ? $revision->seo_meta : [];
+            if (($meta['conflict_backup'] ?? null) !== null) {
+                continue;
+            }
+            if ((int) ($meta['document_version'] ?? 0) === $version) {
+                $name = trim((string) ($revision->user?->name ?? ''));
+                $savedBy = $name !== '' ? $name : ($revision->user_id === null ? 'Hệ thống' : null);
+                $source = ($meta['conflict_resolution'] ?? null) === 'local_applied'
+                    ? 'Bản local (xử lý xung đột)'
+                    : (! empty($meta['ai_apply_baseline']) ? 'AI / hệ thống' : ($revision->user_id !== null ? 'Editor' : 'Hệ thống'));
+            }
+            break;
+        }
+
+        if ($source === null) {
+            // No revision for this version (e.g. WP-linked article): fall back to write timestamps.
+            $source = app(\Omnichannel\Addons\Content\Services\ArticleEditor\ArticleDocumentVersionService::class)
+                ->systemContentNewerThanEditorSave($article) ? 'AI / hệ thống' : 'Editor';
+        }
+
+        return [
+            'document_version' => $version,
+            'updated_at' => $article->updated_at?->timezone(config('app.timezone'))->format('d/m/Y H:i:s'),
+            'saved_by' => $savedBy,
+            'source' => $source,
+        ];
     }
 
     /**

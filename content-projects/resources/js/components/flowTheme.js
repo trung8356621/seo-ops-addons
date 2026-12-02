@@ -200,16 +200,30 @@ export function isPresentationContextNode(nodeType) {
 export const FLOW_PORT_OFFSET_OUTER = 12;
 export const FLOW_PORT_SIZE = 20;
 
+/**
+ * Node border width in px. Absolutely positioned ports are offset from the node's padding box,
+ * i.e. inside this border. Tailwind `border` = 1px (selection only changes the colour);
+ * task-builder.css overrides start nodes (`.seo-flow-node--start`, 2px) and end nodes (`.seo-flow-node--end`, 3px).
+ */
+export const FLOW_NODE_BORDER_WIDTH = 1;
+
+export function getFlowNodeBorderWidth(nodeType = null) {
+  if (isFlowStartNode(nodeType)) return 2;
+  if (isFlowEndNode(nodeType)) return 3;
+
+  return FLOW_NODE_BORDER_WIDTH;
+}
+
 /** Output port center X from node left. */
 export function getOutputPortCenterX(nodeX, nodeType = null) {
   const width = nodeType ? getFlowNodeOuterWidth(nodeType) : FLOW_NODE_OUTER_WIDTH;
 
-  return nodeX + width + FLOW_PORT_OFFSET_OUTER - FLOW_PORT_SIZE / 2;
+  return nodeX + width - getFlowNodeBorderWidth(nodeType) + FLOW_PORT_OFFSET_OUTER - FLOW_PORT_SIZE / 2;
 }
 
 /** Input port center X from node left. */
-export function getInputPortCenterX(nodeX) {
-  return nodeX - FLOW_PORT_OFFSET_OUTER + FLOW_PORT_SIZE / 2;
+export function getInputPortCenterX(nodeX, nodeType = null) {
+  return nodeX + getFlowNodeBorderWidth(nodeType) - FLOW_PORT_OFFSET_OUTER + FLOW_PORT_SIZE / 2;
 }
 
 /** Input port center Y from node top. */
@@ -281,4 +295,9 @@ export function getOutputPortTop(nodeType, nodeHeight, outputPortsCount, portInd
   }
 
   return nodeHeight / 2;
+}
+
+/** Output port center Y on the canvas (CSS `top` from getOutputPortTop is relative to the padding box). */
+export function getOutputPortCenterY(nodeY, nodeType, nodeHeight, outputPortsCount, portIndex) {
+  return nodeY + getFlowNodeBorderWidth(nodeType) + getOutputPortTop(nodeType, nodeHeight, outputPortsCount, portIndex);
 }

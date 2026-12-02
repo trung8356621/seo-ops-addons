@@ -33,6 +33,17 @@ use RuntimeException;
  */
 final class ExternalAgentObjectDataService implements ExternalAgentObjectDataProvider
 {
+    public const SEEK_NEXT_ELIGIBLE = 'next_eligible';
+
+    public const SEEK_DEFAULT_SCAN = 200;
+
+    /** Server-side cap of one seek call; the caller continues with scan.next_seek_index. */
+    public const SEEK_MAX_SCAN = 500;
+
+    private const SEEK_CHUNK = 100;
+
+    private const SEEK_PASSED_LIST_LIMIT = 50;
+
     public function __construct(
         private readonly SiteAccess $siteAccess,
         private readonly ContentProjectLifecycle $lifecycle,
@@ -119,30 +130,190 @@ final class ExternalAgentObjectDataService implements ExternalAgentObjectDataPro
         ];
     }
 
-    public function getObjectItem(ExternalAgentContext $context, string $objectType, string $objectId, int $index): array
+    /**
+     * @param  array{seek?: string|null, regenerate_existing?: bool, max_scan?: int|null}  $options
+     */
+    public function getObjectItem(ExternalAgentContext $context, string $objectType, string $objectId, int $index, array $options = []): array
     {
         if ($index < 0) {
             throw new InvalidArgumentException('index must be a non-negative integer (0-based).');
         }
+        $seek = strtolower(trim((string) ($options['seek'] ?? '')));
+        if ($seek !== '' && $seek !== self::SEEK_NEXT_ELIGIBLE) {
+            throw new InvalidArgumentException("Unsupported seek '{$seek}'. Allowed: next_eligible.");
+        }
+        $regenerate = ($options['regenerate_existing'] ?? false) === true;
 
         $resolved = $this->resolveObjectScope($context, $objectType, $objectId);
         $projects = $resolved['projects'];
         $orderedTaskIds = $this->orderedTaskIds($projects, $resolved['site_ids']);
         $total = count($orderedTaskIds);
 
+        if ($seek !== '') {
+            return $this->seekNextEligible($resolved, $orderedTaskIds, $index, $regenerate, $options['max_scan'] ?? null);
+        }
+
         if ($index >= $total) {
             throw new RuntimeException("Index {$index} is out of bounds (total_items={$total}).", 404);
         }
 
-        $taskId = $orderedTaskIds[$index];
+        $task = $this->loadItemTask($orderedTaskIds[$index]);
+        $base = $this->generationInput->forTask($task, $resolved['site_ids']);
+
+        // Backward compatible: without seek the full item is returned as before, plus its eligibility.
+        return $this->buildItemView($resolved, $orderedTaskIds, $index, $task, $base) + [
+            'eligibility' => ExternalAgentItemEligibility::classify((int) $task->id, $regenerate),
+        ];
+    }
+
+    /**
+     * Read-only scan from $fromIndex: passes consecutive generated items and stops at the first item that is
+     * not generated. Full generation context only for an eligible item with complete variables.
+     * Never touches the checkpoint; the caller advances it with bulk.pass_from_index on its next write/skip.
+     *
+     * @param  array{object_type: string, object_id: string, site_ids: list<int>, projects: Collection<int, SeoProject>}  $resolved
+     * @param  list<int>  $orderedTaskIds
+     * @return array<string, mixed>
+     */
+    private function seekNextEligible(array $resolved, array $orderedTaskIds, int $fromIndex, bool $regenerate, mixed $maxScanRaw): array
+    {
+        $total = count($orderedTaskIds);
+        if ($fromIndex > $total) {
+            throw new RuntimeException("Index {$fromIndex} is out of bounds (total_items={$total}).", 404);
+        }
+        $maxScan = is_numeric($maxScanRaw) ? (int) $maxScanRaw : self::SEEK_DEFAULT_SCAN;
+        $maxScan = max(1, min(self::SEEK_MAX_SCAN, $maxScan));
+
+        $cursor = $fromIndex;
+        $scanned = 0;
+        $passed = [];
+        $stop = null;
+        while ($stop === null && $cursor < $total && $scanned < $maxScan) {
+            $chunk = array_slice($orderedTaskIds, $cursor, min(self::SEEK_CHUNK, $maxScan - $scanned));
+            $classified = ExternalAgentItemEligibility::classifyMany($chunk, $regenerate);
+            foreach ($chunk as $taskId) {
+                $scanned++;
+                $eligibility = $classified[$taskId];
+                if ($eligibility['state'] !== ExternalAgentItemEligibility::GENERATED) {
+                    $stop = ['index' => $cursor, 'task_id' => $taskId, 'eligibility' => $eligibility];
+                    break;
+                }
+                $passed[] = ['index' => $cursor, 'task_id' => $taskId, 'reason' => $eligibility['reason']];
+                $cursor++;
+            }
+        }
+
+        $scan = [
+            'mode' => self::SEEK_NEXT_ELIGIBLE,
+            'from_index' => $fromIndex,
+            'stop_index' => $stop['index'] ?? null,
+            'next_seek_index' => $stop === null ? $cursor : null,
+            'scanned' => $scanned,
+            'max_scan' => $maxScan,
+            'passed_count' => count($passed),
+            'passed' => array_slice($passed, 0, self::SEEK_PASSED_LIST_LIMIT),
+            'passed_truncated' => count($passed) > self::SEEK_PASSED_LIST_LIMIT,
+            // Send as bulk.pass_from_index with the write/skip of the stop item (or of the last passed item).
+            'pass_from_index' => $passed !== [] ? $fromIndex : null,
+            'regenerate_existing' => $regenerate,
+        ];
+        $head = [
+            'object_type' => $resolved['object_type'],
+            'object_id' => $resolved['object_id'],
+            'total_items' => $total,
+            'items_fingerprint' => $this->computeFingerprint($orderedTaskIds),
+        ];
+
+        if ($stop === null) {
+            $scan['stop_reason'] = $cursor >= $total ? 'end' : 'scan_limit';
+            $last = $passed !== [] ? $passed[count($passed) - 1] : null;
+            $scan['last_passed'] = $last;
+
+            return $head + ['index' => null, 'generation_context_included' => false, 'eligibility' => null, 'scan' => $scan];
+        }
+
+        $task = $this->loadItemTask($stop['task_id']);
+        $article = $task->article instanceof SeoArticle ? $task->article : null;
+        $eligibility = $stop['eligibility'];
+        $base = null;
+        if ($eligibility['state'] === ExternalAgentItemEligibility::ELIGIBLE) {
+            $base = $this->generationInput->forTask($task, $resolved['site_ids']);
+            $variablesStatus = $this->generationInput->status($base);
+            if (($variablesStatus['complete'] ?? false) !== true) {
+                $eligibility = ['state' => ExternalAgentItemEligibility::VARIABLES_INCOMPLETE, 'reason' => 'variables_incomplete', 'eligible_reason' => $eligibility['reason']] + $eligibility;
+                $scan['stop_reason'] = ExternalAgentItemEligibility::VARIABLES_INCOMPLETE;
+
+                return $head + [
+                    'index' => $stop['index'],
+                    'generation_context_included' => false,
+                    'eligibility' => $eligibility,
+                    'identity' => $this->buildIdentity($task, $article),
+                    'status' => $this->buildStatusSummary($task, $article),
+                    'variables_status' => $variablesStatus,
+                    'result_target' => $this->buildResultTarget($task, $article),
+                    'scan' => $scan,
+                ];
+            }
+            $scan['stop_reason'] = ExternalAgentItemEligibility::ELIGIBLE;
+
+            return $this->buildItemView($resolved, $orderedTaskIds, $stop['index'], $task, $base) + [
+                'generation_context_included' => true,
+                'eligibility' => $eligibility,
+                'scan' => $scan,
+            ];
+        }
+
+        $scan['stop_reason'] = $eligibility['state'];
+
+        return $head + [
+            'index' => $stop['index'],
+            'generation_context_included' => false,
+            'eligibility' => $eligibility,
+            'identity' => $this->buildIdentity($task, $article),
+            'status' => $this->buildStatusSummary($task, $article),
+            'result_target' => $this->buildResultTarget($task, $article),
+            'scan' => $scan,
+        ];
+    }
+
+    private function loadItemTask(int $taskId): SeoProjectTask
+    {
         $task = SeoProjectTask::query()->with(['article', 'project', 'site'])->find($taskId);
         if (! $task instanceof SeoProjectTask) {
             throw new RuntimeException("Task {$taskId} was not found.", 404);
         }
 
-        $siteIds = $resolved['site_ids'];
+        return $task;
+    }
+
+    /**
+     * @return array<string, mixed>
+     */
+    private function buildResultTarget(SeoProjectTask $task, ?SeoArticle $article): array
+    {
+        return [
+            'task_id' => (int) $task->id,
+            'project_id' => (int) $task->project_id,
+            'site_id' => (int) $task->site_id,
+            'article_id' => $article !== null ? (int) $article->id : ($task->article_id !== null && $task->article_id > 0 ? (int) $task->article_id : null),
+            'article_exists' => $article !== null,
+            // Pass back as article.result_write.expected_document_version when updating an existing Article.
+            'document_version' => $article !== null ? (int) ($article->document_version ?? 0) : null,
+        ];
+    }
+
+    /**
+     * Full generation context of one item (unchanged project.object_item shape).
+     *
+     * @param  array{object_type: string, object_id: string, site_ids: list<int>, projects: Collection<int, SeoProject>}  $resolved
+     * @param  list<int>  $orderedTaskIds
+     * @param  array<string, mixed>  $base
+     * @return array<string, mixed>
+     */
+    private function buildItemView(array $resolved, array $orderedTaskIds, int $index, SeoProjectTask $task, array $base): array
+    {
+        $total = count($orderedTaskIds);
         $article = $task->article instanceof SeoArticle ? $task->article : null;
-        $base = $this->generationInput->forTask($task, $siteIds);
         $vars = $this->displayVariables($base['variables']);
 
         return [
@@ -157,18 +328,11 @@ final class ExternalAgentObjectDataService implements ExternalAgentObjectDataPro
             'variables' => $this->stepView($base),
             'variables_status' => $this->generationInput->status($base),
             'internal_vocabulary' => $this->generationInput->internalVocabulary($base),
+            'specialized_features' => $this->specializedView($task, $article),
             'site_context' => $this->buildSiteContext($task->site instanceof Site ? $task->site : null, $vars),
             'status' => $this->buildStatusSummary($task, $article),
             'last_successful_generation' => $this->buildLastGenerationSummary($task, $article),
-            'result_target' => [
-                'task_id' => (int) $task->id,
-                'project_id' => (int) $task->project_id,
-                'site_id' => (int) $task->site_id,
-                'article_id' => $article !== null ? (int) $article->id : ($task->article_id !== null && $task->article_id > 0 ? (int) $task->article_id : null),
-                'article_exists' => $article !== null,
-                // Pass back as article.result_write.expected_document_version when updating an existing Article.
-                'document_version' => $article !== null ? (int) ($article->document_version ?? 0) : null,
-            ],
+            'result_target' => $this->buildResultTarget($task, $article),
         ];
     }
 
@@ -229,6 +393,7 @@ final class ExternalAgentObjectDataService implements ExternalAgentObjectDataPro
             'variables' => $this->stepView($base),
             'variables_status' => $this->generationInput->status($base),
             'internal_vocabulary' => $this->generationInput->internalVocabulary($base),
+            'specialized_features' => $this->specializedView($task instanceof SeoProjectTask ? $task : null, $article),
             'site_context' => $this->buildSiteContext($site instanceof Site ? $site : null, $vars),
             'current_content' => [
                 'article_id' => (int) $article->id,
@@ -385,8 +550,9 @@ final class ExternalAgentObjectDataService implements ExternalAgentObjectDataPro
     public function getStepInput(ExternalAgentContext $context, array $args): array
     {
         $step = strtolower(trim((string) ($args['step'] ?? '')));
-        if (! array_key_exists($step, ExternalAgentGenerationInputService::HOOKS)) {
-            throw new InvalidArgumentException('step must be one of: outline, vocabulary, paid_writing.');
+        $specializedStep = in_array($step, [ExternalAgentSpecializedFeatureService::STEP_FEATURED_SNIPPET, ExternalAgentSpecializedFeatureService::STEP_POST_SNIPPET], true);
+        if (! $specializedStep && ! array_key_exists($step, ExternalAgentGenerationInputService::HOOKS)) {
+            throw new InvalidArgumentException('step must be one of: outline, vocabulary, paid_writing, featured_snippet, post_snippet.');
         }
         $siteIds = $this->accessibleSiteIds($context);
         if ($siteIds === []) {
@@ -420,8 +586,34 @@ final class ExternalAgentObjectDataService implements ExternalAgentObjectDataPro
         } else {
             throw new InvalidArgumentException('task_id or article_id is required.');
         }
+        // Eligibility is re-checked BEFORE any prompt is compiled (read-only refusal, nothing is written).
+        if ($task instanceof SeoProjectTask) {
+            ExternalAgentItemEligibility::assertGenerationAllowed(
+                (int) $task->id,
+                bulk: $taskId > 0,
+                regenerateExisting: ($args['regenerate_existing'] ?? false) === true,
+            );
+        }
         if (($base['error'] ?? null) !== null) {
             throw new RuntimeException('Variables could not be resolved for this target: '.$base['error'], 422);
+        }
+
+        if ($specializedStep) {
+            $targetArticle = $base['article'] ?? null;
+            $targetArticle = $targetArticle instanceof SeoArticle ? $targetArticle : null;
+            $specialized = app(ExternalAgentSpecializedFeatureService::class);
+            $descriptor = $specialized->resolve($task instanceof SeoProjectTask ? $task : null, $targetArticle);
+            $result = $specialized->stepInput($step, $base, $task instanceof SeoProjectTask ? $task : null, $targetArticle, $descriptor, $args);
+
+            return array_merge($result, [
+                'target' => [
+                    'task_id' => $task?->id !== null ? (int) $task->id : null,
+                    'article_id' => $targetArticle instanceof SeoArticle ? (int) $targetArticle->id : null,
+                    'site_id' => (int) ($base['site_id'] ?? 0),
+                    'task_type' => $base['task_type'] ?? null,
+                ],
+                'specialized_features_fingerprint' => $descriptor['fingerprint'],
+            ]);
         }
 
         $outline = isset($args['outline']) && is_string($args['outline']) ? trim($args['outline']) : '';
@@ -480,6 +672,23 @@ final class ExternalAgentObjectDataService implements ExternalAgentObjectDataPro
             'compile_error' => $compileError,
             'mutated' => false,
         ];
+    }
+
+    /**
+     * specialized_features (FAQ / Featured Snippet / Meta Description) resolved with the internal
+     * Generator's workflow configuration. Never fails the read: a resolution error is reported inline.
+     *
+     * @return array<string, mixed>
+     */
+    private function specializedView(?SeoProjectTask $task, ?SeoArticle $article): array
+    {
+        try {
+            $specialized = app(ExternalAgentSpecializedFeatureService::class);
+
+            return $specialized->publicView($specialized->resolve($task, $article));
+        } catch (\Throwable $e) {
+            return ['source' => 'error', 'error' => $e->getMessage(), 'any_required' => null];
+        }
     }
 
     /**

@@ -477,6 +477,9 @@ final class ArticlePromptRunHistoryService
                     if (($snapshot['generation_source'] ?? '') === 'product_review_template') {
                         $promptName = 'Review';
                     }
+                    if (($snapshot['source'] ?? '') === 'external_agent') {
+                        $promptName = trim((string) ($snapshot['display_name'] ?? '')) ?: 'External Agent — '.$promptName;
+                    }
 
                     return $this->normalizePromptItem(
                         [

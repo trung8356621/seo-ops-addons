@@ -55,6 +55,10 @@ final class ChangeContentProjectWriterHandler extends AbstractPublishingHandler
                 );
             }
 
+            if ($command->isSwap()) {
+                return $this->handleSwap($command, $actor, $project);
+            }
+
             return $this->businessLock->withLock(
                 $this->businessLock->projectSchedule($projectId),
                 function () use ($project, $projectId, $command, $actor): ContentProjectActionResult {
@@ -91,5 +95,86 @@ final class ChangeContentProjectWriterHandler extends AbstractPublishingHandler
                 },
             );
         });
+    }
+
+    /**
+     * Swap mode: same authorization as single change, applied to BOTH projects; both business
+     * locks held (id order) while the service swaps inside one DB transaction.
+     */
+    private function handleSwap(
+        ChangeContentProjectWriterCommand $command,
+        ActorContext $actor,
+        \Omnichannel\Addons\ContentProjects\Models\SeoProject $project,
+    ): ContentProjectActionResult {
+        $projectId = (int) $project->getKey();
+        $invalidTarget = fn (): ContentProjectActionResult => ContentProjectActionResult::fail(
+            ContentProjectActionCodes::VALIDATION_FAILED,
+            (string) __('seo-content-ai::filament.projects.change_writer_swap_invalid_target'),
+            $projectId,
+        );
+
+        try {
+            $swapProject = $this->resolveProject((string) $command->swapWithProjectRef);
+        } catch (\RuntimeException|InvalidArgumentException) {
+            return $invalidTarget();
+        }
+        $swapProjectId = (int) $swapProject->getKey();
+        if ($swapProjectId === $projectId) {
+            return $invalidTarget();
+        }
+
+        $this->tenantGuard->assertCanAccessProject($swapProject, $actor);
+        $swapSiteId = (int) ($swapProject->site_id ?? 0);
+        if ($swapSiteId > 0 && ! SeoAccessControl::canAccessSite($swapSiteId)) {
+            return ContentProjectActionResult::fail(
+                ContentProjectActionCodes::FORBIDDEN,
+                (string) __('seo-content-ai::filament.projects.change_writer_forbidden'),
+                $projectId,
+            );
+        }
+
+        $expectedCurrent = $command->expectedCurrentWriterId ?? (int) ($project->user_id ?? 0);
+        [$firstId, $secondId] = $projectId < $swapProjectId ? [$projectId, $swapProjectId] : [$swapProjectId, $projectId];
+
+        return $this->businessLock->withLock(
+            $this->businessLock->projectSchedule($firstId),
+            fn (): ContentProjectActionResult => $this->businessLock->withLock(
+                $this->businessLock->projectSchedule($secondId),
+                function () use ($project, $projectId, $swapProjectId, $command, $actor, $expectedCurrent): ContentProjectActionResult {
+                    $result = $this->changeWriter->swapWriters(
+                        $project,
+                        $swapProjectId,
+                        $expectedCurrent,
+                        $command->newWriterId,
+                    );
+
+                    if (($result['ok'] ?? false) !== true) {
+                        return ContentProjectActionResult::fail(
+                            (string) ($result['code'] ?? ContentProjectActionCodes::FAILED),
+                            (string) ($result['reason'] ?? ContentProjectActionCodes::FAILED),
+                            $projectId,
+                            metadata: is_array($result['metadata'] ?? null) ? $result['metadata'] : [],
+                        );
+                    }
+
+                    $metadata = [
+                        'swap_project_id' => $swapProjectId,
+                        'from_user_id' => (int) $result['project_from_user_id'],
+                        'to_user_id' => (int) $result['project_to_user_id'],
+                        'articles_synced' => (int) $result['articles_synced'],
+                        'swap_articles_synced' => (int) $result['swap_articles_synced'],
+                        'actor_id' => $actor->actorId,
+                    ];
+                    RuntimeLogger::info('content_project_writers_swapped', ['project_id' => $projectId] + $metadata);
+
+                    return ContentProjectActionResult::ok(
+                        ContentProjectActionCodes::PROJECT_WRITERS_SWAPPED,
+                        (string) __('seo-content-ai::filament.projects.change_writer_swap_completed'),
+                        $projectId,
+                        metadata: $metadata,
+                    );
+                },
+            ),
+        );
     }
 }

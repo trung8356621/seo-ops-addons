@@ -228,8 +228,17 @@ final class CtaBlockRenderer
             if ($section['section_id'] !== $sectionId || $section['nodes'] === []) {
                 continue;
             }
+            // Never anchor after a trailing Featured Snippet / FAQ marker: the CTA stays before them, so
+            // the snippet keeps its canonical position directly before the FAQ section.
+            $nodes = $section['nodes'];
+            for ($i = count($nodes) - 1; $i >= 0; $i--) {
+                $node = $nodes[$i];
+                if (! ($node instanceof DOMElement && CtaSectionMap::isProtected($node))) {
+                    return $node;
+                }
+            }
 
-            return $section['nodes'][array_key_last($section['nodes'])];
+            return $nodes[array_key_last($nodes)];
         }
 
         return null;

@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Omnichannel\Addons\ContentProjects\Filament\Pages;
 
+use Omnichannel\Addons\AiPrompt\Support\ArticleGenerationModePreference;
 use Omnichannel\Addons\ContentProjects\Models\SeoContentGenerationLock;
 use Omnichannel\Addons\ContentProjects\Models\SeoContentGlobalBatch;
 use Omnichannel\Addons\ContentProjects\Services\ContentProject\Application\ActorContext;
@@ -78,7 +79,7 @@ final class GlobalMonthlyGeneratorPage extends SeoPanelPage
     public function mount(): void
     {
         $this->planningMonth = ContentProjectMonthContext::normalize($this->planningMonth);
-        $this->aiCostPolicy = \Omnichannel\Addons\AiPrompt\Support\ArticleGenerationModePreference::modeForUserId(
+        $this->aiCostPolicy = ArticleGenerationModePreference::modeForUserId(
             Auth::id() !== null ? (int) Auth::id() : null,
         );
         $this->refreshLock();
@@ -135,7 +136,7 @@ final class GlobalMonthlyGeneratorPage extends SeoPanelPage
     public function updatedAiCostPolicy(): void
     {
         $userId = Auth::id() !== null ? (int) Auth::id() : 0;
-        $this->aiCostPolicy = \Omnichannel\Addons\AiPrompt\Support\ArticleGenerationModePreference::persistModeForUserId(
+        $this->aiCostPolicy = ArticleGenerationModePreference::persistModeForUserId(
             $userId,
             $this->aiCostPolicy,
         );

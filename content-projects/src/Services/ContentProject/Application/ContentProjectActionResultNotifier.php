@@ -89,6 +89,10 @@ final class ContentProjectActionResultNotifier
             return (string) __('seo-content-ai::filament.projects.change_writer_completed');
         }
 
+        if ($result->code === ContentProjectActionCodes::PROJECT_WRITERS_SWAPPED) {
+            return (string) __('seo-content-ai::filament.projects.change_writer_swap_completed');
+        }
+
         return $result->code;
     }
 

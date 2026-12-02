@@ -45,13 +45,15 @@ import { EditorSessionClient, getOrCreateClientInstanceId } from './utils/editor
 import { bindEditorDocumentRevision } from './utils/editorDocumentRevision';
 import {
     BOOTSTRAP_DIVERGENT_DRAFT_REASON,
-    BOOTSTRAP_RECOVERY_ACTION_EVENT,
     DOCUMENT_CONFLICT_EVENT,
     DOCUMENT_CONFLICT_STATE,
     getDocumentConflictBlockedDetail,
     getDocumentConflictState,
     isDocumentConflictBlocked,
+    openConflictCompare,
     reloadArticleAfterDocumentConflict,
+    scheduleRemoteChangeCheck,
+    SERVER_VERSION_ADVANCED_EVENT,
 } from './utils/editorDocumentConflictRecovery';
 import { createArticleEditorTabChannel } from './utils/articleEditorTabChannel';
 import {
@@ -741,12 +743,11 @@ function ExclusiveLockScreen({
     onRetry,
     onBack = null,
     onReload = null,
-    onRestoreLocal = null,
-    onUseServer = null,
+    onCompare = null,
     reasonCode = null,
     status = null,
 }) {
-    if (!lockInfo && !onRetry && !reasonCode && !onReload && !onRestoreLocal && !onUseServer) {
+    if (!lockInfo && !onRetry && !reasonCode && !onReload && !onCompare) {
         return null;
     }
 
@@ -766,9 +767,9 @@ function ExclusiveLockScreen({
     if (archived) {
         title = t('editor_archived_title');
         body = t('editor_archived_body');
-    } else if (bootstrapDivergent) {
+    } else if (conflict && typeof onCompare === 'function') {
         title = t('editor_conflict_title');
-        body = t('editor_bootstrap_divergent_body');
+        body = bootstrapDivergent ? t('editor_bootstrap_divergent_body') : t('editor_conflict_compare_body');
     } else if (conflict) {
         title = t('editor_conflict_title');
         body = t('editor_conflict_body');
@@ -777,14 +778,12 @@ function ExclusiveLockScreen({
         body = t('editor_session_unavailable_body');
     }
 
-    const showBootstrapActions = bootstrapDivergent
-        && typeof onRestoreLocal === 'function'
-        && typeof onUseServer === 'function';
+    const showCompare = conflict && typeof onCompare === 'function';
     const showRetry = typeof onRetry === 'function' && !archived && !conflict;
-    const showReload = typeof onReload === 'function' && (unavailable || (conflict && !showBootstrapActions));
+    const showReload = typeof onReload === 'function' && (unavailable || (conflict && !showCompare));
     const showBack = typeof onBack === 'function' && !conflict;
     const reloadLabel = conflict ? t('editor_conflict_reload') : t('editor_session_reload');
-    const hasActions = showRetry || showReload || showBack || showBootstrapActions;
+    const hasActions = showRetry || showReload || showBack || showCompare;
 
     return (
         <div
@@ -813,23 +812,15 @@ function ExclusiveLockScreen({
                 <p className="seo-editor-exclusive-lock-screen__body">{body}</p>
                 {hasActions ? (
                     <div className="seo-editor-exclusive-lock-screen__actions">
-                        {showBootstrapActions ? (
-                            <>
-                                <button
-                                    type="button"
-                                    className="seo-editor-exclusive-lock-screen__btn"
-                                    onClick={onRestoreLocal}
-                                >
-                                    {t('editor_draft_restore_action_restore')}
-                                </button>
-                                <button
-                                    type="button"
-                                    className="seo-editor-exclusive-lock-screen__btn seo-editor-exclusive-lock-screen__btn--muted"
-                                    onClick={onUseServer}
-                                >
-                                    {t('editor_draft_restore_action_keep_server')}
-                                </button>
-                            </>
+                        {showCompare ? (
+                            <button
+                                type="button"
+                                className="seo-editor-exclusive-lock-screen__btn"
+                                data-seo-editor-conflict-compare="1"
+                                onClick={onCompare}
+                            >
+                                {t('editor_conflict_compare')}
+                            </button>
                         ) : null}
                         {showReload ? (
                             <button
@@ -1101,16 +1092,46 @@ function ArticleEditorWithSession(props) {
         reloadArticleAfterDocumentConflict();
     }, []);
 
-    const onBootstrapRestoreLocal = React.useCallback(() => {
-        window.dispatchEvent(new CustomEvent(BOOTSTRAP_RECOVERY_ACTION_EVENT, {
-            detail: { action: 'restore_local' },
-        }));
+    const compareInFlightRef = React.useRef(false);
+    const onDocumentConflictCompare = React.useCallback(async () => {
+        if (compareInFlightRef.current) {
+            return;
+        }
+        compareInFlightRef.current = true;
+        try {
+            const opened = await openConflictCompare();
+            if (!opened) {
+                // No local draft to compare (nothing unsaved) or no compare URL: reload keeps the
+                // existing safe path (draft, if any, is preserved by bootstrap recovery).
+                reloadArticleAfterDocumentConflict();
+            }
+        } finally {
+            compareInFlightRef.current = false;
+        }
     }, []);
 
-    const onBootstrapUseServer = React.useCallback(() => {
-        window.dispatchEvent(new CustomEvent(BOOTSTRAP_RECOVERY_ACTION_EVENT, {
-            detail: { action: 'use_server' },
-        }));
+    // Another device / tab / system saved a newer version: receive it when local is clean,
+    // otherwise block with "compare and choose" (never adopt the version under a stale body).
+    React.useEffect(() => {
+        // Always listening: re-acquire after a lost lease reports the newer version while the
+        // session is still read-only; the watcher itself waits until the session is writable.
+        const onServerAhead = (event) => {
+            scheduleRemoteChangeCheck({
+                incoming: Number(event?.detail?.incoming ?? 0) || 0,
+                source: String(event?.detail?.source ?? 'observe'),
+            });
+        };
+        const onVisible = () => {
+            if (document.visibilityState === 'visible') {
+                scheduleRemoteChangeCheck({ source: 'visibility' }, 300);
+            }
+        };
+        window.addEventListener(SERVER_VERSION_ADVANCED_EVENT, onServerAhead);
+        document.addEventListener('visibilitychange', onVisible);
+        return () => {
+            window.removeEventListener(SERVER_VERSION_ADVANCED_EVENT, onServerAhead);
+            document.removeEventListener('visibilitychange', onVisible);
+        };
     }, []);
 
     React.useEffect(() => {
@@ -1233,16 +1254,7 @@ function ArticleEditorWithSession(props) {
                                 : 'article_document_version_conflict'
                         }
                         onReload={onDocumentConflictReload}
-                        onRestoreLocal={
-                            documentConflictReason === BOOTSTRAP_DIVERGENT_DRAFT_REASON
-                                ? onBootstrapRestoreLocal
-                                : null
-                        }
-                        onUseServer={
-                            documentConflictReason === BOOTSTRAP_DIVERGENT_DRAFT_REASON
-                                ? onBootstrapUseServer
-                                : null
-                        }
+                        onCompare={onDocumentConflictCompare}
                     />
                 </div>
             ) : null}
@@ -1303,6 +1315,10 @@ function readArticleEditorBootstrap() {
             expectedUpdatedAt = String(core?.expectedUpdatedAt ?? core?.expected_updated_at ?? '').trim();
             expectedContentHash = String(core?.expectedContentHash ?? core?.expected_content_hash ?? '').trim();
             documentVersion = Math.max(1, Number(core?.documentVersion ?? core?.document_version ?? 1) || 1);
+            // AI/system body newer than the last Editor save → local draft recovery must ask, never auto-restore.
+            window.__SEO_EDITOR_SYSTEM_CONTENT_NEWER__ = core?.systemContentNewer === true || core?.system_content_newer === true;
+            // Conflict resolution reuses Article Revisions (compare & choose).
+            window.__SEO_EDITOR_REVISIONS_COMPARE_URL__ = String(core?.revisionsCompareUrl ?? core?.revisions_compare_url ?? '').trim();
             currentUserId = core?.currentUserId ?? core?.current_user_id ?? null;
             editorSessionConfig = core?.editorSession && typeof core.editorSession === 'object'
                 ? core.editorSession

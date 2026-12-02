@@ -678,6 +678,9 @@ class SeoPanelProvider extends PanelProvider
                 Route::post('/articles/{article}/revisions/restore', [SeoArticleRevisionController::class, 'restore'])
                     ->whereNumber('article')
                     ->name('seo.articles.revisions.restore');
+                Route::post('/articles/{article}/revisions/resolve-conflict', [SeoArticleRevisionController::class, 'resolveConflict'])
+                    ->whereNumber('article')
+                    ->name('seo.articles.revisions.resolve-conflict');
                 Route::get('/articles/wp-edit-redirect', ArticleWpEditRedirectController::class)
                     ->name('seo.articles.wp-edit-redirect.legacy');
             });

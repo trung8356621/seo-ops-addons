@@ -61,6 +61,9 @@ final class ContentProjectActionCodes
     /** Reassign execution writer (seo_projects.user_id) without lifecycle reset. */
     public const PROJECT_WRITER_CHANGED = 'project.writer_changed';
 
+    /** Swap writers between two execution projects atomically (Change Writer swap mode). */
+    public const PROJECT_WRITERS_SWAPPED = 'project.writers_swapped';
+
     public const PREVIEW_READY = 'preview.ready';
 
     public const IDEMPOTENT_REPLAY = 'idempotent.replay';

@@ -40,9 +40,9 @@ final class ArticleFaqGeneratorService
      *
      * @return array{faq_count: int, faqs: list<array<string, mixed>>, preview: true}
      */
-    public function generatePreview(SeoArticle $article, string $editorHtml = ''): array
+    public function generatePreview(SeoArticle $article, string $editorHtml = '', array $promptContext = []): array
     {
-        $faqs = $this->runFaqGeneration($article, $editorHtml);
+        $faqs = $this->runFaqGeneration($article, $editorHtml, $promptContext);
 
         if ($faqs === []) {
             return [
@@ -68,6 +68,7 @@ final class ArticleFaqGeneratorService
      */
     /**
      * @param  \App\Models\User|null  $editorUser  Owning editor session user when called from Article Editor
+     * @param  array<string, string>  $promptContext  item run context (tone, keyword) — see buildPromptVariables()
      */
     public function generate(
         SeoArticle $article,
@@ -75,9 +76,36 @@ final class ArticleFaqGeneratorService
         ?\App\Models\User $editorUser = null,
         ?string $editorSessionId = null,
         int|string|null $expectedDocumentVersion = null,
+        array $promptContext = [],
     ): array {
-        $faqs = $this->runFaqGeneration($article, $editorHtml);
+        $faqs = $this->runFaqGeneration($article, $editorHtml, $promptContext);
 
+        return $this->applyGeneratedFaqs(
+            $article,
+            $faqs,
+            $editorHtml,
+            $editorUser,
+            $editorSessionId,
+            $expectedDocumentVersion,
+        );
+    }
+
+    /**
+     * Domain persist of already generated + normalized FAQ items — exactly what {@see generate()} does
+     * after its AI call (seo_faqs + wp_faqs snapshot, WP source snapshot, FAQ slot materialization).
+     * Shared with the External Agent Single Final Submit (no AI call here).
+     *
+     * @param  list<array<string, mixed>>  $faqs
+     * @return array{faq_count: int, faqs: list<array<string, mixed>>, editor_html: string}
+     */
+    public function applyGeneratedFaqs(
+        SeoArticle $article,
+        array $faqs,
+        string $editorHtml = '',
+        ?\App\Models\User $editorUser = null,
+        ?string $editorSessionId = null,
+        int|string|null $expectedDocumentVersion = null,
+    ): array {
         // Domain persist — ngoài Hook runtime (caller responsibility).
         $this->faqEditor->saveFromEditor($article, $faqs);
         $this->extractDebug->clear($article);
@@ -112,17 +140,14 @@ final class ArticleFaqGeneratorService
     /**
      * @return list<array<string, mixed>>
      */
-    private function runFaqGeneration(SeoArticle $article, string $editorHtml = ''): array
+    private function runFaqGeneration(SeoArticle $article, string $editorHtml = '', array $promptContext = []): array
     {
         $prompt = $this->resolvePrompt();
-        $article->loadMissing(['site', 'faqs']);
-
-        $variables = $this->faqPromptVariables->buildForArticle($article, [
-            'faq_question' => '',
-            'faq_answer' => '',
-            'existing_faqs' => $this->summarizeExistingFaqs($article),
-        ]);
-        $variables = $this->withLegacyStructuredExecutionContract($variables);
+        // Editor: the unsaved editor HTML is the current body (canonical FAQ source).
+        if (trim($editorHtml) !== '' && trim((string) ($promptContext['body'] ?? '')) === '') {
+            $promptContext['body'] = $editorHtml;
+        }
+        $variables = $this->buildPromptVariables($article, $promptContext);
 
         $envelope = PromptHookExecutionInput::fromArray([
             'context' => [
@@ -165,6 +190,58 @@ final class ArticleFaqGeneratorService
         );
 
         return $faqs;
+    }
+
+    /**
+     * The Settings-bound FAQ prompt for read-only compile (External Agent). Same binding as
+     * {@see generate()} but never auto-installs the default FAQ prompt (no write on a read path):
+     * returns null when no prompt is bound.
+     */
+    public function resolvePromptForCompile(): ?SeoPrompt
+    {
+        $promptId = $this->workflowSettings->getBoundPromptId('article.faq.generate');
+        if ($promptId === null || $promptId <= 0) {
+            return null;
+        }
+        $prompt = SeoPrompt::query()->find($promptId);
+
+        return $prompt instanceof SeoPrompt ? $prompt : null;
+    }
+
+    /**
+     * Legacy-path prompt variables exactly as {@see runFaqGeneration()} sends them to PromptRunnerService
+     * (incl. the structured JSON contract flags). Reads only attributes/relations, so a transient
+     * (unsaved) Article with pre-set relations works too.
+     *
+     * Canonical FAQ input (ArticleFaqPromptVariablesService::buildForFaqGeneration): article body as the
+     * primary source, title + main keyword, site context, effective tone, language. $promptContext:
+     * body (override, e.g. Editor HTML / transient body after the Featured Snippet), tone and keyword of
+     * the item run. Shared by the internal Generator, External Agent and the Editor.
+     *
+     * @param  array<string, string>  $promptContext
+     * @return array<string, mixed>
+     */
+    public function buildPromptVariables(SeoArticle $article, array $promptContext = []): array
+    {
+        $article->loadMissing(['site', 'faqs']);
+
+        $variables = $this->faqPromptVariables->buildForFaqGeneration($article, array_merge(
+            array_intersect_key($promptContext, array_flip(['body', 'tone', 'keyword', 'target_audience'])),
+            ['mode' => 'generate', 'existing_faqs' => $this->summarizeExistingFaqs($article)],
+        ));
+
+        return $this->withLegacyStructuredExecutionContract($variables);
+    }
+
+    /**
+     * Normalize an externally produced FAQ output with the same normalizer/contract as the internal
+     * result (FAQ_INVALID_JSON / FAQ_INVALID_SCHEMA / FAQ_EMPTY_RESULT on failure).
+     *
+     * @return list<array{question: string, answer: string}>
+     */
+    public function normalizeExternalOutput(mixed $value): array
+    {
+        return $this->resultNormalizer->normalize($value);
     }
 
     /** @param array<string, mixed> $variables */

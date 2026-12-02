@@ -110,6 +110,17 @@ final class ArticleContentGenerationBadge
             ?? ''
         ));
 
+        // A proven single-pass generation can never be FREE + SPLIT: decisive without a cost class
+        // (e.g. External Agent, whose model/cost SEO-OPS does not know) — never fall back to an older run.
+        if ($shape === ArticleGenerationShape::SinglePass && $costClass === '') {
+            return [
+                'show_free_badge' => false,
+                'route_cost' => null,
+                'generation_shape' => $shape->value,
+                'generation_shape_source' => $source !== '' ? $source : null,
+            ];
+        }
+
         // Both dimensions must be proven — never infer FREE from shape alone or SPLIT from cost alone.
         if ($shape === null || $costClass === '') {
             return self::empty();
@@ -242,6 +253,22 @@ final class ArticleContentGenerationBadge
      */
     private static function classifyCandidates(array $candidates): array
     {
+        // The latest top-level content generation (orchestrator / content.generate) decides: a newer
+        // single-pass write (Paid Single, External Agent) supersedes an older FREE split run.
+        $topLevel = array_values(array_filter(
+            $candidates,
+            static fn (mixed $row): bool => $row instanceof PromptResult
+                && self::contentPriority(is_array($row->input_snapshot) ? $row->input_snapshot : []) >= 20,
+        ));
+        usort($topLevel, static fn (PromptResult $a, PromptResult $b): int => (int) $b->id <=> (int) $a->id);
+        foreach ($topLevel as $result) {
+            $classified = self::fromSnapshot(is_array($result->input_snapshot) ? $result->input_snapshot : []);
+            if ($classified['generation_shape'] !== null
+                && ($classified['route_cost'] !== null || $classified['generation_shape'] === ArticleGenerationShape::SinglePass->value)) {
+                return $classified;
+            }
+        }
+
         usort($candidates, static function (PromptResult $a, PromptResult $b): int {
             return self::contentPriority(is_array($b->input_snapshot) ? $b->input_snapshot : [])
                 <=> self::contentPriority(is_array($a->input_snapshot) ? $a->input_snapshot : [])
@@ -254,7 +281,8 @@ final class ArticleContentGenerationBadge
             }
             $snapshot = is_array($result->input_snapshot) ? $result->input_snapshot : [];
             $classified = self::fromSnapshot($snapshot);
-            if ($classified['generation_shape'] !== null && $classified['route_cost'] !== null) {
+            if ($classified['generation_shape'] !== null
+                && ($classified['route_cost'] !== null || $classified['generation_shape'] === ArticleGenerationShape::SinglePass->value)) {
                 return $classified;
             }
         }

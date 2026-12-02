@@ -236,6 +236,10 @@ final class ArticleEditorSessionService
                                 : null,
                         ]);
                         $this->assertContentHash($freshArticle, $expectedContentHash, $expectedDocumentVersion);
+                        $this->documentVersions->assertContentBase($freshArticle, $document['content_base_version'] ?? null, [
+                            'operation' => 'save_document.'.$saveMode,
+                            'editor_session_id' => (string) $freshSession->id,
+                        ]);
 
                         $result = LocalArticleSaveTimer::measure(
                             $articleId,
@@ -336,6 +340,10 @@ final class ArticleEditorSessionService
                     'editor_session_id' => (string) $freshSession->id,
                 ]);
                 $this->assertContentHash($freshArticle, $expectedContentHash, $expectedDocumentVersion);
+                $this->documentVersions->assertContentBase($freshArticle, $document['content_base_version'] ?? null, [
+                    'operation' => 'close_document',
+                    'editor_session_id' => (string) $freshSession->id,
+                ]);
 
                 $result = $persist($freshArticle, $document);
                 if (! ($result['success'] ?? false)) {

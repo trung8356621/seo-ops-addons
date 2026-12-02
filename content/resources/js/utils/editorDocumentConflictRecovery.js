@@ -8,9 +8,17 @@
  * preserve local recovery draft, stop mutations.
  */
 
-import { hashContent } from './articleEditorStorage';
+import {
+    clearDraft,
+    draftHasLocalChanges,
+    hashContent,
+    loadDraft,
+    writeConflictSnapshot,
+} from './articleEditorStorage';
+import { isArticleAutosaveLocked } from './articleAutosaveLock';
 import {
     acknowledgeDocumentVersion,
+    getBoundDocumentArticleId,
     getConfirmedDocumentVersion,
     logEditorDocumentRevision,
 } from './editorDocumentRevision';
@@ -33,6 +41,10 @@ let silentRetryUsed = false;
 
 export const BOOTSTRAP_DIVERGENT_DRAFT_REASON = 'bootstrap_divergent_draft';
 export const BOOTSTRAP_RECOVERY_ACTION_EVENT = 'seo-article-bootstrap-recovery-action';
+/** Live: another device / system saved a newer version while this tab has unsaved changes. */
+export const SERVER_ADVANCED_LOCAL_DIRTY_REASON = 'server_advanced_local_dirty';
+/** Fired by observeServerDocumentVersion when the server is ahead of the confirmed revision. */
+export const SERVER_VERSION_ADVANCED_EVENT = 'seo-article-server-version-advanced';
 
 /**
  * @returns {string}
@@ -390,13 +402,13 @@ export async function recoverFromDocumentVersionConflict(options = {}) {
             }
 
             if (decision.action === 'rebase_ack_only') {
-                rebaseDocumentConflictTokens(meta, {
-                    source: 'conflict_ack_only',
-                    requestId: options.requestId ?? null,
-                });
+                // Local body == last ACK base, server advanced. Adopting the new version while the
+                // editor still shows the OLD body would let the next edit overwrite the newer server
+                // content. Receive the server body instead (local proven clean -> nothing is lost).
                 settled = true;
                 clearDocumentConflictRecovery();
                 options.setSaveStatus?.('saved');
+                scheduleServerContentReload(decision.reason, { provenClean: true });
                 return {
                     recovered: true,
                     blocked: false,
@@ -470,13 +482,10 @@ export async function recoverFromDocumentVersionConflict(options = {}) {
                                     }
                                 }
                                 if (redecision.action === 'rebase_ack_only') {
-                                    rebaseDocumentConflictTokens(retryMeta, {
-                                        source: 'conflict_ack_only_after_retry',
-                                        requestId: options.requestId ?? null,
-                                    });
                                     settled = true;
                                     clearDocumentConflictRecovery();
                                     options.setSaveStatus?.('saved');
+                                    scheduleServerContentReload('ack_only_after_refresh', { provenClean: true });
                                     return {
                                         recovered: true,
                                         blocked: false,
@@ -551,11 +560,178 @@ export function reloadArticleAfterDocumentConflict() {
     window.location.reload();
 }
 
+function editorDraftScope() {
+    return {
+        articleId: getBoundDocumentArticleId() || Number(window.__SEO_ARTICLE_ID__ ?? 0) || 0,
+        connectionHash: typeof window.__SEO_EDITOR_CONNECTION_HASH__ === 'string'
+            ? window.__SEO_EDITOR_CONNECTION_HASH__
+            : (typeof window.__SEO_CONNECTION_HASH__ === 'string' ? window.__SEO_CONNECTION_HASH__ : ''),
+        siteId: Number(window.__SEO_ARTICLE_SITE_ID__ ?? 0) || 0,
+        userId: Number(window.__SEO_EDITOR_CURRENT_USER_ID__ ?? 0) || 0,
+    };
+}
+
+let serverReloadScheduled = false;
+
+/**
+ * Receive the newer server body (only when local has no unsaved delta). Bootstrap then takes the
+ * server version; a proven-clean draft is cleared first so it can never be "restored" over it.
+ *
+ * @param {string} reason
+ * @param {{ provenClean?: boolean }} [options]
+ */
+export function scheduleServerContentReload(reason, options = {}) {
+    if (typeof window === 'undefined' || serverReloadScheduled) {
+        return;
+    }
+    serverReloadScheduled = true;
+    logEditorDocumentRevision('remote_change_auto_reload', { reason });
+    window.setTimeout(() => {
+        if (options.provenClean === true) {
+            const scope = editorDraftScope();
+            if (scope.articleId > 0) {
+                clearDraft(scope.articleId, scope.connectionHash, { siteId: scope.siteId, userId: scope.userId });
+            }
+        }
+        window.__seoMarkIntentionalEditorClose?.();
+        window.location.reload();
+    }, 0);
+}
+
+let remoteCheckTimer = null;
+
+/**
+ * Server document is ahead of this tab (another device / tab / system writer saved).
+ * - No real local change -> reload and take the server version (no conflict UI).
+ * - Real unsaved local change -> keep the draft and block with "compare and choose".
+ *
+ * @param {{ incoming?: number, source?: string }} [detail]
+ * @param {number} [delayMs]
+ */
+export function scheduleRemoteChangeCheck(detail = {}, delayMs = 1200) {
+    if (typeof window === 'undefined') {
+        return;
+    }
+    if (remoteCheckTimer) {
+        window.clearTimeout(remoteCheckTimer);
+    }
+    remoteCheckTimer = window.setTimeout(() => {
+        remoteCheckTimer = null;
+        void evaluateRemoteChange(detail, 0);
+    }, Math.max(0, Number(delayMs) || 0));
+}
+
+async function evaluateRemoteChange(detail, attempt) {
+    if (typeof window === 'undefined' || window.__SEO_EDITOR_EXITING__ || serverReloadScheduled) {
+        return;
+    }
+    if (conflictState !== DOCUMENT_CONFLICT_STATE.IDLE) {
+        return;
+    }
+    // Session not writable yet (lease being re-acquired), own save in flight or editor mutation:
+    // check again shortly — the ACK / re-acquire may still explain or confirm the newer version.
+    if (window.__SEO_EDITOR_READ_ONLY__ || window.__seoEditorSaveInFlight || isArticleAutosaveLocked()) {
+        if (attempt < 5) {
+            window.setTimeout(() => { void evaluateRemoteChange(detail, attempt + 1); }, 1500);
+        }
+        return;
+    }
+
+    const refreshed = await refreshServerDocumentAuthority();
+    if (!refreshed && attempt < 5) {
+        // Lease renew failed (expired lease being re-acquired): retry after the session recovers.
+        window.setTimeout(() => { void evaluateRemoteChange(detail, attempt + 1); }, 1500);
+        return;
+    }
+    const confirmed = getConfirmedDocumentVersion() || 0;
+    const serverVersion = Number(refreshed?.actualVersion || detail?.incoming || 0) || 0;
+    if (confirmed <= 0 || serverVersion <= confirmed || conflictState !== DOCUMENT_CONFLICT_STATE.IDLE) {
+        return;
+    }
+
+    try {
+        window.__seoFlushArticleRecoveryDraft?.();
+    } catch {
+        // ignore
+    }
+    const scope = editorDraftScope();
+    const draft = scope.articleId > 0
+        ? loadDraft(scope.articleId, scope.connectionHash, { siteId: scope.siteId, userId: scope.userId })
+        : null;
+    const localChanged = !draft || draft.synced === true ? false : draftHasLocalChanges(draft);
+
+    logEditorDocumentRevision('remote_change_detected', {
+        source: detail?.source ?? null,
+        server_revision: serverVersion,
+        base_revision: confirmed,
+        local_changed: localChanged,
+    });
+
+    if (localChanged === false) {
+        scheduleServerContentReload('server_advanced_clean_local');
+        return;
+    }
+
+    // Unknown (no base snapshot) is treated as changed: never discard possibly unsaved work.
+    enterDocumentConflictBlocked({
+        reason: SERVER_ADVANCED_LOCAL_DIRTY_REASON,
+        server_document_version: serverVersion,
+    });
+    window.dispatchEvent(new CustomEvent('article-editor:save-status', {
+        detail: { status: 'conflict', label: 'Bài viết cần đồng bộ lại' },
+    }));
+}
+
+/**
+ * "So sánh và chọn phiên bản": hand the local draft to Article Revisions and open it.
+ * The local draft stays in storage until the revisions page reports a successful resolution.
+ *
+ * @returns {Promise<boolean>} false when no compare page / no local draft (caller falls back)
+ */
+export async function openConflictCompare() {
+    if (typeof window === 'undefined') {
+        return false;
+    }
+    const url = String(window.__SEO_EDITOR_REVISIONS_COMPARE_URL__ ?? '').trim();
+    const scope = editorDraftScope();
+    if (url === '' || scope.articleId <= 0) {
+        return false;
+    }
+    const detail = getDocumentConflictBlockedDetail();
+    const snapshot = writeConflictSnapshot(scope.articleId, scope.connectionHash, {
+        siteId: scope.siteId,
+        userId: scope.userId,
+        serverDocumentVersion: Number(detail?.server_document_version ?? 0) || null,
+        reason: String(detail?.reason ?? '') || null,
+    });
+    if (!snapshot) {
+        return false;
+    }
+    logEditorDocumentRevision('conflict_compare_opened', { reason: detail?.reason ?? null });
+
+    // Leaving the editor: freeze draft writes (the hand-off copy is final) and drop the lease.
+    window.__SEO_EDITOR_EXITING__ = true;
+    window.__seoMarkIntentionalEditorClose?.();
+    try {
+        const release = window.__seoEditorSessionClient?.release?.();
+        if (release && typeof release.then === 'function') {
+            await Promise.race([release, new Promise((resolve) => { window.setTimeout(resolve, 1500); })]);
+        }
+    } catch {
+        // best-effort
+    }
+    const joiner = url.includes('?') ? '&' : '?';
+    window.location.assign(`${url}${joiner}conflict=1`);
+
+    return true;
+}
+
 export function resetDocumentConflictRecoveryForTests() {
     conflictState = DOCUMENT_CONFLICT_STATE.IDLE;
     blockedDetail = {};
     inFlightRecovery = null;
     silentRetryUsed = false;
+    serverReloadScheduled = false;
     if (typeof window !== 'undefined') {
         delete window.__SEO_EDITOR_DOCUMENT_CONFLICT__;
         delete window.__SEO_EDITOR_DOCUMENT_CONFLICT_STATE__;
@@ -568,6 +744,11 @@ export default {
     DOCUMENT_CONFLICT_EVENT,
     BOOTSTRAP_DIVERGENT_DRAFT_REASON,
     BOOTSTRAP_RECOVERY_ACTION_EVENT,
+    SERVER_ADVANCED_LOCAL_DIRTY_REASON,
+    SERVER_VERSION_ADVANCED_EVENT,
+    scheduleRemoteChangeCheck,
+    scheduleServerContentReload,
+    openConflictCompare,
     getDocumentConflictState,
     getDocumentConflictBlockedDetail,
     isDocumentConflictBlocked,

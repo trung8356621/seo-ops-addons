@@ -110,6 +110,29 @@ final class ArticleEditorDocumentWriter
     {
         $prepared = $this->prepareCanonicalDocument($document);
 
+        // STALE = a non-JSON writer (AI / External Agent / WP sync) replaced articles.body after this JSON
+        // was saved. A client still based on that pre-write JSON (old tab, restored local draft) must not
+        // overwrite the newer body: refuse when it claims the stale hash as base or resubmits it unchanged.
+        $currentStatus = (string) ($article->editor_document_status ?? '');
+        $staleHash = trim((string) ($article->editor_document_hash ?? ''));
+        if ($currentStatus === ArticleEditorDocumentSchema::STATUS_STALE && $staleHash !== ''
+            && (($expectedHash !== null && hash_equals($staleHash, trim($expectedHash)))
+                || hash_equals($staleHash, (string) $prepared['hash']))) {
+            RuntimeLogger::warning('seo.editor.stale_document_save_rejected', [
+                'article_id' => (int) $article->getKey(),
+                'stale_editor_document_hash' => substr($staleHash, 0, 12),
+            ]);
+            throw new ArticleEditorDocumentException(
+                ArticleEditorDocumentErrorCode::HASH_CONFLICT,
+                'Editor document is based on content that was replaced after it was saved; reload the article.',
+                [
+                    'expected_editor_document_hash' => $expectedHash,
+                    'actual_editor_document_hash' => $staleHash,
+                    'editor_document_status' => $currentStatus,
+                ],
+            );
+        }
+
         if ($expectedHash !== null && $expectedHash !== '') {
             $currentHash = trim((string) ($article->editor_document_hash ?? ''));
             if ($currentHash !== '' && ! hash_equals($currentHash, $expectedHash)) {

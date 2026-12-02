@@ -123,9 +123,23 @@ final class ArticleFaqEditorService
             throw new \InvalidArgumentException('Prompt làm mới FAQ không tồn tại hoặc đã tắt.');
         }
 
-        $variables = $this->faqPromptVariables->buildForArticle($article, [
+        // Same canonical FAQ input as Generate (article body, title, keyword, site context, effective
+        // tone, language), in "renew" mode: rewrite this one item, return one JSON object.
+        $others = [];
+        $article->loadMissing('faqs');
+        foreach ($article->faqs as $faq) {
+            $q = trim((string) $faq->question);
+            if ($q === '' || $this->normalizeQuestion($q) === $this->normalizeQuestion($currentQuestion)) {
+                continue;
+            }
+            $a = trim(strip_tags((string) $faq->answer));
+            $others[] = 'Q: '.$q.($a !== '' ? "\nA: ".$a : '');
+        }
+        $variables = $this->faqPromptVariables->buildForFaqGeneration($article, [
+            'mode' => 'renew',
             'faq_question' => $currentQuestion,
             'faq_answer' => $currentAnswer,
+            'existing_faqs' => implode("\n\n", $others),
         ]);
 
         try {

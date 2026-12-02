@@ -50,72 +50,8 @@ final class PromptHookRuntimeEngine
             $this->flags->experimentalAllowlist(),
         );
 
-        $validated = $this->envelopeValidator->validate($definition, $envelope);
-        $locale = $this->localeResolver->resolve($definition->locale, $validated['context']);
-        $settings = $this->settingsResolver->resolve(
-            $definition,
-            [],
-            $validated['settings'],
-        );
-
-        $variables = array_merge(
-            $validated['input'],
-            $validated['previous_outputs'],
-            $settings['hook'],
-        );
-        $variables['_hook_key'] = $definition->key->value;
-        $articleId = isset($validated['context']['article_id']) ? (int) $validated['context']['article_id'] : 0;
-        if ($articleId > 0 && ! isset($variables['article_id'])) {
-            $variables['article_id'] = $articleId;
-        }
-
-        foreach ([
-            'project_task_id',
-            '_seo_project_task_id',
-            'project_item_id',
-            'project_id',
-            'content_project_id',
-            'run_id',
-            'project_run_id',
-            'run_item_id',
-            'node_id',
-            'stage',
-            'attempt',
-            'ai_generation_mode',
-            'ai_cost_policy',
-            '_item_generation_mode',
-            'explicit_connection_id',
-            '_explicit_connection_id',
-            'writing_contract',
-        ] as $contextKey) {
-            if (isset($validated['context'][$contextKey]) && ! isset($variables[$contextKey])) {
-                $variables[$contextKey] = $validated['context'][$contextKey];
-            }
-        }
-
-        $metadata = [
-            'prompt_id' => isset($validated['context']['prompt_id'])
-                ? (int) $validated['context']['prompt_id']
-                : (isset($validated['settings']['prompt_id']) ? (int) $validated['settings']['prompt_id'] : 0),
-            'variables' => $variables,
-        ];
-        if (($definition->template['source'] ?? '') === 'legacy_prompt_content') {
-            $legacy = trim((string) ($validated['context']['legacy_compiled_prompt'] ?? ''));
-            if ($legacy === '') {
-                throw new TemplateRenderFailed(
-                    'template.source=legacy_prompt_content requires context.legacy_compiled_prompt.',
-                );
-            }
-            $metadata['legacy_compiled_prompt'] = $legacy;
-        }
-
-        $request = $this->templateRenderer->render(
-            $definition,
-            $variables,
-            $locale,
-            $settings['model'],
-            $metadata,
-        );
+        ['validated' => $validated, 'locale' => $locale, 'settings' => $settings, 'request' => $request]
+            = $this->prepareRequest($definition, $envelope);
 
         $siteId = isset($validated['context']['site_id']) ? (int) $validated['context']['site_id'] : null;
         $this->budgetGuard->assertWithinBudget($hookKey, $siteId, (int) ($settings['model']['max_tokens'] ?? 0));
@@ -208,6 +144,127 @@ final class PromptHookRuntimeEngine
                 'usage_source' => $providerResponse->usageSource,
                 'output_contracts' => $request->metadata['output_contracts'] ?? [],
             ],
+        );
+    }
+
+    /**
+     * Validate + render a hook request exactly as {@see execute()} does, without budget, provider,
+     * audit or persistence. Shared by execute() and {@see renderPreview()}.
+     *
+     * @return array{validated: array<string, mixed>, locale: array{locale_code: string, language_name: string}, settings: array<string, mixed>, request: RenderedPromptRequest}
+     */
+    private function prepareRequest(PromptHookDefinition $definition, PromptHookExecutionInput $envelope): array
+    {
+        $validated = $this->envelopeValidator->validate($definition, $envelope);
+        $locale = $this->localeResolver->resolve($definition->locale, $validated['context']);
+        $settings = $this->settingsResolver->resolve(
+            $definition,
+            [],
+            $validated['settings'],
+        );
+
+        $variables = array_merge(
+            $validated['input'],
+            $validated['previous_outputs'],
+            $settings['hook'],
+        );
+        $variables['_hook_key'] = $definition->key->value;
+        $articleId = isset($validated['context']['article_id']) ? (int) $validated['context']['article_id'] : 0;
+        if ($articleId > 0 && ! isset($variables['article_id'])) {
+            $variables['article_id'] = $articleId;
+        }
+
+        foreach ([
+            'project_task_id',
+            '_seo_project_task_id',
+            'project_item_id',
+            'project_id',
+            'content_project_id',
+            'run_id',
+            'project_run_id',
+            'run_item_id',
+            'node_id',
+            'stage',
+            'attempt',
+            'ai_generation_mode',
+            'ai_cost_policy',
+            '_item_generation_mode',
+            'explicit_connection_id',
+            '_explicit_connection_id',
+            'writing_contract',
+        ] as $contextKey) {
+            if (isset($validated['context'][$contextKey]) && ! isset($variables[$contextKey])) {
+                $variables[$contextKey] = $validated['context'][$contextKey];
+            }
+        }
+
+        $metadata = [
+            'prompt_id' => isset($validated['context']['prompt_id'])
+                ? (int) $validated['context']['prompt_id']
+                : (isset($validated['settings']['prompt_id']) ? (int) $validated['settings']['prompt_id'] : 0),
+            'variables' => $variables,
+        ];
+        if (($definition->template['source'] ?? '') === 'legacy_prompt_content') {
+            $legacy = trim((string) ($validated['context']['legacy_compiled_prompt'] ?? ''));
+            if ($legacy === '') {
+                throw new TemplateRenderFailed(
+                    'template.source=legacy_prompt_content requires context.legacy_compiled_prompt.',
+                );
+            }
+            $metadata['legacy_compiled_prompt'] = $legacy;
+        }
+
+        $request = $this->templateRenderer->render(
+            $definition,
+            $variables,
+            $locale,
+            $settings['model'],
+            $metadata,
+        );
+
+        return ['validated' => $validated, 'locale' => $locale, 'settings' => $settings, 'request' => $request];
+    }
+
+    /**
+     * Read-only preview of the request a hook would send (External Agent prompt compile). No provider
+     * call, no budget record, no audit, no PromptResult.
+     *
+     * @return array{definition: PromptHookDefinition, request: RenderedPromptRequest, strategy: \Omnichannel\Addons\AiPrompt\PromptHooks\Provider\PromptStructuredStrategy, pipeline_input: array<string, mixed>}
+     */
+    public function renderPreview(string $hookKey, string $version, PromptHookExecutionInput $envelope, bool $allowExperimental = false): array
+    {
+        $definition = $this->registry->get($hookKey, $version);
+        $this->registry->assertExecutable(
+            $definition,
+            $allowExperimental || $this->flags->experimentalAllowed(),
+            $this->flags->experimentalAllowlist(),
+        );
+        $prepared = $this->prepareRequest($definition, $envelope);
+
+        return [
+            'definition' => $definition,
+            'request' => $prepared['request'],
+            'strategy' => $this->capabilityResolver->resolveStrategy($definition, $this->provider->capabilities()),
+            'pipeline_input' => is_array($prepared['validated']['input'] ?? null) ? $prepared['validated']['input'] : [],
+        ];
+    }
+
+    /**
+     * Normalize + validate an externally produced output through the hook's own output pipeline
+     * (same normalize/validation as a provider response). Throws PromptHookFailure when invalid.
+     *
+     * @param  array<string, mixed>  $input
+     * @return array<string, mixed>
+     */
+    public function normalizeExternalOutput(string $hookKey, string $version, string $text, array $input = []): array
+    {
+        $definition = $this->registry->get($hookKey, $version);
+
+        return $this->outputPipeline->process(
+            $definition,
+            ['text' => $text, 'finish_reason' => 'stop'],
+            null,
+            $input,
         );
     }
 

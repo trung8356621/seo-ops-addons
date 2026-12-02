@@ -5,8 +5,8 @@ declare(strict_types=1);
 namespace Omnichannel\Addons\AiPrompt\Filament\Resources\AiConnectionResource\Pages;
 
 use App\Api\ExternalAgent\ExternalAgentConnectionManager;
+use App\Api\ExternalAgent\ExternalAgentGuidePackage;
 use App\Api\ExternalAgent\ExternalAgentScopeCatalog;
-use App\Api\ExternalAgent\ExternalAgentSkillDocument;
 use App\Models\ExternalAgentConnection;
 use Filament\Actions\Action;
 use Filament\Forms;
@@ -177,12 +177,12 @@ class EditExternalAgentApiConnection extends ResourcePage implements HasForms
     protected function getHeaderActions(): array
     {
         return [
-            Action::make('download_skill')
-                ->label(__('seo-content-ai::filament.api_connections.external_agent_download_skill'))
-                ->tooltip(__('seo-content-ai::filament.api_connections.external_agent_download_skill_help'))
+            Action::make('download_agent_guide')
+                ->label(__('seo-content-ai::filament.api_connections.external_agent_download_guide'))
+                ->tooltip(__('seo-content-ai::filament.api_connections.external_agent_download_guide_help'))
                 ->icon('heroicon-o-arrow-down-tray')
                 ->color('gray')
-                ->action(fn (): StreamedResponse => $this->downloadSkill()),
+                ->action(fn (): StreamedResponse => $this->downloadAgentGuide()),
             Action::make('test_connection')
                 ->label(__('seo-content-ai::filament.api_connections.test_connection'))
                 ->icon('heroicon-o-signal')
@@ -290,19 +290,22 @@ class EditExternalAgentApiConnection extends ResourcePage implements HasForms
     }
 
     /**
-     * Shared SKILL.md (one file for every MCP-compatible agent). Contains the MCP Server URL only —
-     * never the API Key, raw prompts or customer data.
+     * Agent guide ZIP (AGENTS.md router + README + module Skill/Prompts) shared by every MCP-compatible
+     * agent. Contains the MCP Server URL only — never the API Key, raw prompts or customer data.
      */
-    public function downloadSkill(): StreamedResponse
+    public function downloadAgentGuide(): StreamedResponse
     {
-        $content = app(ExternalAgentSkillDocument::class)->render();
+        $content = app(ExternalAgentGuidePackage::class)->buildZip();
 
         return response()->streamDownload(
             static function () use ($content): void {
                 echo $content;
             },
-            ExternalAgentSkillDocument::FILENAME,
-            ['Content-Type' => 'text/markdown; charset=UTF-8'],
+            ExternalAgentGuidePackage::FILENAME,
+            [
+                'Content-Type' => ExternalAgentGuidePackage::CONTENT_TYPE,
+                'Content-Length' => (string) strlen($content),
+            ],
         );
     }
 

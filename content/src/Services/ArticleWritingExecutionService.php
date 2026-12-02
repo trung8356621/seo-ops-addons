@@ -75,6 +75,7 @@ class ArticleWritingExecutionService
             $variables,
             (int) (auth()->id() ?? 0) ?: null,
         );
+        $variables = $this->stampMetaDescriptionOwnership($variables, $article);
 
         if ($context->generationStrategy !== null && trim($context->generationStrategy) !== '') {
             $variables['generation_strategy'] = trim($context->generationStrategy);
@@ -209,6 +210,7 @@ class ArticleWritingExecutionService
         $variables['prompt_id'] = $promptId;
         $variables['hook_key'] = self::HOOK_KEY;
         $variables['retry_or_rerun'] = 'retry';
+        $variables = $this->stampMetaDescriptionOwnership($variables, $context->taskContext?->article);
         if (isset($snapshot['article_length'])) {
             $variables['article_length'] = $snapshot['article_length'];
         }
@@ -1454,7 +1456,7 @@ class ArticleWritingExecutionService
             : [];
 
         return app(\Omnichannel\Addons\Content\Services\SpecializedWorkflow\ArticleFaqWorkflowIntegration::class)
-            ->apply($article, $features);
+            ->apply($article, $features, \Omnichannel\Addons\Content\Services\SpecializedWorkflow\ArticleFaqWorkflowIntegration::promptContextFromVariables($variables));
     }
 
     /** @param array<string, mixed> $variables @return array<string, mixed> */
@@ -1469,6 +1471,19 @@ class ArticleWritingExecutionService
     }
 
     /** @param array<string, mixed> $variables @return array<string, mixed> */
+    /**
+     * Meta Description owner for this run, from the real workflow request map and the Article state
+     * before Writing persists (specialized Meta owns it only when it will run and no meta exists).
+     *
+     * @param  array<string, mixed>  $variables
+     * @return array<string, mixed>
+     */
+    private function stampMetaDescriptionOwnership(array $variables, ?SeoArticle $article): array
+    {
+        return app(\Omnichannel\Addons\Content\Services\SpecializedWorkflow\ArticleMetadataWorkflowIntegration::class)
+            ->stampWritingOwnership($variables, $article);
+    }
+
     private function applyMetaDescriptionWorkflow(SeoArticle $article, array $variables): array
     {
         $features = is_array($variables['specialized_features'] ?? null)

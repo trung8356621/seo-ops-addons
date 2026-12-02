@@ -43,6 +43,7 @@ final class ArticleEditorActionRequest extends FormRequest
             'expected_updated_at' => ['nullable', 'string'],
             'expected_content_hash' => ['nullable', 'string'],
             'expected_document_version' => ['nullable', 'integer', 'min:1'],
+            'content_base_version' => ['nullable', 'integer', 'min:1'],
             'editor_session_id' => ['nullable', 'uuid'],
             'save_mode' => ['nullable', 'string', 'in:autosave,explicit'],
             'close_reason' => ['nullable', 'string', 'max:64'],

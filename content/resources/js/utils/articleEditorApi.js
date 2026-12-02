@@ -96,6 +96,8 @@ export function applyEditorDocumentAck(ack) {
     if (stale) {
         return;
     }
+    // Acknowledged save: content no longer lags as a recovered local draft.
+    window.__SEO_EDITOR_CONTENT_BASE_VERSION__ = null;
 
     const editorHash = String(
         ack.editor_document_hash
@@ -248,6 +250,11 @@ export function buildArticleEditorApiPayload(editorBundle, wire, owners = {}) {
         editor_session_id: sessionClient?.sessionId || null,
         article_id: articleId || null,
     };
+    // Version the submitted content was written against when it came from a recovered local draft.
+    const contentBaseVersion = Number(window.__SEO_EDITOR_CONTENT_BASE_VERSION__ ?? 0) || 0;
+    if (contentBaseVersion > 0) {
+        payload.content_base_version = contentBaseVersion;
+    }
 
     if (flushContent) {
         payload.html = String(editorBundle?.html ?? '');

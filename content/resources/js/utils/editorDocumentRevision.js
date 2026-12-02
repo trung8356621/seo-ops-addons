@@ -110,6 +110,13 @@ export function getConfirmedDocumentVersion() {
 }
 
 /**
+ * @returns {number} Article bound to this editor runtime (0 when unbound).
+ */
+export function getBoundDocumentArticleId() {
+    return boundArticleId;
+}
+
+/**
  * @returns {{ source: string|null, requestId: string|null, at: number, version: number }}
  */
 export function getLastDocumentVersionAck() {
@@ -203,6 +210,12 @@ export function observeServerDocumentVersion(version, meta = {}) {
             source: lastObserved.source,
             request_id: meta.requestId ?? null,
         });
+        // Observe only (never adopt): the editor decides receive-server vs conflict.
+        if (typeof window !== 'undefined' && meta.source !== 'authority_refresh') {
+            window.dispatchEvent(new CustomEvent('seo-article-server-version-advanced', {
+                detail: { incoming, confirmed: current, source: lastObserved.source },
+            }));
+        }
     }
 
     return current;

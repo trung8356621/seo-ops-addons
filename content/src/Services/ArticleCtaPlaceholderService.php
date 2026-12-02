@@ -228,13 +228,17 @@ final class ArticleCtaPlaceholderService
      *  - Placeholder CHƯA có giá trị → tự thêm "biến trắng" vào CTA domain (để điền sau),
      *    placeholder được giữ nguyên cho tới khi có giá trị.
      *
+     * $registerBlankTypes=false is the side-effect-free preview (dry-run / prompt compile): placeholders
+     * are replaced and highlighted exactly like publish, but missing CTA types are only reported in
+     * would_add_blank_types and the Site CTA configuration is NOT written.
+     *
      * @param  list<array<string, mixed>>  $faqs
-     * @return array{html: string, faqs: list<array<string, mixed>>, added_blank_types: list<string>}
+     * @return array{html: string, faqs: list<array<string, mixed>>, added_blank_types: list<string>, would_add_blank_types: list<string>}
      */
-    public function applyForPublish(Site|int|null $site, string $html, array $faqs = []): array
+    public function applyForPublish(Site|int|null $site, string $html, array $faqs = [], bool $registerBlankTypes = true): array
     {
         if ($site === null) {
-            return ['html' => $html, 'faqs' => $faqs, 'added_blank_types' => []];
+            return ['html' => $html, 'faqs' => $faqs, 'added_blank_types' => [], 'would_add_blank_types' => []];
         }
 
         $faqText = [];
@@ -250,11 +254,11 @@ final class ArticleCtaPlaceholderService
         $usedTypes = $this->detectPlaceholderTypes($html, ...$faqText);
 
         $added = [];
+        $missing = [];
         if ($usedTypes !== []) {
             $values = $this->resolveValuesForSite($site);
             unset($values['_phone_pool'], $values['_email_pool']);
 
-            $missing = [];
             foreach ($usedTypes as $type) {
                 if ($type === 'website') {
                     continue;
@@ -285,7 +289,7 @@ final class ArticleCtaPlaceholderService
                 }
             }
 
-            if ($missing !== []) {
+            if ($missing !== [] && $registerBlankTypes) {
                 $added = $this->promptContext->addBlankCtaTypes($site, $missing);
             }
         }
@@ -297,6 +301,7 @@ final class ArticleCtaPlaceholderService
             'html' => $this->highlightBlankPlaceholdersInHtml($html, $site),
             'faqs' => $this->highlightBlankPlaceholdersInFaqs($faqs, $site),
             'added_blank_types' => $added,
+            'would_add_blank_types' => $registerBlankTypes ? [] : array_values(array_unique($missing)),
         ];
     }
 

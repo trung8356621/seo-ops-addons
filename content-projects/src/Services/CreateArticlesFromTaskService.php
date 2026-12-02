@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace Omnichannel\Addons\ContentProjects\Services;
 
 
+use Omnichannel\Addons\ContentProjects\Support\SpecializedWorkflow\FaqOutlineRequestInstruction;
 use Omnichannel\Addons\Content\Services\ArticleImproveExecutionService;
 use Omnichannel\Addons\Content\Services\ArticleOutlineResolver;
 use Omnichannel\Addons\Content\Services\ArticleWritingExecutionService;
@@ -47,7 +48,7 @@ use Illuminate\Support\Str;
 
 class CreateArticlesFromTaskService
 {
-    private const FAQ_OUTLINE_INPUT_INSTRUCTION = 'Include one FAQ position before the conclusion. Use the exact heading `## Câu hỏi thường gặp`, assign zero target words, and do not generate FAQ questions or answers.';
+    private const FAQ_OUTLINE_INPUT_INSTRUCTION = FaqOutlineRequestInstruction::TEXT;
 
     public function __construct(
         private readonly SeoCreateArticleSettingsService $settings,
@@ -1493,9 +1494,7 @@ class CreateArticlesFromTaskService
         TaskTestContext $context,
         SeoTask $task,
     ): TaskTestContext {
-        if (! (bool) config('specialized-workflow.requests_enabled', false)
-            || ! (bool) config('specialized-workflow.faq_enabled', false)
-        ) {
+        if (! FaqOutlineRequestInstruction::enabled()) {
             return $context;
         }
 
@@ -1505,14 +1504,11 @@ class CreateArticlesFromTaskService
         }
 
         $variables = $context->variables;
-        $input = trim((string) ($variables['input'] ?? ''));
-        if (str_contains($input, self::FAQ_OUTLINE_INPUT_INSTRUCTION)) {
+        if (str_contains(trim((string) ($variables['input'] ?? '')), self::FAQ_OUTLINE_INPUT_INSTRUCTION)) {
             return $context;
         }
 
-        $variables['input'] = trim($input."\n\n".self::FAQ_OUTLINE_INPUT_INSTRUCTION);
-
-        return $context->withVariables($variables);
+        return $context->withVariables(FaqOutlineRequestInstruction::apply($variables));
     }
 
     /**

@@ -266,10 +266,18 @@ export class EditorSessionClient {
                 }
 
                 this.sessionId = String(data?.session?.id ?? '');
-                this.setDocumentVersion(
-                    data?.article?.document_version ?? this.documentVersion,
-                    { source: 'acquire' },
-                );
+                const acquiredVersion = Number(data?.article?.document_version ?? 0) || 0;
+                if (this.documentVersion > 0 && acquiredVersion > this.documentVersion) {
+                    // Re-acquire after an idle lease loss while another device / tab saved: never
+                    // adopt the newer version under the old editor body (next save would silently
+                    // overwrite it). Observe only — the editor receives the server body or blocks.
+                    observeServerDocumentVersion(acquiredVersion, { source: 'acquire' });
+                } else {
+                    this.setDocumentVersion(
+                        data?.article?.document_version ?? this.documentVersion,
+                        { source: 'acquire' },
+                    );
+                }
                 this.lockStatus = 'owned';
                 this.readOnly = false;
                 this.lockInfo = null;
@@ -630,6 +638,8 @@ export class EditorSessionClient {
             if (data?.document_version != null) {
                 window.__SEO_EDITOR_DOCUMENT_VERSION__ = this.documentVersion;
             }
+            // Content is now acknowledged at the current version (no longer a lagging recovered draft).
+            window.__SEO_EDITOR_CONTENT_BASE_VERSION__ = null;
             const ackHash = String(data?.content_hash ?? '').trim();
             if (ackHash !== '') {
                 const tokens = window.__SEO_EDITOR_CONFLICT__ || {};

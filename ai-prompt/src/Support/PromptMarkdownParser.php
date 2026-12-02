@@ -4,6 +4,20 @@ declare(strict_types=1);
 
 namespace Omnichannel\Addons\AiPrompt\Support;
 
+/**
+ * SeoPrompt markdown_content → Prompt Parts.
+ *
+ * A part starts ONLY at a top-level `# <Role>` heading whose label maps to a known role
+ * (Vai trò, Bối cảnh, Nhiệm vụ, …; optional `: name`). Every other `#` line — a free-form
+ * prompt title, an H1 inside an output example, or anything inside a fenced code block —
+ * is prompt content and is kept verbatim in the current part.
+ *
+ * Lossless rules:
+ *  - Text before the first role heading becomes a leading `context` part (never dropped).
+ *  - A prompt with `#` lines but no role heading is one `context` part (same bucket the
+ *    previous parser assigned to unknown headings), with its headings preserved.
+ *  - A prompt without any `#` heading keeps the single `task` fallback.
+ */
 final class PromptMarkdownParser
 {
     /**
@@ -16,26 +30,20 @@ final class PromptMarkdownParser
             return [];
         }
 
-        $segments = preg_split('/^#\s+([^\n]+)/m', $markdown, -1, PREG_SPLIT_DELIM_CAPTURE);
-        if (! is_array($segments) || count($segments) < 2) {
+        $sections = self::splitOnRoleHeadings($markdown);
+        if ($sections === null) {
             return self::singlePartFallback($markdown);
         }
-
-        array_shift($segments);
 
         $parts = [];
         $position = 0;
 
-        for ($i = 0; $i < count($segments); $i += 2) {
-            $header = trim((string) ($segments[$i] ?? ''));
-            $content = trim((string) ($segments[$i + 1] ?? ''));
-
-            if ($header === '' || $content === '') {
+        foreach ($sections as $section) {
+            $role = $section['role'];
+            $content = trim($section['content']);
+            if ($content === '') {
                 continue;
             }
-
-            [$normalizedHeader, $name] = self::extractHeaderAndName($header);
-            $role = self::mapHeaderToRole($normalizedHeader);
 
             [$content, $meta] = self::extractMeta($role, $content);
 
@@ -45,7 +53,7 @@ final class PromptMarkdownParser
 
             $parts[] = [
                 'role' => $role,
-                'name' => $name,
+                'name' => $section['name'],
                 'content' => $content,
                 'meta' => $meta,
                 'position' => $position++,
@@ -57,6 +65,85 @@ final class PromptMarkdownParser
         }
 
         return self::singlePartFallback($markdown);
+    }
+
+    /**
+     * Line scanner (fence-aware). Returns null when the markdown has no top-level `#` heading at all.
+     *
+     * @return list<array{role: string, name: ?string, content: string}>|null
+     */
+    private static function splitOnRoleHeadings(string $markdown): ?array
+    {
+        $lines = preg_split('/\R/u', $markdown) ?: [];
+        $sections = [];
+        $current = ['role' => 'context', 'name' => null, 'lines' => []];
+        $fence = null;
+        $sawHeading = false;
+
+        foreach ($lines as $line) {
+            $fenceMarker = self::fenceMarker($line);
+            if ($fence !== null) {
+                $current['lines'][] = $line;
+                if ($fenceMarker !== null && str_starts_with($fenceMarker, $fence) && self::isFenceClose($line)) {
+                    $fence = null;
+                }
+
+                continue;
+            }
+            if ($fenceMarker !== null) {
+                $fence = $fenceMarker[0] === '`' ? '```' : '~~~';
+                $current['lines'][] = $line;
+
+                continue;
+            }
+
+            if (preg_match('/^#\s+(.+?)\s*#*\s*$/u', $line, $m) === 1) {
+                $sawHeading = true;
+                [$label, $name] = self::extractHeaderAndName(trim($m[1]));
+                $role = self::roleForHeader($label);
+                if ($role !== null) {
+                    $sections[] = $current;
+                    $current = ['role' => $role, 'name' => $name, 'lines' => []];
+
+                    continue;
+                }
+            }
+
+            $current['lines'][] = $line;
+        }
+        $sections[] = $current;
+
+        if (! $sawHeading) {
+            return null;
+        }
+
+        $out = [];
+        foreach ($sections as $section) {
+            $out[] = [
+                'role' => $section['role'],
+                'name' => $section['name'],
+                'content' => implode("\n", $section['lines']),
+            ];
+        }
+
+        return $out;
+    }
+
+    /**
+     * Opening/closing fence run (``` or ~~~, up to 3 leading spaces), or null.
+     */
+    private static function fenceMarker(string $line): ?string
+    {
+        if (preg_match('/^ {0,3}(`{3,}|~{3,})/', $line, $m) === 1) {
+            return $m[1];
+        }
+
+        return null;
+    }
+
+    private static function isFenceClose(string $line): bool
+    {
+        return preg_match('/^ {0,3}(`{3,}|~{3,})\s*$/', $line) === 1;
     }
 
     /**
@@ -99,7 +186,10 @@ final class PromptMarkdownParser
         return [$head, $name !== '' ? $name : null];
     }
 
-    private static function mapHeaderToRole(string $header): string
+    /**
+     * Known role label → role; null for any other heading (kept as content).
+     */
+    private static function roleForHeader(string $header): ?string
     {
         $header = mb_strtolower(trim($header));
 
@@ -111,7 +201,7 @@ final class PromptMarkdownParser
             'ràng buộc tổng', 'ràng buộc tổng (global)', 'global_constraints', 'global constraints' => 'global_constraints',
             'nhiệm vụ', 'task' => 'task',
             'nhiệm vụ phụ thuộc', 'nhiệm vụ con', 'sub_task', 'sub-task' => 'sub_task',
-            default => 'context',
+            default => null,
         };
     }
 
@@ -122,29 +212,15 @@ final class PromptMarkdownParser
     {
         $meta = [];
 
-        $rulesMarkers = ['Quy tắc:', 'Quy tắc', 'Rules:', 'Rules'];
-        foreach ($rulesMarkers as $marker) {
-            [$content, $rules] = self::splitByMarker($content, $marker);
-            if ($rules !== null && $rules !== '') {
-                $meta['rules'] = $rules;
-                break;
-            }
+        [$content, $rules] = self::splitByMarker($content, ['Quy tắc', 'Rules']);
+        if ($rules !== null && $rules !== '') {
+            $meta['rules'] = $rules;
         }
 
         if ($role === 'sub_task') {
-            $specificMarkers = [
-                'Ràng buộc riêng (sub-prompt):',
-                'Ràng buộc riêng (sub-prompt)',
-                'Specific constraints:',
-                'Specific constraints',
-            ];
-
-            foreach ($specificMarkers as $marker) {
-                [$content, $specific] = self::splitByMarker($content, $marker);
-                if ($specific !== null && $specific !== '') {
-                    $meta['specific_constraints'] = $specific;
-                    break;
-                }
+            [$content, $specific] = self::splitByMarker($content, ['Ràng buộc riêng (sub-prompt)', 'Specific constraints']);
+            if ($specific !== null && $specific !== '') {
+                $meta['specific_constraints'] = $specific;
             }
         }
 
@@ -152,21 +228,49 @@ final class PromptMarkdownParser
     }
 
     /**
+     * Split at the first line (outside fenced code, not the first line) that is a meta marker:
+     * `<Marker>:` optionally followed by text on the same line, or `<Marker>` alone on its line.
+     * A sentence that merely starts with the marker word ("Quy tắc viết …") is NOT a marker.
+     *
+     * @param  list<string>  $markers
      * @return array{0: string, 1: ?string}
      */
-    private static function splitByMarker(string $content, string $marker): array
+    private static function splitByMarker(string $content, array $markers): array
     {
-        $pattern = '/\n\s*' . preg_quote($marker, '/') . '\s*/iu';
-        if (! preg_match($pattern, $content, $matches, PREG_OFFSET_CAPTURE)) {
-            return [$content, null];
+        $alternatives = implode('|', array_map(static fn (string $m): string => preg_quote($m, '/'), $markers));
+        $pattern = '/^[ \t]*(?:'.$alternatives.')[ \t]*(?::[ \t]*(.*)|)$/iu';
+
+        $lines = preg_split('/\R/u', $content) ?: [];
+        $fence = null;
+        foreach ($lines as $index => $line) {
+            $fenceMarker = self::fenceMarker($line);
+            if ($fence !== null) {
+                if ($fenceMarker !== null && str_starts_with($fenceMarker, $fence) && self::isFenceClose($line)) {
+                    $fence = null;
+                }
+
+                continue;
+            }
+            if ($fenceMarker !== null) {
+                $fence = $fenceMarker[0] === '`' ? '```' : '~~~';
+
+                continue;
+            }
+            if ($index === 0 || preg_match($pattern, $line, $m) !== 1) {
+                continue;
+            }
+
+            $main = trim(implode("\n", array_slice($lines, 0, $index)));
+            $tailLines = array_slice($lines, $index + 1);
+            $sameLine = trim((string) ($m[1] ?? ''));
+            if ($sameLine !== '') {
+                array_unshift($tailLines, $sameLine);
+            }
+            $tail = trim(implode("\n", $tailLines));
+
+            return [$main, $tail !== '' ? $tail : null];
         }
 
-        $offset = (int) $matches[0][1];
-        $length = strlen((string) $matches[0][0]);
-
-        $main = trim(substr($content, 0, $offset));
-        $tail = trim(substr($content, $offset + $length));
-
-        return [$main, $tail !== '' ? $tail : null];
+        return [$content, null];
     }
 }

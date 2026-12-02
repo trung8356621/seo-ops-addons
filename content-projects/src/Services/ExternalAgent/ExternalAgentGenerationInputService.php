@@ -23,9 +23,12 @@ use Omnichannel\Addons\Content\Services\ArticleWritingExecutionService;
 use Omnichannel\Addons\Content\Support\ArticleGenerationSourceResult;
 use Omnichannel\Addons\ContentProjects\Models\SeoProjectTask;
 use Omnichannel\Addons\ContentProjects\Services\ArticleGenerationInputResolver;
-use Omnichannel\Addons\ContentProjects\Services\ContentProject\ContentProjectRewriteKeywordCanonicalizer;
+use Omnichannel\Addons\ContentProjects\Support\ContentProject\ContentProjectGenerationKeyword;
 use Omnichannel\Addons\ContentProjects\Support\ContentProject\ContentProjectItemIdentity;
 use Omnichannel\Addons\ContentProjects\Support\ContentProject\ContentProjectTaskCanonicalInputBuilder;
+use Omnichannel\Addons\ContentProjects\Support\SpecializedWorkflow\FaqOutlineRequestInstruction;
+use Omnichannel\Addons\SearchFoundation\Models\Keyword;
+use Omnichannel\Addons\Seo\Services\SeoAnalyzerService;
 
 /**
  * Prepares prompt inputs for the External Agent with the SAME builders the internal Generator uses,
@@ -43,8 +46,8 @@ use Omnichannel\Addons\ContentProjects\Support\ContentProject\ContentProjectTask
  *  - Dry compile:     PromptRunnerService::compilePrompt (no provider call).
  *
  * Read-only: resolver repairs (post_type recheck, article link reconcile) run inside a rolled-back
- * SEO-DB transaction; the local keyword persistence of ContentProjectRewriteKeywordCanonicalizer is NOT
- * executed (only its side-effect-free selectTarget() is shared).
+ * SEO-DB transaction; the WordPress keyword push of ContentProjectRewriteKeywordCanonicalizer is NOT
+ * executed (only its keyword selection is mirrored).
  */
 final class ExternalAgentGenerationInputService
 {
@@ -93,6 +96,12 @@ final class ExternalAgentGenerationInputService
         $variables = $context->variables;
         $variables = $this->withRewriteKeyword($task, $article, $variables, $type);
         $variables = ContentProjectTaskCanonicalInputBuilder::stamp($variables, $type, $task);
+        // Same Outline/Vocabulary {{input}} FAQ slot instruction as CreateArticlesFromTaskService
+        // (withFaqOutlineRequestInstruction) when the Publish workflow requests article.faq.generate.
+        $variables = $this->withFaqOutlineRequest($variables);
+        // Same Meta Description owner as the internal Generator (ArticleWritingExecutionService): the
+        // shared compiler tells Paid Writing not to output the meta line when specialized Meta owns it.
+        $variables = $this->withWritingMetaOwnership($variables, $task, $article);
 
         return ['variables' => $variables, 'article' => $article, 'site_id' => $siteId, 'task_type' => $type, 'error' => null];
     }
@@ -118,8 +127,6 @@ final class ExternalAgentGenerationInputService
         } catch (\Throwable $e) {
             return ['variables' => [], 'article' => $article, 'site_id' => (int) $article->site_id, 'task_type' => null, 'error' => $e->getMessage()];
         }
-        // Same canonical subject builder as project tasks (an existing article is a rewrite subject).
-        $variables = ContentProjectTaskCanonicalInputBuilder::stamp($variables, SeoProjectTask::TYPE_REWRITE);
 
         return ['variables' => $variables, 'article' => $article, 'site_id' => (int) $article->site_id, 'task_type' => null, 'error' => null];
     }
@@ -413,7 +420,38 @@ final class ExternalAgentGenerationInputService
     }
 
     /**
-     * Uses ContentProjectRewriteKeywordCanonicalizer::selectTarget() WITHOUT its local keyword persistence.
+     * @param  array<string, mixed>  $variables
+     * @return array<string, mixed>
+     */
+    private function withFaqOutlineRequest(array $variables): array
+    {
+        if (! FaqOutlineRequestInstruction::enabled()) {
+            return $variables;
+        }
+        try {
+            $requests = app(ExternalAgentSpecializedFeatureService::class)->workflowContext()['requests'];
+        } catch (\Throwable) {
+            return $variables;
+        }
+
+        return FaqOutlineRequestInstruction::applyWhenRequested($variables, $requests);
+    }
+
+    /**
+     * @param  array<string, mixed>  $variables
+     * @return array<string, mixed>
+     */
+    private function withWritingMetaOwnership(array $variables, SeoProjectTask $task, ?SeoArticle $article): array
+    {
+        try {
+            return app(ExternalAgentSpecializedFeatureService::class)->withWritingMetaOwnership($variables, $task, $article);
+        } catch (\Throwable) {
+            return $variables;
+        }
+    }
+
+    /**
+     * Mirrors ContentProjectRewriteKeywordCanonicalizer's keyword selection WITHOUT its WordPress push.
      *
      * @param  array<string, mixed>  $variables
      * @return array<string, mixed>
@@ -423,11 +461,19 @@ final class ExternalAgentGenerationInputService
         if ($type !== SeoProjectTask::TYPE_REWRITE || ! $article instanceof SeoArticle) {
             return $variables;
         }
-        try {
-            $article->loadMissing(['articleMetas', 'site']);
-            $target = app(ContentProjectRewriteKeywordCanonicalizer::class)->selectTarget($task, $article);
-        } catch (\Throwable) {
-            $target = ContentProjectItemIdentity::normalize($article->title !== null ? (string) $article->title : null);
+        $projectKeyword = ContentProjectGenerationKeyword::effective($task);
+        if ($projectKeyword !== '') {
+            $target = Keyword::preparePhraseForStorage($projectKeyword);
+        } else {
+            try {
+                $article->loadMissing(['articleMetas', 'site']);
+                $target = ContentProjectItemIdentity::normalize(app(SeoAnalyzerService::class)->resolveFocusKeywordForArticle($article));
+            } catch (\Throwable) {
+                $target = '';
+            }
+            if ($target === '') {
+                $target = ContentProjectItemIdentity::normalize($article->title !== null ? (string) $article->title : null);
+            }
         }
         if ($target !== '') {
             $variables['focus_keyword'] = $target;

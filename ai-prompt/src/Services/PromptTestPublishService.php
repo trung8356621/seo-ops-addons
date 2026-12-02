@@ -31,6 +31,7 @@ use Omnichannel\Addons\SearchFoundation\Support\MarkdownSemanticKeywordsParser;
 use Omnichannel\Addons\WordPress\Services\ArticleWordPressSyncFlagService;
 use Illuminate\Support\Str;
 use Omnichannel\Addons\AiPrompt\Support\ArticleWritingContract;
+use Omnichannel\Addons\AiPrompt\Support\MetaDescriptionOwnership;
 use Omnichannel\Addons\Media\Services\ArticlePostImagesService;
 use Omnichannel\Addons\Media\Services\InlineArticleImagePreservationService;
 use Omnichannel\Addons\AiPrompt\Contracts\ArticleBodyPublishPort;
@@ -103,6 +104,44 @@ final class PromptTestPublishService implements ArticleBodyPublishPort
     }
 
     /**
+     * Side-effect-free twin of {@see prepareArticleContent()} for dry-runs and prompt compile
+     * (External Agent result_write validation, prompt.step_input). Same parser / CTA replacement /
+     * normalizer / canonicalize / content-loss guard, but never registers blank CTA types on the Site.
+     *
+     * @return array{markdown: string, html: string, content_hash: string, faqs: list<array<string, mixed>>, meta_description: ?string, h1_title: string, image_preservation: array<string, mixed>}
+     */
+    public function previewArticleContent(SeoArticle $article, string $aiOutput): array
+    {
+        return $this->prepareArticleContent($article, $aiOutput, false);
+    }
+
+    /**
+     * Pure preview of the Article fields {@see publishArticle()} would commit for this output: body HTML,
+     * title (same title-protection rules), focus keyword phrase and the meta description candidate.
+     * Used to build transient compile contexts (External Agent specialized steps). No writes.
+     *
+     * @param  array<string, mixed>  $variables
+     * @return array{html: string, title: string, focus_keyword: string, meta_description: ?string}
+     */
+    public function previewPublishedArticle(SeoArticle $article, string $aiOutput, array $variables = []): array
+    {
+        $prepared = $this->previewArticleContent($article, $aiOutput);
+        $bodyOnly = ArticleWritingContract::isBodyOnly($variables);
+        $title = $this->resolvePublishTitle($article, $variables, $prepared['markdown'], $bodyOnly ? '' : $prepared['h1_title']);
+        $phrase = trim((string) ($variables['focus_keyword'] ?? ''));
+        if ($phrase === '') {
+            $phrase = trim((string) ($variables['post_title'] ?? ''));
+        }
+
+        return [
+            'html' => $prepared['html'],
+            'title' => $title,
+            'focus_keyword' => $phrase,
+            'meta_description' => $bodyOnly ? null : MetaDescriptionOwnership::writingCandidate($prepared['meta_description'], $variables),
+        ];
+    }
+
+    /**
      * Canonical markdown → HTML pipeline shared by publish + persist verification.
      *
      * @return array{
@@ -115,7 +154,7 @@ final class PromptTestPublishService implements ArticleBodyPublishPort
      *     image_preservation: array<string, mixed>
      * }
      */
-    public function prepareArticleContent(SeoArticle $article, string $aiOutput): array
+    public function prepareArticleContent(SeoArticle $article, string $aiOutput, bool $registerBlankCtaTypes = true): array
     {
         $markdown = trim($aiOutput);
         if ($markdown === '') {
@@ -127,6 +166,7 @@ final class PromptTestPublishService implements ArticleBodyPublishPort
             (int) $article->site_id > 0 ? (int) $article->site_id : null,
             $import['html'],
             [],
+            $registerBlankCtaTypes,
         );
         $html = app(AiGeneratedContentNormalizer::class)->normalizeHtml($cta['html']);
         // Hash + write must use the same representation articles.body stores
@@ -406,7 +446,9 @@ final class PromptTestPublishService implements ArticleBodyPublishPort
             $fresh,
             $prepared['markdown'],
             $faqs,
-            $bodyOnly ? null : $prepared['meta_description'],
+            // Specialized Meta ownership: Writing's "Meta description:" line is never persisted, even
+            // when the model outputs it against the compiled instruction.
+            $bodyOnly ? null : MetaDescriptionOwnership::writingCandidate($prepared['meta_description'], $variables),
             $variables,
             $title,
             $html,
@@ -563,12 +605,15 @@ final class PromptTestPublishService implements ArticleBodyPublishPort
         }
     }
 
-    /** @param array<string, mixed> $variables */
-    private function persistMetaDescription(SeoArticle $article, ?string $metaDescription, array $variables = []): void
+    /**
+     * @param  array<string, mixed>  $variables
+     * @return bool true only when the value was written (false: empty value or protected existing meta)
+     */
+    private function persistMetaDescription(SeoArticle $article, ?string $metaDescription, array $variables = []): bool
     {
         $metaDescription = trim((string) $metaDescription);
         if ($metaDescription === '') {
-            return;
+            return false;
         }
 
         $articleId = (int) $article->id;
@@ -589,7 +634,7 @@ final class PromptTestPublishService implements ArticleBodyPublishPort
         // Existing SEO metadata is user/business state. Writing may fill an empty
         // value, but replacing a populated value requires an explicit workflow action.
         if ($currentMeta !== '' && ! $this->allowsMetadataUpdate($variables)) {
-            return;
+            return false;
         }
 
         $input = [
@@ -650,12 +695,39 @@ final class PromptTestPublishService implements ArticleBodyPublishPort
         } catch (AutomationMigrationWriteException $exception) {
             throw new \InvalidArgumentException($exception->getMessage(), 0, $exception);
         }
+
+        return true;
+    }
+
+    /**
+     * @param  array<string, mixed>  $variables
+     * @return bool true only when the value was written (an existing Meta Description stays protected)
+     */
+    public function persistSuggestedMetaDescription(SeoArticle $article, string $metaDescription, array $variables = []): bool
+    {
+        return $this->persistMetaDescription($article, $metaDescription, $variables);
+    }
+
+    /** Current Meta Description of the Article (seo_meta_description, then meta_description). */
+    public function currentMetaDescription(SeoArticle $article): string
+    {
+        if (! $article->exists) {
+            return '';
+        }
+        foreach (['seo_meta_description', 'meta_description'] as $key) {
+            $value = trim((string) ($article->articleMetas()->where('meta_key', $key)->value('meta_value') ?? ''));
+            if ($value !== '') {
+                return $value;
+            }
+        }
+
+        return '';
     }
 
     /** @param array<string, mixed> $variables */
-    public function persistSuggestedMetaDescription(SeoArticle $article, string $metaDescription, array $variables = []): void
+    public function allowsArticleMetadataUpdate(array $variables): bool
     {
-        $this->persistMetaDescription($article, $metaDescription, $variables);
+        return $this->allowsMetadataUpdate($variables);
     }
 
     private function persistOutlineAndKeywords(SeoArticle $article, string $markdown): void

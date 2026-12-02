@@ -10,6 +10,7 @@ import {
   getInputPortCenterX,
   getInputPortCenterY,
   getOutputPortCenterX,
+  getOutputPortCenterY,
   getOutputPortTop,
   getPromptOutputPorts,
   getUserInputOutputPorts,
@@ -244,13 +245,13 @@ export default function TaskWorkflowCanvas({
             const srcPortIndex = srcPorts.findIndex((p) => p.id === edge.sourcePort);
             const srcNodeHeight = getDefaultNodeHeight(srcNode.type, srcPorts.length);
             const startX = getOutputPortCenterX(Number(srcNode.x ?? 0), srcNode.type);
-            const startY = Number(srcNode.y ?? 0) + getOutputPortTop(srcNode.type, srcNodeHeight, srcPorts.length, Math.max(0, srcPortIndex));
+            const startY = getOutputPortCenterY(Number(srcNode.y ?? 0), srcNode.type, srcNodeHeight, srcPorts.length, Math.max(0, srcPortIndex));
 
             const tgtOutPorts = tgtNode.type === 'prompt'
               ? getPromptOutputPorts(tgtNode.data?.promptId, prompts, isDark)
               : [{ id: 'out_main' }];
             const tgtNodeHeight = getDefaultNodeHeight(tgtNode.type, tgtOutPorts.length);
-            const endX = getInputPortCenterX(Number(tgtNode.x ?? 0));
+            const endX = getInputPortCenterX(Number(tgtNode.x ?? 0), tgtNode.type);
             const endY = getInputPortCenterY(Number(tgtNode.y ?? 0), tgtNodeHeight);
             const cpOffset = Math.abs(endX - startX) * 0.5;
             const d = `M ${startX} ${startY} C ${startX + cpOffset} ${startY}, ${endX - cpOffset} ${endY}, ${endX} ${endY}`;
@@ -372,7 +373,10 @@ export default function TaskWorkflowCanvas({
               {!isContextPresentation && <ExecutionStatusBadge execution={execution} />}
 
               {!isFlowStartNode(node.type) && (
-                <div className={`absolute -left-3 top-1/2 z-20 flex h-5 w-5 -translate-y-1/2 items-center justify-center rounded-full border-2 ${t.portInput}`}>
+                <div
+                  style={{ top: '50%', transform: 'translateY(-50%)' }}
+                  className={`absolute -left-3 z-20 flex h-5 w-5 items-center justify-center rounded-full border-2 ${t.portInput}`}
+                >
                   <div className={`h-1.5 w-1.5 rounded-full ${t.portDot}`} />
                 </div>
               )}

@@ -69,12 +69,32 @@ final class ExternalAgentPromptMcpService implements ExternalAgentPromptMcpProvi
 
         $normalizedContentType = $contentType !== null ? strtolower(trim($contentType)) : null;
 
+        $specialized = $this->specializedBundle();
+
         $bundleHashes = [
             $outlineStep['version']['content_sha256'],
             $vocabularyStep['version']['content_sha256'],
             $writingStep['version']['content_sha256'],
             hash('sha256', (string) $articleContract['text']),
         ];
+        // Specialized prompts + the configuration that activates them are part of the bundle identity,
+        // so an agent never mixes prompt / workflow versions inside one generation.
+        if ($specialized !== null) {
+            $bundleHashes[] = (string) $specialized['config_sha256'];
+        }
+
+        $steps = [
+            'outline' => $outlineStep,
+            'vocabulary' => $vocabularyStep,
+            'paid_writing' => $writingStep,
+        ];
+        $pipelineOrder = ['outline', 'vocabulary', 'paid_writing'];
+        foreach ($specialized['steps'] ?? [] as $feature => $step) {
+            if (($step['required_by_workflow'] ?? false) === true) {
+                $steps[$feature] = $step;
+                $pipelineOrder[] = $feature;
+            }
+        }
 
         return [
             'schema_version' => '1.0',
@@ -84,12 +104,9 @@ final class ExternalAgentPromptMcpService implements ExternalAgentPromptMcpProvi
                 'site_id' => $context->effectiveSiteId(),
                 'requested_content_type' => $normalizedContentType,
             ],
-            'pipeline_order' => ['outline', 'vocabulary', 'paid_writing'],
-            'steps' => [
-                'outline' => $outlineStep,
-                'vocabulary' => $vocabularyStep,
-                'paid_writing' => $writingStep,
-            ],
+            'pipeline_order' => $pipelineOrder,
+            'steps' => $steps,
+            'specialized' => $specialized,
             'variable_rules' => [
                 'placeholder_syntax' => '{{variable_name}}',
                 'substitution_owner' => 'seo_ops',
@@ -145,8 +162,12 @@ final class ExternalAgentPromptMcpService implements ExternalAgentPromptMcpProvi
                     'article_body_h1' => 'forbidden_title_stored_separately',
                     'source_of_structure' => 'steps.outline.raw_prompt defines the outline format; Paid Writing keeps the outline heading text, levels and order (steps.paid_writing.raw_prompt, output_contracts).',
                 ],
-                'faq' => 'Follow the active prompts: the Outline plans no FAQ questions or answers (only an FAQ slot heading when the input requests one); Paid Writing writes no FAQ questions or answers and outputs [omi_faq] only at an assigned FAQ position. FAQ content is managed by SEO-OPS.',
+                'faq' => 'Follow the active prompts: the Outline plans no FAQ questions or answers (only an FAQ slot heading when the input requests one; SEO-OPS adds that request to {{input}} when the workflow requires FAQ). Paid Writing writes no FAQ questions or answers and outputs [omi_faq] only at an assigned FAQ position. FAQ questions/answers are a separate specialized step (article.faq.generate), run only when the item specialized_features.faq.required=true.',
+                'specialized_features' => 'Featured Snippet, FAQ and Meta Description are separate AI steps after Paid Writing, required per item by the SEO-OPS workflow (project.object_item / article.single specialized_features). Compile them with prompt.step_input (featured_snippet, then post_snippet) and submit them in article.result_write.specialized. Never generate a step that is not required.',
                 'metadata' => 'When the Paid Writing prompt asks for "Meta description:" / "SEO title:" lines before the body, keep them at the top of article_body; SEO-OPS parses them into separate fields.',
+                ...((bool) config('specialized-workflow.external_agent_cta_enabled', false) ? [
+                    'cta' => 'CTA Automation is the terminal specialized step (after Meta). SEO-OPS plans the placements, sections and allowed shortcodes on the final body and returns them with the compiled prompt in prompt.step_input(step=post_snippet).prompts.cta; you only write the CTA sentences. Never write CTAs into article_body and never choose placements. Submit specialized.cta with plan_sha256; not_applicable only when plan_decision is no_placement or already_applied.',
+                ] : []),
             ],
             'output_contracts' => [
                 'markdown_article' => [
@@ -156,6 +177,7 @@ final class ExternalAgentPromptMcpService implements ExternalAgentPromptMcpProvi
             ],
             'result_submission_rules' => [
                 'required_artifacts' => ['outline', 'vocabulary', 'article_body'],
+                'specialized_artifacts' => 'specialized.{featured_snippet|faq|meta_description} = {status: "completed", output} or {status: "failed", error}; exactly the features with specialized_features.<feature>.required=true. Pass specialized_features_fingerprint from the item read.',
                 'artifact_sources' => [
                     'outline' => 'Raw Outline markdown returned by step 1.',
                     'vocabulary' => 'Your Vocabulary output, or internal_vocabulary.markdown when the AI step was not required. SEO-OPS re-applies the internal vocabulary merge on write.',
@@ -167,12 +189,157 @@ final class ExternalAgentPromptMcpService implements ExternalAgentPromptMcpProvi
             ],
             'versioning' => [
                 'bundle_sha256' => hash('sha256', implode(':', $bundleHashes)),
-                'steps' => [
+                'steps' => array_merge([
                     'outline' => $outlineStep['version'],
                     'vocabulary' => $vocabularyStep['version'],
                     'paid_writing' => $writingStep['version'],
-                ],
+                ], array_map(static fn (array $step): array => $step['version'], $specialized['steps'] ?? [])),
+                'specialized_config_sha256' => $specialized['config_sha256'] ?? null,
             ],
+        ];
+    }
+
+    /**
+     * Specialized steps (Featured Snippet / FAQ / Meta Description): the same prompt resolvers as the
+     * internal Generator, plus the workflow configuration that activates them. Null when the Content
+     * Project addon is not installed.
+     *
+     * @return array<string, mixed>|null
+     */
+    private function specializedBundle(): ?array
+    {
+        $serviceClass = \Omnichannel\Addons\ContentProjects\Services\ExternalAgent\ExternalAgentSpecializedFeatureService::class;
+        if (! class_exists($serviceClass)) {
+            return null;
+        }
+        try {
+            $workflow = app($serviceClass)->workflowContext();
+        } catch (\Throwable $e) {
+            return ['error' => $e->getMessage(), 'steps' => [], 'config_sha256' => hash('sha256', 'error')];
+        }
+
+        $settings = app(\Omnichannel\Addons\Seo\Services\SeoCreateArticleSettingsService::class);
+        $flags = $workflow['flags'];
+        $requests = $workflow['requests'];
+        $defs = [
+            'featured_snippet' => [
+                'hook' => 'article.featured_snippet.generate',
+                'prompt_id' => static fn (): ?int => $settings->getFeaturedSnippetPromptId(),
+                'enabled' => $flags['featured_snippet_enabled'] ?? false,
+                'runtime' => 'prompt_runner',
+                'compile_step' => 'featured_snippet',
+                'output_contract' => 'Featured Snippet as Markdown or HTML (no code fences).',
+            ],
+            'faq' => [
+                'hook' => 'article.faq.generate',
+                // Bound prompt only: getRenewFaqPromptId() may auto-install the default prompt (a write).
+                'prompt_id' => static fn (): ?int => $settings->getBoundPromptId('article.faq.generate'),
+                'enabled' => $flags['faq_enabled'] ?? false,
+                'runtime' => 'prompt_runner',
+                'compile_step' => 'post_snippet',
+                'output_contract' => 'FAQ_JSON_OUTPUT_CONTRACT_V1: {"faqs":[{"question":"...","answer":"..."}]}, JSON only (SEO-OPS appends this contract to the compiled prompt when the prompt has no schema).',
+            ],
+            'meta_description' => [
+                'hook' => 'article.meta_description_suggestion',
+                'prompt_id' => static fn (): ?int => $settings->getArticleMetaDescriptionSuggestionPromptId(),
+                'enabled' => $flags['metadata_enabled'] ?? false,
+                'runtime' => 'explicit_hook_binding',
+                'compile_step' => 'post_snippet',
+                'output_contract' => 'One plain-text meta description line, validated by the hook output pipeline (50-320 characters).',
+            ],
+        ];
+
+        $steps = [];
+        $order = 4;
+        foreach ($defs as $feature => $def) {
+            $promptId = null;
+            try {
+                $promptId = ($def['prompt_id'])();
+            } catch (\Throwable) {
+            }
+            $prompt = $promptId !== null && $promptId > 0 ? SeoPrompt::query()->find($promptId) : null;
+            if ($feature === 'meta_description' && $prompt instanceof SeoPrompt
+                && (trim((string) $prompt->hook_key) !== $def['hook']
+                    || \Omnichannel\Addons\AiPrompt\PromptHooks\Runtime\PromptHookBinding::tryFromPrompt($prompt) === null)) {
+                $prompt = null;
+            }
+            $raw = $prompt instanceof SeoPrompt ? (string) ($prompt->markdown_content ?? '') : '';
+            $requested = (bool) ($requests[$feature]['requested'] ?? false);
+            $steps[$feature] = [
+                'step' => $feature,
+                'order' => $order++,
+                'hook_key' => $def['hook'],
+                'prompt_id' => $prompt instanceof SeoPrompt ? (int) $prompt->id : null,
+                'prompt_name' => $prompt instanceof SeoPrompt ? (string) $prompt->name : null,
+                'raw_prompt' => $raw,
+                'placeholders' => $this->extractPlaceholders($raw),
+                'runtime' => $def['runtime'],
+                'compile_with' => 'prompt.step_input(step='.$def['compile_step'].') returns the exact compiled prompt; never substitute by hand.',
+                'output_contract' => $def['output_contract'],
+                'feature_flag_enabled' => (bool) $def['enabled'],
+                'requested_by_workflow' => $requested,
+                'required_by_workflow' => (bool) $def['enabled'] && $requested && $prompt instanceof SeoPrompt,
+                'per_item_rule' => 'Final decision is per item: project.object_item / article.single specialized_features.'.$feature.'.required.',
+                'version' => [
+                    'prompt_id' => $prompt instanceof SeoPrompt ? (int) $prompt->id : null,
+                    'hook_version' => $prompt instanceof SeoPrompt && $prompt->hook_version !== null ? (string) $prompt->hook_version : null,
+                    'content_sha256' => hash('sha256', $raw),
+                    'updated_at' => $prompt instanceof SeoPrompt ? $prompt->updated_at?->toIso8601String() : null,
+                ],
+            ];
+        }
+
+        // CTA Automation (External Agent flag; off = bundle / config identity unchanged).
+        $specializedOrder = ['featured_snippet', 'faq', 'meta_description'];
+        $ctaGeneratorClass = \Omnichannel\Addons\Content\Services\CtaAutomation\CtaTextGenerator::class;
+        if ((bool) config('specialized-workflow.external_agent_cta_enabled', false) && class_exists($ctaGeneratorClass)) {
+            $ctaGenerator = app($ctaGeneratorClass);
+            $ctaPromptId = SeoPrompt::query()->where('hook_key', $ctaGeneratorClass::HOOK_KEY)->orderBy('id')->value('id');
+            $ctaActive = config('semantic.enabled') === true;
+            $ctaRaw = $ctaGenerator->rawTemplate();
+            $steps['cta'] = [
+                'step' => 'cta',
+                'order' => $order++,
+                'hook_key' => $ctaGeneratorClass::HOOK_KEY,
+                'prompt_id' => $ctaPromptId !== null ? (int) $ctaPromptId : null,
+                'prompt_name' => 'CTA Automation',
+                'raw_prompt' => $ctaRaw,
+                'placeholders' => ['language', 'tone', 'business_context', 'cta_plan', 'section_contexts'],
+                'runtime' => 'versioned_hook_template',
+                'compile_with' => 'prompt.step_input(step=post_snippet) returns prompts.cta: the CTA plan SEO-OPS computed on the final body (placements, sections, allowed shortcodes), plan_decision, cta_plan_sha256 and the exact compiled prompt. Never plan or compile by hand.',
+                'output_contract' => '{"ctas":[{"placement_id":"…","section_id":"…","text":"…"}]} — JSON only, one entry per planned placement; submit with plan_sha256.',
+                'feature_flag_enabled' => true,
+                'requested_by_workflow' => $ctaActive,
+                'required_by_workflow' => $ctaActive,
+                'per_item_rule' => 'Final decision is per item: project.object_item / article.single specialized_features.cta.required; placements per item from prompt.step_input(step=post_snippet).',
+                'version' => [
+                    'prompt_id' => $ctaPromptId !== null ? (int) $ctaPromptId : null,
+                    'hook_version' => '0.1.0',
+                    'content_sha256' => $ctaGenerator->templateSha256(),
+                    'updated_at' => null,
+                ],
+            ];
+            $specializedOrder[] = 'cta';
+        }
+
+        $config = [
+            'source' => $workflow['source'],
+            'workflow_id' => $workflow['workflow_id'],
+            'flow_data_hash' => $workflow['flow_data_hash'],
+            'flags' => $flags,
+            'steps' => array_map(static fn (array $s): array => [$s['prompt_id'], $s['version']['content_sha256'], $s['version']['hook_version'], $s['required_by_workflow']], $steps),
+        ];
+
+        return [
+            'workflow' => [
+                'source' => $workflow['source'],
+                'workflow_id' => $workflow['workflow_id'],
+                'flow_data_hash' => $workflow['flow_data_hash'],
+                'flags' => $flags,
+            ],
+            'order' => $specializedOrder,
+            'steps' => $steps,
+            'config_sha256' => hash('sha256', (string) json_encode($config)),
         ];
     }
 

@@ -1167,7 +1167,51 @@ class SeoProjectResource extends SeoPanelResource
                                     ->preload()
                                     ->native(false)
                                     ->required()
-                                    ->rule('not_in:'.$currentWriterId),
+                                    ->rule('not_in:'.$currentWriterId)
+                                    ->live()
+                                    ->afterStateUpdated(fn (Get $get, callable $set) => static::syncChangeWriterSwapTarget($record, $get, $set)),
+                                // Optional swap mode — unchecked = original Change Writer behavior.
+                                // Month-scoped: only the new Writer's projects in this project's month.
+                                Forms\Components\Hidden::make('expected_current_writer_id')
+                                    ->default($currentWriterId),
+                                // Confirmed swap target: auto-filled when the Writer has exactly 1 project
+                                // this month, or from the selector when they have 2+.
+                                Forms\Components\Hidden::make('swap_target_id'),
+                                Forms\Components\Checkbox::make('swap_writers')
+                                    ->label(__('seo-content-ai::filament.projects.change_writer_swap'))
+                                    ->helperText(__('seo-content-ai::filament.projects.change_writer_swap_help'))
+                                    ->default(false)
+                                    ->live()
+                                    ->afterStateUpdated(fn (Get $get, callable $set) => static::syncChangeWriterSwapTarget($record, $get, $set)),
+                                Forms\Components\Select::make('swap_project_id')
+                                    ->label(__('seo-content-ai::filament.projects.change_writer_swap_project'))
+                                    ->options(fn (Get $get): array => static::changeWriterSwapCandidates($record, (int) ($get('new_writer_id') ?? 0)))
+                                    ->searchable()
+                                    ->native(false)
+                                    ->visible(fn (Get $get): bool => (bool) $get('swap_writers')
+                                        && count(static::changeWriterSwapCandidates($record, (int) ($get('new_writer_id') ?? 0))) >= 2)
+                                    ->required(fn (Get $get): bool => (bool) $get('swap_writers'))
+                                    ->live()
+                                    ->afterStateUpdated(fn (mixed $state, callable $set) => $set('swap_target_id', (int) $state > 0 ? (int) $state : null)),
+                                Forms\Components\Placeholder::make('swap_no_project')
+                                    ->hiddenLabel()
+                                    ->visible(fn (Get $get): bool => (bool) $get('swap_writers')
+                                        && (int) ($get('new_writer_id') ?? 0) > 0
+                                        && static::changeWriterSwapCandidates($record, (int) ($get('new_writer_id') ?? 0)) === [])
+                                    ->content(fn (): HtmlString => new HtmlString(
+                                        '<span class="text-sm text-danger-600 dark:text-danger-400">'
+                                        .e((string) __('seo-content-ai::filament.projects.change_writer_swap_project_empty', [
+                                            'month' => $record->month ? \Illuminate\Support\Carbon::parse($record->month)->format('m/Y') : '—',
+                                        ]))
+                                        .'</span>'
+                                    )),
+                                Forms\Components\Placeholder::make('swap_preview')
+                                    ->label(__('seo-content-ai::filament.projects.change_writer_swap_preview'))
+                                    ->visible(fn (Get $get): bool => (bool) $get('swap_writers') && (int) ($get('swap_target_id') ?? 0) > 0)
+                                    ->content(fn (Get $get): HtmlString => static::changeWriterSwapPreview(
+                                        $record,
+                                        (int) ($get('swap_target_id') ?? 0),
+                                    )),
                             ];
                         })
                         ->action(function (SeoProject $record, array $data): void {
@@ -1176,6 +1220,12 @@ class SeoProjectResource extends SeoPanelResource
                                 $siteId = (int) ($record->site_id ?? 0);
                                 if ($siteId > 0) {
                                     abort_unless(SeoAccessControl::canAccessSite($siteId), 403);
+                                }
+
+                                if ((bool) ($data['swap_writers'] ?? false)) {
+                                    static::dispatchChangeWriterSwap($record, $data);
+
+                                    return;
                                 }
 
                                 $result = app(ContentProjectCommandBus::class)->dispatch(
@@ -2374,6 +2424,106 @@ class SeoProjectResource extends SeoPanelResource
 
             return null;
         }
+    }
+
+    /** @var array<string, array<int, string>> per-request memo of swap candidates */
+    private static array $changeWriterSwapCandidateMemo = [];
+
+    /**
+     * Same-month swap candidates of $writerId for $record (memoized per request — used by several closures).
+     *
+     * @return array<int, string>
+     */
+    public static function changeWriterSwapCandidates(SeoProject $record, int $writerId): array
+    {
+        if ($writerId <= 0) {
+            return [];
+        }
+
+        $key = (int) $record->getKey().':'.$writerId;
+
+        return static::$changeWriterSwapCandidateMemo[$key]
+            ??= app(ChangeContentProjectWriterService::class)->swapCandidateOptions($record, $writerId);
+    }
+
+    /**
+     * Writer / checkbox changed: 1 candidate → auto-select (no selector); 0 or 2+ → operator decides.
+     */
+    public static function syncChangeWriterSwapTarget(SeoProject $record, Get $get, callable $set): void
+    {
+        $set('swap_project_id', null);
+        $set('swap_target_id', null);
+
+        $writerId = (int) ($get('new_writer_id') ?? 0);
+        if (! (bool) $get('swap_writers') || $writerId <= 0) {
+            return;
+        }
+
+        $candidates = static::changeWriterSwapCandidates($record, $writerId);
+        if (count($candidates) === 1) {
+            $set('swap_target_id', (int) array_key_first($candidates));
+        }
+    }
+
+    /**
+     * Change Writer swap preview: both assignments after confirmation.
+     */
+    public static function changeWriterSwapPreview(SeoProject $record, int $swapProjectId): HtmlString
+    {
+        $swapProject = $swapProjectId > 0 ? SeoProject::query()->with('user')->find($swapProjectId) : null;
+        if (! $swapProject instanceof SeoProject) {
+            return new HtmlString('—');
+        }
+
+        $service = app(ChangeContentProjectWriterService::class);
+        $writerA = \Omnichannel\Addons\ContentProjects\Support\ContentProject\ContentProjectWriterAssignment::displayLabel($record);
+        $writerB = \Omnichannel\Addons\ContentProjects\Support\ContentProject\ContentProjectWriterAssignment::displayLabel($swapProject);
+
+        $row = static fn (string $project, string $from, string $to): string => '<div class="flex flex-col gap-0.5">'
+            .'<span class="font-medium text-gray-950 dark:text-white">'.e($project).'</span>'
+            .'<span class="text-sm text-gray-600 dark:text-gray-400">'.e($from).' → <span class="font-medium text-primary-600 dark:text-primary-400">'.e($to).'</span></span>'
+            .'</div>';
+
+        return new HtmlString('<div class="flex flex-col gap-3">'
+            .$row($service->swapProjectLabel($record), $writerA, $writerB)
+            .$row($service->swapProjectLabel($swapProject), $writerB, $writerA)
+            .'</div>');
+    }
+
+    /**
+     * @param  array<string, mixed>  $data
+     */
+    protected static function dispatchChangeWriterSwap(SeoProject $record, array $data): void
+    {
+        $swapProjectId = (int) ($data['swap_target_id'] ?? 0);
+        $actorId = auth()->id() !== null ? (int) auth()->id() : null;
+
+        // Swap targets may live on another domain: site access is enforced per project in the handler.
+        $result = app(ContentProjectCommandBus::class)->dispatch(
+            new ChangeContentProjectWriterCommand(
+                (int) $record->getKey(),
+                (int) ($data['new_writer_id'] ?? 0),
+                $swapProjectId, // 0 stays a (rejected) swap — never silently degrade to a single change.
+                (int) ($data['expected_current_writer_id'] ?? ($record->user_id ?? 0)),
+            ),
+            ActorContext::user($actorId, null),
+        );
+
+        if ($result->success) {
+            $swapName = (string) (SeoProject::query()->whereKey($swapProjectId)->value('name') ?? '');
+            Notification::make()
+                ->title(__('seo-content-ai::filament.projects.change_writer_swap_completed'))
+                ->body(__('seo-content-ai::filament.projects.change_writer_swap_completed_body', [
+                    'name' => (string) $record->name,
+                    'swap_name' => $swapName,
+                ]))
+                ->success()
+                ->send();
+
+            return;
+        }
+
+        app(ContentProjectActionResultNotifier::class)->send($result, allowSuccessToast: true);
     }
 
     /**

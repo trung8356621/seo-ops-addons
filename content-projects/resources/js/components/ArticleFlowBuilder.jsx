@@ -8,6 +8,7 @@ import {
   getInputPortCenterX,
   getInputPortCenterY,
   getOutputPortCenterX,
+  getOutputPortCenterY,
   getOutputPortTop,
   getPromptOutputPorts,
   getUserInputOutputPorts,
@@ -17,6 +18,13 @@ import {
   nodeBorderClass,
   startNodeSurfaceClass,
 } from './flowTheme';
+
+/**
+ * Vertical centering of the input port as an inline transform (like the output ports).
+ * `-translate-y-1/2` is defined both by this bundle (Tailwind v4 `translate`) and by Filament's
+ * unlayered app.css (Tailwind v3 `transform`); both applied, the port moved up by 100% instead of 50%.
+ */
+const INPUT_PORT_CENTER_STYLE = { top: '50%', transform: 'translateY(-50%)' };
 
 // Bộ Icon
 const Icons = {
@@ -729,9 +737,9 @@ export default function ArticleFlowBuilder({
               const srcPortIndex = srcPorts.findIndex(p => p.id === edge.sourcePort);
               const srcNodeHeight = getDefaultNodeHeight(srcNode.type, srcPorts.length);
               const tgtNodeHeight = getDefaultNodeHeight(tgtNode.type, tgtOutPorts.length);
-              const startX = getOutputPortCenterX(srcNode.x);
-              const startY = srcNode.y + getOutputPortTop(srcNode.type, srcNodeHeight, srcPorts.length, Math.max(0, srcPortIndex));
-              const endX = getInputPortCenterX(tgtNode.x);
+              const startX = getOutputPortCenterX(srcNode.x, srcNode.type);
+              const startY = getOutputPortCenterY(srcNode.y, srcNode.type, srcNodeHeight, srcPorts.length, Math.max(0, srcPortIndex));
+              const endX = getInputPortCenterX(tgtNode.x, tgtNode.type);
               const endY = getInputPortCenterY(tgtNode.y, tgtNodeHeight);
               const cpOffset = Math.abs(endX - startX) * 0.5;
               const d = `M ${startX} ${startY} C ${startX + cpOffset} ${startY}, ${endX - cpOffset} ${endY}, ${endX} ${endY}`;
@@ -759,8 +767,8 @@ export default function ArticleFlowBuilder({
               const connectHeight = getDefaultNodeHeight(srcNode.type, connectPorts.length);
               const connectIndex = connectPorts.findIndex((p) => p.id === connecting.portId);
               const ix = Math.max(0, connectIndex);
-              const startY = srcNode.y + getOutputPortTop(srcNode.type, connectHeight, connectPorts.length, ix);
-              const startX = getOutputPortCenterX(srcNode.x);
+              const startY = getOutputPortCenterY(srcNode.y, srcNode.type, connectHeight, connectPorts.length, ix);
+              const startX = getOutputPortCenterX(srcNode.x, srcNode.type);
               return <line x1={startX} y1={startY} x2={startX + 48} y2={startY} stroke="#f59e0b" strokeWidth="2" strokeDasharray="4" />;
             })()}
             </svg>
@@ -790,7 +798,7 @@ export default function ArticleFlowBuilder({
               <div key={node.id} onMouseDown={(e) => handleMouseDown(node.id, e)} className={nodeClass} style={{ left: node.x, top: node.y, height: nodeHeight }}>
                 
                 {!isFlowStartNode(node.type) && (
-                  <div onClick={(e) => handlePortClick(node.id, 'in_main', 'input', e)} className={`absolute -left-3 top-1/2 -translate-y-1/2 w-5 h-5 border-2 rounded-full cursor-pointer hover:bg-emerald-500 hover:border-emerald-500 flex items-center justify-center z-20 ${t.portInput}`}><div className={`w-1.5 h-1.5 rounded-full ${t.portDot}`}></div></div>
+                  <div onClick={(e) => handlePortClick(node.id, 'in_main', 'input', e)} style={INPUT_PORT_CENTER_STYLE} className={`absolute -left-3 w-5 h-5 border-2 rounded-full cursor-pointer hover:bg-emerald-500 hover:border-emerald-500 flex items-center justify-center z-20 ${t.portInput}`}><div className={`w-1.5 h-1.5 rounded-full ${t.portDot}`}></div></div>
                 )}
                 
                 <div className={`p-3 flex items-center justify-between border-b ${t.nodeHeaderBorder}`}>

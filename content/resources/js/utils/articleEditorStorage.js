@@ -543,6 +543,17 @@ export function saveDraft(articleId, connectionHash, payload) {
     const baseUpdatedAt = payload?.base_updated_at ?? existing?.base_updated_at ?? null;
     const baseContentHash = payload?.base_content_hash ?? existing?.base_content_hash ?? null;
     const baseHash = String(baseContentHash ?? '').trim();
+    // Base snapshot (editor export of the acknowledged server body). Kept only while the base
+    // token is unchanged — lets recovery prove "no real local change" without cross-runtime hashes.
+    let baseContent = null;
+    if (typeof payload?.base_content === 'string') {
+        baseContent = payload.base_content;
+    } else if (
+        typeof existing?.base_content === 'string'
+        && String(existing?.base_content_hash ?? '').trim() === baseHash
+    ) {
+        baseContent = existing.base_content;
+    }
     const contentUnchangedFromExisting = Boolean(
         existing && contentsMeaningfullyEqual(content, existing.content),
     );
@@ -585,6 +596,7 @@ export function saveDraft(articleId, connectionHash, payload) {
             ?? null,
         base_updated_at: baseUpdatedAt,
         base_content_hash: baseContentHash,
+        base_content: baseContent,
         saved_at: new Date().toISOString(),
         synced,
         version: payload?.version ?? existing?.version ?? baseContentHash ?? null,
@@ -638,10 +650,160 @@ export function saveDraft(articleId, connectionHash, payload) {
 export function writeSyncedLocalSnapshot(articleId, connectionHash, payload) {
     saveDraft(articleId, connectionHash, {
         ...payload,
+        // Synced snapshot: content IS the acknowledged base.
+        base_content: typeof payload?.base_content === 'string'
+            ? payload.base_content
+            : (typeof payload?.content === 'string' ? payload.content : undefined),
         dirty_fields: [],
         synced: true,
         version: payload?.version ?? payload?.base_content_hash ?? null,
     });
+}
+
+const HTML_ENTITY_MAP = { '&nbsp;': ' ', '&amp;': '&', '&lt;': '<', '&gt;': '>', '&quot;': '"', '&#39;': "'", '&#039;': "'" };
+
+/**
+ * Structural signature of HTML: tag sequence (+ href/src/alt) and collapsed text.
+ * Ignores attribute order / class / style noise from editor re-serialization; any text,
+ * formatting tag or link-target change still alters the signature.
+ *
+ * @param {string|null|undefined} html
+ * @returns {string}
+ */
+export function contentStructureSignature(html) {
+    const normalized = normalizeContentForHash(html);
+    if (normalized === '') {
+        return '';
+    }
+
+    const parts = [];
+    const re = /<\s*(\/?)\s*([a-zA-Z][a-zA-Z0-9]*)([^>]*)>|([^<]+)/g;
+    let match;
+    while ((match = re.exec(normalized)) !== null) {
+        if (match[2]) {
+            const tag = match[2].toLowerCase();
+            const attrs = [];
+            if (match[1] !== '/') {
+                const attrRe = /\b(href|src|alt)\s*=\s*("([^"]*)"|'([^']*)')/gi;
+                let attr;
+                while ((attr = attrRe.exec(match[3] || '')) !== null) {
+                    attrs.push(`${attr[1].toLowerCase()}=${(attr[3] ?? attr[4] ?? '').trim()}`);
+                }
+                attrs.sort();
+            }
+            parts.push(`<${match[1]}${tag}${attrs.length ? ` ${attrs.join(' ')}` : ''}>`);
+            continue;
+        }
+        const text = String(match[4] || '')
+            .replace(/&nbsp;|&amp;|&lt;|&gt;|&quot;|&#39;|&#039;/g, (entity) => HTML_ENTITY_MAP[entity] ?? entity)
+            .replace(/ /g, ' ')
+            .replace(/\s+/g, ' ')
+            .trim();
+        if (text !== '') {
+            parts.push(text);
+        }
+    }
+
+    return parts.join('|');
+}
+
+/**
+ * Three-way proof of a real unsaved local delta: draft content vs the base snapshot the draft
+ * was written against (independent of what the server holds now).
+ *
+ * @param {ReturnType<typeof loadDraft>} draft
+ * @returns {boolean|null} false = no real change, true = changed, null = unknown (no base snapshot)
+ */
+export function draftHasLocalChanges(draft) {
+    if (!draft || typeof draft !== 'object') {
+        return false;
+    }
+    const base = typeof draft.base_content === 'string' ? draft.base_content : '';
+    if (base.trim() === '') {
+        return null;
+    }
+    const content = String(draft.content ?? '');
+    if (contentsMeaningfullyEqual(content, base)) {
+        return false;
+    }
+    const left = contentStructureSignature(content);
+
+    return !(left !== '' && left === contentStructureSignature(base));
+}
+
+/* --------------------------------------------------------------------- */
+/* Conflict hand-off to Article Revisions (compare & choose).            */
+/* --------------------------------------------------------------------- */
+
+export const CONFLICT_SNAPSHOT_PREFIX = 'seo-article-conflict:';
+
+export function conflictSnapshotKey(articleId) {
+    return `${CONFLICT_SNAPSHOT_PREFIX}${Number(articleId) || 0}`;
+}
+
+/**
+ * Copy the unsaved local draft into a stable hand-off record read by the Article Revisions page.
+ * The original draft is NOT removed — both are cleared only after the conflict is resolved.
+ *
+ * @param {number|string} articleId
+ * @param {string} connectionHash
+ * @param {{ siteId?: number, userId?: number|null, serverDocumentVersion?: number|null, reason?: string|null }} [options]
+ * @returns {Record<string, unknown>|null}
+ */
+export function writeConflictSnapshot(articleId, connectionHash, options = {}) {
+    if (!articleId) {
+        return null;
+    }
+    const siteId = Math.max(0, Number(options?.siteId ?? 0) || 0);
+    const userId = resolveDraftUserId(options?.userId ?? null);
+    const draft = loadDraft(articleId, connectionHash, { siteId, userId });
+    if (!draft || String(draft.content ?? '').trim() === '') {
+        return null;
+    }
+
+    const snapshot = {
+        schema_version: 1,
+        article_id: Number(articleId),
+        site_id: Math.max(0, Number(draft.site_id ?? siteId) || 0),
+        user_id: Number(draft.user_id ?? userId) || null,
+        source: 'local_draft',
+        client_instance_id: draft.client_instance_id ?? null,
+        saved_at: draft.saved_at ?? null,
+        captured_at: new Date().toISOString(),
+        base_document_version: Number(draft.base_document_version ?? 0) || null,
+        server_document_version: Number(options?.serverDocumentVersion ?? 0) || null,
+        reason: options?.reason ?? null,
+        title: typeof draft.title === 'string' ? draft.title : null,
+        slug: typeof draft.slug === 'string' ? draft.slug : null,
+        content: String(draft.content ?? ''),
+        draft_keys: [
+            draftKey(articleId, connectionHash, siteId, userId),
+            legacyUserlessDraftKey(articleId, connectionHash, siteId),
+            legacyScopedDraftKey(articleId, connectionHash),
+            legacyDraftKey(articleId),
+        ],
+    };
+
+    try {
+        // No prune here: pruning could evict the very draft this snapshot protects.
+        localStorage.setItem(conflictSnapshotKey(articleId), JSON.stringify(snapshot));
+    } catch (error) {
+        console.warn('Không lưu được bản nháp xung đột localStorage', error);
+        return null;
+    }
+
+    return snapshot;
+}
+
+export function loadConflictSnapshot(articleId) {
+    try {
+        const raw = localStorage.getItem(conflictSnapshotKey(articleId));
+        const data = raw ? JSON.parse(raw) : null;
+
+        return data && typeof data === 'object' && typeof data.content === 'string' ? data : null;
+    } catch {
+        return null;
+    }
 }
 
 /**
@@ -783,6 +945,12 @@ export function classifyBootstrapDraftRecovery(draft, server) {
         return 'use_server';
     }
 
+    // Case B' — draft equals its base snapshot (e.g. beforeunload flush of a clean editor):
+    // only the server changed, so take the newer server body instead of raising a conflict.
+    if (draftHasLocalChanges(draft) === false) {
+        return 'use_server';
+    }
+
     const draftDocVersion = String(draft.base_document_version ?? '').trim();
     const serverDocVersion = String(server?.document_version ?? '').trim();
     const serverAlts = serverContentAlternateHashes(serverContent, server);
@@ -792,6 +960,15 @@ export function classifyBootstrapDraftRecovery(draft, server) {
     // server body (CTA display HTML / pre-canonical) — not proof the server advanced.
     if (draftBaseHash !== '' && serverAlts.has(draftBaseHash)) {
         return 'restore_local';
+    }
+
+    // Case E — the server document advanced past the version this draft was written against
+    // (AI / External Agent / system writer / another tab saved newer content). The local delta is
+    // kept, but never auto-restored over the newer body: the user decides (restore or keep server).
+    const draftVersionNumber = Number(draftDocVersion) || 0;
+    const serverVersionNumber = Number(serverDocVersion) || 0;
+    if (draftVersionNumber > 0 && serverVersionNumber > draftVersionNumber) {
+        return 'block';
     }
     if (
         draftDocVersion !== ''
@@ -808,6 +985,12 @@ export function classifyBootstrapDraftRecovery(draft, server) {
         && draftBaseHash !== serverExpectedHash
         && !serverAlts.has(draftBaseHash)
     ) {
+        return 'block';
+    }
+
+    // Proof incomplete, but the server reports an AI/system body newer than the last Editor save:
+    // the draft may predate it, so ask instead of silently restoring.
+    if (server?.system_content_newer === true) {
         return 'block';
     }
 

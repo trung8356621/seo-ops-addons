@@ -59,7 +59,7 @@ final class CtaSectionMap
                 continue;
             }
             $nodes[] = $child;
-            if (self::isManaged($child) || self::isManual($child)) {
+            if (self::isManaged($child) || self::isManual($child) || self::isProtected($child)) {
                 continue;
             }
             $text = trim(preg_replace('/\s+/u', ' ', $child->textContent ?? '') ?? '');
@@ -113,5 +113,21 @@ final class CtaSectionMap
     private static function isManual(DOMElement $node): bool
     {
         return $node->getAttribute('data-cta-manual') === '1';
+    }
+
+    /**
+     * Specialized blocks that are never CTA content nor CTA anchors: the phase2 Featured Snippet
+     * section and the FAQ position marker (placeholder `[omi_faq]` / planned slot). Treated like managed
+     * CTA blocks (kept in the section nodes, excluded from section text), so the FAQ position never forms
+     * a section of its own and FAQ generated / empty / failed bodies plan identically.
+     */
+    public static function isProtected(DOMElement $node): bool
+    {
+        if ($node->hasAttribute('data-omi-featured-snippet') || $node->hasAttribute('data-omi-faq')
+            || str_contains((string) $node->getAttribute('class'), 'omi-faq-placeholder')) {
+            return true;
+        }
+
+        return trim((string) ($node->textContent ?? '')) === '[omi_faq]';
     }
 }

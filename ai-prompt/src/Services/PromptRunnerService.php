@@ -1386,6 +1386,22 @@ class PromptRunnerService
     }
 
     /**
+     * Dry compile of what a single-prompt run() actually sends to the model: compilePrompt() plus the
+     * per-attempt structured output contract (FAQ_JSON_OUTPUT_CONTRACT_V1 for article.faq.generate with
+     * _structured_output). No provider call, no PromptResult. Used by External Agent prompt.step_input.
+     *
+     * @param  array<string, string>  $variables
+     */
+    public function compileForExecution(SeoPrompt $prompt, array $variables): string
+    {
+        return $this->applyStructuredOutputPromptContract(
+            $this->compilePrompt($prompt, $variables),
+            $this->effectiveHookKey($prompt, $variables),
+            $variables,
+        );
+    }
+
+    /**
      * @param  array<string, string>  $variables
      */
     public function compilePrompt(SeoPrompt $prompt, array $variables): string
@@ -1524,6 +1540,12 @@ class PromptRunnerService
             if ($articleOutline !== '') {
                 $variables['outline'] = '';
             }
+        }
+
+        // Specialized Meta owns the Meta Description (stamped from the real workflow config): tell
+        // Writing through {{input}}. The backend still drops the line if the model outputs it.
+        if (isset($referenced['input'])) {
+            $variables = \Omnichannel\Addons\AiPrompt\Support\MetaDescriptionOwnership::applyWritingInstruction($variables);
         }
 
         return $variables;

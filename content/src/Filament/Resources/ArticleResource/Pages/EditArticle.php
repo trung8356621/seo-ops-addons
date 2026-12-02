@@ -4133,6 +4133,11 @@ class EditArticle extends SeoEditRecord
             'expectedUpdatedAt' => $this->record->updated_at?->copy()->utc()->toIso8601String(),
             'expectedContentHash' => $bodyHash,
             'documentVersion' => max(1, (int) ($this->record->document_version ?? 1)),
+            // Local draft recovery: AI/system body newer than the last Editor save → never silent restore.
+            'systemContentNewer' => app(\Omnichannel\Addons\Content\Services\ArticleEditor\ArticleDocumentVersionService::class)
+                ->systemContentNewerThanEditorSave($this->record),
+            // Edit conflict → "So sánh và chọn phiên bản" opens Article Revisions in conflict mode.
+            'revisionsCompareUrl' => route('seo.articles.revisions.compare', ['article' => $this->record->getKey()]),
             'editorDocument' => $editorDocBoot['document'] ?? null,
             'editorDocumentSource' => $editorDocBoot['source'] ?? 'body_html',
             'editorDocumentHash' => $editorDocBoot['hash'] ?? null,

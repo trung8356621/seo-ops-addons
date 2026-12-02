@@ -43,6 +43,42 @@ final class ArticleFeaturedSnippetGeneratorService
     public function generate(SeoArticle $article): string
     {
         $prompt = $this->resolvePrompt();
+        $variables = $this->buildPromptVariables($article);
+
+        try {
+            $result = $this->promptRunner->run($prompt, $variables);
+        } catch (PromptRunException $exception) {
+            throw new \InvalidArgumentException($exception->getMessage(), 0, $exception);
+        }
+
+        $this->linkPromptResultToArticle($article, $prompt, $result);
+
+        $output = trim((string) ($result->output_text ?? ''));
+        if ($output === '') {
+            throw new \InvalidArgumentException(
+                'AI không trả về nội dung Featured Snippet. Kết quả prompt đã lưu — xem tại trang Prompts của bài.',
+            );
+        }
+
+        return $this->convertOutputToEditorHtml($output);
+    }
+
+    /**
+     * The Settings-bound Featured Snippet prompt (same resolver as {@see generate()}).
+     */
+    public function resolvePromptForCompile(): SeoPrompt
+    {
+        return $this->resolvePrompt();
+    }
+
+    /**
+     * Prompt variables exactly as {@see generate()} sends them. Reads only attributes/relations of the
+     * given model, so a transient (unsaved) Article works too. Throws when no focus keyword resolves.
+     *
+     * @return array<string, mixed>
+     */
+    public function buildPromptVariables(SeoArticle $article): array
+    {
         $article->loadMissing(['site']);
 
         $focusKeyword = trim($this->seoAnalyzer->resolveFocusKeywordForArticle($article) ?? '');
@@ -73,22 +109,7 @@ final class ArticleFeaturedSnippetGeneratorService
             $promptVars['tone'] ?? '',
         );
 
-        try {
-            $result = $this->promptRunner->run($prompt, $variables);
-        } catch (PromptRunException $exception) {
-            throw new \InvalidArgumentException($exception->getMessage(), 0, $exception);
-        }
-
-        $this->linkPromptResultToArticle($article, $prompt, $result);
-
-        $output = trim((string) ($result->output_text ?? ''));
-        if ($output === '') {
-            throw new \InvalidArgumentException(
-                'AI không trả về nội dung Featured Snippet. Kết quả prompt đã lưu — xem tại trang Prompts của bài.',
-            );
-        }
-
-        return $this->convertOutputToEditorHtml($output);
+        return $variables;
     }
 
     /**

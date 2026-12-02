@@ -235,83 +235,14 @@ final class PromptHookExplicitBindingExecutor implements PromptHookBindingRunner
             'branch' => 'normal_prompt_hook_compile',
         ]);
 
-        $correlationId = (string) ($contextExtras['correlation_id'] ?? Str::uuid()->toString());
-        $input = $this->mapInput($definition->inputSchema->fields, $variables, $previousOutputs);
-        // Schema-safe generation title seed when post_title empty but subject known.
-        $input = $this->seedEmptyPostTitleFromSubject($input, $definition->inputSchema->fields);
-        // Only inject topic when the hook schema declares it (e.g. outline) —
-        // never leak into comment/content hooks → Unknown input key [topic].
-        $input = $this->enrichTopicInput($input, $definition->inputSchema->fields);
-        PromptHookRequireAnyOf::assertSatisfied($input, $definition->metadata);
-        $settings = is_array($prompt->hook_settings) ? $prompt->hook_settings : [];
-
-        $context = [
-            'prompt_id' => (int) $prompt->id,
-            'correlation_id' => $correlationId,
-            'site_id' => isset($contextExtras['site_id']) ? (int) $contextExtras['site_id'] : null,
-            'locale' => isset($contextExtras['locale']) ? (string) $contextExtras['locale'] : ($variables['language'] ?? null),
-            'language' => $variables['language'] ?? ($contextExtras['locale'] ?? null),
-        ];
-        // Observability for Writing length pipeline only — not Outline/Vocabulary.
-        if ($strategy !== null) {
-            $context['generation_strategy'] = $strategy->value;
-            $context['resolved_generation_strategy'] = $strategy->value;
-        }
-        foreach (['team_id', 'connection_id', 'article_id', 'actor_id', 'run_id', 'project_run_id', 'run_item_id', 'attempt', 'project_task_id', 'project_item_id', 'task_id', 'project_id', 'content_project_id', 'outline_subtask', 'node_id', 'stage', '_seo_project_task_id', 'ai_generation_mode', 'ai_cost_policy', '_item_generation_mode', 'explicit_connection_id', '_explicit_connection_id', 'writing_contract'] as $key) {
-            if (array_key_exists($key, $contextExtras) && $contextExtras[$key] !== null) {
-                $context[$key] = $contextExtras[$key];
-            } elseif (array_key_exists($key, $variables) && $variables[$key] !== null) {
-                $context[$key] = $variables[$key];
-            }
-        }
-        // Persistence SSOT uses project_item_id; CP runtime often only has project_task_id.
-        if (! isset($context['project_item_id']) && isset($context['project_task_id'])) {
-            $context['project_item_id'] = (int) $context['project_task_id'];
-        }
-        if (! isset($context['content_project_id']) && isset($context['project_id'])) {
-            $context['content_project_id'] = (int) $context['project_id'];
-        }
-        if (! isset($variables['project_item_id']) && isset($context['project_item_id'])) {
-            $variables['project_item_id'] = (int) $context['project_item_id'];
-        }
-
-        if (($definition->template['source'] ?? '') === 'legacy_prompt_content') {
-            // Schema-whitelist only — never merge full shared workflow payload (topic leak).
-            // Alias mirrors (focus_keyword/title/…) are derived from mapped input for compile only.
-            $compileVars = $this->expandCompileAliasMirrors($input);
-            if (\Omnichannel\Addons\AiPrompt\Support\ArticleWritingContract::isBodyOnly($variables)) {
-                $compileVars[\Omnichannel\Addons\AiPrompt\Support\ArticleWritingContract::VARIABLE]
-                    = \Omnichannel\Addons\AiPrompt\Support\ArticleWritingContract::BODY_ONLY_V1;
-                $compileVars['hook_key'] = $effectiveHookKey;
-                $context[\Omnichannel\Addons\AiPrompt\Support\ArticleWritingContract::VARIABLE]
-                    = \Omnichannel\Addons\AiPrompt\Support\ArticleWritingContract::BODY_ONLY_V1;
-            }
-            $compiledPrompt = $this->promptRunner->compilePrompt($prompt, $compileVars);
-            $industryContextType = match ($definition->key->value) {
-                'industry.context.generate' => 'core',
-                'industry.discovery.generate' => 'discovery',
-                'industry.breakout.generate' => 'breakout',
-                'industry.match.generate' => 'match',
-                default => null,
-            };
-            if ($industryContextType !== null) {
-                $compiledPrompt = \Omnichannel\Addons\AiPrompt\Services\PromptOwnership\IndustryContextPromptCompiler::compileForType(
-                    $compiledPrompt,
-                    $industryContextType,
-                    isset($input['notes']) ? (string) $input['notes'] : null,
-                );
-            }
-            $context['legacy_compiled_prompt'] = $compiledPrompt;
-        }
-
-        $envelope = new PromptHookExecutionInput(
-            context: array_filter(
-                $context,
-                static fn (mixed $v): bool => $v !== null && $v !== '',
-            ),
-            input: $input,
-            previousOutputs: $this->scalarPreviousOutputs($previousOutputs),
-            settings: $settings,
+        [$envelope, $correlationId] = $this->buildHookEnvelope(
+            $prompt,
+            $definition,
+            $effectiveHookKey,
+            $variables,
+            $contextExtras,
+            $previousOutputs,
+            $strategy,
         );
 
         try {
@@ -430,6 +361,165 @@ final class PromptHookExplicitBindingExecutor implements PromptHookBindingRunner
         );
 
         return $payload;
+    }
+
+    /**
+     * Read-only compile preview for an explicitly bound NON-writing hook (e.g. article.meta_description_suggestion):
+     * the same input mapping, envelope and deterministic template render as {@see execute()}, compiled with
+     * the same compiler the PromptRunner provider adapter uses — but no provider call, no budget record,
+     * no audit and no PromptResult. Used by External Agent prompt.step_input.
+     *
+     * @param  array<string, mixed>  $variables
+     * @param  array<string, mixed>  $contextExtras
+     * @param  array<string, mixed>  $previousOutputs
+     * @return array{hook_key: string, hook_version: string, compiled_prompt: string, pipeline_input: array<string, mixed>}
+     */
+    public function previewCompiled(
+        SeoPrompt $prompt,
+        array $variables = [],
+        array $contextExtras = [],
+        array $previousOutputs = [],
+    ): array {
+        $binding = PromptHookBinding::tryFromPrompt($prompt);
+        if ($binding === null) {
+            throw new InvalidArgumentException('Prompt has no explicit hook binding.');
+        }
+        if (ArticleContentGenerationHooks::matches($binding->hookKey)) {
+            throw new InvalidArgumentException('previewCompiled does not support article writing hooks.');
+        }
+        $definition = $this->registry->get($binding->hookKey, $binding->hookVersion);
+        $this->registry->assertExecutable($definition, true, $this->flags->experimentalAllowlist());
+
+        if ($binding->hookKey === 'article.featured_snippet.generate') {
+            $variables = array_merge(
+                $variables,
+                app(\Omnichannel\Addons\AiPrompt\Services\SiteDomainPromptContextService::class)
+                    ->featuredSnippetVariables(),
+            );
+        }
+
+        // Same writing pass-mode key strip as execute() applies to non-writing hooks.
+        foreach (['generation_shape', 'generation_shape_source', 'generation_strategy', '_item_generation_strategy', 'resolved_generation_strategy', 'generation_strategy_override', 'strategy_resolved', 'strategy_source', 'strategy_override', 'pass_mode', 'writing_scope', 'writing_split_enabled', 'writing_scope_instructions'] as $writingPassKey) {
+            unset($variables[$writingPassKey]);
+        }
+
+        [$envelope] = $this->buildHookEnvelope(
+            $prompt,
+            $definition,
+            $binding->hookKey,
+            $variables,
+            $contextExtras,
+            $previousOutputs,
+            null,
+        );
+        $preview = $this->engine->renderPreview($binding->hookKey, $binding->hookVersion, $envelope, true);
+        $compiled = (new PromptHookRenderedPromptCompiler)->compile($preview['request'], $preview['strategy']);
+
+        return [
+            'hook_key' => $binding->hookKey,
+            'hook_version' => $binding->hookVersion,
+            'compiled_prompt' => $compiled,
+            'pipeline_input' => $preview['pipeline_input'],
+        ];
+    }
+
+    /**
+     * Envelope build shared by execute() and previewCompiled().
+     *
+     * @param  array<string, mixed>  $variables
+     * @param  array<string, mixed>  $contextExtras
+     * @param  array<string, mixed>  $previousOutputs
+     * @return array{0: PromptHookExecutionInput, 1: string}
+     */
+    private function buildHookEnvelope(
+        SeoPrompt $prompt,
+        \Omnichannel\Addons\AiPrompt\PromptHooks\Canonical\PromptHookDefinition $definition,
+        string $effectiveHookKey,
+        array $variables,
+        array $contextExtras,
+        array $previousOutputs,
+        ?ArticleGenerationStrategy $strategy,
+    ): array {
+        $correlationId = (string) ($contextExtras['correlation_id'] ?? Str::uuid()->toString());
+        $input = $this->mapInput($definition->inputSchema->fields, $variables, $previousOutputs);
+        // Schema-safe generation title seed when post_title empty but subject known.
+        $input = $this->seedEmptyPostTitleFromSubject($input, $definition->inputSchema->fields);
+        // Only inject topic when the hook schema declares it (e.g. outline) —
+        // never leak into comment/content hooks → Unknown input key [topic].
+        $input = $this->enrichTopicInput($input, $definition->inputSchema->fields);
+        PromptHookRequireAnyOf::assertSatisfied($input, $definition->metadata);
+        $settings = is_array($prompt->hook_settings) ? $prompt->hook_settings : [];
+
+        $context = [
+            'prompt_id' => (int) $prompt->id,
+            'correlation_id' => $correlationId,
+            'site_id' => isset($contextExtras['site_id']) ? (int) $contextExtras['site_id'] : null,
+            'locale' => isset($contextExtras['locale']) ? (string) $contextExtras['locale'] : ($variables['language'] ?? null),
+            'language' => $variables['language'] ?? ($contextExtras['locale'] ?? null),
+        ];
+        // Observability for Writing length pipeline only — not Outline/Vocabulary.
+        if ($strategy !== null) {
+            $context['generation_strategy'] = $strategy->value;
+            $context['resolved_generation_strategy'] = $strategy->value;
+        }
+        foreach (['team_id', 'connection_id', 'article_id', 'actor_id', 'run_id', 'project_run_id', 'run_item_id', 'attempt', 'project_task_id', 'project_item_id', 'task_id', 'project_id', 'content_project_id', 'outline_subtask', 'node_id', 'stage', '_seo_project_task_id', 'ai_generation_mode', 'ai_cost_policy', '_item_generation_mode', 'explicit_connection_id', '_explicit_connection_id', 'writing_contract'] as $key) {
+            if (array_key_exists($key, $contextExtras) && $contextExtras[$key] !== null) {
+                $context[$key] = $contextExtras[$key];
+            } elseif (array_key_exists($key, $variables) && $variables[$key] !== null) {
+                $context[$key] = $variables[$key];
+            }
+        }
+        // Persistence SSOT uses project_item_id; CP runtime often only has project_task_id.
+        if (! isset($context['project_item_id']) && isset($context['project_task_id'])) {
+            $context['project_item_id'] = (int) $context['project_task_id'];
+        }
+        if (! isset($context['content_project_id']) && isset($context['project_id'])) {
+            $context['content_project_id'] = (int) $context['project_id'];
+        }
+        if (! isset($variables['project_item_id']) && isset($context['project_item_id'])) {
+            $variables['project_item_id'] = (int) $context['project_item_id'];
+        }
+
+        if (($definition->template['source'] ?? '') === 'legacy_prompt_content') {
+            // Schema-whitelist only — never merge full shared workflow payload (topic leak).
+            // Alias mirrors (focus_keyword/title/…) are derived from mapped input for compile only.
+            $compileVars = $this->expandCompileAliasMirrors($input);
+            if (\Omnichannel\Addons\AiPrompt\Support\ArticleWritingContract::isBodyOnly($variables)) {
+                $compileVars[\Omnichannel\Addons\AiPrompt\Support\ArticleWritingContract::VARIABLE]
+                    = \Omnichannel\Addons\AiPrompt\Support\ArticleWritingContract::BODY_ONLY_V1;
+                $compileVars['hook_key'] = $effectiveHookKey;
+                $context[\Omnichannel\Addons\AiPrompt\Support\ArticleWritingContract::VARIABLE]
+                    = \Omnichannel\Addons\AiPrompt\Support\ArticleWritingContract::BODY_ONLY_V1;
+            }
+            $compiledPrompt = $this->promptRunner->compilePrompt($prompt, $compileVars);
+            $industryContextType = match ($definition->key->value) {
+                'industry.context.generate' => 'core',
+                'industry.discovery.generate' => 'discovery',
+                'industry.breakout.generate' => 'breakout',
+                'industry.match.generate' => 'match',
+                default => null,
+            };
+            if ($industryContextType !== null) {
+                $compiledPrompt = \Omnichannel\Addons\AiPrompt\Services\PromptOwnership\IndustryContextPromptCompiler::compileForType(
+                    $compiledPrompt,
+                    $industryContextType,
+                    isset($input['notes']) ? (string) $input['notes'] : null,
+                );
+            }
+            $context['legacy_compiled_prompt'] = $compiledPrompt;
+        }
+
+        $envelope = new PromptHookExecutionInput(
+            context: array_filter(
+                $context,
+                static fn (mixed $v): bool => $v !== null && $v !== '',
+            ),
+            input: $input,
+            previousOutputs: $this->scalarPreviousOutputs($previousOutputs),
+            settings: $settings,
+        );
+
+        return [$envelope, $correlationId];
     }
 
     /** @param array<string, mixed> $variables */
