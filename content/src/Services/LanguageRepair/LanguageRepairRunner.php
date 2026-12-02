@@ -18,6 +18,7 @@ final class LanguageRepairRunner
         private readonly LanguageRepairBatchService $batches,
         private readonly LanguageRepairApplyService $apply,
         private readonly LanguageRepairPromptBuilder $prompts,
+        private readonly LanguageRepairRoutingOwnerResolver $owners,
     ) {}
 
     /**
@@ -49,6 +50,10 @@ final class LanguageRepairRunner
      */
     private function execute(array $group, bool $force, array $articleIds, bool $applyOutputs): array
     {
+        $owner = $this->owners->resolve($group);
+        if ($owner['owner_id'] === null) {
+            return ['group' => $group, 'status' => 'routing_owner_unresolved', 'reason' => $owner['reason']];
+        }
         $batch = $this->batches->claim($group, $force, $articleIds);
         if ($batch === null) {
             return ['group' => $group, 'status' => 'not_eligible'];
@@ -85,10 +90,15 @@ final class LanguageRepairRunner
                 return ['group' => $group, 'status' => 'not_eligible', 'dry_run' => true];
             }
             $items = $this->batches->prepare($batch);
+            $owner = $this->owners->resolve($group);
 
             return [
                 'group' => $group,
                 'dry_run' => true,
+                'routing_owner' => $owner,
+                'routing' => $owner['owner_id'] !== null
+                    ? app(LanguageRepairModelGateway::class)->routingPreview((int) $owner['owner_id'])
+                    : null,
                 'claimed' => (int) $batch->issue_count,
                 'items' => array_map(static fn (array $item): array => [
                     'issue_id' => $item['issue_id'],

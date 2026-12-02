@@ -38,6 +38,20 @@ final class LanguageRepairBatchApplyTest extends TestCase
         config()->set('language-repair.max_attempts', 2);
         config()->set('language-repair.repair_enabled', true);
         $this->createSchema();
+        // Routing owner context: site 5 and site 7 are owned by user 2 and user 9.
+        $siteSchema = Schema::connection((new \App\Models\Site())->getConnectionName());
+        $siteSchema->dropIfExists('sites');
+        $siteSchema->create('sites', function (Blueprint $t): void {
+            $t->id();
+            $t->unsignedBigInteger('user_id')->nullable();
+            $t->string('domain')->nullable();
+            $t->timestamps();
+            $t->softDeletes();
+        });
+        DB::connection((new \App\Models\Site())->getConnectionName())->table('sites')->insert([
+            ['id' => 5, 'user_id' => 2, 'domain' => 'site5.test'],
+            ['id' => 7, 'user_id' => 9, 'domain' => 'site7.test'],
+        ]);
         $this->gateway = new FakeLanguageRepairGateway();
         $this->app->instance(LanguageRepairModelGateway::class, $this->gateway);
     }
@@ -313,6 +327,8 @@ final class LanguageRepairBatchApplyTest extends TestCase
         $reports = app(LanguageRepairRunner::class)->run(5, 'vi', [], false, true);
 
         self::assertTrue($reports[0]['dry_run']);
+        self::assertSame(2, $reports[0]['routing_owner']['owner_id'], 'site 5 resolves to its owner');
+        self::assertSame(2, $reports[0]['routing']['routing_owner_id']);
         self::assertCount(6, $reports[0]['items']);
         self::assertStringContainsString('article.language.repair', 'article.language.repair');
         self::assertSame(0, $this->gateway->calls);
@@ -582,6 +598,11 @@ final class FakeLanguageRepairGateway extends LanguageRepairModelGateway
     public function failWith(string $code): void
     {
         $this->failure = $code;
+    }
+
+    public function routingPreview(int $ownerId): array
+    {
+        return ['routing_owner_id' => $ownerId, 'stub' => true];
     }
 
     public function complete(string $compiledPrompt, array $context): array

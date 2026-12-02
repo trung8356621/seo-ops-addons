@@ -25,6 +25,7 @@ final class LanguageRepairBatchService
         private readonly LanguageRepairPromptBuilder $prompts,
         private readonly LanguageRepairOutputValidator $validator,
         private readonly UnexpectedUnicodeScriptDetector $detector,
+        private readonly LanguageRepairRoutingOwnerResolver $owners,
         private readonly ArticleTextBlockIndex $index = new ArticleTextBlockIndex(),
     ) {}
 
@@ -160,6 +161,19 @@ final class LanguageRepairBatchService
             return ['status' => LanguageRepairStatus::BATCH_SKIPPED, 'ready' => 0, 'rejected' => 0, 'retry' => 0];
         }
 
+        // Resolve the AI routing owner from the batch's stored routing context BEFORE dispatch.
+        // Unresolvable owner: no model call, issues return to pending with no attempt consumed.
+        $owner = $this->owners->resolve([
+            'routing_owner_type' => (string) $batch->routing_owner_type,
+            'routing_owner_id' => $batch->routing_owner_id !== null ? (int) $batch->routing_owner_id : null,
+        ]);
+        if ($owner['owner_id'] === null) {
+            $this->releaseItems($items, 'routing_owner_unresolved');
+            $this->finishBatch($batch, LanguageRepairStatus::BATCH_FAILED, 'routing_owner_unresolved:'.$owner['reason']);
+
+            return ['status' => LanguageRepairStatus::BATCH_FAILED, 'ready' => 0, 'rejected' => 0, 'retry' => count($items), 'reason' => 'routing_owner_unresolved'];
+        }
+
         $prompt = $this->prompts->compile((string) $batch->target_language, $items);
         $batch->forceFill(['status' => LanguageRepairStatus::BATCH_DISPATCHED])->save();
 
@@ -168,8 +182,15 @@ final class LanguageRepairBatchService
                 'batch_id' => (int) $batch->getKey(),
                 'site_id' => $batch->routing_owner_type === 'site' ? $batch->routing_owner_id : null,
                 'issue_ids' => array_column($items, 'issue_id'),
+                'routing_owner_id' => (int) $owner['owner_id'],
             ]);
         } catch (LanguageRepairModelException $exception) {
+            if ($exception->failureCode === 'routing_owner_missing') {
+                $this->releaseItems($items, 'routing_owner_missing');
+                $this->finishBatch($batch, LanguageRepairStatus::BATCH_FAILED, 'routing_owner_missing');
+
+                return ['status' => LanguageRepairStatus::BATCH_FAILED, 'ready' => 0, 'rejected' => 0, 'retry' => count($items), 'reason' => 'routing_owner_missing'];
+            }
             $batch->forceFill(['prompt_result_id' => $exception->promptResultId])->save();
             $retry = $this->failAttempt($items, $exception->failureCode);
             $this->finishBatch($batch, LanguageRepairStatus::BATCH_FAILED, $exception->failureCode);
@@ -302,6 +323,17 @@ final class LanguageRepairBatchService
             'finished_at' => now(),
             'lock_version' => (int) $batch->lock_version + 1,
         ])->save();
+    }
+
+    /** @param list<array<string, mixed>> $items */
+    private function releaseItems(array $items, string $reason): void
+    {
+        $issues = SeoArticleLanguageIssue::query()
+            ->whereIn('id', array_column($items, 'issue_id'))
+            ->where('status', LanguageRepairStatus::ISSUE_CLAIMED)
+            ->get()
+            ->all();
+        $this->release($issues, $reason);
     }
 
     /** @param list<SeoArticleLanguageIssue> $issues */
