@@ -254,6 +254,8 @@ export default function useArticleEditorImageLifecycle({ activeBlockId, articleI
             });
         };
         editorHostActionsRef.current.getBlocks = () => blocksRef.current ?? [];
+        // Internal Link panel: expand the block's section and focus it (blocks in collapsed sections are not mounted).
+        editorHostActionsRef.current.revealBlock = (detail) => focusImageBlock?.(String(detail?.blockId ?? '').trim());
         editorHostActionsRef.current.getExportHtml = () => (
             typeof getExportHtml === 'function'
                 ? getExportHtml()

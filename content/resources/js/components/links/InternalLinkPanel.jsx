@@ -69,6 +69,53 @@ function reasonText(prefix, code, fallbackKey) {
 }
 
 /**
+ * Every editor block from the editor state — collapsed sections are not mounted, so the DOM alone misses
+ * them — with the live HTML of mounted blocks (the active TipTap block can be ahead of state).
+ * Falls back to mounted slots when no editor host is bound.
+ *
+ * @returns {Array<{ id: string, content: string }>}
+ */
+function currentEditorBlocks() {
+    const live = collectLiveEditorBlocks();
+    const state = getEditorCommandHost()?.actions?.getBlocks?.();
+    if (!Array.isArray(state) || state.length === 0) {
+        return live;
+    }
+    const liveById = new Map(live.map((block) => [block.id, block.content]));
+
+    return state
+        .filter((block) => block && block.type !== 'image' && String(block.id ?? '') !== '')
+        .map((block) => {
+            const id = String(block.id);
+            return { id, content: liveById.has(id) ? liveById.get(id) : String(block.content ?? '') };
+        });
+}
+
+/** Highlight one occurrence; a block inside a collapsed section is revealed through the editor first. */
+function revealAndHighlight(blockId, phrase, index) {
+    const selector = `[data-seo-block-id="${CSS.escape(String(blockId))}"]`;
+    if (document.querySelector(selector)) {
+        highlightPhraseOccurrence(blockId, phrase, index);
+        return;
+    }
+    getEditorCommandHost()?.actions?.revealBlock?.({ blockId });
+    let tries = 0;
+    const attempt = () => {
+        const slot = document.querySelector(selector);
+        // Revealing activates the block: wait for TipTap so the range is taken from the mounted editor.
+        if (slot && (slot.querySelector('.ProseMirror') || tries >= 8)) {
+            highlightPhraseOccurrence(blockId, phrase, index);
+            return;
+        }
+        tries += 1;
+        if (tries < 40) {
+            window.setTimeout(attempt, 50);
+        }
+    };
+    window.setTimeout(attempt, 50);
+}
+
+/**
  * Wait for the editor to report the inserted link (wrap path), or give up.
  *
  * @param {string} href
@@ -140,7 +187,6 @@ export default function InternalLinkPanel({ articleId, siteId, language = '', op
     const [feedbackItems, setFeedbackItems] = useState([]);
     const [blocksTick, setBlocksTick] = useState(0);
     const [inserting, setInserting] = useState('');
-    const blocksRef = useRef([]);
     const cycleRef = useRef({});
     const located = useRef({}); // anchorKey -> { blockId, index }
     const requestSeq = useRef(0);
@@ -175,12 +221,10 @@ export default function InternalLinkPanel({ articleId, siteId, language = '', op
         };
     }, [articleId]);
 
-    // Keep a light copy of editor blocks for member counts (no Semantic call, no clustering).
+    // Recount members whenever the editor republishes its blocks (no Semantic call, no clustering).
     useEffect(() => {
         const onLinksUpdated = (event) => {
-            const blocks = event?.detail?.editor_blocks;
-            if (Array.isArray(blocks) && blocks.length > 0) {
-                blocksRef.current = blocks;
+            if (Array.isArray(event?.detail?.editor_blocks)) {
                 setBlocksTick((tick) => tick + 1);
             }
         };
@@ -282,7 +326,7 @@ export default function InternalLinkPanel({ articleId, siteId, language = '', op
         if (!selected) {
             return out;
         }
-        const blocks = blocksRef.current.length > 0 ? blocksRef.current : collectLiveEditorBlocks();
+        const blocks = currentEditorBlocks();
         for (const member of selected.members) {
             const found = phraseOccurrencesInBlocks(blocks, member.phrase);
             out[member.key] = { unlinked: found.unlinked, linked: found.linked };
@@ -293,7 +337,7 @@ export default function InternalLinkPanel({ articleId, siteId, language = '', op
 
     const locateMember = (member) => {
         setActiveMember(member.key);
-        const occurrences = phraseOccurrencesInBlocks(collectLiveEditorBlocks(), member.phrase).occurrences;
+        const occurrences = phraseOccurrencesInBlocks(currentEditorBlocks(), member.phrase).occurrences;
         if (occurrences.length === 0) {
             notify(t('il_locate_title'), t('il_locate_none', { phrase: member.phrase }));
             return;
@@ -302,14 +346,14 @@ export default function InternalLinkPanel({ articleId, siteId, language = '', op
         cycleRef.current[member.key] = cycle + 1;
         const hit = occurrences[cycle % occurrences.length];
         located.current[member.key] = { blockId: hit.blockId, index: hit.index };
-        highlightPhraseOccurrence(hit.blockId, member.phrase, hit.index);
+        revealAndHighlight(hit.blockId, member.phrase, hit.index);
     };
 
     const commitEdit = () => {
         if (!editing || !selected) {
             return;
         }
-        const { tags: next, error } = renameDraftMember(tags, selected.ref, editing.key, editing.value, collectLiveEditorBlocks());
+        const { tags: next, error } = renameDraftMember(tags, selected.ref, editing.key, editing.value, currentEditorBlocks());
         if (error) {
             setEditing({ ...editing, error: errorText(error) });
             return;
@@ -330,7 +374,7 @@ export default function InternalLinkPanel({ articleId, siteId, language = '', op
             setMemberError(t('il_add_selection_empty'));
             return;
         }
-        const { tags: next, error } = addDraftMember(tags, selected.ref, text, collectLiveEditorBlocks());
+        const { tags: next, error } = addDraftMember(tags, selected.ref, text, currentEditorBlocks());
         if (error) {
             setMemberError(errorText(error));
             return;
@@ -374,7 +418,7 @@ export default function InternalLinkPanel({ articleId, siteId, language = '', op
 
     const locateAnchor = (phrase) => {
         const key = phraseOccurrenceKey(phrase);
-        const occurrences = phraseOccurrencesInBlocks(collectLiveEditorBlocks(), phrase).occurrences;
+        const occurrences = phraseOccurrencesInBlocks(currentEditorBlocks(), phrase).occurrences;
         if (occurrences.length === 0) {
             notify(t('il_locate_title'), t('il_locate_none', { phrase }));
             return;
@@ -383,7 +427,7 @@ export default function InternalLinkPanel({ articleId, siteId, language = '', op
         cycleRef.current[`a:${key}`] = cycle + 1;
         const hit = occurrences[cycle % occurrences.length];
         located.current[key] = { blockId: hit.blockId, index: hit.index };
-        highlightPhraseOccurrence(hit.blockId, phrase, hit.index);
+        revealAndHighlight(hit.blockId, phrase, hit.index);
     };
 
     const insertLink = async (tag, target, anchor) => {
@@ -395,7 +439,7 @@ export default function InternalLinkPanel({ articleId, siteId, language = '', op
             return;
         }
         // 1. Re-verify against the CURRENT article (content may have changed since targets were fetched).
-        const occurrences = phraseOccurrencesInBlocks(collectLiveEditorBlocks(), phrase).occurrences;
+        const occurrences = phraseOccurrencesInBlocks(currentEditorBlocks(), phrase).occurrences;
         const remembered = located.current[key];
         const occurrence = (remembered && occurrences.find((o) => o.blockId === remembered.blockId && o.index === remembered.index))
             ?? occurrences[0] ?? null;
