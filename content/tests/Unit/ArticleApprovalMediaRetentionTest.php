@@ -15,6 +15,7 @@ use Omnichannel\Addons\Content\Filament\Resources\ArticleResource;
 use Omnichannel\Addons\Content\Models\SeoArticle;
 use Omnichannel\Addons\Content\Services\ArticleReviewService;
 use Omnichannel\Addons\Media\Models\SeoMedia;
+use Omnichannel\Addons\SearchFoundation\Http\Middleware\SetDynamicSeoDatabase;
 use ReflectionClass;
 use Tests\TestCase;
 
@@ -97,6 +98,30 @@ final class ArticleApprovalMediaRetentionTest extends TestCase
         self::assertSame('approved', (string) $this->article()->review_status);
         self::assertNotNull($this->article()->reviewed_at);
         $this->assertMediaIntact();
+    }
+
+    /**
+     * Reopen 2026-12-02 (#13861): UI "Duyệt có góp ý" = fetch POST review-actions
+     * {action: approve, note}. Phải đi đúng route + controller, không chỉ gọi service.
+     */
+    public function test_duyet_co_gop_y_endpoint_keeps_local_media(): void
+    {
+        $response = $this
+            ->withoutMiddleware(SetDynamicSeoDatabase::class)
+            ->actingAs($this->owner)
+            ->postJson(route('seo.articles.review-actions.store', ['article' => self::ARTICLE_ID]), [
+                'action' => 'approve',
+                'note' => 'DOT: Chuốt định nghĩa — duyệt có góp ý',
+            ]);
+
+        // File trước: xóa trên disk không rollback theo transaction DB (đúng kiểu mất ảnh #13861).
+        $this->assertMediaIntact();
+        $response->assertOk();
+        self::assertSame('approved', (string) $this->article()->review_status);
+        self::assertSame(
+            'DOT: Chuốt định nghĩa — duyệt có góp ý',
+            DB::connection(self::C)->table('seo_article_reviews')->where('action_type', 'approve')->value('note'),
+        );
     }
 
     public function test_first_approve_of_wordpress_synced_article_keeps_local_media(): void
