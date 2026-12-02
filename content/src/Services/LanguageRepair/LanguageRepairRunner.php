@@ -59,7 +59,8 @@ final class LanguageRepairRunner
             return ['group' => $group, 'status' => 'not_eligible'];
         }
         $items = $this->batches->prepare($batch);
-        $dispatch = $this->batches->dispatch($batch, $items, app(LanguageRepairModelGateway::class));
+        $gateway = app(LanguageRepairModelGateway::class);
+        $dispatch = $this->batches->dispatch($batch, $items, $gateway);
         $applied = $applyOutputs && $dispatch['ready'] > 0 ? $this->apply->applyBatch($batch->fresh()) : null;
 
         return [
@@ -67,6 +68,7 @@ final class LanguageRepairRunner
             'batch_id' => (int) $batch->getKey(),
             'items' => count($items),
             'dispatch' => $dispatch,
+            'actual_attempts' => $gateway->actualAttempts(isset($dispatch['prompt_result_id']) ? (int) $dispatch['prompt_result_id'] : null),
             'apply' => $applied,
             'batch_status' => (string) $batch->fresh()?->status,
         ];

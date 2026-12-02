@@ -198,21 +198,71 @@ final class LanguageRepairBatchApplyTest extends TestCase
         }
     }
 
-    public function test_invalid_json_and_model_failure_count_attempts_until_rejected(): void
+    public function test_infrastructure_failures_never_consume_validation_attempts(): void
+    {
+        $this->seedArticles(6);
+
+        // 1) routes exhausted / no model: released, attempt untouched, history + PromptResult kept.
+        $first = $this->batches()->claim($this->group(5));
+        $this->gateway->failWith('no_model_available', 9001);
+        $result = $this->batches()->dispatch($first, $this->batches()->prepare($first), $this->gateway);
+        self::assertSame('infrastructure:no_model_available', $result['reason']);
+        self::assertSame(9001, $result['prompt_result_id']);
+        self::assertSame('failed', $first->fresh()->status);
+        self::assertSame('infrastructure:no_model_available', $first->fresh()->failure_message);
+        self::assertSame(9001, $first->fresh()->prompt_result_id);
+        self::assertSame(6, SeoArticleLanguageIssue::query()->where('status', 'pending')->whereNull('repair_batch_id')->where('attempt_count', 0)->count());
+        $history = json_decode((string) $this->issueFor(14427)->repair_output, true);
+        self::assertSame(9001, $history['prompt_result_id']);
+        self::assertSame([['code' => 'no_model_available', 'batch_id' => (int) $first->id, 'prompt_result_id' => 9001]], array_map(
+            static fn (array $h): array => array_intersect_key($h, array_flip(['code', 'batch_id', 'prompt_result_id'])),
+            $history['infrastructure_failures'],
+        ));
+
+        // 2) empty provider output: same, history grows (no immediate automatic retry happened).
+        $second = $this->batches()->claim($this->group(5));
+        $this->gateway->failWith('empty_output', 9002);
+        $this->batches()->dispatch($second, $this->batches()->prepare($second), $this->gateway);
+        self::assertSame(2, $this->gateway->calls, 'one model call per explicit dispatch, no hidden retries');
+        self::assertSame(6, SeoArticleLanguageIssue::query()->where('attempt_count', 0)->where('status', 'pending')->count());
+        self::assertCount(2, json_decode((string) $this->issueFor(14427)->repair_output, true)['infrastructure_failures']);
+
+        // 3) invalid NON-EMPTY output consumes an attempt and keeps the infrastructure history.
+        $third = $this->batches()->claim($this->group(5));
+        $this->gateway->respondWithRaw('not json at all');
+        $this->batches()->dispatch($third, $this->batches()->prepare($third), $this->gateway);
+        $issue = $this->issueFor(14427);
+        $output = json_decode((string) $issue->repair_output, true);
+        self::assertSame(1, $issue->attempt_count);
+        self::assertSame('invalid_json', $output['rejected_code']);
+        self::assertSame(7003, $output['prompt_result_id'], 'validation failures keep their PromptResult reference');
+        self::assertCount(2, $output['infrastructure_failures']);
+
+        // 4) second invalid output exhausts the validation attempts.
+        $fourth = $this->batches()->claim($this->group(5));
+        $this->gateway->respondWithRaw('still not json');
+        $this->batches()->dispatch($fourth, $this->batches()->prepare($fourth), $this->gateway);
+        self::assertSame(6, SeoArticleLanguageIssue::query()->where('status', 'rejected')->where('attempt_count', 2)->count());
+    }
+
+    public function test_output_budget_is_sized_from_the_payload_and_capped(): void
     {
         $this->seedArticles(6);
         $batch = $this->batches()->claim($this->group(5));
-        $this->gateway->respondWithRaw('not json at all');
-        $this->batches()->dispatch($batch, $this->batches()->prepare($batch), $this->gateway);
-        self::assertSame(6, SeoArticleLanguageIssue::query()->where('status', 'pending')->where('attempt_count', 1)->count());
+        $items = $this->batches()->prepare($batch);
+        $this->gateway->respondWith($this->goodRepairs($items));
+        $this->batches()->dispatch($batch, $items, $this->gateway);
 
-        $second = $this->batches()->claim($this->group(5));
-        $this->gateway->failWith('no_model_available');
-        $result = $this->batches()->dispatch($second, $this->batches()->prepare($second), $this->gateway);
-
-        self::assertSame('failed', $result['status']);
-        self::assertSame('failed', $second->fresh()->status);
-        self::assertSame(6, SeoArticleLanguageIssue::query()->where('status', 'rejected')->where('attempt_count', 2)->count());
+        $budget = $this->gateway->lastContext['output_budget'];
+        self::assertSame(\Omnichannel\Addons\Content\Services\LanguageRepair\LanguageRepairOutputBudget::forItems($items), $budget);
+        self::assertGreaterThan(\Omnichannel\Addons\Content\Services\LanguageRepair\LanguageRepairOutputBudget::REASONING_HEADROOM, $budget);
+        self::assertLessThanOrEqual(8192, $budget);
+        // Canary A payload (3 blocks, ~1.7k chars) clears the old 2048 ceiling with reasoning headroom.
+        $canary = \Omnichannel\Addons\Content\Services\LanguageRepair\LanguageRepairOutputBudget::forItems([
+            ['text' => str_repeat('a', 560)], ['text' => str_repeat('b', 490)], ['text' => str_repeat('c', 650)],
+        ]);
+        self::assertGreaterThan(2048 + 800, $canary);
+        self::assertSame(8192, \Omnichannel\Addons\Content\Services\LanguageRepair\LanguageRepairOutputBudget::forItems([['text' => str_repeat('x', 40000)]]));
     }
 
     // ---------------------------------------------------------------- BLR-C apply + verify
@@ -595,9 +645,20 @@ final class FakeLanguageRepairGateway extends LanguageRepairModelGateway
         $this->failure = null;
     }
 
-    public function failWith(string $code): void
+    private ?int $failurePromptResultId = null;
+
+    /** @var array<string, mixed> */
+    public array $lastContext = [];
+
+    public function failWith(string $code, ?int $promptResultId = null): void
     {
         $this->failure = $code;
+        $this->failurePromptResultId = $promptResultId;
+    }
+
+    public function actualAttempts(?int $promptResultId): array
+    {
+        return [];
     }
 
     public function routingPreview(int $ownerId): array
@@ -608,8 +669,9 @@ final class FakeLanguageRepairGateway extends LanguageRepairModelGateway
     public function complete(string $compiledPrompt, array $context): array
     {
         $this->calls++;
+        $this->lastContext = $context;
         if ($this->failure !== null) {
-            throw new LanguageRepairModelException($this->failure);
+            throw new LanguageRepairModelException($this->failure, $this->failurePromptResultId);
         }
 
         return ['text' => (string) $this->raw, 'prompt_result_id' => 7000 + $this->calls, 'execution' => ['routing_policy' => 'free_only', 'is_free' => true]];

@@ -183,6 +183,7 @@ final class LanguageRepairBatchService
                 'site_id' => $batch->routing_owner_type === 'site' ? $batch->routing_owner_id : null,
                 'issue_ids' => array_column($items, 'issue_id'),
                 'routing_owner_id' => (int) $owner['owner_id'],
+                'output_budget' => LanguageRepairOutputBudget::forItems($items),
             ]);
         } catch (LanguageRepairModelException $exception) {
             if ($exception->failureCode === 'routing_owner_missing') {
@@ -191,11 +192,20 @@ final class LanguageRepairBatchService
 
                 return ['status' => LanguageRepairStatus::BATCH_FAILED, 'ready' => 0, 'rejected' => 0, 'retry' => count($items), 'reason' => 'routing_owner_missing'];
             }
+            // Infrastructure failure (no model, provider error/timeout/rate limit, empty output, routes
+            // exhausted): never consumes a repair validation attempt; history is kept on each issue.
             $batch->forceFill(['prompt_result_id' => $exception->promptResultId])->save();
-            $retry = $this->failAttempt($items, $exception->failureCode);
-            $this->finishBatch($batch, LanguageRepairStatus::BATCH_FAILED, $exception->failureCode);
+            $this->recordInfrastructureFailure($items, $exception->failureCode, $exception->promptResultId, (int) $batch->getKey());
+            $this->finishBatch($batch, LanguageRepairStatus::BATCH_FAILED, 'infrastructure:'.$exception->failureCode);
 
-            return ['status' => LanguageRepairStatus::BATCH_FAILED, 'ready' => 0, 'rejected' => count($items) - $retry, 'retry' => $retry];
+            return [
+                'status' => LanguageRepairStatus::BATCH_FAILED,
+                'ready' => 0,
+                'rejected' => 0,
+                'retry' => count($items),
+                'reason' => 'infrastructure:'.$exception->failureCode,
+                'prompt_result_id' => $exception->promptResultId,
+            ];
         }
 
         $batch->forceFill(['prompt_result_id' => $response['prompt_result_id']])->save();
@@ -239,7 +249,15 @@ final class LanguageRepairBatchService
             'finished_at' => $ready > 0 ? null : now(),
         ])->save();
 
-        return ['status' => (string) $batch->status, 'ready' => $ready, 'rejected' => $rejected, 'retry' => $retry];
+        return [
+            'status' => (string) $batch->status,
+            'ready' => $ready,
+            'rejected' => $rejected,
+            'retry' => $retry,
+            'prompt_result_id' => $response['prompt_result_id'],
+            'execution' => $response['execution'],
+            'validation' => array_map(static fn (array $r): array => ['ok' => $r['ok'], 'code' => $r['code']], $validation['results']),
+        ];
     }
 
     /**
@@ -359,18 +377,38 @@ final class LanguageRepairBatchService
         ])->save();
     }
 
-    /** @param list<array<string, mixed>> $items @return int number returned to pending */
-    private function failAttempt(array $items, string $code): int
+    /**
+     * Release claimed issues to pending WITHOUT consuming an attempt, appending the failure to the
+     * issue's infrastructure history (capped) so repeated provider outages stay observable.
+     *
+     * @param list<array<string, mixed>> $items
+     */
+    private function recordInfrastructureFailure(array $items, string $code, ?int $promptResultId, int $batchId): void
     {
-        $retry = 0;
         foreach ($items as $item) {
             $issue = SeoArticleLanguageIssue::query()->find($item['issue_id']);
-            if ($issue !== null && ! $this->recordRejection($issue, $code, null)) {
-                $retry++;
+            if ($issue === null) {
+                continue;
             }
+            $output = json_decode((string) $issue->repair_output, true);
+            $history = is_array($output['infrastructure_failures'] ?? null) ? $output['infrastructure_failures'] : [];
+            $history[] = [
+                'code' => $code,
+                'batch_id' => $batchId,
+                'prompt_result_id' => $promptResultId,
+                'at' => now()->toIso8601String(),
+            ];
+            $issue->forceFill([
+                'status' => LanguageRepairStatus::ISSUE_PENDING,
+                'repair_batch_id' => null,
+                'repair_output' => json_encode([
+                    'last_infrastructure_failure' => $code,
+                    'prompt_result_id' => $promptResultId,
+                    'infrastructure_failures' => array_slice($history, -10),
+                ], JSON_UNESCAPED_UNICODE),
+                'lock_version' => (int) $issue->lock_version + 1,
+            ])->save();
         }
-
-        return $retry;
     }
 
     /** @return bool true when attempts are exhausted (issue rejected) */
@@ -378,6 +416,8 @@ final class LanguageRepairBatchService
     {
         $attempts = (int) $issue->attempt_count + 1;
         $exhausted = $attempts >= $this->maxAttempts();
+        $previous = json_decode((string) $issue->repair_output, true);
+        $infrastructure = is_array($previous['infrastructure_failures'] ?? null) ? $previous['infrastructure_failures'] : [];
         $issue->forceFill([
             'status' => $exhausted ? LanguageRepairStatus::ISSUE_REJECTED : LanguageRepairStatus::ISSUE_PENDING,
             'repair_batch_id' => $exhausted ? $issue->repair_batch_id : null,
@@ -387,6 +427,7 @@ final class LanguageRepairBatchService
                 'rejected_code' => $code,
                 'prompt_result_id' => $promptResultId,
                 'at' => now()->toIso8601String(),
+                'infrastructure_failures' => $infrastructure,
             ], JSON_UNESCAPED_UNICODE),
             'lock_version' => (int) $issue->lock_version + 1,
         ])->save();

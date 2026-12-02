@@ -50,6 +50,15 @@ class LanguageRepairModelGateway
         $policy = $this->routingPolicy();
         $prompt = $this->ensurePrompt($ownerId);
         $historyId = $this->openHistory($context, $policy, $prompt);
+        $budget = max(256, min(LanguageRepairOutputBudget::CAP, (int) ($context['output_budget'] ?? 2048)));
+        $options = [
+            // Per-call BLR budget (payload + reasoning headroom); executor defaults stay global.
+            'max_output' => $budget,
+            'desired_output_tokens' => $budget,
+        ];
+        if ($historyId !== null) {
+            $options['prompt_result_id'] = $historyId;
+        }
 
         try {
             $result = $this->executor->executeCompiled(
@@ -58,7 +67,7 @@ class LanguageRepairModelGateway
                 null,
                 $policy,
                 $prompt,
-                $historyId !== null ? ['prompt_result_id' => $historyId] : [],
+                $options,
                 $this->routingContext($ownerId, $context),
             );
         } catch (AiRoutesExhaustedException $exception) {
@@ -76,12 +85,22 @@ class LanguageRepairModelGateway
             throw new LanguageRepairModelException('paid_route_blocked', $historyId);
         }
 
+        if (trim((string) $result->text) === '') {
+            $this->closeHistory($historyId, $result, 'failed', 'empty_output');
+            throw new LanguageRepairModelException('empty_output', $historyId);
+        }
+
         $this->closeHistory($historyId, $result, 'completed');
 
         return [
             'text' => (string) $result->text,
             'prompt_result_id' => $historyId,
             'execution' => [
+                'output_budget' => $budget,
+                'usage' => is_array($result->usage) ? array_intersect_key($result->usage, array_flip([
+                    'prompt_tokens', 'completion_tokens', 'total_tokens', 'input_tokens', 'output_tokens',
+                    'reasoning_tokens', 'completion_tokens_details', 'finish_reason', 'resolved_model',
+                ])) : null,
                 'routing_owner_id' => $ownerId,
                 'routing_policy' => $result->routingPolicyEffective->value,
                 'provider' => $result->candidate?->provider,
@@ -129,16 +148,59 @@ class LanguageRepairModelGateway
             ];
         }
 
+        $limits = app(\Omnichannel\Addons\AiPrompt\Services\AiResilienceSettingsService::class)->get($ownerId);
+
         return [
             'routing_owner_id' => $ownerId,
             'execution_profile' => $profile->value,
             'routing_policy_requested' => $resolution['requested']->value,
             'routing_policy_effective' => $effective->value,
             'global_free_only' => (bool) $resolution['global_free_only'],
-            'enabled_targets_total' => $targetRows->count(),
-            'eligible_targets_in_order' => $targets,
-            'note' => 'AI Center order; runtime health/cooldown may still skip entries at dispatch time.',
+            'runtime_limits' => [
+                'max_ai_attempts' => (int) ($limits['max_ai_attempts'] ?? 0),
+                'max_free_attempts' => (int) ($limits['max_free_attempts'] ?? 0),
+            ],
+            'configured_targets' => [
+                'source' => 'AI Center targets of the routing owner (configuration only)',
+                'enabled_total' => $targetRows->count(),
+                'matching_policy_in_priority_order' => $targets,
+            ],
+            'runtime_candidates' => 'NOT KNOWN BEFORE DISPATCH: the router expands provider free pools and '
+                .'applies catalog eligibility, health, cooldown, circuit and the attempt budgets above. '
+                .'Actual candidates are reported as actual_attempts after a real dispatch.',
         ];
+    }
+
+    /**
+     * Actual routing attempts the executor recorded for one PromptResult (read-only).
+     *
+     * @return list<array<string, mixed>>
+     */
+    public function actualAttempts(?int $promptResultId): array
+    {
+        if ($promptResultId === null || $promptResultId <= 0) {
+            return [];
+        }
+
+        return \Omnichannel\Addons\AiPrompt\Models\PromptResultRoutingAttempt::query()
+            ->where('prompt_result_id', $promptResultId)
+            ->orderBy('sequence')
+            ->orderBy('id')
+            ->get()
+            ->map(static fn ($row): array => [
+                'sequence' => (int) $row->sequence,
+                'provider' => (string) $row->provider,
+                'model' => (string) $row->provider_model,
+                'cost_class' => (string) $row->cost_class,
+                'state' => (string) $row->state,
+                'skip_reason' => $row->skip_reason,
+                'http_status' => $row->http_status,
+                'failure_code' => $row->failure_code,
+                'input_tokens' => $row->input_tokens,
+                'output_tokens' => $row->output_tokens,
+                'duration_ms' => $row->duration_ms,
+            ])
+            ->all();
     }
 
     /** @param array<string, mixed> $context */
