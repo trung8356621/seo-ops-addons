@@ -6,7 +6,6 @@ namespace Omnichannel\Addons\Content\Http\Controllers;
 
 use Omnichannel\Addons\Content\Http\Requests\ArticleReviewActionRequest;
 use Omnichannel\Addons\Content\Models\SeoArticle;
-use Omnichannel\Addons\Content\Models\SeoArticleReview;
 use Omnichannel\Addons\Content\Services\ArticleReviewService;
 use Omnichannel\Addons\Content\Exceptions\ArticleReviewException;
 use Omnichannel\Addons\Seo\Support\SeoAccessControl;
@@ -34,21 +33,8 @@ final class ArticleReviewActionController extends Controller
         $user = $request->user();
         abort_unless($user instanceof User, 403);
 
+        // `data.reviews` (lịch sử chu kỳ duyệt hiện tại) đã nằm trong toApiPayload().
         $payload = $this->reviewService->toApiPayload($article, $user);
-        $payload['data']['reviews'] = $this->reviewService->history($article)
-            ->map(fn (SeoArticleReview $review): array => [
-                'id' => (int) $review->id,
-                'action_type' => (string) $review->action_type,
-                'from_status' => $review->from_status,
-                'to_status' => (string) $review->to_status,
-                'reviewer_id' => (int) $review->reviewer_id,
-                'reviewer_role' => $review->reviewer_role,
-                'reviewer_name' => $review->relationLoaded('reviewer') ? $review->reviewer?->name : null,
-                'note' => $review->note,
-                'created_at' => $review->created_at?->toIso8601String(),
-            ])
-            ->values()
-            ->all();
 
         return response()->json($payload);
     }

@@ -14,6 +14,9 @@ use Omnichannel\Addons\Content\Models\SeoArticleReview;
 use Omnichannel\Addons\ContentProjects\Models\SeoProjectTask;
 use Omnichannel\Addons\Content\Exceptions\ArticleReviewException;
 use Omnichannel\Addons\Seo\Support\SeoAccessControl;
+// Class đã chuyển sang addon WordPress (monorepo split); thiếu import → approve nổ
+// "Target class [...Content\Services\ArticleWpSyncQueueService] does not exist" (HTTP 500).
+use Omnichannel\Addons\WordPress\Services\ArticleWpSyncQueueService;
 use App\Models\User;
 use App\Support\RuntimeLogger;
 use Illuminate\Support\Collection;
@@ -22,7 +25,16 @@ use Throwable;
 
 /**
  * Single source of truth cho workflow review bài viết:
- * submit_review (CM) → approve (planner+) → archive/Hoàn tất duyệt (manager).
+ * submit_review (CM) → approve (mọi user sửa được bài) → archive/Hoàn tất duyệt (manager).
+ *
+ * Duyệt bài là sự kiện độc lập: được duyệt lại nhiều lần khi đã `approved` (không cần
+ * Bỏ duyệt trước). Mỗi lần duyệt = 1 dòng append-only trong `seo_article_reviews`
+ * (người duyệt, thời gian, hành động, góp ý) — không ghi đè góp ý cũ. Ghi dưới
+ * `lockForUpdate` trên dòng article nên 2 request đồng thời được tuần tự hóa, không mất dòng.
+ *
+ * Archive (Hoàn tất duyệt) xóa toàn bộ lịch sử duyệt + reviewed_at trong cùng transaction
+ * (chỉ giữ dòng sự kiện archive); Reopen (khôi phục từ Archive) xóa nốt và đưa bài về
+ * `draft` — chu kỳ duyệt bắt đầu lại từ đầu. Không đụng revisions / nội dung bài.
  *
  * Canonical column: `articles.review_status` (+ `reviewed_at` approval timestamp).
  *
@@ -33,14 +45,19 @@ use Throwable;
 final class ArticleReviewService
 {
     /**
-     * @var array<string, array{from: ArticleReviewStatus, to: ArticleReviewStatus}>
+     * @var array<string, array{from: list<ArticleReviewStatus>, to: ArticleReviewStatus}>
      */
     private const TRANSITIONS = [
-        'submit_review' => ['from' => ArticleReviewStatus::Draft, 'to' => ArticleReviewStatus::PendingReview],
-        'approve' => ['from' => ArticleReviewStatus::PendingReview, 'to' => ArticleReviewStatus::Approved],
-        'archive' => ['from' => ArticleReviewStatus::Approved, 'to' => ArticleReviewStatus::Archived],
-        'reopen' => ['from' => ArticleReviewStatus::Archived, 'to' => ArticleReviewStatus::Approved],
-        'unapprove' => ['from' => ArticleReviewStatus::Approved, 'to' => ArticleReviewStatus::PendingReview],
+        'submit_review' => ['from' => [ArticleReviewStatus::Draft], 'to' => ArticleReviewStatus::PendingReview],
+        // Duyệt được từ draft / pending_review, và duyệt lại khi đã approved (sự kiện độc lập).
+        'approve' => [
+            'from' => [ArticleReviewStatus::Draft, ArticleReviewStatus::PendingReview, ArticleReviewStatus::Approved],
+            'to' => ArticleReviewStatus::Approved,
+        ],
+        'archive' => ['from' => [ArticleReviewStatus::Approved], 'to' => ArticleReviewStatus::Archived],
+        // Khôi phục từ Archive: chu kỳ duyệt bắt đầu lại từ đầu.
+        'reopen' => ['from' => [ArticleReviewStatus::Archived], 'to' => ArticleReviewStatus::Draft],
+        'unapprove' => ['from' => [ArticleReviewStatus::Approved], 'to' => ArticleReviewStatus::PendingReview],
     ];
 
     /**
@@ -170,7 +187,7 @@ final class ArticleReviewService
         ArticleReviewActionType $action,
         ?string $note = null,
     ): SeoArticleReview {
-        $this->authorize($action, $user);
+        $this->authorize($action, $user, $article);
 
         $normalizedNote = $this->normalizeNote($note);
         $this->lastSideEffectMeta = [];
@@ -202,14 +219,46 @@ final class ArticleReviewService
                         );
                     }
 
-                    $this->applySideEffects($locked, $user, $action);
+                    $isReapproval = $action === ArticleReviewActionType::Approve
+                        && $currentStatus === ArticleReviewStatus::Approved;
+
+                    // Duyệt lại: chỉ ghi thêm sự kiện — không chạy lại cleanup media/queue
+                    // (tránh xóa ảnh local thêm sau lần duyệt trước).
+                    if (! $isReapproval) {
+                        $this->applySideEffects($locked, $user, $action);
+                    }
 
                     $locked->forceFill(['review_status' => $transition['to']->value])->save();
+
+                    if ($action === ArticleReviewActionType::Archive || $action === ArticleReviewActionType::Reopen) {
+                        $this->resetReviewCycle($locked);
+                    }
+
+                    if ($action === ArticleReviewActionType::Reopen) {
+                        RuntimeLogger::info('seo.article_review.reopened_cycle_reset', [
+                            'article_id' => (int) $locked->getKey(),
+                            'user_id' => (int) $user->id,
+                        ]);
+
+                        $article->setRawAttributes($locked->getAttributes());
+                        $article->syncOriginal();
+
+                        // Không lưu dòng lịch sử: chu kỳ duyệt mới bắt đầu trống.
+                        return new SeoArticleReview([
+                            'article_id' => (int) $locked->getKey(),
+                            'action_type' => $action->value,
+                            'from_status' => $currentStatus->value,
+                            'to_status' => $transition['to']->value,
+                            'reviewer_id' => (int) $user->id,
+                            'reviewer_role' => SeoAccessControl::effectiveRole(),
+                            'note' => null,
+                        ]);
+                    }
 
                     $review = SeoArticleReview::query()->create([
                         'article_id' => (int) $locked->getKey(),
                         'action_type' => $action->value,
-                        'from_status' => $transition['from']?->value,
+                        'from_status' => $currentStatus->value,
                         'to_status' => $transition['to']->value,
                         'reviewer_id' => (int) $user->id,
                         'reviewer_role' => SeoAccessControl::effectiveRole(),
@@ -268,6 +317,15 @@ final class ArticleReviewService
             }
         }
 
+        // Duyệt (draft) / duyệt lại (approved) — đứng sau action chính để quick toggle
+        // (list table, automation `article.approve`) giữ nguyên hành vi cũ.
+        if (
+            in_array($status, [ArticleReviewStatus::Draft, ArticleReviewStatus::Approved], true)
+            && $this->actorMay($user, ArticleReviewActionType::Approve)
+        ) {
+            $actions[] = $this->describeAction(ArticleReviewActionType::Approve);
+        }
+
         if ($status === ArticleReviewStatus::Archived && $this->actorMay($user, ArticleReviewActionType::Reopen)) {
             $actions[] = $this->describeAction(ArticleReviewActionType::Reopen);
         }
@@ -305,12 +363,9 @@ final class ArticleReviewService
     public function toApiPayload(SeoArticle $article, User $user, ?SeoArticleReview $latest = null): array
     {
         $status = $this->resolveStatus($article);
-        $latest ??= SeoArticleReview::query()
-            ->where('article_id', (int) $article->getKey())
-            ->with('reviewer:id,name')
-            ->orderByDesc('created_at')
-            ->orderByDesc('id')
-            ->first();
+        $history = $this->history($article);
+        $latestStored = $history->first();
+        $latest ??= $latestStored;
 
         $message = $latest instanceof SeoArticleReview
             ? (string) __('seo-content-ai::filament.article_review.success.'.$latest->action_type)
@@ -320,7 +375,12 @@ final class ArticleReviewService
             'article_id' => (int) $article->getKey(),
             'review_status' => $status->value,
             'available_actions' => $this->availableActions($article, $user),
-            'latest_review' => $latest instanceof SeoArticleReview ? $this->reviewToArray($latest) : null,
+            'latest_review' => $latestStored instanceof SeoArticleReview ? $this->reviewToArray($latestStored) : null,
+            // Lịch sử chu kỳ duyệt hiện tại (mới nhất trước) — modal "Duyệt bài có góp ý".
+            'reviews' => $history
+                ->map(fn (SeoArticleReview $review): array => $this->reviewToArray($review))
+                ->values()
+                ->all(),
         ];
 
         if (isset($this->lastSideEffectMeta['content_project'])) {
@@ -334,9 +394,9 @@ final class ArticleReviewService
         ];
     }
 
-    private function authorize(ArticleReviewActionType $action, User $user): void
+    private function authorize(ArticleReviewActionType $action, User $user, ?SeoArticle $article = null): void
     {
-        if (! $this->actorMay($user, $action)) {
+        if (! $this->actorMay($user, $action, $article)) {
             throw ArticleReviewException::forbidden(
                 __('seo-content-ai::filament.article_review.errors.forbidden'),
             );
@@ -346,16 +406,17 @@ final class ArticleReviewService
     /**
      * Session auth + role simulation khi actor = user hiện tại; automation dùng Spatie SEO rank của actor.
      */
-    private function actorMay(User $user, ArticleReviewActionType $action): bool
+    private function actorMay(User $user, ArticleReviewActionType $action, ?SeoArticle $article = null): bool
     {
         if ((int) auth()->id() === (int) $user->id) {
             return match ($action) {
                 ArticleReviewActionType::SubmitReview => SeoAccessControl::canSubmitArticleReview(),
-                ArticleReviewActionType::Approve => SeoAccessControl::canApproveArticleReview(),
+                // Duyệt / bỏ duyệt: mọi user sửa được bài (scope bài/site khi có $article).
+                ArticleReviewActionType::Approve,
+                ArticleReviewActionType::Unapprove => SeoAccessControl::canApproveEditableArticle($article),
                 ArticleReviewActionType::Archive => SeoAccessControl::canFinalizeArticleReview(),
                 ArticleReviewActionType::Reopen => SeoAccessControl::canFinalizeArticleReview()
                     || SeoAccessControl::canApproveArticleReview(),
-                ArticleReviewActionType::Unapprove => SeoAccessControl::canApproveArticleReview(),
                 default => false,
             };
         }
@@ -365,8 +426,12 @@ final class ArticleReviewService
         return match ($action) {
             ArticleReviewActionType::SubmitReview => $role === SeoAccessControl::ROLE_CONTENT_MANAGER,
             ArticleReviewActionType::Approve,
-            ArticleReviewActionType::Reopen,
             ArticleReviewActionType::Unapprove => in_array($role, [
+                SeoAccessControl::ROLE_CONTENT_MANAGER,
+                SeoAccessControl::ROLE_PLANNER,
+                SeoAccessControl::ROLE_MANAGER,
+            ], true),
+            ArticleReviewActionType::Reopen => in_array($role, [
                 SeoAccessControl::ROLE_PLANNER,
                 SeoAccessControl::ROLE_MANAGER,
             ], true),
@@ -387,7 +452,7 @@ final class ArticleReviewService
             );
         }
 
-        if ($currentStatus !== $transition['from']) {
+        if (! in_array($currentStatus, $transition['from'], true)) {
             throw ArticleReviewException::conflict(
                 __('seo-content-ai::filament.article_review.errors.stale_status'),
             );
@@ -428,6 +493,25 @@ final class ArticleReviewService
         }
 
         return $deleted;
+    }
+
+    /**
+     * Archive / Restore: xóa toàn bộ dữ liệu nghiệp vụ duyệt (lịch sử, góp ý, người duyệt,
+     * reviewed_at). Chạy trong transaction + lock của performAction. Không đụng
+     * seo_article_revisions hay nội dung bài.
+     */
+    private function resetReviewCycle(SeoArticle $article): void
+    {
+        $deleted = SeoArticleReview::query()
+            ->where('article_id', (int) $article->getKey())
+            ->delete();
+
+        $article->forceFill(['reviewed_at' => null])->save();
+
+        RuntimeLogger::info('seo.article_review.cycle_reset', [
+            'article_id' => (int) $article->getKey(),
+            'deleted_reviews' => (int) $deleted,
+        ]);
     }
 
     /**
@@ -547,9 +631,14 @@ final class ArticleReviewService
         /** @var User|null $reviewer */
         $reviewer = $review->relationLoaded('reviewer') ? $review->reviewer : null;
 
+        $actionType = (string) $review->action_type;
+        $labelKey = 'seo-content-ai::filament.article_review.actions.'.$actionType.'.label';
+        $label = (string) __($labelKey);
+
         return [
             'id' => (int) $review->id,
-            'action_type' => (string) $review->action_type,
+            'action_type' => $actionType,
+            'action_label' => $label !== $labelKey ? $label : $actionType,
             'from_status' => $review->from_status,
             'to_status' => (string) $review->to_status,
             'reviewer_id' => (int) $review->reviewer_id,

@@ -419,6 +419,23 @@ final class SeoAccessControl
     }
 
     /**
+     * Edit Article — duyệt / duyệt lại / bỏ duyệt bài viết.
+     * Mọi user có quyền chỉnh sửa bài (cùng gate với ArticleResource::canEdit) đều được duyệt,
+     * kể cả bài của chính mình. Không mở rộng phạm vi: khi truyền $article, vẫn yêu cầu
+     * {@see self::canAccessArticle()} (site / bài được giao của từng user).
+     *
+     * Khác {@see self::canApproveArticleReview()} (gate planner+ cho Content Project bulk approve).
+     */
+    public static function canApproveEditableArticle(?SeoArticle $article = null): bool
+    {
+        if (! self::canMutateInSeoPanel() || ! self::canAccessContentFeatures()) {
+            return false;
+        }
+
+        return $article === null || self::canAccessArticle($article);
+    }
+
+    /**
      * Article Review workflow — chỉ manager mới được lưu trữ (archive) bài đã duyệt.
      */
     public static function canFinalizeArticleReview(): bool

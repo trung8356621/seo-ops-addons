@@ -74,15 +74,20 @@ final class ArticleReviewServiceTest extends TestCase
             array_keys($transitions),
         );
 
-        self::assertSame(ArticleReviewStatus::Draft, $transitions['submit_review']['from']);
+        self::assertSame([ArticleReviewStatus::Draft], $transitions['submit_review']['from']);
         self::assertSame(ArticleReviewStatus::PendingReview, $transitions['submit_review']['to']);
-        self::assertSame(ArticleReviewStatus::PendingReview, $transitions['approve']['from']);
+        // Duyệt lại nhiều lần: approve chấp nhận cả trạng thái approved.
+        self::assertSame(
+            [ArticleReviewStatus::Draft, ArticleReviewStatus::PendingReview, ArticleReviewStatus::Approved],
+            $transitions['approve']['from'],
+        );
         self::assertSame(ArticleReviewStatus::Approved, $transitions['approve']['to']);
-        self::assertSame(ArticleReviewStatus::Approved, $transitions['archive']['from']);
+        self::assertSame([ArticleReviewStatus::Approved], $transitions['archive']['from']);
         self::assertSame(ArticleReviewStatus::Archived, $transitions['archive']['to']);
-        self::assertSame(ArticleReviewStatus::Archived, $transitions['reopen']['from']);
-        self::assertSame(ArticleReviewStatus::Approved, $transitions['reopen']['to']);
-        self::assertSame(ArticleReviewStatus::Approved, $transitions['unapprove']['from']);
+        self::assertSame([ArticleReviewStatus::Archived], $transitions['reopen']['from']);
+        // Khôi phục từ Archive: chu kỳ duyệt bắt đầu lại.
+        self::assertSame(ArticleReviewStatus::Draft, $transitions['reopen']['to']);
+        self::assertSame([ArticleReviewStatus::Approved], $transitions['unapprove']['from']);
         self::assertSame(ArticleReviewStatus::PendingReview, $transitions['unapprove']['to']);
     }
 
@@ -136,6 +141,33 @@ final class ArticleReviewServiceTest extends TestCase
             ArticleReviewException::CODE_INVALID_TRANSITION,
             ArticleReviewException::invalidTransition('x')->errorCode(),
         );
+    }
+
+    /**
+     * Regression (prod 02/12/2026): approve nổ 500 vì ArticleWpSyncQueueService (đã chuyển sang
+     * addon WordPress) không được import và ArticleReviewException bị thiếu khỏi source.
+     */
+    public function test_every_class_imported_or_referenced_by_review_service_exists(): void
+    {
+        $source = (string) file_get_contents((new ReflectionClass(ArticleReviewService::class))->getFileName());
+
+        preg_match_all('/^use\s+([A-Za-z0-9_\\\\]+);/m', $source, $imports);
+        foreach ($imports[1] as $fqcn) {
+            self::assertTrue(
+                class_exists($fqcn) || interface_exists($fqcn) || enum_exists($fqcn) || trait_exists($fqcn),
+                "Missing class imported by ArticleReviewService: {$fqcn}",
+            );
+        }
+
+        $namespace = (new ReflectionClass(ArticleReviewService::class))->getNamespaceName();
+        $imported = array_map(static fn (string $f): string => substr($f, strrpos($f, '\\') + 1), $imports[1]);
+        preg_match_all('/(?:app\(|new\s+)([A-Z][A-Za-z0-9_]+)(?:::class\)|\()/', $source, $refs);
+        foreach (array_unique($refs[1]) as $short) {
+            if (in_array($short, $imported, true)) {
+                continue;
+            }
+            self::assertTrue(class_exists($namespace.'\\'.$short), "Unresolvable class reference in ArticleReviewService: {$short}");
+        }
     }
 
     public function test_seo_access_control_exposes_review_permission_gates(): void
@@ -220,16 +252,37 @@ final class ArticleReviewServiceTest extends TestCase
         $manager = $this->seoStaffUser(User::SEO_ROLE_MANAGER);
         $this->actingAs($manager);
         self::assertSame(
-            ['archive'],
+            ['archive', 'approve'],
             array_column($service->availableActions($article, $manager), 'type'),
         );
 
         $planner = $this->seoStaffUser(User::SEO_ROLE_PLANNER);
         $this->actingAs($planner);
         self::assertSame(
-            ['unapprove'],
+            ['unapprove', 'approve'],
             array_column($service->availableActions($article, $planner), 'type'),
         );
+
+        // User thường (content manager) cũng duyệt lại / bỏ duyệt được — không còn gate planner+.
+        $contentManager = $this->seoStaffUser(User::SEO_ROLE_CONTENT_MANAGER);
+        $this->actingAs($contentManager);
+        self::assertSame(
+            ['unapprove', 'approve'],
+            array_column($service->availableActions($article, $contentManager), 'type'),
+        );
+    }
+
+    public function test_available_actions_lets_content_manager_approve_pending_articles(): void
+    {
+        $service = $this->makeService();
+        $contentManager = $this->seoStaffUser(User::SEO_ROLE_CONTENT_MANAGER);
+        $this->actingAs($contentManager);
+
+        self::assertSame(
+            ['approve'],
+            array_column($service->availableActions(new SeoArticle(['id' => 3, 'review_status' => 'pending_review']), $contentManager), 'type'),
+        );
+        // Draft → approve: xem ArticleReviewReapprovalHistoryTest (cần DB cho articleIsInContentProject).
     }
 
     /**

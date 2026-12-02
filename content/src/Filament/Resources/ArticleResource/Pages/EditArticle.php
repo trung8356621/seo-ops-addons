@@ -3003,7 +3003,7 @@ class EditArticle extends SeoEditRecord
      * "Duyệt bài"). Nguồn sự thật duy nhất là {@see ArticleReviewService::toApiPayload()} —
      * giống hệt payload REST `seo.articles.review-actions.show/store`.
      *
-     * @return array{review_status: string, badge_label: string, available_actions: array<int, array<string, string>>, latest_review: array<string, mixed>|null}
+     * @return array{review_status: string, badge_label: string, available_actions: array<int, array<string, string>>, latest_review: array<string, mixed>|null, reviews: list<array<string, mixed>>}
      */
     public function getArticleReviewBootstrap(): array
     {
@@ -3016,6 +3016,7 @@ class EditArticle extends SeoEditRecord
                 'badge_label' => (string) __('seo-content-ai::filament.article_review.badge.'.$status->value),
                 'available_actions' => [],
                 'latest_review' => null,
+                'reviews' => [],
             ];
         }
 
@@ -3027,6 +3028,7 @@ class EditArticle extends SeoEditRecord
             'badge_label' => (string) __('seo-content-ai::filament.article_review.badge.'.$status),
             'available_actions' => $payload['data']['available_actions'],
             'latest_review' => $payload['data']['latest_review'],
+            'reviews' => $payload['data']['reviews'] ?? [],
         ];
     }
 

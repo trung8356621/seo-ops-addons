@@ -24,6 +24,7 @@
         'reviewToggleLabels' => $reviewToggleLabels,
         'reviewActions' => $reviewBootstrap['available_actions'],
         'reviewLatest' => $reviewBootstrap['latest_review'],
+        'reviewHistory' => $reviewBootstrap['reviews'] ?? [],
         'reviewEndpoint' => $reviewActionEndpoint,
         'reviewGenericError' => __('seo-content-ai::filament.article_review.errors.invalid_transition'),
     ];
@@ -69,6 +70,7 @@
                 reviewToggleLabels: config.reviewToggleLabels ?? {},
                 reviewActions: Array.isArray(config.reviewActions) ? config.reviewActions : [],
                 reviewLatest: config.reviewLatest ?? null,
+                reviewHistory: Array.isArray(config.reviewHistory) ? config.reviewHistory : [],
                 reviewEndpoint: config.reviewEndpoint ?? '',
                 reviewLoading: false,
                 reviewModalOpen: false,
@@ -169,7 +171,25 @@
                 reviewIsPendingCta() {
                     const type = this.reviewPrimaryAction()?.type;
 
+                    if (type === 'approve' && this.reviewStatus === 'approved') {
+                        return false;
+                    }
+
                     return type === 'approve' || type === 'submit_review';
+                },
+
+                reviewHasHistory() {
+                    return Array.isArray(this.reviewHistory) && this.reviewHistory.length > 0;
+                },
+
+                reviewHistoryTime(entry) {
+                    if (! entry?.created_at) {
+                        return '';
+                    }
+
+                    const date = new Date(entry.created_at);
+
+                    return Number.isNaN(date.getTime()) ? '' : date.toLocaleString('vi-VN');
                 },
 
                 reviewCtaLabel() {
@@ -313,6 +333,9 @@
                             this.reviewStatus = payload.data.review_status;
                             this.reviewActions = payload.data.available_actions;
                             this.reviewLatest = payload.data.latest_review;
+                            if (Array.isArray(payload.data.reviews)) {
+                                this.reviewHistory = payload.data.reviews;
+                            }
                             this.reviewModalOpen = false;
                             this.reviewModalAction = null;
                             this.reviewNote = '';
@@ -757,6 +780,25 @@
         </div>
     </div>
 
+    @once
+        <style>
+            .seo-editor-review-history { margin-bottom: 0.75rem; }
+            .seo-editor-review-history__title { font-size: 0.75rem; font-weight: 600; color: rgb(100 116 139); margin-bottom: 0.35rem; text-transform: uppercase; letter-spacing: 0.02em; }
+            .seo-editor-review-history__list { max-height: 14rem; overflow-y: auto; border: 1px solid rgb(226 232 240); border-radius: 0.5rem; margin: 0; padding: 0; list-style: none; }
+            .seo-editor-review-history__item { padding: 0.5rem 0.65rem; border-bottom: 1px solid rgb(241 245 249); }
+            .seo-editor-review-history__item:last-child { border-bottom: 0; }
+            .seo-editor-review-history__meta { display: flex; flex-wrap: wrap; gap: 0.4rem; align-items: baseline; font-size: 0.75rem; color: rgb(100 116 139); }
+            .seo-editor-review-history__who { font-weight: 600; color: rgb(30 41 59); }
+            .seo-editor-review-history__action { padding: 0 0.35rem; border-radius: 9999px; background: rgb(241 245 249); }
+            .seo-editor-review-history__time { margin-left: auto; }
+            .seo-editor-review-history__note { margin-top: 0.25rem; font-size: 0.875rem; color: rgb(30 41 59); white-space: pre-wrap; word-break: break-word; }
+            .dark .seo-editor-review-history__list { border-color: rgb(255 255 255 / 12%); }
+            .dark .seo-editor-review-history__item { border-color: rgb(255 255 255 / 8%); }
+            .dark .seo-editor-review-history__who, .dark .seo-editor-review-history__note { color: rgb(226 232 240); }
+            .dark .seo-editor-review-history__action { background: rgb(255 255 255 / 8%); }
+        </style>
+    @endonce
+
     {{-- Article Review note modal — teleport ra <body> để không bao giờ đẩy chiều cao toolbar;
          Alpine mở khung ngay (open=true) trước khi gọi fetch --}}
     <template x-teleport="body">
@@ -792,6 +834,24 @@
                 </div>
 
                 <div class="seo-editor-review-modal__body">
+                    {{-- Lịch sử duyệt / góp ý (chỉ đọc, mới nhất trước). Ẩn khi chưa có lịch sử. --}}
+                    <template x-if="reviewHasHistory()">
+                        <div class="seo-editor-review-history" data-seo-review-history>
+                            <div class="seo-editor-review-history__title">{{ __('seo-content-ai::filament.article_review.modal.history_title') }}</div>
+                            <ul class="seo-editor-review-history__list">
+                                <template x-for="entry in reviewHistory" x-bind:key="entry.id">
+                                    <li class="seo-editor-review-history__item" data-seo-review-history-item>
+                                        <div class="seo-editor-review-history__meta">
+                                            <span class="seo-editor-review-history__who" x-text="entry.reviewer_name || ('#' + entry.reviewer_id)"></span>
+                                            <span class="seo-editor-review-history__action" x-text="entry.action_label || entry.action_type"></span>
+                                            <span class="seo-editor-review-history__time" x-text="reviewHistoryTime(entry)"></span>
+                                        </div>
+                                        <div class="seo-editor-review-history__note" x-show="entry.note" x-text="entry.note"></div>
+                                    </li>
+                                </template>
+                            </ul>
+                        </div>
+                    </template>
                     <textarea
                         x-model="reviewNote"
                         x-bind:maxlength="reviewNoteMax"
