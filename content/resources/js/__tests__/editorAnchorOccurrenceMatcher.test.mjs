@@ -487,43 +487,36 @@ describe('Internal Link suggestion eligibility — heading / cross-node excluded
         }
     });
 
-    it('heading hit skipped; paragraph hit kept with original matchIndex', () => {
+    it('heading hit skipped; paragraph hit is unlinked occurrence 0 (Task 2B index)', () => {
         const blocks = [{
             id: 'b1',
             content: '<h2>balo laptop</h2><p>Giới thiệu balo laptop mới.</p>',
         }];
         const hits = findSuggestionPhraseOccurrences(blocks, 'balo laptop');
         assert.equal(hits.length, 1);
-        // Heading is unlinked occurrence 0; paragraph is 1 — keep insert/highlight identity.
-        assert.equal(hits[0].matchIndex, 1);
+        // Task 2B SSOT: index counts only insertable (unlinked, non-heading) hits — wrap uses the same index.
+        assert.equal(hits[0].matchIndex, 0);
 
         const rows = buildActionableInternalLinkSuggestions(
             [{ text: 'balo laptop', href: '/may-balo-laptop' }],
             blocks,
         );
         assert.equal(rows.length, 1);
-        assert.equal(rows[0]._domain_occurrences[0].matchIndex, 1);
+        assert.equal(rows[0]._domain_occurrences[0].matchIndex, 0);
     });
 
-    it('phrase split by <strong> / <em> → excluded', () => {
+    it('phrase split by <strong> / <em> inside one run → eligible (wrap keeps formatting inside one <a>)', () => {
         const strongSplit = [{
             id: 'b1',
             content: '<p>chất liệu <strong>vải dù</strong> cao cấp</p>',
         }];
-        assert.equal(findSuggestionPhraseOccurrences(strongSplit, 'chất liệu vải dù').length, 0);
-        assert.equal(
-            buildActionableInternalLinkSuggestions(
-                [{ text: 'chất liệu vải dù', href: '/vai-du' }],
-                strongSplit,
-            ).length,
-            0,
-        );
+        assert.equal(findSuggestionPhraseOccurrences(strongSplit, 'chất liệu vải dù').length, 1);
 
         const emSplit = [{
             id: 'b1',
             content: '<p>may <em>balo</em> laptop theo yêu cầu</p>',
         }];
-        assert.equal(findSuggestionPhraseOccurrences(emSplit, 'may balo laptop').length, 0);
+        assert.equal(findSuggestionPhraseOccurrences(emSplit, 'may balo laptop').length, 1);
     });
 
     it('phrase entirely inside one formatting node remains eligible', () => {
@@ -543,21 +536,13 @@ describe('Internal Link suggestion eligibility — heading / cross-node excluded
         assert.equal(rows[0].text, 'balo laptop');
     });
 
-    it('cross-node hit skipped; contiguous hit kept with original matchIndex', () => {
+    it('formatting-split and contiguous hits are both indexed in document order', () => {
         const blocks = [{
             id: 'b1',
             content: '<p>chất liệu <strong>vải dù</strong> và chất liệu vải dù thường</p>',
         }];
         const hits = findSuggestionPhraseOccurrences(blocks, 'chất liệu vải dù');
-        assert.equal(hits.length, 1);
-        assert.equal(hits[0].matchIndex, 1);
-
-        const rows = buildActionableInternalLinkSuggestions(
-            [{ text: 'chất liệu vải dù', href: '/vai-du' }],
-            blocks,
-        );
-        assert.equal(rows.length, 1);
-        assert.equal(rows[0]._domain_occurrences[0].matchIndex, 1);
+        assert.deepEqual(hits.map((h) => h.matchIndex), [0, 1]);
     });
 
     it('existing valid suggestions remain unchanged', () => {

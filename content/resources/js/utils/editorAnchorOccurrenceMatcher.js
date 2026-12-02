@@ -10,6 +10,7 @@
  */
 
 import { normalizePhraseForMatch, normalizeHrefForCompare } from './articleLinkSuggestionFilter.js';
+import { phraseOccurrencesInBlocks } from './editorPhraseOccurrence.js';
 
 const HEADING_CLOSE_RE = /^\/h[1-6]$/i;
 const HEADING_OPEN_RE = /^h[1-6]\b/i;
@@ -406,39 +407,24 @@ export function findExactAnchorOccurrencesInBlocks(blocks, phrase, maxCount = 50
     /** @type {Array<{ blockId: string, blockIndex: number, from: number, to: number, matchedText: string, score: number, level: 'exact', matchIndex: number, phrase: string }>} */
     const out = [];
 
-    for (let blockIndex = 0; blockIndex < list.length; blockIndex += 1) {
-        const block = list[blockIndex];
-        if (block?.type === 'image') {
-            continue;
-        }
-        const blockId = String(block?.id ?? '').trim();
-        if (blockId === '') {
-            continue;
-        }
-        const plain = plainTextExcludingAnchors(block?.content ?? '');
-        if (plain === '') {
-            continue;
-        }
-        const html = String(block?.content ?? '');
-        const tokens = tokenizeExactAnchorPlain(plain);
-        const local = findExactAnchorOccurrences(tokens, phrase);
-        for (let matchIndex = 0; matchIndex < local.length; matchIndex += 1) {
-            const row = local[matchIndex];
-            // Keep original unlinked matchIndex (insert/highlight SSOT). Drop only
-            // ineligible hits (heading / cross-formatting-node) before suggestions.
-            if (!isEligibleSuggestionOccurrence(html, row.matchedText, matchIndex)) {
-                continue;
-            }
-            out.push({
-                ...row,
-                blockId,
-                blockIndex,
-                matchIndex,
-                phrase: row.matchedText,
-            });
-            if (out.length >= limit) {
-                return out;
-            }
+    // Task 2B: one occurrence rule for highlight + insert (editorPhraseOccurrence): whole tokens, runs never
+    // cross blocks/links, matchIndex = block-local index among unlinked non-heading occurrences — the exact
+    // index wrapUnlinkedPhraseOccurrence() consumes. (Previously matchIndex was token-based while the wrap
+    // counted substrings, so "vali" could be wrapped inside "valise".)
+    for (const row of phraseOccurrencesInBlocks(list, phrase).occurrences) {
+        out.push({
+            from: row.from,
+            to: row.to,
+            matchedText: row.matchedText,
+            score: 1000 - (row.to - row.from),
+            level: 'exact',
+            blockId: row.blockId,
+            blockIndex: row.blockIndex,
+            matchIndex: row.index,
+            phrase: row.matchedText,
+        });
+        if (out.length >= limit) {
+            return out;
         }
     }
 

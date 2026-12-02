@@ -272,20 +272,13 @@ final class ArticleEditSemanticLinkClassificationTest extends TestCase
         self::assertFileExists($path);
         $source = (string) file_get_contents($path);
 
-        // Auto-search removal verified: session-restore does not call loadLinkSuggestions()
-        $marker = 'suggestionsAutoStartedRef.current';
-        $pos = strpos($source, $marker);
-        self::assertNotFalse($pos, 'suggestionsAutoStartedRef must exist');
+        // Task 2B: the old Internal suggestion machinery is gone; External suggestions start only on click.
+        self::assertStringNotContainsString('loadLinkSuggestions', $source);
+        self::assertStringContainsString('onClick={() => void loadExternalSuggestions()}', $source);
 
-        $block = substr($source, $pos, 2500);
-        self::assertStringNotContainsString('void loadLinkSuggestions()', $block);
-        self::assertStringNotContainsString('loadLinkSuggestions()', $block);
-
-        // Explicit Generate Suggestions callback remains intact
-        self::assertStringContainsString('onGenerateSuggestions={loadLinkSuggestions}', $source);
-
-        // Sidebar renders semantic badges via presentation helper
-        self::assertStringContainsString('renderSemanticBadges(item)', $source);
+        // Existing-link rows still render semantic badges (list primitives live in LinkKeywordList.jsx).
+        $list = (string) file_get_contents(dirname(__DIR__, 2) . '/resources/js/components/links/LinkKeywordList.jsx');
+        self::assertStringContainsString('renderSemanticBadges(item)', $list);
     }
 
     // 11. SeoLinkMapType SSOT returns correct risk levels

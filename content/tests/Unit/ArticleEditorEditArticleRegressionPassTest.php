@@ -96,12 +96,14 @@ final class ArticleEditorEditArticleRegressionPassTest extends TestCase
         $links = (string) file_get_contents(
             (new ReflectionClass(ArticleEditorLinksPayloadService::class))->getFileName(),
         );
-        self::assertStringContainsString("'main_domain_suggestions' => \$this->mainDomainSuggestions->forArticle(\$article)", $links);
+        // Task 2B: the Links panel keeps only Internal + External; main-domain suggestions are no longer computed.
+        self::assertStringContainsString("'main_domain_suggestions' => []", $links);
+        self::assertStringNotContainsString('mainDomainSuggestions->forArticle', $links);
 
         $sidebar = $this->js('components/ArticleLinksSidebar.jsx');
-        self::assertStringContainsString('main_domain_suggestions_title', $sidebar);
-        self::assertStringContainsString("relationship === 'external'", $sidebar);
-        self::assertStringContainsString('filterMainDomainSuggestionItems', $sidebar);
+        self::assertStringNotContainsString('main_domain_suggestions_title', $sidebar);
+        self::assertStringNotContainsString('Link list domain', $sidebar);
+        self::assertStringContainsString('InternalLinkPanel', $sidebar);
         self::assertStringContainsString('insertSuggestedLink', $sidebar);
         self::assertStringContainsString('fetchEditorLinksBase', $sidebar);
         self::assertStringNotContainsString('/editor/seo-summary', $sidebar);

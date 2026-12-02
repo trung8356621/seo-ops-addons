@@ -29,7 +29,7 @@ import {
     normalizeLinkLabel,
 } from '../utils/articleLinkSuggestionFilter';
 import { isCtaPlainTextType } from '../utils/ctaLinkFormat';
-import { applyLinkToPhraseOccurrence, replaceFirstPlainTextWithLink, replaceFirstPlainTextWithText, wrapPlainTextWithLink, wrapPlainTextWithLinkInBlocks } from '../utils/articleLinkInsert';
+import { applyLinkToPhraseOccurrence, replaceFirstPlainTextWithLink, replaceFirstPlainTextWithText, wrapPlainTextWithLinkInBlocks, wrapUnlinkedPhraseOccurrence } from '../utils/articleLinkInsert';
 import { resolveSuggestionInsertMatch } from '../utils/suggestedInternalLinkInsertMatch';
 import { saveDraft } from '../utils/articleEditorStorage';
 import { SEO_LINK_DEFAULT_ATTRS } from '../utils/inlineLinkNormalizer';
@@ -566,7 +566,7 @@ export default function useArticleEditorLinksAndSnippets({ activeBlockId, active
                 return;
             }
 
-            const notifyInserted = (blockId, nextHtml) => {
+            const notifyInserted = (blockId, nextHtml, insertedText = text) => {
                 const currentBlocks = blocksRef.current;
                 const nextBlocks = currentBlocks.map((item) =>
                     item.id === blockId ? { ...item, content: nextHtml } : item,
@@ -620,7 +620,7 @@ export default function useArticleEditorLinksAndSnippets({ activeBlockId, active
                 );
                 window.dispatchEvent(
                     new CustomEvent('seo-editor-suggested-link-inserted', {
-                        detail: { text, href },
+                        detail: { text, href, blockId, anchor_text: insertedText },
                     }),
                 );
             };
@@ -664,35 +664,24 @@ export default function useArticleEditorLinksAndSnippets({ activeBlockId, active
                     return;
                 }
 
+                // Task 2B: wrap exactly the verified occurrence (same SSOT as highlight: whole tokens,
+                // unlinked, non-heading, block-local index). No substring / "first match anywhere"
+                // relocation — a stale target is reported instead of wrapping the wrong text.
                 const targetBlock = blocksRef.current.find((item) => item.id === match.blockId);
                 if (targetBlock?.content) {
-                    const { html, replaced } = wrapPlainTextWithLink(
+                    const { html, replaced, matchedText } = wrapUnlinkedPhraseOccurrence(
                         targetBlock.content,
                         match.phrase,
                         href,
                         match.matchIndex,
                     );
                     if (replaced) {
-                        notifyInserted(match.blockId, html);
+                        notifyInserted(match.blockId, html, matchedText || match.phrase);
                         window.dispatchEvent(new CustomEvent('seo-editor-links-updated', {
                             detail: { text: match.phrase, href, blockId: match.blockId },
                         }));
                         return;
                     }
-                }
-
-                const relocated = wrapPlainTextWithLinkInBlocks(
-                    blocksRef.current,
-                    match.phrase,
-                    href,
-                    0,
-                );
-                if (relocated) {
-                    notifyInserted(relocated.blockId, relocated.html);
-                    window.dispatchEvent(new CustomEvent('seo-editor-links-updated', {
-                        detail: { text: match.phrase, href, blockId: relocated.blockId },
-                    }));
-                    return;
                 }
 
                 window.dispatchEvent(

@@ -40,42 +40,48 @@ final class ArticleEditorLinksSidebarContractTest extends TestCase
     {
         $source = $this->sidebarJsxSource();
 
-        // The session restore useEffect must still load from localStorage
+        // Task 2B: only External keyword suggestions are cached in the session; Internal uses Semantic Tags.
         self::assertStringContainsString('loadInternalLinkSuggestionSession(', $source);
-        self::assertStringContainsString('isInternalLinkSuggestionSessionUsable(', $source);
+        self::assertStringContainsString('resolveSuggestionSessionCache(', $source);
     }
 
-    public function test_sidebar_retains_stale_session_clearing(): void
+    public function test_sidebar_session_cache_is_keyed_by_content_and_can_be_bypassed(): void
     {
         $source = $this->sidebarJsxSource();
 
-        // Must still clear stale sessions
-        self::assertStringContainsString('clearInternalLinkSuggestionSession(', $source);
+        // Stale cache is never reused: fingerprint + engines gate reuse, retry forces a fresh request.
+        self::assertStringContainsString('contentFingerprint: fingerprint', $source);
+        self::assertStringContainsString('suggestionEngines: suggestionEnginesRef.current', $source);
+        self::assertStringContainsString('loadExternalSuggestions({ force: true })', $source);
     }
 
     public function test_sidebar_still_has_generate_suggestions_button(): void
     {
         $source = $this->sidebarJsxSource();
 
-        // The Generate Suggestions button callback must exist
-        self::assertStringContainsString('onGenerateSuggestions', $source);
+        // Explicit External generate button (scope=external only).
+        self::assertStringContainsString('onClick={() => void loadExternalSuggestions()}', $source);
         self::assertStringContainsString('links_generate_suggestions', $source);
+        self::assertStringContainsString("scope: 'external'", $source);
     }
 
-    public function test_sidebar_load_link_suggestions_function_still_exists(): void
+    public function test_sidebar_load_external_suggestions_function_exists(): void
     {
         $source = $this->sidebarJsxSource();
 
-        // loadLinkSuggestions function must still be defined for explicit use
-        self::assertStringContainsString('const loadLinkSuggestions', $source);
+        self::assertStringContainsString('const loadExternalSuggestions', $source);
     }
 
-    public function test_sidebar_auto_start_guard_prevents_double_fire(): void
+    public function test_sidebar_never_auto_starts_suggestions_or_discovery_on_mount(): void
     {
         $source = $this->sidebarJsxSource();
 
-        // suggestionsAutoStartedRef guard must exist
-        self::assertStringContainsString('suggestionsAutoStartedRef.current', $source);
+        // Only the explicit button / retry call loadExternalSuggestions.
+        self::assertSame(3, substr_count($source, 'loadExternalSuggestions'));
+        self::assertStringNotContainsString('suggestionsAutoStartedRef', $source);
+        // Semantic discovery is gated by the Internal section being open, never by editor mount.
+        self::assertStringContainsString('open={!internalCollapsed}', $source);
+        self::assertStringNotContainsString('semantic-tags/discover', $source);
     }
 
     public function test_base_payload_does_not_call_suggestion_pipeline(): void
@@ -148,7 +154,10 @@ final class ArticleEditorLinksSidebarContractTest extends TestCase
 
     public function test_semantic_badge_rendered_in_sidebar_jsx(): void
     {
-        $source = $this->sidebarJsxSource();
+        // Task 2B: list primitives moved out of the sidebar into components/links/LinkKeywordList.jsx.
+        $source = (string) file_get_contents(
+            dirname(__DIR__, 2) . '/resources/js/components/links/LinkKeywordList.jsx',
+        );
 
         self::assertStringContainsString('wp-article-links-semantic-badge', $source);
         self::assertStringContainsString('renderSemanticBadges', $source);

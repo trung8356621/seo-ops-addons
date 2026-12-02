@@ -17,23 +17,24 @@ use ReflectionClass;
  */
 final class ArticleEditorLinksPayloadServiceTest extends TestCase
 {
-    public function test_base_extracts_links_and_domain_lists_without_suggestion_service(): void
+    public function test_base_extracts_links_without_suggestion_or_domain_list_computation(): void
     {
         $ref = new ReflectionClass(ArticleEditorLinksPayloadService::class);
         $source = (string) file_get_contents((string) $ref->getFileName());
         $body = $this->methodBody(ArticleEditorLinksPayloadService::class, 'base');
 
         self::assertStringContainsString(
-            'use Omnichannel\\Addons\\Seo\\Services\\DomainLinkListEditorService;',
-            $source,
-        );
-        self::assertStringContainsString(
             'use Omnichannel\\Addons\\Seo\\Services\\DomainCtaEditorService;',
             $source,
         );
         self::assertStringContainsString('resolveExtractedLinks', $body);
-        self::assertStringContainsString('DomainLinkListEditorService', $body);
         self::assertStringContainsString('DomainCtaEditorService', $body);
+        // Task 2B: "Link list domain" and "main domain suggestions" were removed from the Links panel.
+        self::assertStringNotContainsString('DomainLinkListEditorService', $body);
+        self::assertStringNotContainsString('mainDomainSuggestions', $body);
+        self::assertStringContainsString("'domain_link_list' => []", $body);
+        self::assertStringContainsString("'domain_link_list_catalog' => []", $body);
+        self::assertStringContainsString("'main_domain_suggestions' => []", $body);
         self::assertStringContainsString("'suggested_internal_links' => []", $body);
         self::assertStringContainsString("'suggested_external_links' => []", $body);
         self::assertStringNotContainsString("'suggested_orphan_links'", $body);

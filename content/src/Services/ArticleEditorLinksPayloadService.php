@@ -7,7 +7,6 @@ namespace Omnichannel\Addons\Content\Services;
 use Omnichannel\Addons\Content\Models\SeoArticle;
 use Omnichannel\Addons\Content\Services\ArticleEditor\Document\ArticleEditorDocumentSchema;
 use Omnichannel\Addons\Seo\Services\DomainCtaEditorService;
-use Omnichannel\Addons\Seo\Services\DomainLinkListEditorService;
 use Omnichannel\Addons\Seo\Services\SeoAnalyzerService;
 
 /**
@@ -17,28 +16,27 @@ use Omnichannel\Addons\Seo\Services\SeoAnalyzerService;
  */
 final class ArticleEditorLinksPayloadService
 {
-    public function __construct(
-        private readonly ArticleEditorMainDomainSuggestionService $mainDomainSuggestions,
-    ) {}
-
     /**
-     * Extracted links (from body) + domain link/CTA lists — no keyword suggestions.
+     * Extracted links (from body) + CTA catalog — no keyword suggestions.
+     *
+     * Task 2B: the Links panel no longer shows "main domain suggestions" or "Link list domain", so the per-article
+     * domain link scan and the main-domain catalog lookup are not computed here any more (keys kept, empty, for
+     * payload-shape compatibility). DomainLinkListEditorService / ArticleEditorMainDomainSuggestionService remain.
      *
      * @return array<string, mixed>
      */
     public function base(SeoArticle $article): array
     {
         $article->loadMissing('site');
-        $bodyHtml = $this->resolveSuggestionContent($article, null);
         $extractedLinks = $article->resolveExtractedLinks();
 
         return [
             'extracted_links' => $extractedLinks,
-            'domain_link_list' => app(DomainLinkListEditorService::class)->forArticle($article, $bodyHtml),
-            'domain_link_list_catalog' => app(DomainLinkListEditorService::class)->forSite($article->site),
+            'domain_link_list' => [],
+            'domain_link_list_catalog' => [],
             'domain_cta_list' => app(DomainCtaEditorService::class)->forSite($article->site),
             'cta_quick_templates' => app(DomainCtaEditorService::class)->quickTemplates(),
-            'main_domain_suggestions' => $this->mainDomainSuggestions->forArticle($article),
+            'main_domain_suggestions' => [],
             'suggested_internal_links' => [],
             'suggested_internal_links_catalog' => [],
             'suggested_external_links' => [],

@@ -166,6 +166,12 @@ export function acknowledgeDocumentVersion(version, meta = {}) {
             source: lastAck.source,
             request_id: lastAck.requestId,
         });
+        // Observers (Internal Link feedback) wait for a server-acknowledged save, never a local draft.
+        if (typeof window !== 'undefined' && typeof window.dispatchEvent === 'function' && typeof CustomEvent === 'function') {
+            window.dispatchEvent(new CustomEvent('seo-article-document-version-acknowledged', {
+                detail: { version: incoming, source: lastAck.source, articleId: boundArticleId },
+            }));
+        }
     }
 
     return { version: incoming, applied, stale: false };

@@ -6,6 +6,7 @@ import {
 } from './articlePlainTextRange';
 import { SEO_EDITOR_LINK_CLASS, stripEditorTransientMarkup } from './articleEditorTransientMarkup';
 import { normalizeInlineLinks, SEO_LINK_DEFAULT_ATTRS } from './inlineLinkNormalizer';
+import { resolveOccurrenceRangeInRoot } from './editorPhraseOccurrence';
 
 /**
  * Thay lần xuất hiện đầu tiên của searchText bằng text thuần (không link).
@@ -240,6 +241,42 @@ export function wrapPlainTextWithLink(html, phrase, href, occurrenceIndex = 0) {
     return {
         html: normalizeInlineLinks(stripEditorTransientMarkup(body.innerHTML)),
         replaced: ok,
+    };
+}
+
+/**
+ * Wrap the Nth UNLINKED, non-heading, whole-token occurrence (editorPhraseOccurrence SSOT) — the same
+ * occurrence the Internal Link highlighter shows. Never wraps inside a longer word, a heading or an <a>.
+ *
+ * @param {string} html block HTML
+ * @param {string} phrase
+ * @param {string} href
+ * @param {number} [occurrenceIndex] block-local eligible index
+ * @returns {{ html: string, replaced: boolean, matchedText: string }}
+ */
+export function wrapUnlinkedPhraseOccurrence(html, phrase, href, occurrenceIndex = 0) {
+    const url = String(href ?? '').trim();
+    if (!url || !html || String(phrase ?? '').trim() === '') {
+        return { html, replaced: false, matchedText: '' };
+    }
+
+    const doc = new DOMParser().parseFromString(html, 'text/html');
+    const hit = resolveOccurrenceRangeInRoot(doc.body, phrase, occurrenceIndex);
+    if (!hit) {
+        return { html, replaced: false, matchedText: '' };
+    }
+
+    const ok = wrapTextRangeWithLink(doc, {
+        node: hit.startNode,
+        start: hit.startOffset,
+        endNode: hit.endNode,
+        endOffset: hit.endOffset,
+    }, url);
+
+    return {
+        html: ok ? normalizeInlineLinks(stripEditorTransientMarkup(doc.body.innerHTML)) : html,
+        replaced: ok,
+        matchedText: ok ? hit.matchedText : '',
     };
 }
 

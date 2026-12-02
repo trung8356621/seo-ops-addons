@@ -156,7 +156,7 @@ final class ArticleEditorPostPhase4RegressionTest extends TestCase
         self::assertStringContainsString('normalizeLinksPayload', $source);
         self::assertStringContainsString('editor/links/suggestions', $source);
         self::assertStringNotContainsString('forArticle(', $source);
-        self::assertStringContainsString('setSuggestionsError', $source);
+        self::assertStringContainsString('setExternalError', $source);
         self::assertStringContainsString('AbortController', $source);
     }
 
