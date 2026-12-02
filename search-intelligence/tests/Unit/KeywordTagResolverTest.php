@@ -157,6 +157,24 @@ final class KeywordTagResolverTest extends TestCase
         self::assertSame([KeywordTag::FOCUS, KeywordTag::HAS_LINK, KeywordTag::PUBLISHED], $tags);
     }
 
+    public function test_vocabulary_system_tag_is_secondary_not_primary_seo(): void
+    {
+        $tags = $this->resolver->resolve([
+            'classified' => true,
+            'phrase_kind' => KeywordRuleClassifier::KIND_KEYWORD_PHRASE,
+            'is_seo_keyword' => true,
+            'is_vocabulary' => true,
+        ]);
+
+        self::assertSame([KeywordTag::FOCUS, KeywordTag::VOCABULARY], $tags);
+        self::assertSame(KeywordTag::FOCUS, $this->resolver->primarySeoTag([
+            'is_seo_keyword' => true,
+            'is_vocabulary' => true,
+        ]));
+        self::assertContains(KeywordTag::VOCABULARY, KeywordTag::all());
+        self::assertNotContains(KeywordTag::VOCABULARY, KeywordTag::primarySeo());
+    }
+
     public function test_linked_article_without_internal_link_does_not_add_has_link(): void
     {
         $tags = $this->resolver->resolve([

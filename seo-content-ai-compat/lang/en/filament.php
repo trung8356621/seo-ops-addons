@@ -309,6 +309,7 @@ return [
         'op_tag_error' => 'Error',
         'op_tag_seo_excluded' => 'Excluded SEO',
         'op_tag_has_link' => 'Có link',
+        'op_tag_vocabulary' => 'Vocabulary',
         'op_tag_writing' => 'Đang viết',
         'op_tag_pending_review' => 'Chờ duyệt',
         'op_tag_pending_publish' => 'Chờ đăng',

@@ -12,6 +12,7 @@ use Omnichannel\Addons\ContentProjects\Services\ContentProject\Workspace\Cleaner
 use Omnichannel\Addons\ContentProjects\Services\ContentProject\Workspace\Cleaners\ExecutionWorkspaceCleaner;
 use Omnichannel\Addons\ContentProjects\Services\ContentProject\Workspace\Cleaners\GalleryExecutionWorkspaceCleaner;
 use Omnichannel\Addons\ContentProjects\Services\ContentProject\Workspace\Cleaners\LocalMediaWorkspaceCleaner;
+use Omnichannel\Addons\Content\Support\ArticleKeywordDistinctCounter;
 use Omnichannel\Addons\ContentProjects\Services\ContentProject\Workspace\Cleaners\OutlineWorkspaceCleaner;
 use Omnichannel\Addons\ContentProjects\Services\ContentProject\Workspace\Cleaners\PendingArtifactsWorkspaceCleaner;
 use Omnichannel\Addons\ContentProjects\Services\ContentProject\Workspace\Cleaners\PromptWorkspaceCleaner;
@@ -112,6 +113,26 @@ final class ContentProjectArchiveWorkspaceCleanupContractTest extends TestCase
             ContentProjectArticleMembership::class,
             $ctor->getParameters()[0]->getType()?->getName(),
         );
+    }
+
+    public function test_outline_cleaner_deletes_intermediate_article_vocabulary_meta_only(): void
+    {
+        $source = $this->readMethodSource(
+            (new ReflectionClass(OutlineWorkspaceCleaner::class))->getMethod('clean'),
+        );
+
+        self::assertStringContainsString('ArticleKeywordDistinctCounter::META_KEY', $source);
+        self::assertStringContainsString('ArticleOutlineResolver::META_KEY', $source);
+
+        $file = (string) file_get_contents(
+            (string) (new ReflectionClass(OutlineWorkspaceCleaner::class))->getFileName(),
+        );
+        self::assertSame(ArticleKeywordDistinctCounter::META_KEY, 'seo_article_keywords');
+        self::assertStringNotContainsString('vocab_evidence', $file);
+        self::assertStringNotContainsString('Keyword::', $file);
+        self::assertStringNotContainsString('seo_site_keywords', $file);
+        self::assertStringNotContainsString('seo_keyword_groups', $file);
+        self::assertStringNotContainsString('TYPE_SUGGEST', $file);
     }
 
     public function test_prompt_cleaner_keeps_shared_prompt_results_with_surviving_links(): void

@@ -74,8 +74,12 @@ final class SearchIntelligenceServiceProvider extends ServiceProvider
         });
         $this->app->singleton(ConceptMatchingClient::class);
         $this->app->singleton(IndustryGroupSemanticMatcher::class);
+        $this->app->singleton(\Omnichannel\Addons\SearchIntelligence\Services\KeywordIntelligence\VocabularySystemTagService::class);
         $this->app->singleton(\Omnichannel\Addons\SearchIntelligence\Services\KeywordIntelligence\VocabularyKeywordIntelligenceIngestionService::class);
+        $this->app->singleton(\Omnichannel\Addons\SearchIntelligence\Services\KeywordIntelligence\ArticleVocabularyFinalizeService::class);
         $this->app->singleton(\Omnichannel\Addons\SearchIntelligence\Services\KeywordIntelligence\VocabularySuggestDevBackfillService::class);
+        $this->app->singleton(\Omnichannel\Addons\SearchIntelligence\Services\KeywordIntelligence\VocabularySemanticIndexService::class);
+        $this->app->singleton(\Omnichannel\Addons\SearchIntelligence\Services\KeywordIntelligence\VocabularySemanticRetrievalService::class);
 
         // Centralized provider selection — default remains legacy (safe).
         $this->app->singleton(TopicGroupingProvider::class, function ($app) {
@@ -113,6 +117,7 @@ final class SearchIntelligenceServiceProvider extends ServiceProvider
                 IndustryGroupConceptMatchCommand::class,
                 KeywordGroupingEligibilityCommand::class,
                 KeywordDatasetSyncCommand::class,
+                \Omnichannel\Addons\SearchIntelligence\Console\VocabularySemanticSyncCommand::class,
                 KeywordGroupAnalysisCommand::class,
                 AnalyzeSiteTopicGroupingCommand::class,
             ]);

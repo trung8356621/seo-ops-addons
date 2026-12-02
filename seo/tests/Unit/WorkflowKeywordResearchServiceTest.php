@@ -34,13 +34,15 @@ final class WorkflowKeywordResearchServiceTest extends TestCase
         $this->assertTrue($service->shouldSyncKeywords('save_vocabulary_research', $state));
     }
 
-    public function test_should_sync_when_parsed_groups_exist(): void
+    public function test_should_not_sync_on_article_persist_even_when_groups_exist(): void
     {
         $service = $this->makeService();
         $state = new \Omnichannel\Addons\ContentProjects\Support\WorkflowExecutionState;
         $state->setParsedKeywords(['Synonyms' => ['xưởng may']]);
 
-        $this->assertTrue($service->shouldSyncKeywords('create_article', $state));
+        // Unified write path: only save_vocabulary_research persists vocabulary.
+        $this->assertFalse($service->shouldSyncKeywords('create_article', $state));
+        $this->assertFalse($service->shouldSyncKeywords('save_article', $state));
     }
 
     public function test_partition_keyword_groups_extracts_related_topics(): void

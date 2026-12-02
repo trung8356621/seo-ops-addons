@@ -19,7 +19,15 @@ final class VocabularySuggestDictionaryBoundaryTest extends TestCase
             (string) (new ReflectionClass(KeywordResource::class))->getFileName(),
         );
         self::assertStringContainsString('excludeStagingSuggestTypes', $resource);
-        self::assertStringContainsString("orWhere('type', '!=', Keyword::TYPE_SUGGEST)", $resource);
+
+        $excludeMethod = $this->methodSource($resource, 'excludeStagingSuggestTypes');
+        // Business rule intact: staging TYPE_SUGGEST is excluded (qualified `keywords.type` is canonical).
+        self::assertStringContainsString('TYPE_SUGGEST', $excludeMethod);
+        self::assertTrue(
+            str_contains($excludeMethod, "orWhere('keywords.type', '!=', Keyword::TYPE_SUGGEST)")
+            || str_contains($excludeMethod, "orWhere('type', '!=', Keyword::TYPE_SUGGEST)"),
+            'Dictionary excludeStagingSuggestTypes must orWhere-exclude TYPE_SUGGEST',
+        );
 
         $filterMethod = $this->methodSource($resource, 'keywordTypeFilterOptions');
         self::assertStringNotContainsString('TYPE_SUGGEST', $filterMethod);

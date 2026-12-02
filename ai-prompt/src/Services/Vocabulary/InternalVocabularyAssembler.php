@@ -5,13 +5,16 @@ declare(strict_types=1);
 namespace Omnichannel\Addons\AiPrompt\Services\Vocabulary;
 
 use App\Models\Site;
+use Illuminate\Support\Facades\Log;
 use Illuminate\Support\Facades\Schema;
 use Omnichannel\Addons\AiPrompt\Services\SiteDomainPromptContextService;
 use Omnichannel\Addons\AiPrompt\Support\Vocabulary\VocabularyMarkdownCodec;
+use Omnichannel\Addons\AiPrompt\Support\Vocabulary\VocabularyRelevanceFilter;
 use Omnichannel\Addons\Content\Models\SeoArticle;
 use Omnichannel\Addons\Content\Support\ArticleKeywordDistinctCounter;
 use Omnichannel\Addons\SearchFoundation\Models\Keyword;
-use Omnichannel\Addons\SearchIntelligence\Models\SeoSiteKeyword;
+use Omnichannel\Addons\SearchIntelligence\Services\KeywordIntelligence\VocabularySemanticRetrievalService;
+use Omnichannel\Addons\SearchIntelligence\Services\KeywordIntelligence\VocabularySystemTagService;
 
 /**
  * Assemble Task 2 vocabulary from site/article business data (no provider call).
@@ -20,6 +23,13 @@ final class InternalVocabularyAssembler
 {
   private const SITE_KEYWORD_LIMIT = 80;
 
+  /** Outline text sent as lexical-guard context (headings preferred). */
+  private const OUTLINE_CONTEXT_LIMIT = 20000;
+
+  /**
+   * $reuseFilter is kept for constructor compatibility; Task 1B.1 removed the keyword_score
+   * Site Keyword source it guarded.
+   */
   public function __construct(
       private readonly InternalVocabularyReuseFilter $reuseFilter,
       private readonly VocabularyMarkdownCodec $codec = new VocabularyMarkdownCodec,
@@ -32,13 +42,82 @@ final class InternalVocabularyAssembler
    */
   public function assemble(array $contextExtras, array $variables, string $outlineMarkdown = ''): array
   {
-      unset($outlineMarkdown);
+      return $this->assembleDetailed($contextExtras, $variables, $outlineMarkdown)['groups'];
+  }
 
+  /**
+   * Task 1B.2: same single assembly (one Semantic retrieval) plus per-source candidate counts for
+   * Supplement statistics.
+   *
+   * @param  array<string, mixed>  $contextExtras
+   * @param  array<string, mixed>  $variables
+   * @return array{groups: array<string, list<string>>, sources: array<string, int>, candidates: int, domain_links: array{total: int, kept: int}}
+   */
+  public function assembleDetailed(array $contextExtras, array $variables, string $outlineMarkdown = ''): array
+  {
+      $this->trace = ['sources' => [], 'domain_links' => ['total' => 0, 'kept' => 0]];
       try {
-          return $this->assembleUnsafe($contextExtras, $variables);
-      } catch (\Throwable) {
-          // Tests / partial schemas must not break outline+vocabulary execution.
+          $groups = $this->assembleUnsafe($contextExtras, $variables, $outlineMarkdown);
+      } catch (\Throwable $e) {
+          // Tests / partial schemas must not break outline+vocabulary execution — but never fail silently.
+          $this->reportFailure('assemble', $contextExtras, $e);
+          $groups = [];
+      }
+
+      return [
+          'groups' => $groups,
+          'sources' => $this->trace['sources'],
+          'candidates' => array_sum($this->trace['sources']),
+          'domain_links' => $this->trace['domain_links'],
+      ];
+  }
+
+  /** @var array{sources: array<string, int>, domain_links: array{total: int, kept: int}} */
+  private array $trace = ['sources' => [], 'domain_links' => ['total' => 0, 'kept' => 0]];
+
+  /** @param array<string, list<string>> $groups */
+  private function count(string $source, array $groups): void
+  {
+      $this->trace['sources'][$source] = ($this->trace['sources'][$source] ?? 0)
+          + array_sum(array_map('count', $groups));
+  }
+
+  /**
+   * One failing business-data source must not erase the others (Task 1B.0).
+   *
+   * @param  array<string, mixed>  $contextExtras
+   * @param  callable(): array<string, list<string>>  $source
+   * @return array<string, list<string>>
+   */
+  private function fromSource(string $name, array $contextExtras, callable $source): array
+  {
+      try {
+          return $source();
+      } catch (\Throwable $e) {
+          $this->reportFailure($name, $contextExtras, $e);
+
           return [];
+      }
+  }
+
+  /**
+   * Context only: ids, exception class, truncated message, location — never Article content or secrets.
+   *
+   * @param  array<string, mixed>  $contextExtras
+   */
+  private function reportFailure(string $source, array $contextExtras, \Throwable $e): void
+  {
+      try {
+          Log::warning('Internal vocabulary source failed', [
+              'source' => $source,
+              'article_id' => (int) ($contextExtras['article_id'] ?? 0) ?: null,
+              'site_id' => (int) ($contextExtras['site_id'] ?? 0) ?: null,
+              'exception' => $e::class,
+              'message' => mb_substr($e->getMessage(), 0, 300),
+              'at' => basename($e->getFile()).':'.$e->getLine(),
+          ]);
+      } catch (\Throwable) {
+          // Logging must never break vocabulary assembly.
       }
   }
 
@@ -47,10 +126,11 @@ final class InternalVocabularyAssembler
    * @param  array<string, mixed>  $variables
    * @return array<string, list<string>>
    */
-  private function assembleUnsafe(array $contextExtras, array $variables): array
+  private function assembleUnsafe(array $contextExtras, array $variables, string $outlineMarkdown = ''): array
   {
       $articleId = (int) ($contextExtras['article_id'] ?? 0);
       $siteId = (int) ($contextExtras['site_id'] ?? 0);
+      $article = null;
 
       if ($this->articlesTableReady() && $articleId > 0) {
           $article = SeoArticle::query()->find($articleId);
@@ -65,19 +145,38 @@ final class InternalVocabularyAssembler
 
       $groups = [];
 
+      $context = ['article_id' => $articleId, 'site_id' => $siteId];
+
       if ($this->articlesTableReady() && $articleId > 0) {
-          $groups = $this->mergeGroupMaps($groups, $this->groupsFromArticleMeta($articleId));
+          $meta = $this->fromSource('article_meta', $context, fn (): array => $this->groupsFromArticleMeta($articleId));
+          $this->count('article_meta', $meta);
+          $groups = $this->mergeGroupMaps($groups, $meta);
       }
 
       $focus = trim((string) ($variables['focus_keyword'] ?? $variables['keyword'] ?? $variables['input'] ?? ''));
       if ($focus !== '') {
           $groups = $this->appendUnique($groups, 'Semantic keywords', [$focus]);
           $groups = $this->appendUnique($groups, 'Salient keywords', [$focus]);
+          $this->count('focus', ['f' => [$focus, $focus]]);
       }
 
       if ($siteId > 0) {
-          $groups = $this->mergeGroupMaps($groups, $this->groupsFromSiteKeywords($siteId));
-          $groups = $this->mergeGroupMaps($groups, $this->groupsFromDomainPromptContext($siteId));
+          $guardContext = $this->retrievalContext($variables, $outlineMarkdown, $article instanceof SeoArticle ? $article : null);
+          // contextExtras['vocabulary_retrieval'] === false → preview without Semantic call (Native item views).
+          $retrieved = ($contextExtras['vocabulary_retrieval'] ?? true) === false ? [] : $this->fromSource(
+              'vocabulary_retrieval', $context,
+              fn (): array => $this->groupsFromVocabularyRetrieval($siteId, $focus, $guardContext, $articleId),
+          );
+          $this->count('vocabulary_retrieval', $retrieved);
+          $groups = $this->mergeGroupMaps($groups, $retrieved);
+
+          // Task 1B.2: Domain Link List entities only when lexically on-topic (no extra Semantic call).
+          $relevance = implode("\n", [$focus, $guardContext, ...array_merge([], ...array_values($retrieved))]);
+          $domain = $this->fromSource(
+              'domain_prompt_context', $context, fn (): array => $this->groupsFromDomainPromptContext($siteId, $relevance),
+          );
+          $this->count('domain_prompt_context', $domain);
+          $groups = $this->mergeGroupMaps($groups, $domain);
       }
 
       return $this->normalizeGroups($groups);
@@ -107,12 +206,57 @@ final class InternalVocabularyAssembler
       }
 
       if ($raw === null) {
-          return [];
+          // Compat: meta cleaned after successful persist — only phrases found in this article body/title.
+          $siteId = (int) ($article->site_id ?? 0);
+
+          return $siteId > 0 ? $this->groupsFromVocabularySystemTagsMatchingArticle($siteId, $article) : [];
       }
 
       $decoded = is_string($raw) ? json_decode($raw, true) : $raw;
 
       return is_array($decoded) ? $this->groupsFromStoredPayload($decoded) : [];
+  }
+
+  /**
+   * Content-scoped fallback: never dump the whole site Vocabulary inventory into one article.
+   *
+   * @return array<string, list<string>>
+   */
+  private function groupsFromVocabularySystemTagsMatchingArticle(int $siteId, SeoArticle $article): array
+  {
+      if (! app()->bound(VocabularySystemTagService::class)) {
+          return [];
+      }
+
+      $haystack = mb_strtolower(trim(
+          (string) ($article->title ?? '')."\n".(string) ($article->body ?? '')
+      ));
+      if ($haystack === '') {
+          return [];
+      }
+
+      try {
+          $phrases = app(VocabularySystemTagService::class)->phrasesForSite($siteId, self::SITE_KEYWORD_LIMIT);
+      } catch (\Throwable) {
+          return [];
+      }
+
+      $matched = [];
+      foreach ($phrases as $phrase) {
+          $candidate = trim((string) $phrase);
+          if ($candidate === '') {
+              continue;
+          }
+          if (mb_stripos($haystack, mb_strtolower($candidate)) !== false) {
+              $matched[] = $candidate;
+          }
+      }
+
+      if ($matched === []) {
+          return [];
+      }
+
+      return $this->appendUnique([], 'Semantic keywords', $matched);
   }
 
   /**
@@ -159,53 +303,68 @@ final class InternalVocabularyAssembler
   }
 
   /**
+   * Task 1B.1: Semantic retrieval over the site Vocabulary System Tag inventory (Focus Keyword query,
+   * one call per article). Empty inventory / disabled / Semantic error → [] and External Vocabulary
+   * continues. Heading-provenance phrases arrive as Semantic keywords; canonical groups keep their heading.
+   *
    * @return array<string, list<string>>
    */
-  private function groupsFromSiteKeywords(int $siteId): array
+  private function groupsFromVocabularyRetrieval(int $siteId, string $focus, string $guardContext, int $articleId): array
   {
-      if (! Schema::connection('omi_seo_ai')->hasTable('seo_site_keywords')) {
+      if ($focus === '' || ! app()->bound(VocabularySemanticRetrievalService::class)) {
           return [];
       }
 
+      $hits = app(VocabularySemanticRetrievalService::class)->retrieve(
+          $siteId, $focus, $guardContext, $articleId > 0 ? $articleId : null,
+      );
+
       $groups = [];
-      $rows = SeoSiteKeyword::query()
-          ->with(['keyword.metas'])
-          ->where('site_id', $siteId)
-          ->where('is_seo_keyword', true)
-          ->orderByDesc('keyword_score')
-          ->limit(self::SITE_KEYWORD_LIMIT)
-          ->get();
-
-      foreach ($rows as $row) {
-          if (! $row instanceof SeoSiteKeyword) {
+      foreach ($hits as $hit) {
+          $phrase = trim((string) ($hit['phrase'] ?? ''));
+          if ($phrase === '') {
               continue;
           }
-          $keyword = $row->keyword;
-          if (! $keyword instanceof Keyword) {
-              continue;
-          }
-          if ($this->reuseFilter->isExcludedForInternalReuse($keyword, $siteId)) {
-              continue;
-          }
-
-          $phrase = Keyword::decodePhrase((string) $keyword->phrase);
-          if ($phrase === '' || $this->wordCount($phrase) < 2) {
-              continue;
-          }
-
-          $heading = $this->siteKeywordHeading((string) ($row->phrase_kind ?? ''), $phrase);
-          $groups = $this->appendUnique($groups, $heading, [$phrase]);
+          $groups = $this->appendUnique($groups, (string) ($hit['heading'] ?? 'Semantic keywords'), [$phrase]);
       }
 
       return $groups;
   }
 
   /**
+   * Lexical-guard context: Title + outline headings when an outline exists (Generator); Title only
+   * otherwise (Native Agent input has no outline yet). The Focus Keyword is added by the service.
+   *
+   * @param  array<string, mixed>  $variables
+   */
+  private function retrievalContext(array $variables, string $outlineMarkdown, ?SeoArticle $article): string
+  {
+      $title = trim((string) ($variables['post_title'] ?? $variables['title'] ?? ''));
+      if ($title === '' && $article instanceof SeoArticle) {
+          $title = trim((string) ($article->title ?? ''));
+      }
+
+      $outline = trim($outlineMarkdown) !== ''
+          ? $outlineMarkdown
+          : (is_string($variables['outline'] ?? null) ? (string) $variables['outline'] : '');
+      $headings = [];
+      foreach (preg_split('/\R/u', $outline) ?: [] as $line) {
+          if (preg_match('/^\s*#{1,6}\s*(.+)$/u', $line, $m) === 1) {
+              $headings[] = trim(str_replace(['**', '*'], '', $m[1]));
+          }
+      }
+      $outlineText = $headings !== [] ? implode("\n", $headings) : trim($outline);
+
+      return mb_substr(trim($title."\n".$outlineText), 0, self::OUTLINE_CONTEXT_LIMIT);
+  }
+
+  /**
    * @return array<string, list<string>>
    */
-  private function groupsFromDomainPromptContext(int $siteId): array
+  private function groupsFromDomainPromptContext(int $siteId, string $relevanceContext = ''): array
   {
-      if (! Schema::connection((new Site)->getConnectionName())->hasTable('sites')) {
+      $coreConnection = (new Site)->getConnectionName() ?? (string) config('database.core_connection', 'mysql');
+      if (! Schema::connection($coreConnection)->hasTable('sites')) {
           return [];
       }
 
@@ -222,6 +381,7 @@ final class InternalVocabularyAssembler
       $links = is_array($context['links'] ?? null) ? $context['links'] : [];
       $groups = [];
 
+      $candidates = [];
       foreach ($links as $link) {
           if (! is_array($link)) {
               continue;
@@ -230,7 +390,13 @@ final class InternalVocabularyAssembler
           if ($phrase === '' || $this->wordCount($phrase) < 2) {
               continue;
           }
-          $groups = $this->appendUnique($groups, 'Relevant entities', [$phrase]);
+          $candidates[] = $phrase;
+      }
+      // Generic-token statistics come from the whole link list; unknown relevance → dropped.
+      $relevant = (new VocabularyRelevanceFilter)->filter($candidates, $relevanceContext);
+      $this->trace['domain_links'] = ['total' => count($candidates), 'kept' => count($relevant)];
+      if ($relevant !== []) {
+          $groups = $this->appendUnique($groups, 'Relevant entities', $relevant);
       }
 
       $identity = trim((string) ($context['company_short_identity'] ?? ''));
@@ -289,16 +455,6 @@ final class InternalVocabularyAssembler
         $parsed = $this->codec->parse("### {$raw}\n- placeholder");
 
         return array_key_first($parsed) ?? trim($raw);
-    }
-
-  private function siteKeywordHeading(string $phraseKind, string $phrase): string
-  {
-      return match ($phraseKind) {
-          'entity' => 'Semantic entities',
-          'brand' => 'Relevant entities',
-          'topic' => 'Related topics',
-          default => $this->wordCount($phrase) >= 4 ? 'Long-tail keywords' : 'Semantic keywords',
-      };
     }
 
   private function phraseFromItem(mixed $item): string

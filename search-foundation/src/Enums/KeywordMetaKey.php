@@ -53,6 +53,14 @@ enum KeywordMetaKey: string
         return "site.{$siteId}.link_policy_source";
     }
 
+    /**
+     * Site-scoped System Tag: Vocabulary (durable inventory marker; not Suggest staging).
+     */
+    public static function siteSystemTagVocabulary(int $siteId): string
+    {
+        return "site.{$siteId}.system_tag.vocabulary";
+    }
+
     public static function isSiteScopedKey(string $key): bool
     {
         return str_starts_with($key, 'site.');

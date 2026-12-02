@@ -618,6 +618,11 @@ final class ContentProjectArchiveWorkspaceCleanupIntegrationTest extends TestCas
         $article = $this->createArticle($siteId, 'Lifecycle article');
         $body = (string) $article->body;
         $this->putMeta((int) $article->id, ArticleOutlineResolver::META_KEY, '# Outline project 1');
+        $this->putMeta(
+            (int) $article->id,
+            \Omnichannel\Addons\Content\Support\ArticleKeywordDistinctCounter::META_KEY,
+            '{"Semantic keywords":["legacy vocab phrase"]}',
+        );
         $this->putMeta((int) $article->id, 'seo_meta_description', 'Published meta stays');
 
         $wpPostId = null;
@@ -643,6 +648,12 @@ final class ContentProjectArchiveWorkspaceCleanupIntegrationTest extends TestCas
                 ->where('meta_key', ArticleOutlineResolver::META_KEY)
                 ->first(),
         );
+        self::assertNull(
+            ArticleMeta::query()
+                ->where('article_id', (int) $article->id)
+                ->where('meta_key', \Omnichannel\Addons\Content\Support\ArticleKeywordDistinctCounter::META_KEY)
+                ->first(),
+        );
         self::assertSame(
             'Published meta stays',
             (string) ArticleMeta::query()
@@ -659,6 +670,11 @@ final class ContentProjectArchiveWorkspaceCleanupIntegrationTest extends TestCas
         }
 
         $this->putMeta((int) $article->id, ArticleOutlineResolver::META_KEY, '# Outline project 2');
+        $this->putMeta(
+            (int) $article->id,
+            \Omnichannel\Addons\Content\Support\ArticleKeywordDistinctCounter::META_KEY,
+            '{"Long-tail keywords":["retry vocab"]}',
+        );
         $projectTwo = $this->createProject(userId: 93062, siteId: $siteId, name: 'Lifecycle P2');
         $this->createTask($projectTwo, (int) $article->id, SeoProjectTask::STATUS_COMPLETED);
 
@@ -669,6 +685,13 @@ final class ContentProjectArchiveWorkspaceCleanupIntegrationTest extends TestCas
             (string) ArticleMeta::query()
                 ->where('article_id', (int) $article->id)
                 ->where('meta_key', ArticleOutlineResolver::META_KEY)
+                ->value('meta_value'),
+        );
+        self::assertSame(
+            '{"Long-tail keywords":["retry vocab"]}',
+            (string) ArticleMeta::query()
+                ->where('article_id', (int) $article->id)
+                ->where('meta_key', \Omnichannel\Addons\Content\Support\ArticleKeywordDistinctCounter::META_KEY)
                 ->value('meta_value'),
         );
 
@@ -690,6 +713,12 @@ final class ContentProjectArchiveWorkspaceCleanupIntegrationTest extends TestCas
             ArticleMeta::query()
                 ->where('article_id', (int) $article->id)
                 ->where('meta_key', ArticleOutlineResolver::META_KEY)
+                ->first(),
+        );
+        self::assertNull(
+            ArticleMeta::query()
+                ->where('article_id', (int) $article->id)
+                ->where('meta_key', \Omnichannel\Addons\Content\Support\ArticleKeywordDistinctCounter::META_KEY)
                 ->first(),
         );
         $article->refresh();

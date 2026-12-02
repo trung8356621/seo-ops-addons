@@ -11,6 +11,7 @@ use Omnichannel\Addons\Content\Models\SeoArticle;
 use Omnichannel\Addons\Seo\Support\CtaKeywordBlacklistFilter;
 use Omnichannel\Addons\SearchIntelligence\Support\KeywordFocusAttach;
 use Omnichannel\Addons\SearchIntelligence\Services\KeywordIntelligence\VocabularyKeywordIntelligenceIngestionService;
+use Omnichannel\Addons\SearchIntelligence\Services\KeywordIntelligence\VocabularySystemTagService;
 use Omnichannel\Addons\ContentProjects\Support\TaskTestContext;
 use Omnichannel\Addons\ContentProjects\Support\WorkflowExecutionState;
 
@@ -20,6 +21,7 @@ final class WorkflowKeywordResearchService
         private readonly CtaKeywordBlacklistFilter $ctaKeywordBlacklistFilter,
         private readonly KeywordPersistenceService $keywordPersistence,
         private readonly ?VocabularyKeywordIntelligenceIngestionService $vocabularyKiIngestion = null,
+        private readonly ?VocabularySystemTagService $vocabularySystemTag = null,
     ) {}
 
     /**
@@ -128,6 +130,8 @@ final class WorkflowKeywordResearchService
                 if ($savedKeyword === null) {
                     continue;
                 }
+
+                $this->vocabularySystemTag()?->stamp($savedKeyword, $siteId);
 
                 $vocabularyCount++;
             }
@@ -328,10 +332,28 @@ final class WorkflowKeywordResearchService
 
     public function shouldSyncKeywords(string $actionType, WorkflowExecutionState $state): bool
     {
+        // Canonical vocabulary write = save_vocabulary_research only (avoids dual-write on save_article).
         if ($actionType === 'save_vocabulary_research') {
             return true;
         }
 
-        return $this->keywordGroupsFromState($state) !== [];
+        unset($state);
+
+        return false;
+    }
+
+    private function vocabularySystemTag(): ?VocabularySystemTagService
+    {
+        if ($this->vocabularySystemTag instanceof VocabularySystemTagService) {
+            return $this->vocabularySystemTag;
+        }
+
+        if (app()->bound(VocabularySystemTagService::class)) {
+            $resolved = app(VocabularySystemTagService::class);
+
+            return $resolved instanceof VocabularySystemTagService ? $resolved : null;
+        }
+
+        return null;
     }
 }

@@ -327,7 +327,7 @@ final class ExternalAgentObjectDataService implements ExternalAgentObjectDataPro
             'content_type' => SeoProjectTask::normalizePostType($task->post_type),
             'variables' => $this->stepView($base),
             'variables_status' => $this->generationInput->status($base),
-            'internal_vocabulary' => $this->generationInput->internalVocabulary($base),
+            'internal_vocabulary' => $this->generationInput->internalVocabularyPreview($base),
             'specialized_features' => $this->specializedView($task, $article),
             'site_context' => $this->buildSiteContext($task->site instanceof Site ? $task->site : null, $vars),
             'status' => $this->buildStatusSummary($task, $article),
@@ -392,7 +392,7 @@ final class ExternalAgentObjectDataService implements ExternalAgentObjectDataPro
             'content_type' => $postType,
             'variables' => $this->stepView($base),
             'variables_status' => $this->generationInput->status($base),
-            'internal_vocabulary' => $this->generationInput->internalVocabulary($base),
+            'internal_vocabulary' => $this->generationInput->internalVocabularyPreview($base),
             'specialized_features' => $this->specializedView($task instanceof SeoProjectTask ? $task : null, $article),
             'site_context' => $this->buildSiteContext($site instanceof Site ? $site : null, $vars),
             'current_content' => [
@@ -625,7 +625,18 @@ final class ExternalAgentObjectDataService implements ExternalAgentObjectDataPro
             throw new InvalidArgumentException('step=paid_writing requires outline and vocabulary.');
         }
 
-        $vars = $this->generationInput->stepVariables($base, $step, $outline, $vocabulary);
+        // Task 1B.2: one Internal Vocabulary assembly per turn. The outline step has no outline yet, so
+        // nothing is assembled there; vocabulary/paid_writing reuse the echoed snapshot when still valid.
+        $supplement = null;
+        if ($step !== ExternalAgentGenerationInputService::STEP_OUTLINE) {
+            $supplement = $this->generationInput->supplementPlan(
+                $base,
+                $outline,
+                isset($args['internal_vocabulary_snapshot']) && is_string($args['internal_vocabulary_snapshot'])
+                    ? $args['internal_vocabulary_snapshot'] : null,
+            );
+        }
+        $vars = $this->generationInput->stepVariables($base, $step, $outline, $vocabulary, $supplement['plan'] ?? null);
         $values = $this->generationInput->placeholderValues($step, $vars);
         $unresolved = array_keys(array_filter($values, static fn (string $v): bool => $v === ''));
         $compiled = null;
@@ -640,7 +651,10 @@ final class ExternalAgentObjectDataService implements ExternalAgentObjectDataPro
             $leftover = array_values(array_unique($m[1]));
         }
         $prompt = $this->generationInput->prompt($step);
-        $internal = $this->generationInput->internalVocabulary($base);
+        $internal = $supplement !== null ? $this->generationInput->internalVocabulary($base, $outline, $supplement['plan']) : null;
+        $final = $supplement !== null && $step === ExternalAgentGenerationInputService::STEP_PAID_WRITING
+            ? $this->generationInput->finalVocabularyResult($base, $vocabulary, $outline, $supplement['plan'])
+            : null;
         $article = $base['article'] ?? null;
         $include = ! array_key_exists('include_compiled_prompt', $args) || (bool) $args['include_compiled_prompt'];
 
@@ -659,12 +673,15 @@ final class ExternalAgentObjectDataService implements ExternalAgentObjectDataPro
             'variables' => $values === [] ? new \stdClass : $values,
             'unresolved_placeholders' => $unresolved,
             'vocabulary' => [
-                'internal_markdown' => $internal['markdown'],
-                'internal_sufficient' => $internal['sufficient'],
-                'ai_step_required' => $internal['ai_step_required'],
-                'final_markdown' => $step === ExternalAgentGenerationInputService::STEP_PAID_WRITING
-                    ? $this->generationInput->finalVocabulary($base, $vocabulary)
-                    : null,
+                'internal_markdown' => $internal['markdown'] ?? null,
+                'internal_sufficient' => $internal['sufficient'] ?? null,
+                'ai_step_required' => $internal['ai_step_required'] ?? null,
+                'gaps' => $internal !== null ? ($internal['gaps'] === [] ? new \stdClass : $internal['gaps']) : null,
+                'final_markdown' => $final?->markdown,
+                'supplement_stats' => $final?->stats,
+                'internal_vocabulary_snapshot' => $supplement['snapshot'] ?? null,
+                'snapshot_reused' => $supplement['snapshot_reused'] ?? null,
+                'snapshot_status' => $supplement['snapshot_status'] ?? null,
             ],
             'compiled_prompt' => $include ? $compiled : null,
             'compiled_prompt_sha256' => is_string($compiled) ? hash('sha256', $compiled) : null,

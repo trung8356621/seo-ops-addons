@@ -23,6 +23,9 @@ final class VocabularyKeywordIntelligenceIngestionServiceContractTest extends Te
         self::assertStringContainsString('Vocabulary Suggest', $src);
         self::assertStringNotContainsString('PromptResult::', $src);
         self::assertStringContainsString('evidenceMetaSuffix', $src);
+        self::assertStringContainsString('VocabularySystemTagService', $src);
+        self::assertStringContainsString('systemTag->stamp', $src);
+        self::assertStringContainsString("feedback['duplicates']", $src);
     }
 
     public function test_policy_groups_remain_canonical_for_ingestion(): void

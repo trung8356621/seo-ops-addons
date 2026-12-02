@@ -60,4 +60,28 @@ return [
     'keyword_group_dataset_lock_seconds' => max(30, (int) env('SEMANTIC_KEYWORD_GROUP_DATASET_LOCK_SECONDS', 600)),
 
     'wiki_suggestions' => (bool) env('SEMANTIC_WIKI_SUGGESTIONS', false),
+
+    /**
+     * Vocabulary Retrieval (Task 1B.1): pgvector nearest over the site Vocabulary System Tag inventory.
+     * Own thresholds — independent from TOPIC_ASSIGNMENT_MIN_SCORE / keyword-group thresholds.
+     * Off by default; requires 'enabled' above as well. Failure or empty inventory = no internal
+     * retrieval (External Vocabulary still runs).
+     */
+    'vocabulary_retrieval' => [
+        'enabled' => (bool) env('SEMANTIC_VOCABULARY_RETRIEVAL', false),
+        'language' => (string) env('SEMANTIC_VOCABULARY_LANGUAGE', 'vi'),
+        'floor' => (float) env('SEMANTIC_VOCABULARY_FLOOR', 0.70),
+        'margin' => (float) env('SEMANTIC_VOCABULARY_MARGIN', 0.12),
+        'dup_cosine' => (float) env('SEMANTIC_VOCABULARY_DUP_COSINE', 0.90),
+        'guard' => (bool) env('SEMANTIC_VOCABULARY_GUARD', true),
+        'guard_bypass_score' => (float) env('SEMANTIC_VOCABULARY_GUARD_BYPASS', 0.85),
+        'high_df_ratio' => (float) env('SEMANTIC_VOCABULARY_HIGH_DF_RATIO', 0.05),
+        'top_k' => max(1, min(200, (int) env('SEMANTIC_VOCABULARY_TOP_K', 50))),
+        'limit' => max(1, min(50, (int) env('SEMANTIC_VOCABULARY_LIMIT', 20))),
+        /** Search runs inside Generate: fail fast. */
+        'timeout' => max(1, (int) env('SEMANTIC_VOCABULARY_TIMEOUT', 5)),
+        /** Background index sync only. */
+        'index_batch_size' => max(1, min(1000, (int) env('SEMANTIC_VOCABULARY_INDEX_BATCH', 500))),
+        'index_timeout' => max(10, (int) env('SEMANTIC_VOCABULARY_INDEX_TIMEOUT', 300)),
+    ],
 ];

@@ -13,6 +13,9 @@ use Omnichannel\Addons\AiPrompt\Support\ArticleGenerationShape;
 use Omnichannel\Addons\AiPrompt\Services\Vocabulary\InternalVocabularyAssembler;
 use Omnichannel\Addons\AiPrompt\Services\Vocabulary\VocabularyFinalMerger;
 use Omnichannel\Addons\AiPrompt\Services\Vocabulary\VocabularySufficiencyGate;
+use Omnichannel\Addons\AiPrompt\Services\Vocabulary\VocabularySupplementMerger;
+use Omnichannel\Addons\AiPrompt\Services\Vocabulary\VocabularySupplementPlan;
+use Omnichannel\Addons\AiPrompt\Services\Vocabulary\VocabularySupplementPlanner;
 use Omnichannel\Addons\AiPrompt\Support\Vocabulary\VocabularyMarkdownCodec;
 use Omnichannel\Addons\Content\Models\SeoArticle;
 use Omnichannel\Addons\ContentProjects\Services\ArticleGenerationInputResolver;
@@ -211,16 +214,22 @@ final class ArticleOutlineVocabularySplitExecutor
             }
         }
 
-        $internalGroups = $this->internalVocabularyAssembler()->assemble($contextExtras, $variables, $outlineMarkdown);
+        // Task 1B.2: one Internal assembly (one Semantic retrieval) → exact free slots per assigned group.
+        $plan = $this->supplementPlanner()->plan($contextExtras, $variables, $outlineMarkdown);
+        $internalGroups = $plan->internalGroups;
         $vocabularyResult = null;
         $vocabularyMarkdown = '';
+        $supplementStats = null;
 
-        if ($this->vocabularySufficiencyGate()->isSufficient($internalGroups)) {
-            $vocabularyMarkdown = $this->vocabularyMarkdownCodec()->render($internalGroups);
+        if (! $plan->externalRequired()) {
+            $supplement = $this->supplementMerger()->internalOnly($plan);
+            $vocabularyMarkdown = $supplement->markdown;
+            $supplementStats = $supplement->stats;
             $vocabularyResult = [
                 'output' => $vocabularyMarkdown,
                 'reused' => true,
                 'source' => 'internal_vocabulary',
+                'supplement_stats' => $supplementStats,
             ];
         } else {
             if ($vocabularyPrompt === null) {
@@ -235,7 +244,7 @@ final class ArticleOutlineVocabularySplitExecutor
             }
 
             $vocabContext = $this->enrichContext($contextExtras, 'vocabulary');
-            $vocabularyVariables = $this->bindVocabularyVariables($variables, $contextExtras, $outlineMarkdown);
+            $vocabularyVariables = $this->bindVocabularyVariables($variables, $contextExtras, $outlineMarkdown, $plan);
             if (isset($vocabularyVariables['__error'])) {
                 return $this->fail(
                     (string) $vocabularyVariables['__error'],
@@ -306,14 +315,14 @@ final class ArticleOutlineVocabularySplitExecutor
                 );
             }
 
-            if ($internalGroups === []) {
-                $vocabularyMarkdown = $externalMarkdown;
-            } else {
-                $externalGroups = $this->vocabularyMarkdownCodec()->parse($externalMarkdown);
-                $mergedGroups = $this->vocabularyFinalMerger()->merge($internalGroups, $externalGroups);
-                $vocabularyMarkdown = $this->vocabularyMarkdownCodec()->render($mergedGroups);
+            // Always normalized (also when Internal is empty); unparseable output with no Internal stays verbatim.
+            $supplement = $this->supplementMerger()->merge($plan, $externalMarkdown);
+            $vocabularyMarkdown = $supplement->markdown;
+            $supplementStats = $supplement->stats;
+            if ($internalGroups !== []) {
                 $vocabularyResult['internal_merged'] = true;
             }
+            $vocabularyResult['supplement_stats'] = $supplementStats;
             $vocabularyResult['output'] = $vocabularyMarkdown;
         }
 
@@ -360,6 +369,7 @@ final class ArticleOutlineVocabularySplitExecutor
             'vocabulary_ai_invoked' => $vocabularyAiInvoked,
             'outline_status' => 'completed',
             'vocabulary_status' => 'completed',
+            'vocabulary_supplement' => $supplementStats,
         ];
     }
 
@@ -474,7 +484,7 @@ final class ArticleOutlineVocabularySplitExecutor
      * @param  array<string, mixed>  $contextExtras
      * @return array<string, mixed>
      */
-    public function bindVocabularyVariables(array $variables, array $contextExtras, string $outlineMarkdown): array
+    public function bindVocabularyVariables(array $variables, array $contextExtras, string $outlineMarkdown, ?VocabularySupplementPlan $plan = null): array
     {
         $outlineMarkdown = trim($outlineMarkdown);
         if ($outlineMarkdown === '') {
@@ -518,6 +528,12 @@ final class ArticleOutlineVocabularySplitExecutor
 
         if (trim((string) ($out['language'] ?? '')) === '') {
             $out['language'] = 'Tiếng Việt';
+        }
+
+        // Task 1B.2 supplement inputs (internal_vocabulary, vocabulary_gaps, vocabulary_existing);
+        // the active Prompt #23 does not reference them and stays compatible.
+        if ($plan !== null) {
+            $out = array_replace($out, $plan->promptVariables());
         }
 
         return $out;
@@ -706,6 +722,16 @@ final class ArticleOutlineVocabularySplitExecutor
     private function vocabularySufficiencyGate(): VocabularySufficiencyGate
     {
         return $this->vocabularySufficiencyGate ?? app(VocabularySufficiencyGate::class);
+    }
+
+    private function supplementPlanner(): VocabularySupplementPlanner
+    {
+        return new VocabularySupplementPlanner($this->internalVocabularyAssembler(), $this->vocabularySufficiencyGate());
+    }
+
+    private function supplementMerger(): VocabularySupplementMerger
+    {
+        return new VocabularySupplementMerger($this->vocabularyMarkdownCodec());
     }
 
     private function vocabularyFinalMerger(): VocabularyFinalMerger

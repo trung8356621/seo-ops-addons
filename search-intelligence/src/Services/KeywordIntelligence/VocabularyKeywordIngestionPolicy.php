@@ -30,6 +30,25 @@ final class VocabularyKeywordIngestionPolicy
     public const GROUP_SALIENT_KEYWORDS = 'salient_keywords';
 
     /**
+     * Task 1B.1: phrases listed under an article outline heading (H2/H3) in the Vocabulary output.
+     * Heading is provenance, not a classification: no Keyword Group, no vocabulary group override.
+     */
+    public const GROUP_HEADING = 'heading';
+
+    /**
+     * Known Vocabulary / Codec section names that stay out of ingestion. They are never treated as
+     * heading provenance.
+     *
+     * @var list<string>
+     */
+    private const NON_INGESTED_SECTIONS = [
+        'synonyms', 'antonyms', 'n-grams', 'ngrams', 'lsi', 'lsi keywords',
+        'salient lsi keywords', 'semantic lsi entities', 'business context keywords',
+        'unigrams', 'bigrams', 'trigrams', 'quadgrams', 'quadrigrams', 'quinquigrams', 'quintgrams',
+        'vocabulary', 'keywords', 'entities', 'other',
+    ];
+
+    /**
      * Strong + supporting Vocabulary groups → Suggest pool.
      * Synonyms / Antonyms / N-grams / LSI legacy stay out.
      *
@@ -46,6 +65,7 @@ final class VocabularyKeywordIngestionPolicy
         self::GROUP_CLOSE_ENTITIES => true,
         self::GROUP_SALIENT_ENTITIES => true,
         self::GROUP_SALIENT_KEYWORDS => true,
+        self::GROUP_HEADING => true,
     ];
 
     public function isEnabled(string $canonicalGroup): bool
@@ -73,6 +93,34 @@ final class VocabularyKeywordIngestionPolicy
             $name === 'salient keywords' => self::GROUP_SALIENT_KEYWORDS,
             default => null,
         };
+    }
+
+    /**
+     * Ingestion group for a raw Vocabulary section name: canonical group, GROUP_HEADING for an outline
+     * heading section, or null when the section stays out (Synonyms, Antonyms, LSI, n-grams, ...).
+     */
+    public function resolveIngestionGroup(string $groupName): ?string
+    {
+        $canonical = $this->resolveCanonicalGroup($groupName);
+        if ($canonical !== null) {
+            return $canonical;
+        }
+
+        return $this->isHeadingProvenance($groupName) ? self::GROUP_HEADING : null;
+    }
+
+    public function isHeadingProvenance(string $groupName): bool
+    {
+        $name = $this->normalizeHeading($groupName);
+        if ($name === '' || mb_strlen($name) > 200 || $this->resolveCanonicalGroup($groupName) !== null) {
+            return false;
+        }
+        if (in_array($name, self::NON_INGESTED_SECTIONS, true)) {
+            return false;
+        }
+
+        // Any other Codec/LSI/n-gram style label stays out.
+        return preg_match('/(^|\s)(lsi|n-?grams?|(uni|bi|tri|quad|quadri|quinqui|quint)grams?)(\s|$)/u', $name) !== 1;
     }
 
     public function normalizeHeading(string $groupName): string

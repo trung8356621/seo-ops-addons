@@ -25,8 +25,11 @@ final class VocabularyInternalExternalContractTest extends TestCase
         self::assertStringContainsString('VocabularyFinalMerger', $src);
         self::assertStringContainsString('VocabularyMarkdownCodec', $src);
         self::assertStringContainsString('internal_vocabulary', $src);
-        self::assertStringContainsString('assemble(', $src);
-        self::assertStringContainsString('isSufficient(', $src);
+        // Task 1B.2: the Supplement Planner owns the single assemble + Sufficiency Gate call.
+        self::assertStringContainsString('VocabularySupplementPlanner', $src);
+        self::assertStringContainsString('->plan(', $src);
+        self::assertStringContainsString('externalRequired()', $src);
+        self::assertStringContainsString('VocabularySupplementMerger', $src);
     }
 
     public function test_final_merger_prefers_internal_and_gap_fills(): void

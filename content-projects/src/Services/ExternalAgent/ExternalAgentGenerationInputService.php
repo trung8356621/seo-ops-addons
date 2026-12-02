@@ -13,8 +13,11 @@ use Omnichannel\Addons\AiPrompt\Services\PromptOwnership\PromptBindingResolver;
 use Omnichannel\Addons\AiPrompt\Services\PromptRunnerService;
 use Omnichannel\Addons\AiPrompt\Services\TaskTestInputResolver;
 use Omnichannel\Addons\AiPrompt\Services\Vocabulary\InternalVocabularyAssembler;
-use Omnichannel\Addons\AiPrompt\Services\Vocabulary\VocabularyFinalMerger;
 use Omnichannel\Addons\AiPrompt\Services\Vocabulary\VocabularySufficiencyGate;
+use Omnichannel\Addons\AiPrompt\Services\Vocabulary\VocabularySupplementMerger;
+use Omnichannel\Addons\AiPrompt\Services\Vocabulary\VocabularySupplementPlan;
+use Omnichannel\Addons\AiPrompt\Services\Vocabulary\VocabularySupplementPlanner;
+use Omnichannel\Addons\AiPrompt\Services\Vocabulary\VocabularySupplementResult;
 use Omnichannel\Addons\AiPrompt\Support\Vocabulary\VocabularyMarkdownCodec;
 use Omnichannel\Addons\Content\Enums\ArticleWritingSourceType;
 use Omnichannel\Addons\Content\Models\SeoArticle;
@@ -40,7 +43,8 @@ use Omnichannel\Addons\Seo\Services\SeoAnalyzerService;
  *                     (= SeoProjectWorkflowRunService first run).
  *  - Vocabulary:      ArticleOutlineVocabularySplitExecutor::bindVocabularyVariables; internal
  *                     vocabulary via InternalVocabularyAssembler / VocabularySufficiencyGate.
- *  - Final vocabulary: internal sufficient → internal; else VocabularyFinalMerger(internal, agent).
+ *  - Final vocabulary: Task 1B.2 VocabularySupplementPlanner (one Internal assembly per turn, carried
+ *                     between MCP calls as ExternalAgentVocabularySnapshot) + VocabularySupplementMerger.
  *  - Paid Writing:    assemblePorts(outline, final vocabulary) → ArticleWritingAssembler::assembleForPrompt
  *                     (OutlineArticleWritingSourceProvider + ArticleWritingInputFormatter).
  *  - Dry compile:     PromptRunnerService::compilePrompt (no provider call).
@@ -132,19 +136,81 @@ final class ExternalAgentGenerationInputService
     }
 
     /**
-     * @param  array<string, mixed>  $base  result of forTask()/forArticle()
-     * @return array{markdown: string, groups: int, sufficient: bool, ai_step_required: bool}
+     * Task 1B.2: the turn's Supplement Plan. A valid snapshot (same generation input, same turn) is
+     * reused without data access; otherwise Internal Vocabulary is assembled once (one Semantic call).
+     *
+     * @param  array<string, mixed>  $base
+     * @return array{plan: VocabularySupplementPlan, snapshot: string, snapshot_reused: bool, snapshot_status: string}
      */
-    public function internalVocabulary(array $base): array
+    public function supplementPlan(array $base, string $outline = '', ?string $snapshot = null): array
     {
-        $groups = $this->internalGroups($base);
-        $sufficient = $groups !== [] && app(VocabularySufficiencyGate::class)->isSufficient($groups);
+        $fingerprint = ExternalAgentVocabularySnapshot::fingerprint($base, $outline);
+        $decoded = ExternalAgentVocabularySnapshot::decode($snapshot, $fingerprint);
+        $planner = new VocabularySupplementPlanner(app(InternalVocabularyAssembler::class), app(VocabularySufficiencyGate::class));
+
+        if ($decoded['status'] === 'valid' && is_array($decoded['data'])) {
+            $data = $decoded['data'];
+            $plan = $planner->fromGroups(
+                $data['groups'],
+                (int) ($data['candidates'] ?? 0),
+                is_array($data['sources'] ?? null) ? $data['sources'] : [],
+                is_array($data['domain_links'] ?? null) ? $data['domain_links'] : ['total' => 0, 'kept' => 0],
+            );
+            $reused = true;
+        } else {
+            $plan = ($base['error'] ?? null) !== null
+                ? $planner->fromGroups([])
+                : $planner->plan($this->contextExtras($base), $base['variables'], $outline);
+            $reused = false;
+        }
+
+        return [
+            'plan' => $plan,
+            'snapshot' => ExternalAgentVocabularySnapshot::encode($plan, $fingerprint),
+            'snapshot_reused' => $reused,
+            'snapshot_status' => $decoded['status'],
+        ];
+    }
+
+    /**
+     * @param  array<string, mixed>  $base  result of forTask()/forArticle()
+     * @return array{markdown: string, groups: int, sufficient: bool, ai_step_required: bool, gaps: array<string, int>, internal_candidates: int}
+     */
+    public function internalVocabulary(array $base, string $outline = '', ?VocabularySupplementPlan $plan = null): array
+    {
+        $plan ??= $this->supplementPlan($base, $outline)['plan'];
+        $groups = $plan->internalGroups;
 
         return [
             'markdown' => $groups === [] ? '' : app(VocabularyMarkdownCodec::class)->render($groups),
             'groups' => count($groups),
-            'sufficient' => $sufficient,
-            'ai_step_required' => ! $sufficient,
+            'sufficient' => $groups !== [] && $plan->sufficient,
+            'ai_step_required' => $plan->externalRequired(),
+            'gaps' => $plan->gaps,
+            'internal_candidates' => $plan->candidates,
+        ];
+    }
+
+    /**
+     * Item-view preview (project.object_item / article.single): same Internal sources WITHOUT Semantic
+     * retrieval, so a normal Native Generate calls Semantic only once, at step_input(step=vocabulary).
+     * Retrieval only adds items, so ai_step_required=false here stays false at step_input; true may
+     * become false once the outline and retrieval are known. Field shape kept for older agents.
+     *
+     * @param  array<string, mixed>  $base
+     * @return array<string, mixed>
+     */
+    public function internalVocabularyPreview(array $base): array
+    {
+        $planner = new VocabularySupplementPlanner(app(InternalVocabularyAssembler::class), app(VocabularySufficiencyGate::class));
+        $plan = ($base['error'] ?? null) !== null
+            ? $planner->fromGroups([])
+            : $planner->plan(['vocabulary_retrieval' => false] + $this->contextExtras($base), $base['variables']);
+
+        return $this->internalVocabulary($base, '', $plan) + [
+            'preview' => true,
+            'semantic_retrieval' => false,
+            'decided_by' => 'prompt.step_input(step=vocabulary)',
         ];
     }
 
@@ -153,22 +219,25 @@ final class ExternalAgentGenerationInputService
      *
      * @param  array<string, mixed>  $base
      */
-    public function finalVocabulary(array $base, string $agentVocabulary): string
+    public function finalVocabulary(array $base, string $agentVocabulary, string $outline = '', ?VocabularySupplementPlan $plan = null): string
     {
-        $groups = $this->internalGroups($base);
-        $codec = app(VocabularyMarkdownCodec::class);
-        $split = $this->splitExecutor();
+        return $this->finalVocabularyResult($base, $agentVocabulary, $outline, $plan)->markdown;
+    }
 
-        if ($groups !== [] && app(VocabularySufficiencyGate::class)->isSufficient($groups)) {
-            return $codec->render($groups);
+    /**
+     * Final Vocabulary + Supplement statistics (same merger as the Generator split executor).
+     *
+     * @param  array<string, mixed>  $base
+     */
+    public function finalVocabularyResult(array $base, string $agentVocabulary, string $outline = '', ?VocabularySupplementPlan $plan = null): VocabularySupplementResult
+    {
+        $plan ??= $this->supplementPlan($base, $outline)['plan'];
+        $merger = new VocabularySupplementMerger(app(VocabularyMarkdownCodec::class));
+        if (! $plan->externalRequired()) {
+            return $merger->internalOnly($plan);
         }
 
-        $external = $split->normalizeDirectBody($agentVocabulary);
-        if ($groups === [] || $external === '') {
-            return $external;
-        }
-
-        return $codec->render(app(VocabularyFinalMerger::class)->merge($groups, $codec->parse($external)));
+        return $merger->merge($plan, $this->splitExecutor()->normalizeDirectBody($agentVocabulary));
     }
 
     /**
@@ -177,13 +246,14 @@ final class ExternalAgentGenerationInputService
      * @param  array<string, mixed>  $base
      * @return array<string, mixed> full variable map for that step
      */
-    public function stepVariables(array $base, string $step, string $outline = '', string $vocabulary = ''): array
+    public function stepVariables(array $base, string $step, string $outline = '', string $vocabulary = '', ?VocabularySupplementPlan $plan = null): array
     {
         $variables = $base['variables'];
         $split = $this->splitExecutor();
 
         if ($step === self::STEP_VOCABULARY) {
-            $bound = $split->bindVocabularyVariables($variables, $this->contextExtras($base), $outline);
+            $plan ??= $this->supplementPlan($base, $outline)['plan'];
+            $bound = $split->bindVocabularyVariables($variables, $this->contextExtras($base), $outline, $plan);
             if (isset($bound['__error'])) {
                 throw new \InvalidArgumentException((string) $bound['__error']);
             }
@@ -196,7 +266,7 @@ final class ExternalAgentGenerationInputService
             if ($outline === '' || trim($vocabulary) === '') {
                 throw new \InvalidArgumentException('paid_writing requires the outline and the final vocabulary.');
             }
-            $ports = $split->assemblePorts($outline, $this->finalVocabulary($base, $vocabulary));
+            $ports = $split->assemblePorts($outline, $this->finalVocabulary($base, $vocabulary, $outline, $plan));
             $source = app(ArticleGenerationInputResolver::class)->tryResolveFromRawArtifact(
                 $ports['total'],
                 ArticleGenerationSourceResult::SOURCE_CANONICAL_OUTLINE_ARTIFACT,
@@ -286,7 +356,8 @@ final class ExternalAgentGenerationInputService
         $present = $this->placeholders($step);
 
         return match ($step) {
-            self::STEP_VOCABULARY => array_values(array_intersect(['outline'], $present)),
+            // Task 1B.2 supplement inputs are computed from the Outline at step time.
+            self::STEP_VOCABULARY => array_values(array_intersect(['outline', 'internal_vocabulary', 'vocabulary_gaps', 'vocabulary_existing'], $present)),
             self::STEP_PAID_WRITING => array_values(array_intersect(['input'], $present)),
             default => [],
         };
@@ -390,19 +461,6 @@ final class ExternalAgentGenerationInputService
             'article_id' => $article instanceof SeoArticle ? (int) $article->id : null,
             'site_id' => (int) ($base['site_id'] ?? 0) ?: null,
         ], static fn (mixed $v): bool => $v !== null);
-    }
-
-    /**
-     * @param  array<string, mixed>  $base
-     * @return array<string, list<string>>
-     */
-    private function internalGroups(array $base): array
-    {
-        if (($base['error'] ?? null) !== null) {
-            return [];
-        }
-
-        return app(InternalVocabularyAssembler::class)->assemble($this->contextExtras($base), $base['variables']);
     }
 
     /**

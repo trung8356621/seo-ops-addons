@@ -33,6 +33,7 @@ use Omnichannel\Addons\ContentProjects\Support\ContentProject\ContentProjectItem
 use Omnichannel\Addons\ContentProjects\Support\ContentProject\ContentProjectTaskCanonicalInputBuilder;
 use Omnichannel\Addons\ContentProjects\Support\ContentProject\ContentProjectOutlineReviewCheckpoint;
 use Omnichannel\Addons\SearchFoundation\Services\DomainLinkListKeywordSyncService;
+use Omnichannel\Addons\SearchIntelligence\Services\KeywordIntelligence\ArticleVocabularyFinalizeService;
 use Omnichannel\Addons\SearchIntelligence\Support\KeywordFocusAttach;
 use Omnichannel\Addons\ContentProjects\Support\ProjectTaskOriginVariables;
 use Omnichannel\Addons\Seo\Support\SeoAccessControl;
@@ -921,6 +922,11 @@ class CreateArticlesFromTaskService
             ];
         }
 
+        // Article body success only — keep intermediate vocab meta after outline-only runs.
+        if ($requireContent) {
+            $this->finalizeArticleVocabularyPersistence($article);
+        }
+
         return [
             'success' => true,
             'article_id' => (int) $article->id,
@@ -1100,6 +1106,7 @@ class CreateArticlesFromTaskService
         );
         $this->workflowRunner->applyParsedMetaFromSteps($article, $steps);
         $this->syncFocusKeywordFromContext($article, $resolvedSiteId, $context);
+        $this->finalizeArticleVocabularyPersistence($article);
 
         return [
             'success' => true,
@@ -1113,6 +1120,19 @@ class CreateArticlesFromTaskService
             'warning_message' => $payload['warning_message'] ?? $result->historyMetadata['warning_message'] ?? null,
             'length_validation' => $payload['length_validation'] ?? null,
         ];
+    }
+
+    private function finalizeArticleVocabularyPersistence(SeoArticle $article): void
+    {
+        if (! app()->bound(ArticleVocabularyFinalizeService::class)) {
+            return;
+        }
+
+        try {
+            app(ArticleVocabularyFinalizeService::class)->persistInventoryAndCleanupMeta($article);
+        } catch (\Throwable) {
+            // Keep seo_article_keywords for retry; do not fail article success.
+        }
     }
 
     /**

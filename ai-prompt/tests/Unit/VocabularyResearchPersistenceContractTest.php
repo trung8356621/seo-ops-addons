@@ -8,6 +8,9 @@ use Omnichannel\Addons\Agent\Automation\Actions\Keyword\SaveKeywordVocabularyAct
 use Omnichannel\Addons\AiPrompt\Services\ArticleOutlineVocabularySplitExecutor;
 use Omnichannel\Addons\AiPrompt\Services\PromptOwnership\DefaultSplitOutlinePromptsInstaller;
 use Omnichannel\Addons\AiPrompt\Services\TaskWorkflowTestRunner;
+use Omnichannel\Addons\Content\Support\ArticleKeywordDistinctCounter;
+use Omnichannel\Addons\Content\Support\ArticleMetaKeyCatalog;
+use Omnichannel\Addons\ContentProjects\Services\ContentProject\Workspace\Cleaners\OutlineWorkspaceCleaner;
 use Omnichannel\Addons\ContentProjects\Services\CreateArticlesFromTaskService;
 use Omnichannel\Addons\SearchIntelligence\Services\KeywordIntelligence\VocabularyKeywordIntelligenceIngestionService;
 use Omnichannel\Addons\SearchIntelligence\Support\KeywordIntelligence\KeywordItemPresenter;
@@ -89,6 +92,70 @@ final class VocabularyResearchPersistenceContractTest extends TestCase
         );
         self::assertStringContainsString('KeywordPersistenceService', $svcSrc);
         self::assertStringContainsString('ingestVocabularySuggestGroupsSafe', $svcSrc);
+    }
+
+    public function test_archive_outline_cleaner_sweeps_article_vocabulary_meta_without_keyword_inventory(): void
+    {
+        self::assertSame('seo_article_keywords', ArticleKeywordDistinctCounter::META_KEY);
+        self::assertArrayHasKey(ArticleKeywordDistinctCounter::META_KEY, ArticleMetaKeyCatalog::definitions());
+        self::assertSame(
+            ArticleMetaKeyCatalog::CLASS_RUNTIME,
+            ArticleMetaKeyCatalog::definitions()[ArticleKeywordDistinctCounter::META_KEY]['class'] ?? null,
+        );
+
+        $cleanerSrc = (string) file_get_contents(
+            (string) (new ReflectionClass(OutlineWorkspaceCleaner::class))->getFileName(),
+        );
+        self::assertStringContainsString('ArticleKeywordDistinctCounter::META_KEY', $cleanerSrc);
+        self::assertStringNotContainsString('vocab_evidence', $cleanerSrc);
+        self::assertStringNotContainsString('TYPE_SUGGEST', $cleanerSrc);
+        self::assertStringNotContainsString('seo_keyword_groups', $cleanerSrc);
+    }
+
+    public function test_post_article_success_finalize_cleans_meta_only_after_persistence(): void
+    {
+        $finalizeSrc = (string) file_get_contents(
+            (string) (new ReflectionClass(
+                \Omnichannel\Addons\SearchIntelligence\Services\KeywordIntelligence\ArticleVocabularyFinalizeService::class
+            ))->getFileName(),
+        );
+        self::assertStringContainsString('persistInventoryAndCleanupMeta', $finalizeSrc);
+        self::assertStringContainsString('persistGroupsAndCleanupMeta', $finalizeSrc);
+        self::assertStringContainsString('ingestVocabularySuggestGroupsSafe', $finalizeSrc);
+        self::assertStringContainsString('ArticleKeywordDistinctCounter::META_KEY', $finalizeSrc);
+        self::assertStringContainsString('persistence_partial_no_stamp', $finalizeSrc);
+        self::assertStringContainsString('ingestion_unavailable', $finalizeSrc);
+        self::assertStringNotContainsString('KeywordFocusAttach', $finalizeSrc);
+
+        $runnerSrc = (string) file_get_contents(
+            (string) (new ReflectionClass(TaskWorkflowTestRunner::class))->getFileName(),
+        );
+        self::assertStringContainsString('ArticleVocabularyFinalizeService', $runnerSrc);
+        self::assertStringContainsString('article_markdown_published', $runnerSrc);
+        self::assertStringNotContainsString(
+            "meta_key' => 'seo_article_keywords'",
+            $this->persistWorkflowMetaSource($runnerSrc),
+        );
+
+        $tagSrc = (string) file_get_contents(
+            (string) (new ReflectionClass(
+                \Omnichannel\Addons\SearchFoundation\Enums\KeywordMetaKey::class
+            ))->getFileName(),
+        );
+        self::assertStringContainsString('siteSystemTagVocabulary', $tagSrc);
+        self::assertSame(
+            'site.9.system_tag.vocabulary',
+            \Omnichannel\Addons\SearchFoundation\Enums\KeywordMetaKey::siteSystemTagVocabulary(9),
+        );
+    }
+
+    private function persistWorkflowMetaSource(string $runnerSrc): string
+    {
+        $start = strpos($runnerSrc, 'function persistWorkflowMeta');
+        self::assertNotFalse($start);
+        $chunk = substr($runnerSrc, $start, 1200);
+
+        return $chunk;
     }
 
     public function test_content_project_outline_only_uses_canonical_system_workflow_and_persists_artifacts(): void

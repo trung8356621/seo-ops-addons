@@ -16,11 +16,13 @@ use Omnichannel\Addons\AiPrompt\Services\PromptOwnership\PromptBindingResolver;
 use Omnichannel\Addons\AiPrompt\Services\PromptResultLinkService;
 use Omnichannel\Addons\AiPrompt\Services\PromptTestPublishService;
 use Omnichannel\Addons\AiPrompt\Services\SeoPromptSettingsService;
+use Omnichannel\Addons\AiPrompt\Support\Vocabulary\VocabularyMarkdownCodec;
 use Omnichannel\Addons\Content\Models\SeoArticle;
 use Omnichannel\Addons\Content\Support\ArticleContentClassification;
 use Omnichannel\Addons\Content\Support\ArticleGenerationLengthValidator;
 use Omnichannel\Addons\ContentProjects\Models\SeoProjectTask;
 use Omnichannel\Addons\ContentProjects\Services\ArticleGenerationInputResolver;
+use Omnichannel\Addons\SearchIntelligence\Services\KeywordIntelligence\ArticleVocabularyFinalizeService;
 use RuntimeException;
 
 /**
@@ -271,17 +273,28 @@ final class ExternalAgentResultWriteService implements ExternalAgentResultWriteP
             );
         }
 
-        // 4a. Final Task 2 vocabulary exactly as the internal Generator keeps it: internal vocabulary
-        //     (site/article business data) wins when sufficient, otherwise it is merged with the agent's
-        //     Discovery output (VocabularyFinalMerger). Agents never have to guess existing vocabulary.
+        // 4a. Final Task 2 vocabulary exactly as the internal Generator keeps it (Task 1B.2): the turn's
+        //     Internal Vocabulary (echoed snapshot when still valid, else one fresh assembly) wins; the
+        //     agent's External output only fills free slots of the assigned groups. Agents never guess.
         $vocabularySource = 'agent';
+        $vocabularyStats = null;
+        $vocabularySnapshot = ['snapshot_reused' => null, 'snapshot_status' => null];
         $siteIdsForInput = $this->accessibleSiteIds($context);
         $inputBase = $task instanceof SeoProjectTask
             ? $this->generationInput->forTask($task, $siteIdsForInput)
             : ($article instanceof SeoArticle ? $this->generationInput->forArticle($article, $siteIdsForInput) : null);
         if (is_array($inputBase) && ($inputBase['error'] ?? null) === null) {
             try {
-                $finalVocabulary = trim($this->generationInput->finalVocabulary($inputBase, $vocabulary));
+                $supplement = $this->generationInput->supplementPlan(
+                    $inputBase,
+                    $outline,
+                    isset($payload['internal_vocabulary_snapshot']) && is_string($payload['internal_vocabulary_snapshot'])
+                        ? $payload['internal_vocabulary_snapshot'] : null,
+                );
+                $vocabularySnapshot = ['snapshot_reused' => $supplement['snapshot_reused'], 'snapshot_status' => $supplement['snapshot_status']];
+                $finalResult = $this->generationInput->finalVocabularyResult($inputBase, $vocabulary, $outline, $supplement['plan']);
+                $finalVocabulary = trim($finalResult->markdown);
+                $vocabularyStats = $finalResult->stats;
             } catch (\Throwable $e) {
                 \Illuminate\Support\Facades\Log::warning('external_agent.result_write.vocabulary_merge_skipped', ['error' => $e->getMessage()]);
                 $finalVocabulary = '';
@@ -414,6 +427,7 @@ final class ExternalAgentResultWriteService implements ExternalAgentResultWriteP
                 'payload_sha256' => $payloadHash,
                 'document_version' => $newVersion,
                 'vocabulary_source' => $vocabularySource,
+                'vocabulary_supplement' => $vocabularyStats,
                 'word_count' => $lengthEval['actual_words'],
                 'length_outcome' => $lengthEval['outcome'],
                 'specialized_features_fingerprint' => $descriptor['fingerprint'] ?? null,
@@ -457,6 +471,12 @@ final class ExternalAgentResultWriteService implements ExternalAgentResultWriteP
             ],
             'specialized' => $specializedOutcomes,
             'specialized_features_fingerprint' => $descriptor['fingerprint'] ?? null,
+            'vocabulary' => [
+                'source' => $vocabularySource,
+                'supplement_stats' => $vocabularyStats,
+                'snapshot_reused' => $vocabularySnapshot['snapshot_reused'],
+                'snapshot_status' => $vocabularySnapshot['snapshot_status'],
+            ],
             'checkpoint' => $checkpoint,
         ];
     }
@@ -627,12 +647,59 @@ final class ExternalAgentResultWriteService implements ExternalAgentResultWriteP
 
         $freshArticle = $article->fresh() ?? $article;
 
+        // Same Vocabulary Persistence lifecycle as internal Generator (reuse finalize; no parallel pipeline).
+        $this->finalizeVocabularyPersistenceAfterArticleSuccess($freshArticle, $vocabulary, $task);
+
         // Link SeoProjectTask -> SeoArticle (status "completed" is set only after the specialized steps).
         if ($task instanceof SeoProjectTask && (int) ($task->article_id ?? 0) !== (int) $freshArticle->id) {
             $task->forceFill(['article_id' => (int) $freshArticle->id])->save();
         }
 
         return [$freshArticle, $newVersion];
+    }
+
+    /**
+     * Persist Vocabulary → Keyword + System Tag; cleanup seo_article_keywords only on success.
+     * Failures keep intermediate meta for idempotent retry and never fail the article write.
+     */
+    private function finalizeVocabularyPersistenceAfterArticleSuccess(
+        SeoArticle $article,
+        string $vocabularyMarkdown,
+        ?SeoProjectTask $task,
+    ): void {
+        if (! app()->bound(ArticleVocabularyFinalizeService::class)) {
+            return;
+        }
+
+        $groups = (new VocabularyMarkdownCodec)->parse($vocabularyMarkdown);
+        if ($groups === []) {
+            return;
+        }
+
+        try {
+            $result = app(ArticleVocabularyFinalizeService::class)->persistGroupsAndCleanupMeta(
+                $article,
+                $groups,
+                array_filter([
+                    'project_id' => $task !== null ? (int) ($task->project_id ?? 0) ?: null : null,
+                    'project_task_id' => $task !== null ? (int) ($task->id ?? 0) ?: null : null,
+                    'origin' => 'external_agent.result_write',
+                ], static fn (mixed $v): bool => $v !== null && $v !== 0),
+                ensureMetaWritten: true,
+            );
+
+            if (($result['ok'] ?? false) !== true) {
+                \Illuminate\Support\Facades\Log::warning('external_agent.vocabulary_finalize_deferred', [
+                    'article_id' => (int) $article->id,
+                    'reason' => (string) ($result['reason'] ?? 'unknown'),
+                ]);
+            }
+        } catch (\Throwable $exception) {
+            \Illuminate\Support\Facades\Log::warning('external_agent.vocabulary_finalize_failed', [
+                'article_id' => (int) $article->id,
+                'error' => $exception->getMessage(),
+            ]);
+        }
     }
 
     private function articleRequestMarker(SeoArticle $article): ?string

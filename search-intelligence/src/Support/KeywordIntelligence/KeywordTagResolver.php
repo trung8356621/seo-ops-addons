@@ -9,6 +9,7 @@ use Omnichannel\Addons\Content\Models\SeoArticle;
 use Omnichannel\Addons\SearchFoundation\Models\Keyword;
 use Omnichannel\Addons\SearchFoundation\Models\SeoLinkMap;
 use Omnichannel\Addons\SearchIntelligence\Services\KeywordIntelligence\HideKeywordFromSeoService;
+use Omnichannel\Addons\SearchIntelligence\Services\KeywordIntelligence\VocabularySystemTagService;
 
 final class KeywordTagResolver
 {
@@ -23,7 +24,8 @@ final class KeywordTagResolver
      *     workflow?: string|null,
      *     manual_error?: bool,
      *     groups?: list<string>,
-     *     seo_hidden?: bool
+     *     seo_hidden?: bool,
+     *     is_vocabulary?: bool
      * }  $state
      * @return list<string>
      */
@@ -41,6 +43,11 @@ final class KeywordTagResolver
         if ((int) ($state['internal_link_count'] ?? 0) > 0) {
             $tags[] = KeywordTag::HAS_LINK;
         }
+
+        if (($state['is_vocabulary'] ?? false) === true) {
+            $tags[] = KeywordTag::VOCABULARY;
+        }
+
         $workflow = $this->canonicalWorkflow((string) ($state['workflow'] ?? ''));
         if ($workflow !== null) {
             $tags[] = $workflow;
@@ -63,6 +70,10 @@ final class KeywordTagResolver
     public function forKeyword(Keyword $keyword): array
     {
         $hidden = app(HideKeywordFromSeoService::class)->isHidden((int) $keyword->id);
+        $isVocabulary = false;
+        if (app()->bound(VocabularySystemTagService::class)) {
+            $isVocabulary = app(VocabularySystemTagService::class)->hasAnySite($keyword);
+        }
 
         return $this->resolve([
             'seo_hidden' => $hidden,
@@ -70,6 +81,7 @@ final class KeywordTagResolver
             'workflow' => $this->workflowFromKeyword($keyword),
             'manual_error' => $keyword->isManualError(),
             'groups' => $this->groupCodes($keyword),
+            'is_vocabulary' => $isVocabulary,
         ]);
     }
 

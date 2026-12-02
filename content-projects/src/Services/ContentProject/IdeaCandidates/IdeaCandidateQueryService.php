@@ -41,6 +41,8 @@ final class IdeaCandidateQueryService
         VocabularyKeywordIngestionPolicy::GROUP_CLOSE_ENTITIES => 'Close entities',
         VocabularyKeywordIngestionPolicy::GROUP_SALIENT_ENTITIES => 'Salient entities',
         VocabularyKeywordIngestionPolicy::GROUP_SALIENT_KEYWORDS => 'Salient keywords',
+        // Task 1B.1: provenance only (phrase listed under an Outline heading), not a classification.
+        VocabularyKeywordIngestionPolicy::GROUP_HEADING => 'Outline heading',
     ];
 
     public function __construct(

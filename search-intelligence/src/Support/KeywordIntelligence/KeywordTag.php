@@ -14,6 +14,9 @@ final class KeywordTag
 
     public const HAS_LINK = 'has_link';
 
+    /** Site System Tag — Vocabulary inventory (not primary SEO / Focus). */
+    public const VOCABULARY = 'vocabulary';
+
     public const WRITING = 'writing';
 
     public const PENDING_REVIEW = 'pending_review';
@@ -39,6 +42,7 @@ final class KeywordTag
             self::ERROR,
             self::SEO_EXCLUDED,
             self::HAS_LINK,
+            self::VOCABULARY,
             self::WRITING,
             self::PENDING_REVIEW,
             self::PENDING_PUBLISH,
@@ -97,6 +101,7 @@ final class KeywordTag
             self::ERROR => __('seo-content-ai::filament.keyword.op_tag_error'),
             self::SEO_EXCLUDED => __('seo-content-ai::filament.keyword.op_tag_seo_excluded'),
             self::HAS_LINK => __('seo-content-ai::filament.keyword.op_tag_has_link'),
+            self::VOCABULARY => __('seo-content-ai::filament.keyword.op_tag_vocabulary'),
             self::WRITING => __('seo-content-ai::filament.keyword.op_tag_writing'),
             self::PENDING_REVIEW => __('seo-content-ai::filament.keyword.op_tag_pending_review'),
             self::PENDING_PUBLISH => __('seo-content-ai::filament.keyword.op_tag_pending_publish'),
@@ -111,7 +116,7 @@ final class KeywordTag
             self::FOCUS, self::PUBLISHED => 'success',
             self::PENDING_REVIEW => 'warning',
             self::ERROR, self::SEO_EXCLUDED => 'danger',
-            self::HAS_LINK, self::PENDING_PUBLISH => 'info',
+            self::HAS_LINK, self::PENDING_PUBLISH, self::VOCABULARY => 'info',
             self::WRITING => 'primary',
             default => 'gray',
         };

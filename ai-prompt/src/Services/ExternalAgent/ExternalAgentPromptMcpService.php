@@ -118,10 +118,11 @@ final class ExternalAgentPromptMcpService implements ExternalAgentPromptMcpProvi
             ],
             'intermediate_handoff' => $this->intermediateHandoff($vocabularyStep['placeholders'], $writingStep['placeholders']),
             'vocabulary_rules' => [
-                'internal_vocabulary_source' => 'SEO-OPS assembles internal vocabulary from site and article business data; it is returned as project.object_item / article.single internal_vocabulary.',
-                'internal_vocabulary_in_prompt' => false,
-                'when_sufficient' => 'internal_vocabulary.sufficient=true: the internal Generator skips the AI Vocabulary step. Use internal_vocabulary.markdown as the vocabulary; do not run the Vocabulary prompt.',
-                'when_not_sufficient' => 'Run the Vocabulary prompt (prompt.step_input step=vocabulary). SEO-OPS merges your Discovery output with the internal vocabulary exactly like the Generator (prompt.step_input step=paid_writing returns vocabulary.final_markdown; article.result_write applies the same merge).',
+                'internal_vocabulary_source' => 'SEO-OPS assembles internal vocabulary from site and article business data once per item turn (Task 1B.2). prompt.step_input step=vocabulary (with your outline) returns it in vocabulary.internal_markdown with vocabulary.ai_step_required and vocabulary.gaps; project.object_item / article.single internal_vocabulary is a preview built without Semantic retrieval (one retrieval per Native Generate, at step=vocabulary).',
+                'internal_vocabulary_in_prompt' => in_array('internal_vocabulary', $vocabularyStep['placeholders'], true),
+                'when_sufficient' => 'vocabulary.ai_step_required=false from prompt.step_input step=vocabulary: the internal Generator skips the AI Vocabulary step. Use vocabulary.internal_markdown as the vocabulary; do not run the Vocabulary prompt.',
+                'when_not_sufficient' => 'Run the compiled Vocabulary prompt. Your output only fills the free slots of the assigned groups (vocabulary.gaps); SEO-OPS merges it with the internal vocabulary exactly like the Generator (prompt.step_input step=paid_writing returns vocabulary.final_markdown and supplement_stats; article.result_write applies the same merge).',
+                'turn_snapshot' => 'Echo vocabulary.internal_vocabulary_snapshot from step=vocabulary unchanged to step=paid_writing and article.result_write of the same item so the same internal set is reused. Optional; never reuse it for another item or turn.',
             ],
             'placeholder_consistency' => $this->placeholderConsistency([
                 'outline' => $outlineStep['placeholders'],

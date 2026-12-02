@@ -1213,6 +1213,9 @@ final class TaskWorkflowTestRunner
                             'vocabulary_status' => 'completed',
                             'outline_ai_invoked' => (bool) ($splitResult['outline_ai_invoked'] ?? true),
                             'vocabulary_ai_invoked' => (bool) ($splitResult['vocabulary_ai_invoked'] ?? true),
+                            'vocabulary_supplement' => is_array($splitResult['vocabulary_supplement'] ?? null)
+                                ? $splitResult['vocabulary_supplement']
+                                : null,
                             'execution_sequence' => 1,
                             'duration_ms' => $splitResult['duration_ms'],
                             'message' => (string) ($splitResult['message'] ?? 'Split outline completed.'),
@@ -1950,6 +1953,33 @@ final class TaskWorkflowTestRunner
             }
         }
 
+        if (
+            $this->isArticlePersistAction($actionType)
+            && (bool) ($state->meta['article_markdown_published'] ?? false)
+            && app()->bound(\Omnichannel\Addons\SearchIntelligence\Services\KeywordIntelligence\ArticleVocabularyFinalizeService::class)
+        ) {
+            try {
+                $finalize = app(
+                    \Omnichannel\Addons\SearchIntelligence\Services\KeywordIntelligence\ArticleVocabularyFinalizeService::class
+                )->persistInventoryAndCleanupMeta($article->fresh() ?? $article, [
+                    'project_id' => isset($context->variables['project_id']) ? (int) $context->variables['project_id'] : null,
+                    'project_task_id' => isset($context->variables['project_task_id'])
+                        ? (int) $context->variables['project_task_id']
+                        : (isset($context->variables['task_id']) ? (int) $context->variables['task_id'] : null),
+                    'project_run_id' => isset($context->variables['run_id'])
+                        ? (int) $context->variables['run_id']
+                        : (isset($context->variables['project_run_id']) ? (int) $context->variables['project_run_id'] : null),
+                ]);
+                if (($finalize['cleaned'] ?? false) === true) {
+                    $messages[] = 'Đã persistence Vocabulary vào Keyword và dọn seo_article_keywords.';
+                } elseif (($finalize['ok'] ?? false) === false) {
+                    $messages[] = 'Giữ seo_article_keywords để retry Vocabulary persistence.';
+                }
+            } catch (\Throwable) {
+                $messages[] = 'Giữ seo_article_keywords để retry Vocabulary persistence.';
+            }
+        }
+
         return [
             'node_id' => $nodeId,
             'type' => 'action',
@@ -2225,13 +2255,8 @@ final class TaskWorkflowTestRunner
             $savedKeys[] = 'seo_article_outlines';
         }
 
-        if (isset($state->meta['seo_article_keywords']) && is_array($state->meta['seo_article_keywords'])) {
-            $article->articleMetas()->updateOrCreate(
-                ['meta_key' => 'seo_article_keywords'],
-                ['meta_value' => json_encode($state->meta['seo_article_keywords'], JSON_UNESCAPED_UNICODE)],
-            );
-            $savedKeys[] = 'seo_article_keywords';
-        }
+        // seo_article_keywords SSOT write = keyword.vocabulary.save (SaveKeywordVocabularyAction).
+        // Skip duplicate meta write here to avoid dual-write with the canonical action.
 
         $outlineMarkdown = trim((string) ($state->meta['direct_publish_outline_markdown'] ?? ''));
         if ($outlineMarkdown !== '') {

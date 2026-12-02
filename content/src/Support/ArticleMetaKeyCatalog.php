@@ -237,6 +237,14 @@ final class ArticleMetaKeyCatalog
                 'writers' => ['KeywordFocusAttach', 'CreateArticlesFromTaskService'],
                 'readers' => ['SeoAnalyzerService', 'ArticleListSeoSummary'],
             ],
+            'seo_article_keywords' => [
+                'purpose' => 'Intermediate article vocabulary groups for Generate/Writing; durable copy lives in Keyword Module',
+                'class' => self::CLASS_RUNTIME,
+                'cleanup' => false,
+                'canonical_replacement' => null,
+                'writers' => ['SaveKeywordVocabularyAction', 'TaskWorkflowTestRunner'],
+                'readers' => ['ArticleKeywordDistinctCounter', 'InternalVocabularyAssembler', 'ContentProjectItemOperationsReadModel'],
+            ],
             'seo_meta_description' => [
                 'purpose' => 'Canonical meta description',
                 'class' => self::CLASS_CANONICAL,

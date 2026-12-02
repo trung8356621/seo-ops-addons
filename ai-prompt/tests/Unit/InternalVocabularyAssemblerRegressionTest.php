@@ -11,6 +11,7 @@ use Omnichannel\Addons\AiPrompt\Services\SiteDomainPromptContextService;
 use Omnichannel\Addons\AiPrompt\Services\Vocabulary\InternalVocabularyAssembler;
 use Omnichannel\Addons\AiPrompt\Support\Vocabulary\VocabularyMarkdownCodec;
 use Omnichannel\Addons\ContentProjects\Services\ExternalAgent\ExternalAgentGenerationInputService;
+use Omnichannel\Addons\SearchIntelligence\Services\KeywordIntelligence\VocabularySystemTagService;
 use ReflectionClass;
 use Tests\TestCase;
 
@@ -63,5 +64,20 @@ final class InternalVocabularyAssemblerRegressionTest extends TestCase
             $groups,
             app(VocabularyMarkdownCodec::class)->parse($externalVocabulary['markdown']),
         );
+    }
+
+    public function test_assembler_falls_back_to_content_matched_vocabulary_system_tags(): void
+    {
+        $src = (string) file_get_contents(
+            (string) (new ReflectionClass(InternalVocabularyAssembler::class))->getFileName(),
+        );
+
+        self::assertStringContainsString('groupsFromVocabularySystemTagsMatchingArticle', $src);
+        self::assertStringContainsString('VocabularySystemTagService', $src);
+        self::assertStringContainsString('phrasesForSite', $src);
+        self::assertStringContainsString('mb_stripos', $src);
+        self::assertStringContainsString('article->body', $src);
+        self::assertStringNotContainsString('groupsFromVocabularySystemTags($siteId)', $src);
+        self::assertTrue(class_exists(VocabularySystemTagService::class));
     }
 }
