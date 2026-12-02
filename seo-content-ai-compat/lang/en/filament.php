@@ -3718,7 +3718,7 @@ return [
         'deleted_local_images' => 'Deleted :count local images of this article.',
         'review_articles' => 'Review articles',
         'bulk_review_completed' => 'Bulk review completed',
-        'bulk_review_body' => 'Reviewed :approved articles and cleaned :deleted local images.',
+        'bulk_review_body' => 'Reviewed :approved articles.',
         'assign_to_content_project' => 'Add to Draft',
         'add_to_draft' => 'Add to Draft',
         'add_to_draft_completed' => 'Added to Draft',

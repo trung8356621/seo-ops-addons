@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace Omnichannel\Addons\Media\Services;
 
 use Omnichannel\Addons\Media\Models\SeoWatermarkSetting;
+use Omnichannel\Addons\Media\Support\SeoMediaFileWriter;
 use App\Models\Site;
 use Illuminate\Http\UploadedFile;
 use Illuminate\Support\Facades\Storage;
@@ -56,7 +57,14 @@ final class SeoWatermarkDesignApplicator
         $overlay = Image::decodePath($overlayAbsolute);
         $overlay->resize(width: $width, height: $height);
         $image->insert($overlay, 0, 0, Alignment::TOP_LEFT, 1.0);
-        $image->save($absolutePath);
+        // Atomic: encode ra temp cùng thư mục, verify rồi rename() — không ghi đè dở file đang public.
+        (new SeoMediaFileWriter)->replaceAtomically(
+            $absolutePath,
+            static function (string $tempPath) use ($image): void {
+                $image->save($tempPath);
+            },
+            ['watermark' => 'overlay'],
+        );
 
         return true;
     }

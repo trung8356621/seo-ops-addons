@@ -8,6 +8,7 @@ use Omnichannel\Addons\Media\Models\ArticleMediaState;
 use Omnichannel\Addons\Media\Models\SeoMedia;
 use Omnichannel\Addons\Media\Models\SeoMediaMeta;
 use Omnichannel\Addons\Media\Models\SeoMediaProcessingHistory;
+use Omnichannel\Addons\Media\Services\SeoMediaReferenceGuard;
 use Omnichannel\Addons\WordPress\Models\WordpressArticleLink;
 use Omnichannel\Addons\ContentProjects\Services\ContentProject\Workspace\ContentProjectWorkspaceCleanupContext;
 use Omnichannel\Addons\ContentProjects\Services\ContentProject\Workspace\Contracts\ContentProjectWorkspaceCleaner;
@@ -21,10 +22,17 @@ use Illuminate\Support\Facades\Schema;
  * - seo_media (+ seo_media_meta.article_id) — local/AI library rows
  * - article_media_states — featured projection (display_url may be WP CDN)
  *
- * Không xóa: WordPress attachment mirrors, shared media, media cần giữ cho article chưa sync WP.
+ * Không xóa: WordPress attachment mirrors, shared media, media cần giữ cho article chưa sync WP,
+ * và mọi file còn được tham chiếu ở body/editor_document/meta/featured của BẤT KỲ article nào
+ * ({@see SeoMediaReferenceGuard}, fail-closed). Đây là owner canonical duy nhất của việc xóa
+ * media local theo vòng đời nội dung — Approve không xóa media.
  */
 final class LocalMediaWorkspaceCleaner implements ContentProjectWorkspaceCleaner
 {
+    public function __construct(
+        private readonly SeoMediaReferenceGuard $referenceGuard = new SeoMediaReferenceGuard,
+    ) {}
+
     public function key(): string
     {
         return 'local_media';
@@ -59,6 +67,8 @@ final class LocalMediaWorkspaceCleaner implements ContentProjectWorkspaceCleaner
         $statesByMediaId = $this->featuredStatesByMediaId(array_keys($articleIdSet));
 
         $deleteIds = [];
+        /** @var array<int, string> $deleteRefs media_id => path|url dùng để kiểm tra tham chiếu */
+        $deleteRefs = [];
         $detached = 0;
 
         foreach ($candidates as $media) {
@@ -130,6 +140,27 @@ final class LocalMediaWorkspaceCleaner implements ContentProjectWorkspaceCleaner
 
             $deleteIds[] = $mediaId;
             $path = trim((string) ($media->path ?? ''));
+            $deleteRefs[$mediaId] = $path !== '' ? $path : trim((string) ($media->url ?? ''));
+        }
+
+        // Guard cuối: file còn được tham chiếu (bài trong/ngoài scope, editor document,
+        // featured, gallery) → giữ nguyên row + file. Không chứng minh được → giữ.
+        if ($deleteRefs !== []) {
+            $referenced = $this->referenceGuard->referenced(array_values($deleteRefs));
+            $kept = 0;
+            foreach ($deleteRefs as $mediaId => $ref) {
+                if (isset($referenced[$ref])) {
+                    unset($deleteRefs[$mediaId]);
+                    $kept++;
+                }
+            }
+            $deleteIds = array_keys($deleteRefs);
+            $context->bumpStat('local_media_kept_referenced', $kept);
+        }
+
+        foreach ($deleteIds as $mediaId) {
+            $media = $candidates->first(static fn ($m): bool => $m instanceof SeoMedia && (int) $m->getKey() === $mediaId);
+            $path = $media instanceof SeoMedia ? trim((string) ($media->path ?? '')) : '';
             if ($path !== '') {
                 $context->queueDiskPath($path);
             }

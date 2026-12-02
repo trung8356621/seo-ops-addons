@@ -3717,7 +3717,7 @@ return [
         'deleted_local_images' => 'Đã xóa :count ảnh local của bài viết này.',
         'review_articles' => 'Duyệt bài đã chọn',
         'bulk_review_completed' => 'Hoàn tất duyệt hàng loạt',
-        'bulk_review_body' => 'Đã duyệt :approved bài viết và dọn :deleted ảnh local.',
+        'bulk_review_body' => 'Đã duyệt :approved bài viết.',
         'assign_to_content_project' => 'Thêm vào Draft',
         'add_to_draft' => 'Thêm vào Draft',
         'add_to_draft_completed' => 'Đã thêm vào Draft',

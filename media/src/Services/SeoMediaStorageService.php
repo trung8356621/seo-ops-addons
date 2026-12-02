@@ -6,16 +6,20 @@ namespace Omnichannel\Addons\Media\Services;
 
 use Omnichannel\Addons\Content\Models\SeoArticle;
 use Omnichannel\Addons\Media\Models\SeoMedia;
+use Omnichannel\Addons\Media\Support\SeoMediaFileWriter;
+use App\Support\RuntimeLogger;
 use Illuminate\Http\UploadedFile;
 use Illuminate\Support\Facades\Http;
 use Illuminate\Support\Facades\Storage;
 use Illuminate\Support\Str;
+use Throwable;
 
 class SeoMediaStorageService
 {
     public function __construct(
         private readonly SeoImageOptimizationService $optimization,
         private readonly SeoMediaPathAllocator $mediaPaths,
+        private readonly SeoMediaFileWriter $fileWriter = new SeoMediaFileWriter,
     ) {}
 
     public function storeUpload(
@@ -36,22 +40,11 @@ class SeoMediaStorageService
             $source === 'clipboard',
         );
 
-        Storage::disk('public')->put($processed['relative_path'], $processed['binary']);
-
-        $media = SeoMedia::query()->create([
+        $media = $this->persistNewMedia($processed, [
             'site_id' => $siteId,
             'article_id' => $articleId,
-            'filename' => $processed['filename'],
-            'slug' => $processed['slug'],
-            'path' => $processed['relative_path'],
-            'url' => $this->urlForPath($processed['relative_path']),
             'source' => $source,
-            'alt_text' => $processed['alt_text'],
         ]);
-
-        if ($siteId !== null) {
-            app(SeoWatermarkService::class)->applyToMediaIfEnabled($media);
-        }
 
         $fresh = $media->fresh() ?? $media;
         $emitter = app(\Omnichannel\Addons\Agent\Automation\BusinessHook\Support\BusinessHookEmitter::class);
@@ -139,22 +132,11 @@ class SeoMediaStorageService
             is_string($slugSeed) ? $slugSeed : null,
         );
 
-        Storage::disk('public')->put($processed['relative_path'], $processed['binary']);
-
-        $media = SeoMedia::query()->create([
+        $media = $this->persistNewMedia($processed, [
             'site_id' => $siteId,
             'article_id' => $articleId,
-            'filename' => $processed['filename'],
-            'slug' => $processed['slug'],
-            'path' => $processed['relative_path'],
-            'url' => $this->urlForPath($processed['relative_path']),
             'source' => 'url_import',
-            'alt_text' => $processed['alt_text'],
         ]);
-
-        if ($siteId !== null) {
-            app(SeoWatermarkService::class)->applyToMediaIfEnabled($media);
-        }
 
         $fresh = $media->fresh() ?? $media;
         $emitter = app(\Omnichannel\Addons\Agent\Automation\BusinessHook\Support\BusinessHookEmitter::class);
@@ -162,6 +144,59 @@ class SeoMediaStorageService
         $emitter->mediaProcessed($fresh);
 
         return $fresh;
+    }
+
+    /**
+     * Storage write contract: file phải nằm trên disk và hợp lệ TRƯỚC khi tạo SeoMedia;
+     * create/watermark lỗi → gỡ record + file (không orphan), ném RuntimeException → API 422.
+     *
+     * @param  array{slug: string, filename: string, relative_path: string, alt_text: string, binary: string}  $processed
+     * @param  array{site_id: ?int, article_id: ?int, source: string}  $attributes
+     */
+    private function persistNewMedia(array $processed, array $attributes): SeoMedia
+    {
+        $relativePath = $processed['relative_path'];
+        $logContext = [
+            'site_id' => $attributes['site_id'],
+            'article_id' => $attributes['article_id'],
+            'source' => $attributes['source'],
+        ];
+
+        $this->fileWriter->writeNew($relativePath, $processed['binary'], $logContext);
+
+        $media = null;
+        try {
+            $media = SeoMedia::query()->create([
+                'site_id' => $attributes['site_id'],
+                'article_id' => $attributes['article_id'],
+                'filename' => $processed['filename'],
+                'slug' => $processed['slug'],
+                'path' => $relativePath,
+                'url' => $this->urlForPath($relativePath),
+                'source' => $attributes['source'],
+                'alt_text' => $processed['alt_text'],
+            ]);
+
+            if ($attributes['site_id'] !== null) {
+                app(SeoWatermarkService::class)->applyToMediaIfEnabled($media);
+            }
+        } catch (Throwable $e) {
+            RuntimeLogger::warning('seo_media.persist_rolled_back', $logContext + [
+                'path' => $relativePath,
+                'media_id' => $media?->getKey(),
+                'message' => $e->getMessage(),
+            ]);
+
+            try {
+                $media?->delete();
+            } finally {
+                Storage::disk('public')->delete($relativePath);
+            }
+
+            throw new \RuntimeException('Không lưu được ảnh: '.$e->getMessage(), 0, $e);
+        }
+
+        return $media;
     }
 
     public function renameBySlug(SeoMedia $media, string $newSlug, bool $copyThenDelete = false): SeoMedia

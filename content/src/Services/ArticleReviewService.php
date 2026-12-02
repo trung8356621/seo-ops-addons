@@ -14,9 +14,6 @@ use Omnichannel\Addons\Content\Models\SeoArticleReview;
 use Omnichannel\Addons\ContentProjects\Models\SeoProjectTask;
 use Omnichannel\Addons\Content\Exceptions\ArticleReviewException;
 use Omnichannel\Addons\Seo\Support\SeoAccessControl;
-// Class đã chuyển sang addon WordPress (monorepo split); thiếu import → approve nổ
-// "Target class [...Content\Services\ArticleWpSyncQueueService] does not exist" (HTTP 500).
-use Omnichannel\Addons\WordPress\Services\ArticleWpSyncQueueService;
 use App\Models\User;
 use App\Support\RuntimeLogger;
 use Illuminate\Support\Collection;
@@ -90,8 +87,7 @@ final class ArticleReviewService
      * @return array{
      *     already_approved: bool,
      *     review: ?SeoArticleReview,
-     *     status: ArticleReviewStatus,
-     *     deleted_media_count: int
+     *     status: ArticleReviewStatus
      * }
      */
     public function ensureApproved(
@@ -126,7 +122,7 @@ final class ArticleReviewService
                 }
 
                 if ($current === ArticleReviewStatus::Approved) {
-                    $deleted = $this->applyApprovalSideEffects($locked, true);
+                    $this->applyApprovalSideEffects($locked, true);
 
                     $article->setRawAttributes($locked->getAttributes());
                     $article->syncOriginal();
@@ -135,14 +131,13 @@ final class ArticleReviewService
                         'already_approved' => true,
                         'review' => null,
                         'status' => $current,
-                        'deleted_media_count' => $deleted,
                     ];
                 }
 
                 $from = $current;
                 $to = ArticleReviewStatus::Approved;
 
-                $deleted = $this->applyApprovalSideEffects($locked, true);
+                $this->applyApprovalSideEffects($locked, true);
                 $locked->forceFill([
                     'review_status' => $to->value,
                     'reviewed_at' => $locked->reviewed_at ?? now(),
@@ -175,7 +170,6 @@ final class ArticleReviewService
                     'already_approved' => false,
                     'review' => $review,
                     'status' => $to,
-                    'deleted_media_count' => $deleted,
                 ];
             },
         );
@@ -222,8 +216,8 @@ final class ArticleReviewService
                     $isReapproval = $action === ArticleReviewActionType::Approve
                         && $currentStatus === ArticleReviewStatus::Approved;
 
-                    // Duyệt lại: chỉ ghi thêm sự kiện — không chạy lại cleanup media/queue
-                    // (tránh xóa ảnh local thêm sau lần duyệt trước).
+                    // Duyệt lại: chỉ ghi thêm sự kiện — không chạy lại side effect approve.
+                    // (Approve không còn xóa media / WP queue ở bất kỳ nhánh nào.)
                     if (! $isReapproval) {
                         $this->applySideEffects($locked, $user, $action);
                     }
@@ -473,26 +467,32 @@ final class ArticleReviewService
     }
 
     /**
-     * Approve-side media cleanup + reviewed_at; unapprove clears reviewed_at.
+     * Approve-side effects: reviewed_at + dọn product review đã có xác nhận WP.
+     * Unapprove chỉ xóa reviewed_at.
      *
-     * @return int deleted local media count when approving
+     * Approve KHÔNG sở hữu media cleanup và KHÔNG sở hữu WordPress sync queue:
+     * - Không xóa file / seo_media / processing history (incident 2026-12-02: approve lần đầu
+     *   xóa ảnh local mà body/editor document vẫn tham chiếu → 404). Media cleanup thuộc
+     *   Archive Content Project ({@see \Omnichannel\Addons\ContentProjects\Services\ContentProject\Workspace\Cleaners\LocalMediaWorkspaceCleaner}).
+     * - Không cancel/purge WP sync job: approve ≠ hoàn tất sync; queue thuộc WordPress
+     *   sync lifecycle ({@see \Omnichannel\Addons\WordPress\Services\ArticleWpSyncLeaseService}).
      */
-    private function applyApprovalSideEffects(SeoArticle $article, bool $approved): int
+    private function applyApprovalSideEffects(SeoArticle $article, bool $approved): void
     {
         if (! $approved) {
             $article->forceFill(['reviewed_at' => null])->save();
 
-            return 0;
+            return;
         }
 
-        $deleted = ArticleResource::deleteLocalMediaForArticle($article);
-        app(ArticleWpSyncQueueService::class)->clearQueueEntry($article->fresh() ?? $article);
+        // Nghiệp vụ độc lập giữ nguyên: chỉ xóa product review đã có wp_comment_id
+        // (WP là source of truth), không bao giờ đụng pending/failed.
+        app(\Omnichannel\Addons\Commerce\Services\ProductReview\ProductReviewPendingRepository::class)
+            ->deleteReviewedForArticle($article);
 
         if ($article->reviewed_at === null) {
             $article->forceFill(['reviewed_at' => now()])->save();
         }
-
-        return $deleted;
     }
 
     /**

@@ -7,6 +7,7 @@ namespace Omnichannel\Addons\Media\Services;
 use Omnichannel\Addons\Media\Models\SeoMedia;
 use Omnichannel\Addons\Media\Models\SeoMediaProcessingHistory;
 use Omnichannel\Addons\Media\Models\SeoWatermarkSetting;
+use Omnichannel\Addons\Media\Support\SeoMediaFileWriter;
 use Omnichannel\Addons\WordPress\Services\WordPressMediaWatermarkService;
 use App\Models\Site;
 use Illuminate\Http\UploadedFile;
@@ -222,7 +223,14 @@ class SeoWatermarkService
             return false;
         }
 
-        $image->save($absolutePath);
+        // Atomic: encode ra temp cùng thư mục, verify rồi rename() — không ghi đè dở file đang public.
+        (new SeoMediaFileWriter)->replaceAtomically(
+            $absolutePath,
+            static function (string $tempPath) use ($image): void {
+                $image->save($tempPath);
+            },
+            ['watermark' => 'basic'],
+        );
 
         return true;
     }
@@ -247,13 +255,29 @@ class SeoWatermarkService
             throw new \RuntimeException('File ảnh không tồn tại trên đĩa.');
         }
 
-        $disk->put($path, (string) file_get_contents($file->getRealPath()));
+        $this->replaceBytesAtomically($disk->path($path), (string) file_get_contents($file->getRealPath()), 'save_watermarked_upload');
 
         $media->update([
             'url' => $this->mediaStorage->urlForPath($path),
         ]);
 
         return $media->fresh();
+    }
+
+    /**
+     * Ghi đè bytes ảnh qua write contract (verify + rename atomic); lỗi → throw, file gốc giữ nguyên.
+     */
+    private function replaceBytesAtomically(string $absolutePath, string $bytes, string $operation): void
+    {
+        (new SeoMediaFileWriter)->replaceAtomically(
+            $absolutePath,
+            static function (string $tempPath) use ($bytes): void {
+                if ($bytes === '' || @file_put_contents($tempPath, $bytes) === false) {
+                    throw new \RuntimeException('Không lưu được file ảnh (temp_write_failed).');
+                }
+            },
+            ['operation' => $operation],
+        );
     }
 
     public function applyBatchToSite(int $siteId): int
@@ -534,7 +558,7 @@ class SeoWatermarkService
             return false;
         }
 
-        $disk->put($relative, (string) file_get_contents($backupAbsolute));
+        $this->replaceBytesAtomically($disk->path($relative), (string) file_get_contents($backupAbsolute), 'restore_local_media');
         $media->update([
             'url' => $this->mediaStorage->urlForPath($relative),
         ]);

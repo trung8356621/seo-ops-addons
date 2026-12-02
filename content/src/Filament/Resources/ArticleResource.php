@@ -640,7 +640,6 @@ class ArticleResource extends SeoPanelResource
                         ->deselectRecordsAfterCompletion()
                         ->action(function (Collection $records): void {
                             $approvedCount = 0;
-                            $deletedMediaCount = 0;
                             $user = auth()->user();
                             if (! $user instanceof User) {
                                 return;
@@ -653,12 +652,11 @@ class ArticleResource extends SeoPanelResource
                                 }
 
                                 try {
-                                    $result = $reviewService->ensureApproved(
+                                    $reviewService->ensureApproved(
                                         $record,
                                         $user,
                                         source: 'article_list.bulk_approve',
                                     );
-                                    $deletedMediaCount += (int) ($result['deleted_media_count'] ?? 0);
                                     $approvedCount++;
                                 } catch (ArticleReviewException $exception) {
                                     Notification::make()
@@ -672,7 +670,6 @@ class ArticleResource extends SeoPanelResource
                                 ->title(__('seo-content-ai::filament.article_list.bulk_review_completed'))
                                 ->body(__('seo-content-ai::filament.article_list.bulk_review_body', [
                                     'approved' => $approvedCount,
-                                    'deleted' => $deletedMediaCount,
                                 ]))
                                 ->success()
                                 ->send();
@@ -1930,37 +1927,6 @@ class ArticleResource extends SeoPanelResource
     public static function toggleSkipSeoScore(SeoArticle $article): bool
     {
         return static::toggleSkipSeoAudit($article);
-    }
-
-    public static function deleteLocalMediaForArticle(SeoArticle $article): int
-    {
-        $mediaRows = SeoMedia::query()
-            ->where('article_id', (int) $article->id)
-            ->get(['id', 'path']);
-
-        $mediaIds = [];
-        foreach ($mediaRows as $media) {
-            $mediaIds[] = (int) $media->id;
-            $path = ltrim(str_replace('\\', '/', (string) ($media->path ?? '')), '/');
-            if ($path !== '' && Storage::disk('public')->exists($path)) {
-                Storage::disk('public')->delete($path);
-            }
-        }
-
-        if ($mediaIds !== []) {
-            SeoMediaProcessingHistory::query()
-                ->whereIn('media_ref_id', $mediaIds)
-                ->where('source', SeoMediaProcessingHistory::SOURCE_LOCAL)
-                ->delete();
-
-            SeoMedia::query()->whereIn('id', $mediaIds)->delete();
-        }
-
-        // Same article cleanup lifecycle: reviewed product reviews (WP already source of truth).
-        app(\Omnichannel\Addons\Commerce\Services\ProductReview\ProductReviewPendingRepository::class)
-            ->deleteReviewedForArticle($article);
-
-        return count($mediaIds);
     }
 
     public static function resolveArticleSiteId(SeoArticle $article): ?int
