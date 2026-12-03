@@ -402,6 +402,24 @@ final class SemanticTagServicesTest extends TestCase
         $this->assertSame(2, SeoSemanticTagKeyword::query()->count());
     }
 
+    public function test_confirm_stores_editor_added_phrases_as_user_added(): void
+    {
+        Bus::fake([SyncVocabularySemanticIndexJob::class]);
+        $this->saveLinkedBody();
+        $payload = $this->confirmPayload([]);
+        $payload['tag']['phrases'] = [
+            ['phrase' => 'khóa kéo', 'source' => 'discovered'],
+            ['phrase' => 'đầu khóa kéo', 'source' => 'user'],
+        ];
+
+        [$status, $body] = $this->gate()->confirm(SeoArticle::query()->findOrFail(1), $payload, 7);
+
+        $this->assertSame(200, $status, json_encode($body));
+        $sources = SeoSemanticTagKeyword::query()->join('keywords', 'keywords.id', '=', 'seo_semantic_tag_keywords.keyword_id')
+            ->pluck('seo_semantic_tag_keywords.source', 'keywords.phrase')->all();
+        $this->assertSame(['khóa kéo' => 'discovered', 'đầu khóa kéo' => 'user_added'], $sources);
+    }
+
     public function test_confirm_rejects_unsaved_version_and_missing_link(): void
     {
         $this->saveLinkedBody();

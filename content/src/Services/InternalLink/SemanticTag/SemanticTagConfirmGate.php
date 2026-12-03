@@ -8,6 +8,7 @@ use Illuminate\Support\Facades\DB;
 use Omnichannel\Addons\Content\Models\SeoArticle;
 use Omnichannel\Addons\Content\Support\ArticleLanguageCode;
 use Omnichannel\Addons\SearchIntelligence\Models\SeoSemanticTag;
+use Omnichannel\Addons\SearchIntelligence\Models\SeoSemanticTagKeyword;
 use Omnichannel\Addons\SearchIntelligence\Services\SemanticTag\SemanticTagConfirmationService;
 use Omnichannel\Addons\SearchIntelligence\Services\SemanticTag\SemanticTagLabelKey;
 use Omnichannel\Addons\SearchIntelligence\Services\SemanticTag\SemanticTagScopeException;
@@ -70,6 +71,8 @@ final class SemanticTagConfirmGate
         foreach (array_slice((array) ($tag['phrases'] ?? []), 0, max(1, (int) config('semantic_tags.confirm_max_phrases', 30))) as $item) {
             $text = is_array($item) ? (string) ($item['phrase'] ?? '') : (string) $item;
             $source = is_array($item) ? (string) ($item['source'] ?? '') : '';
+            // The editor client marks phrases it added as 'user'; the membership stores 'user_added'.
+            $source = $source === 'user' ? SeoSemanticTagKeyword::SOURCE_USER_ADDED : $source;
             $key = SemanticTagText::key($text);
             if ($key !== '' && ! isset($phrases[$key])) {
                 $phrases[$key] = ['phrase' => SemanticTagLabelKey::label($text), 'source' => $source];
