@@ -2,6 +2,7 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { ChevronDown, ChevronUp, Crosshair, Eye, Link2, Loader2, Plus, Repeat, RotateCcw, Search, Unlink, X } from 'lucide-react';
 import { t } from '../../utils/i18n';
 import { getEditorCommandHost } from '../../utils/editorCommands';
+import { openLinkEditBubble } from '../../utils/linkEditBubble';
 import { getConfirmedDocumentVersion } from '../../utils/editorDocumentRevision';
 import { requestEditorDocumentHtml } from '../../utils/editorDocumentHtml';
 import {
@@ -135,20 +136,7 @@ function openLinkBubble(blockId, href, text, phraseIndex = 0) {
     // The editor matches anchors by href + text: convert the phrase-anchor index to that ordinal.
     const sameHref = phraseAnchorsNow(text).filter((a) => a.blockId === String(blockId) && hrefKey(a.href) === hrefKey(href));
     const index = Math.max(0, sameHref.findIndex((a) => a.index === phraseIndex));
-    const selector = `[data-seo-block-id="${CSS.escape(String(blockId))}"]`;
-    if (!document.querySelector(`${selector} .ProseMirror`)) {
-        getEditorCommandHost()?.actions?.revealBlock?.({ blockId });
-    }
-    let tries = 0;
-    const attempt = () => {
-        const detail = { blockId, href, text, index, handled: false };
-        window.dispatchEvent(new CustomEvent('seo-editor-open-link-bubble', { detail }));
-        tries += 1;
-        if (!detail.handled && tries < 40) {
-            window.setTimeout(attempt, 60);
-        }
-    };
-    window.setTimeout(attempt, 0);
+    openLinkEditBubble({ blockId, href, text, index });
 }
 
 /** Resolve when `check()` holds (editor re-rendered) or after the timeout. */

@@ -6,6 +6,7 @@ import { EditorInspectorBubbleHost } from '../editor/host/EditorInspectorBubbleH
 import ArticleHtmlInspectorModal from './ArticleHtmlInspectorModal';
 import { resolveLinkEditorAnchorRect } from '../utils/linkEditorAnchor';
 import { phraseOccurrenceKey } from '../utils/editorPhraseOccurrence';
+import { linkHrefKey } from '../utils/linkEditBubble';
 import {
     normalizeInlineLinks,
     analyzeInlineLinks,
@@ -344,10 +345,10 @@ function ActiveBlockEditor({
         const onOpenLinkBubble = (event) => {
             const detail = event?.detail ?? {};
             if (detail.handled || String(detail.blockId ?? '') !== String(block?.id ?? '') || editor.isDestroyed) return;
-            const href = String(detail.href ?? '').trim();
+            const href = linkHrefKey(detail.href);
             const textKey = phraseOccurrenceKey(String(detail.text ?? ''));
             const anchors = Array.from(editor.view.dom.querySelectorAll('a[href]')).filter((a) => (
-                String(a.getAttribute('href') ?? '').trim() === href && (textKey === '' || phraseOccurrenceKey(a.textContent ?? '') === textKey)
+                linkHrefKey(a.getAttribute('href')) === href && (textKey === '' || phraseOccurrenceKey(a.textContent ?? '') === textKey)
             ));
             const link = anchors[Math.max(0, Number(detail.index) || 0)] ?? anchors[0];
             if (!link) return;

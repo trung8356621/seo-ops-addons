@@ -695,6 +695,8 @@ export default function ArticleLinksSidebar({
                 : undefined,
             searchPlainText: options.searchPlainText === true,
             preferHrefMatch: !text && !!href,
+            // Existing-link lists only: open the LinkEditBubble on the located occurrence.
+            openLinkEditor: options.openLinkEditor === true,
         };
         const actions = getEditorCommandHost()?.actions;
         if (typeof actions?.scrollToLink === 'function') {
@@ -792,7 +794,7 @@ export default function ArticleLinksSidebar({
                                         target="editor"
                                         hideTitle
                                         onKeywordClick={(item, index, itemKey) =>
-                                            scrollToKeyword(item, 'internal', index, itemKey)
+                                            scrollToKeyword(item, 'internal', index, itemKey, { openLinkEditor: true })
                                         }
                                         onCopyKeyword={copyKeyword}
                                         onRemoveInternalLink={removeInternalLink}
@@ -830,7 +832,7 @@ export default function ArticleLinksSidebar({
                                         target="editor"
                                         hideTitle
                                         onKeywordClick={(item, index, itemKey) =>
-                                            scrollToKeyword(item, 'external', index, itemKey)
+                                            scrollToKeyword(item, 'external', index, itemKey, { openLinkEditor: true })
                                         }
                                         onCopyKeyword={copyKeyword}
                                     />

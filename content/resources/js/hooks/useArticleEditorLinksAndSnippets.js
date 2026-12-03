@@ -34,6 +34,7 @@ import { resolveSuggestionInsertMatch } from '../utils/suggestedInternalLinkInse
 import { saveDraft } from '../utils/articleEditorStorage';
 import { SEO_LINK_DEFAULT_ATTRS } from '../utils/inlineLinkNormalizer';
 import { t } from '../utils/i18n';
+import { openLinkEditBubble } from '../utils/linkEditBubble';
 import { useCallback, useEffect } from 'react';
 
 /**
@@ -399,6 +400,15 @@ export default function useArticleEditorLinksAndSnippets({ activeBlockId, active
                 scrollToKeywordAnchor(targetBlockId, preferHrefMatch ? '' : text, localAnchorIndex, href, {
                     onMiss: () => scrollToFaqKeyword(text, listIndex),
                 });
+                // Links list: open the existing LinkEditBubble on this very occurrence (edit URL / remove).
+                if (detail?.openLinkEditor === true && href !== '') {
+                    openLinkEditBubble({
+                        blockId: targetBlockId,
+                        href,
+                        text: preferHrefMatch ? '' : text,
+                        index: localAnchorIndex,
+                    });
+                }
             };
 
             const scrollDelay = needsDeactivate || targetSectionId ? 90 : 0;
