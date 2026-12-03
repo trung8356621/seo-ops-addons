@@ -38,7 +38,7 @@ final class VocabularySupplementPlanner
      *
      * @param  array<string, list<string>>  $groups
      * @param  array<string, int>  $sources
-     * @param  array{total: int, kept: int, kept_phrases?: list<string>}  $domainLinks
+     * @param  array{total: int, kept: int, business_evidence?: list<string>}  $domainLinks
      */
     public function fromGroups(array $groups, int $candidates = 0, array $sources = [], array $domainLinks = ['total' => 0, 'kept' => 0]): VocabularySupplementPlan
     {
@@ -65,7 +65,7 @@ final class VocabularySupplementPlanner
 
     /**
      * Business evidence = facts SEO-OPS already holds, never "the site sells something": verified internal
-     * Business Context items + on-topic Domain Link List offerings (kept by the relevance filter at assembly).
+     * Business Context items + Domain Link List offerings that passed BusinessEvidenceFilter at assembly.
      * Company identity / short description alone are not evidence for sales policies or offerings.
      *
      * @param  array<string, list<string>>  $groups
@@ -76,7 +76,7 @@ final class VocabularySupplementPlanner
     {
         $out = [];
         $seen = [];
-        $phrases = is_array($domainLinks['kept_phrases'] ?? null) ? $domainLinks['kept_phrases'] : [];
+        $phrases = is_array($domainLinks['business_evidence'] ?? null) ? $domainLinks['business_evidence'] : [];
         foreach ([...($groups[VocabularySupplementPlan::BUSINESS_CONTEXT_GROUP] ?? []), ...$phrases] as $item) {
             $item = is_scalar($item) ? trim((string) $item) : '';
             $key = VocabularyPhraseKey::exact($item);

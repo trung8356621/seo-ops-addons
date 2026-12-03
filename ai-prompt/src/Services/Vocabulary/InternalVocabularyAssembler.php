@@ -8,6 +8,7 @@ use App\Models\Site;
 use Illuminate\Support\Facades\Log;
 use Illuminate\Support\Facades\Schema;
 use Omnichannel\Addons\AiPrompt\Services\SiteDomainPromptContextService;
+use Omnichannel\Addons\AiPrompt\Support\Vocabulary\BusinessEvidenceFilter;
 use Omnichannel\Addons\AiPrompt\Support\Vocabulary\VocabularyMarkdownCodec;
 use Omnichannel\Addons\AiPrompt\Support\Vocabulary\VocabularyRelevanceFilter;
 use Omnichannel\Addons\Content\Models\SeoArticle;
@@ -173,7 +174,7 @@ final class InternalVocabularyAssembler
           // Task 1B.2: Domain Link List entities only when lexically on-topic (no extra Semantic call).
           $relevance = implode("\n", [$focus, $guardContext, ...array_merge([], ...array_values($retrieved))]);
           $domain = $this->fromSource(
-              'domain_prompt_context', $context, fn (): array => $this->groupsFromDomainPromptContext($siteId, $relevance),
+              'domain_prompt_context', $context, fn (): array => $this->groupsFromDomainPromptContext($siteId, $relevance, $focus, $this->evidenceTitle($variables, $article), $outlineMarkdown),
           );
           $this->count('domain_prompt_context', $domain);
           $groups = $this->mergeGroupMaps($groups, $domain);
@@ -337,6 +338,13 @@ final class InternalVocabularyAssembler
    *
    * @param  array<string, mixed>  $variables
    */
+  private function evidenceTitle(array $variables, ?SeoArticle $article): string
+  {
+      $title = trim((string) ($variables['post_title'] ?? $variables['title'] ?? ''));
+
+      return $title !== '' || ! $article instanceof SeoArticle ? $title : trim((string) ($article->title ?? ''));
+  }
+
   private function retrievalContext(array $variables, string $outlineMarkdown, ?SeoArticle $article): string
   {
       $title = trim((string) ($variables['post_title'] ?? $variables['title'] ?? ''));
@@ -361,7 +369,7 @@ final class InternalVocabularyAssembler
   /**
    * @return array<string, list<string>>
    */
-  private function groupsFromDomainPromptContext(int $siteId, string $relevanceContext = ''): array
+  private function groupsFromDomainPromptContext(int $siteId, string $relevanceContext = '', string $focus = '', string $title = '', string $outline = ''): array
   {
       $coreConnection = (new Site)->getConnectionName() ?? (string) config('database.core_connection', 'mysql');
       if (! Schema::connection($coreConnection)->hasTable('sites')) {
@@ -394,8 +402,13 @@ final class InternalVocabularyAssembler
       }
       // Generic-token statistics come from the whole link list; unknown relevance → dropped.
       $relevant = (new VocabularyRelevanceFilter)->filter($candidates, $relevanceContext);
-      // kept_phrases = on-topic offerings the site really links to → Business Context evidence (Planner).
-      $this->trace['domain_links'] = ['total' => count($candidates), 'kept' => count($relevant), 'kept_phrases' => array_values($relevant)];
+      // business_evidence = offerings the site really links to that match Focus/Title/Outline as a phrase
+      // (BusinessEvidenceFilter, stricter than the relevance filter) → Business Context evidence (Planner).
+      $this->trace['domain_links'] = [
+          'total' => count($candidates),
+          'kept' => count($relevant),
+          'business_evidence' => (new BusinessEvidenceFilter)->filter($candidates, $focus, $title, $outline),
+      ];
       if ($relevant !== []) {
           $groups = $this->appendUnique($groups, 'Relevant entities', $relevant);
       }

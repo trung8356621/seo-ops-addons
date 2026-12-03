@@ -275,7 +275,7 @@ final class VocabularySupplementBehaviorTest extends TestCase
 
         self::assertSame(['Xưởng May Túi Giữ Nhiệt'], $detailed['groups']['Relevant entities']);
         self::assertSame(['Công ty Balo Thiên Phú'], $detailed['groups']['Holonymy']);
-        self::assertSame(['total' => 8, 'kept' => 1, 'kept_phrases' => ['Xưởng May Túi Giữ Nhiệt']], $detailed['domain_links']);
+        self::assertSame(['total' => 8, 'kept' => 1, 'business_evidence' => ['Xưởng May Túi Giữ Nhiệt']], $detailed['domain_links']);
         Http::assertSentCount(1); // the filter makes no Semantic call of its own
     }
 

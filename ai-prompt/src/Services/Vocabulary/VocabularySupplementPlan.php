@@ -36,9 +36,9 @@ final class VocabularySupplementPlan
      * @param  array<string, list<string>>  $internalGroups
      * @param  array<string, int>  $gaps  assigned group → free slots (only > 0)
      * @param  array<string, int>  $sources  per-source internal candidate counts
-     * @param  array{total: int, kept: int, kept_phrases?: list<string>}  $domainLinks
+     * @param  array{total: int, kept: int, business_evidence?: list<string>}  $domainLinks
      * @param  list<string>  $businessEvidence  verified business facts (internal Business Context items +
-     *                                         on-topic Domain Link List offerings); empty → group not eligible
+     *                                         Domain Link List offerings passing BusinessEvidenceFilter); empty → group not eligible
      */
     public function __construct(
         public readonly array $internalGroups,
