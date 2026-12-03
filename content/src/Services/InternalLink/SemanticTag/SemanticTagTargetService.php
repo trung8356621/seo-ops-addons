@@ -10,6 +10,8 @@ use Omnichannel\Addons\Content\Models\SeoArticle;
 use Omnichannel\Addons\Content\Support\ArticleLanguageCode;
 use Omnichannel\Addons\SearchFoundation\Enums\KeywordMetaKey;
 use Omnichannel\Addons\SearchIntelligence\Services\Semantic\SemanticTag\SemanticTagClient;
+use Omnichannel\Addons\SearchIntelligence\Services\SemanticTag\Feedback\SemanticBehaviorScorer;
+use Omnichannel\Addons\SearchIntelligence\Services\SemanticTag\Feedback\SemanticFeedbackSignal;
 use Omnichannel\Addons\Seo\Services\Linking\InternalLinkV2Guard;
 use Omnichannel\Addons\Seo\Support\AnchorPhraseQuality;
 use Omnichannel\Addons\Seo\Support\SeoSuggestionUrlNormalizer;
@@ -38,11 +40,17 @@ final class SemanticTagTargetService
         private readonly ArticleTagCandidateExtractor $extractor,
         private readonly SemanticTagSiteEvidence $evidence,
         private readonly SemanticTagClient $client,
+        private readonly SemanticBehaviorScorer $behavior,
+        private readonly SemanticFeedbackContext $feedbackContext,
         private readonly InternalLinkV2Guard $guard = new InternalLinkV2Guard(),
     ) {}
 
     /**
-     * @param  array{ref?: string, label?: string, phrases?: list<mixed>, persisted_tag_id?: int|null}  $tag
+     * Custom Tag (`custom: true`, Behavioral Learning V1): the user's label is added to the query as the topic,
+     * and targets may be returned while no member has an occurrence yet (topic search). Such results carry no
+     * insert anchors — a link still needs a valid occurrence (and the confirm gate re-checks the saved body).
+     *
+     * @param  array{ref?: string, label?: string, phrases?: list<mixed>, persisted_tag_id?: int|null, custom?: bool}  $tag
      * @param  list<mixed>  $existingInternal
      * @return array{status: string, data: array<string, mixed>, reason?: string}
      */
@@ -67,22 +75,26 @@ final class SemanticTagTargetService
                 break;
             }
         }
-        if ($phrases === []) {
+        $custom = ! empty($tag['custom']);
+        $topicKey = $custom ? SemanticTagText::key((string) ($tag['label'] ?? '')) : '';
+        $topicKey = mb_strlen($topicKey) <= 191 ? $topicKey : '';
+        if ($phrases === [] && $topicKey === '') {
             return ['status' => 'empty', 'reason' => 'tag_without_phrases', 'data' => $empty];
         }
+        $queryKeys = array_values(array_unique(array_filter([...array_keys($phrases), $topicKey])));
 
         $t0 = hrtime(true);
-        $occ = $this->extractor->occurrences($html, array_values($phrases));
+        $occ = $phrases === [] ? [] : $this->extractor->occurrences($html, array_values($phrases));
         $anchors = array_values(array_filter(
             $occ,
             static fn (array $o): bool => $o['occurrence_count'] > 0 && ! AnchorPhraseQuality::isGenericPhrase($o['key']),
         ));
         $empty['anchors'] = $anchors;
         $linkedRaw = array_values(array_filter(
-            $this->extractor->linkedAnchors($html, array_values($phrases)),
+            $phrases === [] ? [] : $this->extractor->linkedAnchors($html, array_values($phrases)),
             static fn (array $l): bool => ! AnchorPhraseQuality::isGenericPhrase($l['key']),
         ));
-        if ($anchors === [] && $linkedRaw === []) {
+        if ($anchors === [] && $linkedRaw === [] && $topicKey === '') {
             return ['status' => 'empty', 'reason' => 'no_unlinked_anchor', 'data' => $empty];
         }
         if (! SemanticTagClient::enabled()) {
@@ -95,7 +107,7 @@ final class SemanticTagTargetService
                 $this->extractor->extract($html, $evidence, (string) ($article->title ?? ''))['candidates'],
                 'phrase',
             );
-            $pool = $this->pool($article, $siteId, $language, array_keys($phrases), $existingInternal);
+            $pool = $this->pool($article, $siteId, $language, $queryKeys, $existingInternal);
         } catch (Throwable $e) {
             report($e);
 
@@ -103,7 +115,7 @@ final class SemanticTagTargetService
         }
         $tPool = hrtime(true);
         [$linkedAnchors, $linkedResults] = $this->linkState($article, $linkedRaw, $pool['rows']);
-        if ($anchors === [] && $linkedAnchors === []) {
+        if ($anchors === [] && $linkedAnchors === [] && $topicKey === '') {
             return ['status' => 'empty', 'reason' => 'no_unlinked_anchor', 'data' => $empty];
         }
         $empty['linked_anchors'] = $linkedAnchors;
@@ -126,7 +138,7 @@ final class SemanticTagTargetService
             'scope_ref' => (string) $siteId,
             'language' => $language,
             'source_ref' => 'article:'.$article->id,
-            'query_phrases' => array_keys($phrases),
+            'query_phrases' => $queryKeys,
             'context_phrases' => array_slice($context, 0, 300),
             'candidates' => array_map(static fn (array $row): array => [
                 'ref' => $row['ref'],
@@ -187,7 +199,7 @@ final class SemanticTagTargetService
                     : 'Gần nghĩa với nhóm (cos '.number_format((float) ($s['components']['cosine'] ?? 0.0), 2).')',
             ];
         }
-        $results = array_merge($linkedResults, $results);
+        $results = array_merge($linkedResults, $this->applyBehavior($article, $siteId, $language, array_keys($phrases), $results, $diagnostics));
         $diagnostics['deferred'] = count((array) ($data['deferred_refs'] ?? []));
         $diagnostics['embedding'] = (array) ($data['embedding'] ?? []);
         $diagnostics['semantic_timings_ms'] = (array) ($data['timings_ms'] ?? []);
@@ -206,6 +218,63 @@ final class SemanticTagTargetService
                 'diagnostics' => $diagnostics,
             ],
         ];
+    }
+
+    /**
+     * Anchor → target behavioral score (best-evidenced member phrase per target) in the source article's
+     * contexts, site level at half weight as fallback. "shadow" only reports; "apply" re-orders the already
+     * guarded results by score + adjustment. Never adds or removes a target.
+     *
+     * @param  list<string>  $phraseKeys
+     * @param  list<array<string, mixed>>  $results
+     * @param  array<string, mixed>  $diagnostics
+     * @return list<array<string, mixed>>
+     */
+    private function applyBehavior(SeoArticle $article, int $siteId, string $language, array $phraseKeys, array $results, array &$diagnostics): array
+    {
+        $mode = SemanticBehaviorScorer::mode();
+        if ($mode === SemanticBehaviorScorer::MODE_OFF || $results === [] || $phraseKeys === []) {
+            return $results;
+        }
+        $scope = $this->feedbackContext->forArticle($article, $siteId, $language);
+        $pairs = [];
+        foreach ($results as $r) {
+            foreach (array_slice($phraseKeys, 0, 20) as $key) {
+                $pairs[] = [$key, (string) $r['target_article_id']];
+            }
+        }
+        $scores = $this->behavior->scores($siteId, $language, SemanticFeedbackSignal::KIND_ANCHOR_TARGET, $scope['contexts'], $pairs, true);
+        $rows = [];
+        foreach ($results as $i => $r) {
+            $best = null;
+            foreach (array_slice($phraseKeys, 0, 20) as $key) {
+                $s = $scores[$key."\x1f".$r['target_article_id']] ?? null;
+                if ($s !== null && ($best === null || $s['evidence'] > $best['evidence'])) {
+                    $best = $s + ['anchor' => $key];
+                }
+            }
+            if ($best === null) {
+                continue;
+            }
+            $base = (float) ($r['score'] ?? 0.0);
+            $rows[] = ['target_article_id' => $r['target_article_id'], 'base' => $base, 'final' => round($base + $best['adjustment'], 4)] + $best;
+            if ($mode === SemanticBehaviorScorer::MODE_APPLY && $best['adjustment'] != 0.0) {
+                $results[$i]['base_score'] = $base;
+                $results[$i]['score'] = round($base + $best['adjustment'], 4);
+            }
+        }
+        if ($mode === SemanticBehaviorScorer::MODE_APPLY && $rows !== []) {
+            usort($results, static fn (array $a, array $b): int => (float) $b['score'] <=> (float) $a['score']);
+        }
+        $diagnostics['behavior'] = [
+            'mode' => $mode,
+            'contexts' => $scope['contexts'],
+            'scored' => count($rows),
+            'eligible' => count(array_filter($rows, static fn (array $r): bool => $r['eligible'])),
+            'rows' => $rows,
+        ];
+
+        return $results;
     }
 
     /**

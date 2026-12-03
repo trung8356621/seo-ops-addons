@@ -10,6 +10,9 @@ use Omnichannel\Addons\Content\Support\ArticleLanguageCode;
 use Omnichannel\Addons\SearchIntelligence\Contracts\SemanticTagReadModel;
 use Omnichannel\Addons\SearchIntelligence\Models\SeoKeywordGroupKeyword;
 use Omnichannel\Addons\SearchIntelligence\Services\Semantic\SemanticTag\SemanticTagClient;
+use Omnichannel\Addons\SearchIntelligence\Services\SemanticTag\Feedback\SemanticBehaviorScorer;
+use Omnichannel\Addons\SearchIntelligence\Services\SemanticTag\Feedback\SemanticFeedbackSignal;
+use Omnichannel\Addons\SearchIntelligence\Services\SemanticTag\SemanticTagLabelKey;
 use Throwable;
 
 /**
@@ -26,6 +29,8 @@ final class SemanticTagDiscoveryService
         private readonly SemanticTagSiteEvidence $evidence,
         private readonly SemanticTagClient $client,
         private readonly SemanticTagReadModel $tags,
+        private readonly SemanticBehaviorScorer $behavior,
+        private readonly SemanticFeedbackContext $feedbackContext,
     ) {}
 
     public static function contentHash(SeoArticle $article, string $language, string $html): string
@@ -36,9 +41,30 @@ final class SemanticTagDiscoveryService
     }
 
     /**
+     * Discovery + this article's own feedback memory (dismissed / custom tags, phrase edits). Memory is read
+     * fresh on every call (outside the result cache) so a refresh never resurrects a tag the editor removed.
+     *
      * @return array{status: string, data: array<string, mixed>, reason?: string}
      */
     public function discover(SeoArticle $article, string $html, bool $refresh = false): array
+    {
+        $result = $this->discoverGroups($article, $html, $refresh);
+        $result['data']['memory'] = SemanticTagFeedbackGate::enabled()
+            ? $this->behavior->articleMemory(
+                (int) ($article->site_id ?? 0),
+                ArticleLanguageCode::normalizeForStorage((string) ($article->language ?? '')),
+                (int) $article->id,
+            )
+            : ['dismissed_tags' => [], 'custom_tags' => [], 'phrase_edits' => []];
+        $result['data']['feedback_enabled'] = SemanticTagFeedbackGate::enabled();
+
+        return $result;
+    }
+
+    /**
+     * @return array{status: string, data: array<string, mixed>, reason?: string}
+     */
+    private function discoverGroups(SeoArticle $article, string $html, bool $refresh): array
     {
         $siteId = (int) ($article->site_id ?? 0);
         $language = ArticleLanguageCode::normalizeForStorage((string) ($article->language ?? ''));
@@ -191,6 +217,7 @@ final class SemanticTagDiscoveryService
             ];
         }
         // Ranking only orders; no group is dropped for being outside the UI's top list.
+        $tags = $this->applyBehavior($article, $siteId, $language, $tags, $diagnostics);
         usort($tags, static fn (array $a, array $b): int => $b['rank_score'] <=> $a['rank_score'] ?: strcmp($a['ref'], $b['ref']));
 
         $cache = (array) ($data['embedding_cache'] ?? []);
@@ -216,6 +243,51 @@ final class SemanticTagDiscoveryService
         Cache::put($cacheKey, $result, self::RESULT_TTL);
 
         return $result;
+    }
+
+    /**
+     * Behavioral tag-context score in the article's contexts. "shadow": diagnostics only; "apply": rank_score
+     * nudged by at most behavior_max_adjust once enough distinct articles agree. Never drops a group.
+     *
+     * @param  list<array<string, mixed>>  $tags
+     * @param  array<string, mixed>  $diagnostics
+     * @return list<array<string, mixed>>
+     */
+    private function applyBehavior(SeoArticle $article, int $siteId, string $language, array $tags, array &$diagnostics): array
+    {
+        $mode = SemanticBehaviorScorer::mode();
+        if ($mode === SemanticBehaviorScorer::MODE_OFF || $tags === []) {
+            return $tags;
+        }
+        $scope = $this->feedbackContext->forArticle($article, $siteId, $language);
+        $pairs = [];
+        foreach ($tags as $tag) {
+            $pairs[] = [SemanticTagLabelKey::of((string) ($tag['persisted_tag_label'] ?? $tag['label'])), ''];
+        }
+        $scores = $this->behavior->scores($siteId, $language, SemanticFeedbackSignal::KIND_TAG_CONTEXT, $scope['contexts'], $pairs);
+        $rows = [];
+        foreach ($tags as $i => $tag) {
+            $score = $scores[$pairs[$i][0]."\x1f"] ?? null;
+            if ($score === null) {
+                continue;
+            }
+            $base = (float) $tag['rank_score'];
+            $final = round($base + $score['adjustment'], 4);
+            $rows[] = ['ref' => $tag['ref'], 'label' => $tag['label'], 'base' => $base, 'final' => $final] + $score;
+            if ($mode === SemanticBehaviorScorer::MODE_APPLY && $score['adjustment'] != 0.0) {
+                $tags[$i]['base_rank_score'] = $base;
+                $tags[$i]['rank_score'] = $final;
+            }
+        }
+        $diagnostics['behavior'] = [
+            'mode' => $mode,
+            'contexts' => $scope['contexts'],
+            'scored' => count($rows),
+            'eligible' => count(array_filter($rows, static fn (array $r): bool => $r['eligible'])),
+            'rows' => array_slice($rows, 0, 50),
+        ];
+
+        return $tags;
     }
 
     /**

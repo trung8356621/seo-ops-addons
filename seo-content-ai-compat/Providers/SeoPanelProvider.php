@@ -517,6 +517,9 @@ class SeoPanelProvider extends PanelProvider
                 Route::post('/{article}/editor/links/semantic-tags/confirm', [ArticleEditorLazyPayloadController::class, 'semanticTagsConfirm'])
                     ->whereNumber('article')
                     ->name('seo.articles.editor.links.semantic-tags.confirm');
+                Route::post('/{article}/editor/links/semantic-tags/feedback', [ArticleEditorLazyPayloadController::class, 'semanticTagsFeedback'])
+                    ->whereNumber('article')
+                    ->name('seo.articles.editor.links.semantic-tags.feedback');
                 Route::get('/{article}/editor/settings', [ArticleEditorLazyPayloadController::class, 'settings'])
                     ->whereNumber('article')
                     ->name('seo.articles.editor.settings');

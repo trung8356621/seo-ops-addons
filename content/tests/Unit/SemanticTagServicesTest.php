@@ -15,6 +15,7 @@ use Illuminate\Support\Facades\Schema;
 use Omnichannel\Addons\Content\Models\SeoArticle;
 use Omnichannel\Addons\Content\Services\InternalLink\SemanticTag\SemanticTagConfirmGate;
 use Omnichannel\Addons\Content\Services\InternalLink\SemanticTag\SemanticTagDiscoveryService;
+use Omnichannel\Addons\Content\Services\InternalLink\SemanticTag\SemanticTagFeedbackGate;
 use Omnichannel\Addons\Content\Services\InternalLink\SemanticTag\SemanticTagSiteEvidence;
 use Omnichannel\Addons\Content\Services\InternalLink\SemanticTag\SemanticTagTargetService;
 use Omnichannel\Addons\SearchFoundation\Models\Keyword;
@@ -34,6 +35,7 @@ final class SemanticTagServicesTest extends TestCase
     private const C = 'omi_seo_ai';
 
     private const TABLES = [
+        'seo_semantic_feedback_batches', 'seo_semantic_feedback_evidence', 'seo_semantic_feedback_stats',
         'seo_semantic_tag_keywords', 'seo_semantic_tags', 'seo_link_maps', 'seo_keyword_group_keywords',
         'seo_site_keywords', 'keyword_meta', 'keywords', 'seo_article_headings', 'publishing_article_states',
         'article_meta', 'articles',
@@ -197,6 +199,104 @@ final class SemanticTagServicesTest extends TestCase
         $this->assertSame('empty', $result['status']);
         $this->assertSame('no_unlinked_anchor', $result['reason']);
         $this->assertSame([], $this->semanticCalls);
+    }
+
+    // ------------------------------------------------------------------- Behavioral Learning V1 integration
+    public function test_confirm_records_saved_link_feedback_with_replaced_target(): void
+    {
+        Bus::fake([SyncVocabularySemanticIndexJob::class]);
+        config(['semantic_tags.feedback_enabled' => true]);
+        DB::connection(self::C)->table('article_meta')->insert(['article_id' => 1, 'meta_key' => 'seo_focus_keyword', 'meta_value' => 'balo khóa kéo']);
+        $payload = $this->confirmPayload(['khóa kéo', 'đầu khóa kéo']);
+        $payload['link']['replaced_target_article_id'] = 4;
+
+        // not saved yet: confirm rejected, no feedback
+        [$rejected] = $this->gate()->confirm(SeoArticle::query()->findOrFail(1), $payload, 7);
+        $this->assertSame(422, $rejected);
+        $this->assertSame(0, DB::connection(self::C)->table('seo_semantic_feedback_evidence')->count());
+
+        $this->saveLinkedBody();
+        [$status] = $this->gate()->confirm(SeoArticle::query()->findOrFail(1), $payload, 7);
+        $this->assertSame(200, $status);
+        $rows = DB::connection(self::C)->table('seo_semantic_feedback_stats as s')->join('seo_semantic_feedback_evidence as e', 'e.stat_id', '=', 's.id')
+            ->get(['s.kind', 's.context_key', 's.subject_key', 's.object_key', 'e.state'])
+            ->map(static fn ($r): string => implode('|', [$r->kind, $r->context_key, $r->subject_key, $r->object_key, $r->state]))->sort()->values()->all();
+        $this->assertSame([
+            'anchor_target|*|khóa kéo|3|linked',
+            'anchor_target|*|khóa kéo|4|replaced',
+            'anchor_target|f:balo khóa kéo|khóa kéo|3|linked',
+            'anchor_target|f:balo khóa kéo|khóa kéo|4|replaced',
+            'tag_context|a:1|khóa kéo||linked',
+            'tag_context|f:balo khóa kéo|khóa kéo||linked',
+            'tag_phrase|a:1|khóa kéo|khóa kéo|linked',
+            'tag_phrase|tag|khóa kéo|khóa kéo|linked',
+        ], $rows);
+        // idempotent: confirming again changes no statistic
+        $this->gate()->confirm(SeoArticle::query()->findOrFail(1), $payload, 7);
+        $this->assertSame([1], DB::connection(self::C)->table('seo_semantic_feedback_stats')->pluck('events')->map(static fn ($v): int => (int) $v)->unique()->values()->all());
+    }
+
+    public function test_confirm_without_feedback_flag_records_nothing(): void
+    {
+        Bus::fake([SyncVocabularySemanticIndexJob::class]);
+        $this->saveLinkedBody();
+        [$status] = $this->gate()->confirm(SeoArticle::query()->findOrFail(1), $this->confirmPayload(['khóa kéo']), 7);
+        $this->assertSame(200, $status);
+        $this->assertSame(0, DB::connection(self::C)->table('seo_semantic_feedback_stats')->count());
+    }
+
+    public function test_custom_tag_searches_targets_by_topic_without_insert_anchors(): void
+    {
+        $this->fakeSemantic();
+        $html = '<p>Balo đi học giá rẻ cho học sinh.</p>';
+        $service = app(SemanticTagTargetService::class);
+        $plain = $service->targets(SeoArticle::query()->findOrFail(1), $html, ['label' => 'Khóa kéo', 'phrases' => []]);
+        $this->assertSame('tag_without_phrases', $plain['reason']);
+
+        $result = $service->targets(SeoArticle::query()->findOrFail(1), $html, ['label' => 'Khóa kéo', 'custom' => true, 'phrases' => []]);
+        $this->assertSame('ok', $result['status'], json_encode($result));
+        $this->assertSame(['khóa kéo'], $this->semanticCalls[0]['body']['query_phrases']);
+        $this->assertNotSame([], $result['data']['results']);
+        foreach ($result['data']['results'] as $row) {
+            $this->assertSame([], $row['anchors']); // topic only: nothing to insert without an occurrence
+        }
+    }
+
+    public function test_discover_returns_article_memory_and_shadow_behavior_keeps_order(): void
+    {
+        config(['semantic_tags.feedback_enabled' => true, 'semantic_tags.behavior_ranking' => 'shadow']);
+        DB::connection(self::C)->table('article_meta')->insert(['article_id' => 1, 'meta_key' => 'seo_focus_keyword', 'meta_value' => 'balo khóa kéo']);
+        $this->fakeSemantic();
+        $article = SeoArticle::query()->findOrFail(1);
+        $before = app(SemanticTagDiscoveryService::class)->discover($article, $this->sourceHtml());
+        $order = array_column($before['data']['tags'], 'ref');
+        $label = $before['data']['tags'][count($order) - 1]['label'];
+        $recorder = app(\Omnichannel\Addons\SearchIntelligence\Services\SemanticTag\Feedback\SemanticFeedbackRecorder::class);
+        foreach ([1, 3, 4, 8] as $other) { // other articles in the same focus context liked the last tag
+            $recorder->apply(1, 'vi', $other, 7, [['kind' => 'tag_context', 'state' => 'linked',
+                'subject_key' => \Omnichannel\Addons\SearchIntelligence\Services\SemanticTag\SemanticTagLabelKey::of($label),
+                'contexts' => ['f:balo khóa kéo']]]);
+        }
+        app(SemanticTagFeedbackGate::class)->record($article, ['batch_id' => 'm1', 'events' => [
+            ['type' => 'tag', 'tag_label' => $before['data']['tags'][0]['label'], 'state' => 'dismissed'],
+        ]], 7);
+
+        $after = app(SemanticTagDiscoveryService::class)->discover($article, $this->sourceHtml(), true);
+        $this->assertTrue($after['data']['feedback_enabled']);
+        $this->assertSame($before['data']['tags'][0]['label'], $after['data']['memory']['dismissed_tags'][0]['label']);
+        $this->assertSame($order, array_column($after['data']['tags'], 'ref')); // shadow: never re-ranks
+        $behavior = $after['data']['diagnostics']['behavior'];
+        $this->assertSame(['shadow', 1], [$behavior['mode'], $behavior['eligible']]);
+        $liked = array_values(array_filter($behavior['rows'], static fn (array $r): bool => $r['eligible']))[0];
+        $this->assertSame($label, $liked['label']);
+        $this->assertGreaterThan($liked['base'], $liked['final']);
+
+        config(['semantic_tags.behavior_ranking' => 'apply']);
+        $applied = app(SemanticTagDiscoveryService::class)->discover($article, $this->sourceHtml(), true);
+        $nudged = array_values(array_filter($applied['data']['tags'], static fn (array $t): bool => $t['label'] === $label))[0];
+        $this->assertEqualsWithDelta($liked['final'], $nudged['rank_score'], 0.0001); // bounded nudge, no group dropped
+        $this->assertGreaterThan($nudged['base_rank_score'], $nudged['rank_score']);
+        $this->assertCount(count($order), $applied['data']['tags']);
     }
 
     public function test_targets_after_reload_return_link_state_for_linked_member_occurrences(): void
@@ -626,5 +726,6 @@ final class SemanticTagServicesTest extends TestCase
         });
         $migration = require dirname(__DIR__, 3).'/search-intelligence/database/migrations/2026_12_03_120000_create_seo_semantic_tags.php';
         $migration->up();
+        (require dirname(__DIR__, 3).'/search-intelligence/database/migrations/2026_12_03_150000_create_seo_semantic_feedback.php')->up();
     }
 }

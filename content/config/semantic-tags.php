@@ -34,4 +34,18 @@ return [
 
     // confirm
     'confirm_max_phrases' => 30,
+
+    // Semantic Behavioral Learning V1 (SEO-OPS-Semantic-Behavioral-Learning-V1-2026-12-03)
+    // Collection of editor feedback (tag dismiss / custom tag / phrase edits / saved links). Off = UI still works
+    // locally, nothing is stored.
+    'feedback_enabled' => (bool) env('SEMANTIC_FEEDBACK_ENABLED', false),
+    'feedback_max_events' => 100,
+    'feedback_batch_retention_days' => (int) env('SEMANTIC_FEEDBACK_BATCH_RETENTION_DAYS', 60),
+    // off | shadow (compute + diagnostics only) | apply (nudge ranking). Production stays "shadow" until the
+    // owner decides from real data.
+    'behavior_ranking' => env('SEMANTIC_BEHAVIOR_RANKING', 'shadow'),
+    'behavior_prior' => (float) env('SEMANTIC_BEHAVIOR_PRIOR', 2.0),
+    'behavior_confidence_k' => (float) env('SEMANTIC_BEHAVIOR_CONFIDENCE_K', 5.0),
+    'behavior_min_evidence' => (int) env('SEMANTIC_BEHAVIOR_MIN_EVIDENCE', 3),
+    'behavior_max_adjust' => (float) env('SEMANTIC_BEHAVIOR_MAX_ADJUST', 0.15),
 ];

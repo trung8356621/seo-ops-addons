@@ -7,6 +7,7 @@ namespace Omnichannel\Addons\Content\Services\InternalLink\SemanticTag;
 use Illuminate\Support\Facades\DB;
 use Omnichannel\Addons\Content\Models\SeoArticle;
 use Omnichannel\Addons\Content\Support\ArticleLanguageCode;
+use Omnichannel\Addons\SearchIntelligence\Models\SeoSemanticTag;
 use Omnichannel\Addons\SearchIntelligence\Services\SemanticTag\SemanticTagConfirmationService;
 use Omnichannel\Addons\SearchIntelligence\Services\SemanticTag\SemanticTagLabelKey;
 use Omnichannel\Addons\SearchIntelligence\Services\SemanticTag\SemanticTagScopeException;
@@ -21,6 +22,8 @@ use Throwable;
  * - target_article_id must be a same site + language article whose permalink is the href (422 target_mismatch),
  * - persisted_tag_id must belong to the same site + language (422 site_or_language_mismatch),
  * - the anchor must be one of the group phrases; each phrase must occur in the saved body (others are skipped).
+ * After a successful confirm the link is recorded as behavioral feedback (SemanticTagFeedbackGate, flag-gated);
+ * `link.replaced_target_article_id` (optional) marks the saved target this link replaced (preference signal).
  */
 final class SemanticTagConfirmGate
 {
@@ -131,6 +134,17 @@ final class SemanticTagConfirmGate
             return [500, ['error' => 'confirm_failed']];
         }
 
+        // Behavioral Learning V1: the saved + verified link is the strongest signal (Save ACK path only).
+        $replaced = filter_var($link['replaced_target_article_id'] ?? null, FILTER_VALIDATE_INT);
+        app(SemanticTagFeedbackGate::class)->recordConfirmedLink(
+            $article,
+            $label !== '' ? $label : (string) SeoSemanticTag::query()->whereKey((int) $result['tag_id'])->value('label'),
+            (string) ($link['anchor_text'] ?? ''),
+            (int) $targetId,
+            $replaced === false ? null : (int) $replaced,
+            $userId,
+        );
+
         return [200, $result + ['skipped_phrases' => $skipped, 'document_version' => $saved]];
     }
 
@@ -145,6 +159,12 @@ final class SemanticTagConfirmGate
     }
 
     private function linkPersisted(string $html, string $hrefKey, string $anchorKey): bool
+    {
+        return self::linkInHtml($html, $hrefKey, $anchorKey);
+    }
+
+    /** Is an anchor with this (normalized) href and whole text key present in non-heading body content? */
+    public static function linkInHtml(string $html, string $hrefKey, string $anchorKey): bool
     {
         foreach ((new ArticleBlockParser())->parse($html) as $block) {
             if ($block['heading']) {

@@ -9,6 +9,7 @@ use Omnichannel\Addons\Content\Services\ArticleEditorLinksPayloadService;
 use Omnichannel\Addons\Content\Services\ArticleEditorSeoPayloadService;
 use Omnichannel\Addons\Content\Services\InternalLink\SemanticTag\SemanticTagConfirmGate;
 use Omnichannel\Addons\Content\Services\InternalLink\SemanticTag\SemanticTagDiscoveryService;
+use Omnichannel\Addons\Content\Services\InternalLink\SemanticTag\SemanticTagFeedbackGate;
 use Omnichannel\Addons\Content\Services\InternalLink\SemanticTag\SemanticTagTargetService;
 use Omnichannel\Addons\Media\Services\ArticleEditorMediaAiService;
 use Omnichannel\Addons\Media\Services\ArticleEditorSupplementalImagesService;
@@ -267,6 +268,23 @@ final class ArticleEditorLazyPayloadController extends Controller
         );
 
         return response()->json(['success' => $status === 200] + ($status === 200 ? ['data' => $body] : $body), $status);
+    }
+
+    /**
+     * Semantic Behavioral Learning V1: batched editor feedback (tag dismiss / custom tag / phrase edits /
+     * saved link removal). Idempotent per batch_id; returns status "disabled" while collection is off.
+     */
+    public function semanticTagsFeedback(SeoArticle $article, Request $request): JsonResponse
+    {
+        abort_unless(SeoAccessControl::canAccessArticle($article), 403);
+
+        [$status, $body] = app(SemanticTagFeedbackGate::class)->record(
+            $article,
+            $request->only(['batch_id', 'attempt', 'events']),
+            auth()->id() !== null ? (int) auth()->id() : null,
+        );
+
+        return response()->json(['success' => $status === 200] + $body, $status);
     }
 
     private function submittedEditorContent(Request $request): ?string
