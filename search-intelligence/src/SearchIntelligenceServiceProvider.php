@@ -22,6 +22,8 @@ use Omnichannel\Addons\SearchIntelligence\Console\KeywordDatasetSyncCommand;
 use Omnichannel\Addons\SearchIntelligence\Console\KeywordGroupAnalysisCommand;
 use Omnichannel\Addons\SearchIntelligence\Console\KeywordGroupingEligibilityCommand;
 use Omnichannel\Addons\SearchIntelligence\Console\SemanticDoctorCommand;
+use Omnichannel\Addons\SearchIntelligence\Console\SemanticFeedbackMaintainCommand;
+use Omnichannel\Addons\SearchIntelligence\Console\SemanticFeedbackStatsCommand;
 use Omnichannel\Addons\SearchIntelligence\Console\SemanticMonitorCommand;
 use Omnichannel\Addons\SearchIntelligence\Services\IndustryGroup\IndustryGroupSemanticMatcher;
 use Omnichannel\Addons\SearchIntelligence\Services\Semantic\ConceptMatching\ConceptMatchingClient;
@@ -114,6 +116,8 @@ final class SearchIntelligenceServiceProvider extends ServiceProvider
                 PreviewTopicSeedEvidenceCommand::class,
                 SemanticDoctorCommand::class,
                 SemanticMonitorCommand::class,
+                SemanticFeedbackStatsCommand::class,
+                SemanticFeedbackMaintainCommand::class,
                 IndustryGroupConceptMatchCommand::class,
                 KeywordGroupingEligibilityCommand::class,
                 KeywordDatasetSyncCommand::class,
