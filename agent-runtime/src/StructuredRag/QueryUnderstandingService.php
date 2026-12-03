@@ -46,7 +46,9 @@ final class QueryUnderstandingService
             $requirements[] = 'technical_audit';
         }
 
-        $entityText = preg_match('/\b(?:article|topic|keyword):[1-9]\d*\b/i', $text) === 1 ? $text : $effective;
+        // Current message wins: a typed ref or a quoted entity in it replaces any entity carried by history.
+        $currentEntity = preg_match('/\b(?:article|topic|keyword):[1-9]\d*\b/i', $text) === 1 || $this->quotedEntity($message) !== null;
+        $entityText = $currentEntity ? $text : $effective;
         foreach (['article', 'topic', 'keyword'] as $type) {
             if (preg_match('/\b'.$type.':[1-9]\d*\b/i', $entityText, $match) === 1) {
                 $ref = strtolower($match[0]);

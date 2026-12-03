@@ -1,0 +1,294 @@
+<?php
+
+declare(strict_types=1);
+
+namespace Omnichannel\Addons\AgentRuntime\ExternalAgent;
+
+use App\Api\ExternalAgent\Contracts\ExternalAgentSeoAnalysisProvider;
+use App\Api\ExternalAgent\ExternalAgentContext;
+use App\Core\Sites\SiteAccess;
+use App\Models\Site;
+use InvalidArgumentException;
+use Omnichannel\Addons\AgentRuntime\Catalog\AgentCapabilityCatalog;
+use Omnichannel\Addons\AgentRuntime\Decision\RetrievalDecision;
+use Omnichannel\Addons\AgentRuntime\Domain\AgentProjectScope;
+use Omnichannel\Addons\AgentRuntime\Response\AgentPublicPayloadSanitizer;
+use Omnichannel\Addons\AgentRuntime\Retrieval\RetrievalExecutor;
+use Omnichannel\Addons\AgentRuntime\Retrieval\RetrievalSource;
+use Omnichannel\Addons\AgentRuntime\Routing\CatalogToolRouteAuthority;
+use Omnichannel\Addons\AgentRuntime\StructuredRag\DatasetPackageWriter;
+use Omnichannel\Addons\AgentRuntime\StructuredRag\EvidenceContextBuilder;
+use Omnichannel\Addons\AgentRuntime\StructuredRag\StructuredRagPipeline;
+use RuntimeException;
+
+/**
+ * External Agent SEO Analysis tools over the same retrieval stack as the Internal Agent:
+ * SEO Access resources (RetrievalExecutor), EvidenceContextBuilder budgets, StructuredRagPipeline and
+ * DatasetPackageWriter. Read-only; never calls a Decision/Answer model; site scope = connection ∩ account.
+ */
+final class ExternalAgentSeoAnalysisService implements ExternalAgentSeoAnalysisProvider
+{
+    /** resource => [capability, entity type for `query`] */
+    private const RESOURCES = [
+        'site' => ['site.knowledge', null],
+        'articles' => ['articles.inventory', 'article'],
+        'keyword_inventory' => ['keywords.inventory', 'keyword'],
+        'keywords' => ['keywords.landscape', null],
+        'topics' => ['keywords.relationship', 'topic'],
+        'internal_links' => ['links.internal', null],
+        'external_links' => ['links.external', null],
+        'content_projects' => ['content_projects.read', null],
+    ];
+
+    private const MAX_LIMIT = 100;
+
+    public function __construct(
+        private readonly SiteAccess $siteAccess,
+        private readonly RetrievalExecutor $retrieval,
+        private readonly EvidenceContextBuilder $context,
+        private readonly StructuredRagPipeline $pipeline,
+        private readonly DatasetPackageWriter $datasets,
+        private readonly CatalogToolRouteAuthority $authority = new CatalogToolRouteAuthority(),
+    ) {}
+
+    public function listSites(ExternalAgentContext $context): array
+    {
+        $ids = $this->accessibleSiteIds($context);
+        $sites = $ids === [] ? [] : Site::query()->whereIn('id', $ids)->orderBy('id')->get(['id', 'domain', 'status'])
+            ->map(static fn (Site $site): array => [
+                'site_id' => (int) $site->id,
+                'site_ref' => 'site:'.$site->id,
+                'domain' => (string) $site->domain,
+                'status' => $site->status,
+            ])->values()->all();
+
+        return ['sites' => $sites, 'connection_site_id' => $context->scopedSiteId(), 'total' => count($sites)];
+    }
+
+    public function readData(ExternalAgentContext $context, array $arguments): array
+    {
+        $resource = is_string($arguments['resource'] ?? null) ? trim($arguments['resource']) : '';
+        if (! isset(self::RESOURCES[$resource])) {
+            throw new InvalidArgumentException('resource must be one of: '.implode(', ', array_keys(self::RESOURCES)).'.');
+        }
+        $siteId = $this->resolveSite($context, $arguments['site_id'] ?? null);
+        [$capability, $entityType] = self::RESOURCES[$resource];
+        $parameters = $this->parameters($resource, $entityType, $arguments);
+        if ($resource === 'articles' && in_array($parameters['task'] ?? null, ['low_score', 'high_score'], true)) {
+            $capability = 'seo_audit.worst_articles';
+        }
+        if (! AgentCapabilityCatalog::known($capability) || ! $this->authority->accepts($capability)
+            || AgentCapabilityCatalog::requiresConfirmation($capability)) {
+            throw new RuntimeException("Capability {$capability} is not available.", 503);
+        }
+
+        $scope = AgentProjectScope::site($siteId);
+        $decision = new RetrievalDecision(true, 'factual', $capability, [$capability], $resource, [$resource], $parameters, false, false, 'table', 'vi');
+        $built = $this->context->build($this->retrieval->execute($decision, $scope));
+        $source = $built->bundle->sources[0] ?? null;
+
+        return $this->sanitize([
+            'site_ref' => 'site:'.$siteId,
+            'resource' => $resource,
+            'capability' => $capability,
+            'parameters' => $parameters,
+            'status' => $source instanceof RetrievalSource ? $source->status : 'unavailable',
+            'reason' => $source instanceof RetrievalSource ? $source->reason : 'no_source_returned',
+            'request' => $source instanceof RetrievalSource ? $source->request : null,
+            'data' => $source instanceof RetrievalSource ? $source->data : null,
+            'limitations' => $built->limitations,
+            'context_budget' => $built->budget(),
+            'runtime_metrics' => ['php_peak_memory_bytes' => memory_get_peak_usage(true)],
+        ]);
+    }
+
+    public function prepareContext(ExternalAgentContext $context, array $arguments): array
+    {
+        $question = is_string($arguments['question'] ?? null) ? trim($arguments['question']) : '';
+        if ($question === '' || mb_strlen($question) > 2000) {
+            throw new InvalidArgumentException('question is required (max 2000 characters).');
+        }
+        $siteId = $this->resolveSite($context, $arguments['site_id'] ?? null);
+        $result = $this->pipeline->prepare(AgentProjectScope::site($siteId), $question, $this->history($arguments['history'] ?? null))->toArray();
+        if (($arguments['include_model_input'] ?? false) !== true) {
+            unset($result['model_input']);
+        }
+        if ($result['status'] === 'dataset_requested') {
+            $result['next_tool'] = 'seo.dataset_export';
+        }
+
+        return $this->sanitize([
+            'site_ref' => 'site:'.$siteId,
+            ...$result,
+            'runtime_metrics' => ['php_peak_memory_bytes' => memory_get_peak_usage(true)],
+        ]);
+    }
+
+    public function exportDataset(ExternalAgentContext $context, array $arguments): array
+    {
+        $siteId = $this->resolveSite($context, $arguments['site_id'] ?? null);
+        $parameters = [];
+        if (isset($arguments['limit'])) {
+            $parameters['limit_max'] = $this->positiveInt($arguments['limit'], 'limit');
+        }
+        if (is_string($arguments['status'] ?? null) && trim($arguments['status']) !== '') {
+            $parameters['status'] = mb_substr(trim($arguments['status']), 0, 32);
+        }
+        $manifest = $this->datasets->writeArticleInventory($siteId, $parameters);
+        unset($manifest['download_url']);
+        $manifest['next_tool'] = 'seo.dataset_read';
+
+        return ['dataset' => $manifest, 'runtime_metrics' => ['php_peak_memory_bytes' => memory_get_peak_usage(true)]];
+    }
+
+    public function readDataset(ExternalAgentContext $context, array $arguments): array
+    {
+        $id = is_string($arguments['dataset_id'] ?? null) ? trim($arguments['dataset_id']) : '';
+        $manifest = $this->datasets->manifest($id);
+        if ($manifest === null) {
+            throw new RuntimeException('Dataset not found or expired.', 404);
+        }
+        $siteId = preg_match('/^site:([1-9]\d*)$/', (string) ($manifest['site_ref'] ?? ''), $m) === 1 ? (int) $m[1] : 0;
+        if (! in_array($siteId, $this->accessibleSiteIds($context), true)) {
+            throw new RuntimeException('Dataset is outside connection scope.', 403);
+        }
+        $offset = isset($arguments['offset']) ? max(0, (int) $arguments['offset']) : 0;
+        $limit = isset($arguments['limit']) ? min(self::MAX_LIMIT, $this->positiveInt($arguments['limit'], 'limit')) : 50;
+        $page = $this->datasets->rows($id, $offset, $limit) ?? throw new RuntimeException('Dataset not found or expired.', 404);
+        unset($manifest['download_url']);
+
+        return ['dataset' => $manifest, 'offset' => $offset, 'returned' => count($page['rows']), 'next_offset' => $page['next_offset'], 'rows' => $page['rows']];
+    }
+
+    /** @return array<string, scalar> */
+    private function parameters(string $resource, ?string $entityType, array $arguments): array
+    {
+        $parameters = [];
+        if (isset($arguments['limit'])) {
+            $parameters['limit_max'] = min(self::MAX_LIMIT, $this->positiveInt($arguments['limit'], 'limit'));
+        }
+        if (isset($arguments['task'])) {
+            $task = is_string($arguments['task']) ? $arguments['task'] : '';
+            if ($resource !== 'articles' || ! in_array($task, ['low_score', 'high_score', 'relationship_context', 'improve'], true)) {
+                throw new InvalidArgumentException('task is only valid for resource=articles: low_score, high_score, relationship_context, improve.');
+            }
+            $parameters['task'] = $task;
+        }
+        foreach (['article_ref' => 'articles', 'topic_ref' => 'topics', 'keyword_ref' => 'keyword_inventory'] as $key => $owner) {
+            if (! isset($arguments[$key])) {
+                continue;
+            }
+            $prefix = substr($key, 0, -4);
+            if ($resource !== $owner || ! is_string($arguments[$key]) || preg_match('/^'.$prefix.':[1-9]\d*$/', $arguments[$key]) !== 1) {
+                throw new InvalidArgumentException("{$key} must be {$prefix}:<id> and is only valid for resource={$owner}.");
+            }
+            $parameters[$key] = $arguments[$key];
+            $parameters['entity_type'] = $prefix;
+        }
+        $query = is_string($arguments['query'] ?? null) ? trim($arguments['query']) : '';
+        if ($query !== '') {
+            if ($entityType === null) {
+                throw new InvalidArgumentException('query is only valid for resource=articles, keyword_inventory or topics.');
+            }
+            $parameters['entity_type'] = $entityType;
+            $parameters['entity_query'] = mb_substr($query, 0, 160);
+        }
+        if (in_array($arguments['search_mode'] ?? null, ['contains', 'exact_and_contains'], true)) {
+            $parameters['search_mode'] = $arguments['search_mode'];
+        }
+        if ($resource === 'articles') {
+            if (is_string($arguments['status'] ?? null) && trim($arguments['status']) !== '') {
+                $parameters['status'] = mb_substr(trim($arguments['status']), 0, 32);
+            }
+            if (($arguments['projection'] ?? null) === 'article_identity') {
+                $parameters['projection'] = 'article_identity';
+            }
+        }
+        if (isset($arguments['period'])) {
+            if ($resource !== 'content_projects' || ! is_string($arguments['period']) || preg_match('/^\d{4}-\d{2}$/', $arguments['period']) !== 1) {
+                throw new InvalidArgumentException('period must be YYYY-MM and is only valid for resource=content_projects.');
+            }
+            $parameters['period'] = $arguments['period'];
+        }
+
+        return $parameters;
+    }
+
+    private function resolveSite(ExternalAgentContext $context, mixed $raw): int
+    {
+        $requested = null;
+        if ($raw !== null && $raw !== '') {
+            $requested = $this->positiveInt($raw, 'site_id');
+        }
+        $requested ??= $context->effectiveSiteId();
+        $accessible = $this->accessibleSiteIds($context);
+        if ($requested === null || $requested <= 0) {
+            if (count($accessible) === 1) {
+                return $accessible[0];
+            }
+            throw new InvalidArgumentException('site_id is required; call seo.site_list to choose a website.');
+        }
+        if (! $context->connection->allowsSite($requested) || ! in_array($requested, $accessible, true)) {
+            throw new RuntimeException('Requested site is outside connection scope.', 403);
+        }
+
+        return $requested;
+    }
+
+    /** @return list<int> */
+    private function accessibleSiteIds(ExternalAgentContext $context): array
+    {
+        $ownerId = (int) ($context->accountOwnerId() ?? 0);
+        if ($ownerId <= 0) {
+            return [];
+        }
+        $ids = $this->siteAccess->accessibleSiteIds(fallbackOwnerId: $ownerId);
+        $scoped = $context->scopedSiteId();
+        if ($scoped !== null && $scoped > 0) {
+            $ids = in_array($scoped, $ids, true) ? [$scoped] : [];
+        }
+        sort($ids);
+
+        return array_values($ids);
+    }
+
+    /** @return list<array{role: string, content: string}> */
+    private function history(mixed $history): array
+    {
+        if (! is_array($history)) {
+            return [];
+        }
+        $safe = [];
+        foreach (array_slice(array_values($history), -6) as $item) {
+            if (! is_array($item)) {
+                continue;
+            }
+            $role = in_array($item['role'] ?? '', ['user', 'assistant'], true) ? (string) $item['role'] : 'user';
+            $content = trim((string) ($item['content'] ?? ''));
+            if ($content !== '') {
+                $safe[] = ['role' => $role, 'content' => mb_substr($content, 0, 1000)];
+            }
+        }
+
+        return $safe;
+    }
+
+    private function positiveInt(mixed $value, string $field): int
+    {
+        if (is_int($value) || (is_string($value) && ctype_digit($value))) {
+            $int = (int) $value;
+            if ($int > 0) {
+                return $int;
+            }
+        }
+        throw new InvalidArgumentException("{$field} must be a positive integer.");
+    }
+
+    /** @param array<string, mixed> $payload @return array<string, mixed> */
+    private function sanitize(array $payload): array
+    {
+        $clean = (new AgentPublicPayloadSanitizer())->sanitize($payload);
+
+        return is_array($clean) ? $clean : $payload;
+    }
+}

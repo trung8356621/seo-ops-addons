@@ -1435,6 +1435,8 @@ return [
         'external_agent_heading' => 'External Agent (Inbound MCP)',
         'external_agent_hint' => 'Cho phép AI Agent bên ngoài kết nối vào SEO-OPS qua MCP bằng API Key độc lập.',
         'external_agent_mcp_url' => 'MCP Server URL',
+        'external_agent_context_url' => 'Agent Context URL',
+        'external_agent_context_url_hint' => 'Danh mục bộ hướng dẫn công khai (không chứa API Key). Gửi cho AI để đọc hướng dẫn online hoặc tải ZIP mới nhất; AI mở lại URL này để kiểm tra bản cập nhật.',
         'external_agent_api_key' => 'External Agent API Key',
         'external_agent_site_scope' => 'Phạm vi site',
         'external_agent_all_sites' => 'Tất cả site thuộc quyền',

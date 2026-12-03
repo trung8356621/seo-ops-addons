@@ -121,8 +121,9 @@ final class ExternalAgentCtaContractTest extends TestCase
         self::assertStringContainsString('CTA_PLAN_CHANGED', $svc);
         self::assertStringContainsString("['no_placement', 'already_applied']", $svc);
         self::assertStringNotContainsString('->generate(', substr($svc, (int) strpos($svc, 'private function compileCta('), 2500));
-        // schema: still the same 8 tools, specialized.cta added.
-        self::assertSame(8, substr_count($mcp, "'name' => '") - substr_count($mcp, "'name' => '$"));
+        // schema: still the same 8 Content Project tools, specialized.cta added (read-only seo.* tools are listed separately).
+        $contentProjectTools = substr($mcp, 0, (int) strpos($mcp, 'private function seoAnalysisToolDefinitions('));
+        self::assertSame(8, substr_count($contentProjectTools, "'name' => '") - substr_count($contentProjectTools, "'name' => '$"));
         self::assertStringContainsString("'enum' => ['completed', 'failed', 'not_applicable']", $mcp);
     }
 }

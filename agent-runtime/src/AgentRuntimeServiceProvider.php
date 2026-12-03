@@ -150,6 +150,12 @@ final class AgentRuntimeServiceProvider extends ServiceProvider
                 $max > 0 ? $max : 2048,
             );
         });
+        if (interface_exists(\App\Api\ExternalAgent\Contracts\ExternalAgentSeoAnalysisProvider::class)) {
+            $this->app->bind(
+                \App\Api\ExternalAgent\Contracts\ExternalAgentSeoAnalysisProvider::class,
+                \Omnichannel\Addons\AgentRuntime\ExternalAgent\ExternalAgentSeoAnalysisService::class,
+            );
+        }
         $this->registerCapabilities();
         $this->app->singleton(SemanticRoutingSettingsSectionContributor::class);
     }

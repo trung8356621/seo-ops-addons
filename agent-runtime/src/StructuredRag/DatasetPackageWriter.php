@@ -117,6 +117,33 @@ final class DatasetPackageWriter
         return is_file($path) ? $path : null;
     }
 
+    /**
+     * Streams one page of rows from a live dataset (no full-file load).
+     *
+     * @return array{rows: list<array<string, mixed>>, next_offset: int|null}|null
+     */
+    public function rows(string $id, int $offset, int $limit): ?array
+    {
+        $path = $this->path($id);
+        if ($path === null) return null;
+        $offset = max(0, $offset);
+        $limit = max(1, min(100, $limit));
+        $file = new \SplFileObject($path, 'rb');
+        $file->seek($offset);
+        $rows = [];
+        while (! $file->eof() && count($rows) < $limit) {
+            $line = trim((string) $file->current());
+            $file->next();
+            if ($line === '') continue;
+            $decoded = json_decode($line, true);
+            if (is_array($decoded)) $rows[] = $decoded;
+        }
+        $next = $offset + count($rows);
+        $exported = (int) ($this->manifest($id)['exported'] ?? 0);
+
+        return ['rows' => $rows, 'next_offset' => $next < $exported ? $next : null];
+    }
+
     private function directory(): string
     {
         return storage_path('app/private/agent-qa-datasets');

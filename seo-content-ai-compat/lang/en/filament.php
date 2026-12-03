@@ -1436,6 +1436,8 @@ return [
         'external_agent_heading' => 'External Agent (Inbound MCP)',
         'external_agent_hint' => 'Allow an external AI agent to connect to SEO-OPS via MCP using an independent API key.',
         'external_agent_mcp_url' => 'MCP Server URL',
+        'external_agent_context_url' => 'Agent Context URL',
+        'external_agent_context_url_hint' => 'Public guide manifest (no API key). Give it to the AI to read the instructions online or download the latest ZIP; the AI re-checks this URL for updates.',
         'external_agent_api_key' => 'External Agent API Key',
         'external_agent_site_scope' => 'Site scope',
         'external_agent_all_sites' => 'All accessible sites',

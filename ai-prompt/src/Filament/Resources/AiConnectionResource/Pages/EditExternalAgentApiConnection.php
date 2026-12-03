@@ -77,6 +77,7 @@ class EditExternalAgentApiConnection extends ResourcePage implements HasForms
         $manager = app(ExternalAgentConnectionManager::class);
         $connection = $this->resolveConnection($this->recordId);
         $mcpUrl = $manager->mcpServerUrl();
+        $contextUrl = $manager->agentContextUrl();
 
         return $form
             ->schema([
@@ -114,6 +115,22 @@ class EditExternalAgentApiConnection extends ResourcePage implements HasForms
                                     ->icon('heroicon-o-clipboard-document')
                                     ->alpineClickHandler(function () use ($mcpUrl): string {
                                         $url = Js::from($mcpUrl);
+                                        $message = Js::from(__('seo-content-ai::filament.api_connections.copied'));
+
+                                        return "(async () => { await navigator.clipboard.writeText({$url}); \$tooltip({$message}, { timeout: 1500 }); })()";
+                                    })
+                            ),
+                        Forms\Components\TextInput::make('agent_context_url')
+                            ->label(__('seo-content-ai::filament.api_connections.external_agent_context_url'))
+                            ->helperText(__('seo-content-ai::filament.api_connections.external_agent_context_url_hint'))
+                            ->readOnly()
+                            ->dehydrated(false)
+                            ->suffixAction(
+                                FormInputAction::make('copy_agent_context_url')
+                                    ->label(__('seo-content-ai::filament.api_connections.copy'))
+                                    ->icon('heroicon-o-clipboard-document')
+                                    ->alpineClickHandler(function () use ($contextUrl): string {
+                                        $url = Js::from($contextUrl);
                                         $message = Js::from(__('seo-content-ai::filament.api_connections.copied'));
 
                                         return "(async () => { await navigator.clipboard.writeText({$url}); \$tooltip({$message}, { timeout: 1500 }); })()";
@@ -406,6 +423,7 @@ class EditExternalAgentApiConnection extends ResourcePage implements HasForms
     {
         $this->form->fill([
             'mcp_server_url' => app(ExternalAgentConnectionManager::class)->mcpServerUrl(),
+            'agent_context_url' => app(ExternalAgentConnectionManager::class)->agentContextUrl(),
             'revealed_api_key_display' => (string) ($this->revealedApiKey ?? ''),
             'name' => (string) $connection->name,
             'status' => (string) $connection->status,

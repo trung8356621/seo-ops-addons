@@ -81,6 +81,16 @@ final class StructuredRagPipelineTest extends TestCase
         self::assertArrayNotHasKey('topic_ref', $query->parameters);
     }
 
+    public function test_current_quoted_entity_replaces_typed_entity_from_history(): void
+    {
+        $query = (new QueryUnderstandingService())->understand('Vậy từ khóa "balo chống nước" này gắn bài nào?', [
+            ['role' => 'user', 'content' => 'Phân tích article:42'],
+        ]);
+        self::assertArrayNotHasKey('article_ref', $query->parameters);
+        self::assertSame('keyword', $query->parameters['entity_type']);
+        self::assertSame('balo chống nước', $query->parameters['entity_query']);
+    }
+
     public function test_strongest_assets_use_descending_ranking(): void
     {
         $query = (new QueryUnderstandingService())->understand('Tìm tài sản SEO mạnh nhất của website.');
