@@ -89,6 +89,30 @@
       "nullable": true,
       "max_length": 100,
       "allowed_source": ["site_context", "runtime"]
+    },
+    "internal_vocabulary": {
+      "type": "string",
+      "required": false,
+      "nullable": true,
+      "max_length": 20000,
+      "allowed_source": ["runtime"],
+      "label": "Task 1B.2 internal vocabulary markdown ({{internal_vocabulary}})"
+    },
+    "vocabulary_gaps": {
+      "type": "string",
+      "required": false,
+      "nullable": true,
+      "max_length": 20000,
+      "allowed_source": ["runtime"],
+      "label": "Task 1B.2 free slots per group ({{vocabulary_gaps}})"
+    },
+    "vocabulary_existing": {
+      "type": "string",
+      "required": false,
+      "nullable": true,
+      "max_length": 20000,
+      "allowed_source": ["runtime"],
+      "label": "Task 1B.2 existing phrases to avoid ({{vocabulary_existing}})"
     }
   },
 
@@ -122,7 +146,10 @@
       { "key": "topic", "required": false },
       { "key": "site_description", "required": false },
       { "key": "tone", "required": false },
-      { "key": "language", "required": false }
+      { "key": "language", "required": false },
+      { "key": "internal_vocabulary", "required": false },
+      { "key": "vocabulary_gaps", "required": false },
+      { "key": "vocabulary_existing", "required": false }
     ]
   },
 
