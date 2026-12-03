@@ -8,7 +8,9 @@
  * - save conflict / save failure => no confirm (the conflict guard stays in charge; nothing is overwritten);
  * - the link already in the article is never rolled back; a failed confirm is retried (server is idempotent)
  *   and a retry never inserts the link again;
- * - pending items survive a panel remount (sessionStorage, per article).
+ * - pending items survive a panel remount (sessionStorage, per article);
+ * - Feedback State never locks Link State: removing a link keeps accumulated membership (no un-confirm), and an
+ *   unsaved link that was replaced/removed is superseded — its old URL is never confirmed.
  */
 
 export const FEEDBACK_STATE = Object.freeze({
@@ -19,6 +21,24 @@ export const FEEDBACK_STATE = Object.freeze({
     SAVE_FAILED: 'save_failed',
     CONFIRM_FAILED: 'confirm_failed',
 });
+
+function hrefKey(href) {
+    return String(href ?? '').trim().replace(/\/+$/, '').toLowerCase();
+}
+
+function anchorKey(text) {
+    return String(text ?? '').normalize('NFC').toLowerCase().replace(/\s+/g, ' ').trim();
+}
+
+/** Same anchor text + same URL. */
+function sameAnchor(a, b) {
+    return hrefKey(a?.href) === hrefKey(b?.href) && anchorKey(a?.anchor_text) === anchorKey(b?.anchor_text);
+}
+
+/** Same anchor, URL and target article. */
+function sameLink(a, b) {
+    return sameAnchor(a, b) && Number(a?.target_article_id ?? 0) === Number(b?.target_article_id ?? 0);
+}
 
 /** Errors where the next acknowledged save may still carry the link (autosave raced the insert). */
 const WAIT_NEXT_ACK = new Set(['link_not_persisted', 'document_version_behind']);
@@ -31,9 +51,10 @@ const MAX_ACK_ATTEMPTS = 3;
  *   getConfirmedVersion: () => number|null,
  *   target?: EventTarget,
  *   storage?: Storage|null,
+ *   isLinkCurrent?: (link: Record<string, unknown>) => boolean,
  * }} options
  */
-export function createSemanticTagFeedback({ articleId, confirm, getConfirmedVersion, target, storage }) {
+export function createSemanticTagFeedback({ articleId, confirm, getConfirmedVersion, target, storage, isLinkCurrent }) {
     const events = target ?? (typeof window !== 'undefined' ? window : null);
     const store = storage === undefined ? (typeof sessionStorage !== 'undefined' ? sessionStorage : null) : storage;
     const storageKey = `seo-semantic-tag-feedback:${Number(articleId) || 0}`;
@@ -74,6 +95,12 @@ export function createSemanticTagFeedback({ articleId, confirm, getConfirmedVers
     const send = async (id, version) => {
         const item = items.get(id);
         if (!item || item.state === FEEDBACK_STATE.CONFIRMING || item.state === FEEDBACK_STATE.CONFIRMED) {
+            return;
+        }
+        // The link was replaced or removed in the editor before this save: never confirm the old URL.
+        if (typeof isLinkCurrent === 'function' && !isLinkCurrent(item.link)) {
+            items.delete(id);
+            emit();
             return;
         }
         update(id, { state: FEEDBACK_STATE.CONFIRMING, ackAttempts: (item.ackAttempts ?? 0) + 1 });
@@ -161,6 +188,22 @@ export function createSemanticTagFeedback({ articleId, confirm, getConfirmedVers
          * @returns {string} feedback id
          */
         enqueue(entry) {
+            const existing = [...items.values()].find((item) => sameLink(item.link, entry.link));
+            if (existing) {
+                // Same link again (re-insert / rapid clicks): one item. Confirmed membership stays confirmed.
+                if (existing.state !== FEEDBACK_STATE.CONFIRMED && existing.state !== FEEDBACK_STATE.CONFIRMING) {
+                    items.set(existing.id, {
+                        ...existing,
+                        state: FEEDBACK_STATE.WAITING_SAVE,
+                        baseVersion: Number(entry.baseVersion ?? 0) || 0,
+                        tag: entry.tag,
+                        ackAttempts: 0,
+                        error: null,
+                    });
+                    emit();
+                }
+                return existing.id;
+            }
             const id = `fb-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
             items.set(id, {
                 id,
@@ -195,6 +238,26 @@ export function createSemanticTagFeedback({ articleId, confirm, getConfirmedVers
                 return;
             }
             update(id, { state: FEEDBACK_STATE.WAITING_SAVE, error: null });
+        },
+        /**
+         * Drop not-yet-confirmed items for a link that was replaced or removed (an in-flight confirm is left to
+         * the server, which re-checks the saved content). Confirmed items stay: membership is not undone.
+         *
+         * @param {{ href?: string, anchor_text?: string }} link
+         * @returns {number} removed count
+         */
+        supersede(link) {
+            let removed = 0;
+            for (const item of [...items.values()]) {
+                if (item.state !== FEEDBACK_STATE.CONFIRMED && item.state !== FEEDBACK_STATE.CONFIRMING && sameAnchor(item.link, link)) {
+                    items.delete(item.id);
+                    removed += 1;
+                }
+            }
+            if (removed > 0) {
+                emit();
+            }
+            return removed;
         },
         dismiss(id) {
             if (items.delete(id)) {

@@ -5,6 +5,7 @@ import BlockEditorResizeHandle, { useBlockEditorHeight } from './BlockEditorResi
 import { EditorInspectorBubbleHost } from '../editor/host/EditorInspectorBubbleHost';
 import ArticleHtmlInspectorModal from './ArticleHtmlInspectorModal';
 import { resolveLinkEditorAnchorRect } from '../utils/linkEditorAnchor';
+import { phraseOccurrenceKey } from '../utils/editorPhraseOccurrence';
 import {
     normalizeInlineLinks,
     analyzeInlineLinks,
@@ -335,6 +336,35 @@ function ActiveBlockEditor({
         editor.view.dom.addEventListener('click', onLinkClick, true);
         return () => editor.view.dom.removeEventListener('click', onLinkClick, true);
     }, [editor]);
+
+    // Internal Link panel: open THIS link editor bubble on one anchor (same path as clicking the link).
+    useEffect(() => {
+        if (!editor) return undefined;
+
+        const onOpenLinkBubble = (event) => {
+            const detail = event?.detail ?? {};
+            if (detail.handled || String(detail.blockId ?? '') !== String(block?.id ?? '') || editor.isDestroyed) return;
+            const href = String(detail.href ?? '').trim();
+            const textKey = phraseOccurrenceKey(String(detail.text ?? ''));
+            const anchors = Array.from(editor.view.dom.querySelectorAll('a[href]')).filter((a) => (
+                String(a.getAttribute('href') ?? '').trim() === href && (textKey === '' || phraseOccurrenceKey(a.textContent ?? '') === textKey)
+            ));
+            const link = anchors[Math.max(0, Number(detail.index) || 0)] ?? anchors[0];
+            if (!link) return;
+
+            detail.handled = true;
+            const start = editor.view.posAtDOM(link, 0);
+            const end = editor.view.posAtDOM(link, link.childNodes.length);
+            editor.chain().focus().setTextSelection({ from: start, to: end }).run();
+            const rect = resolveLinkEditorAnchorRect(editor);
+            if (rect) {
+                setLinkAnchor(rect);
+            }
+        };
+
+        window.addEventListener('seo-editor-open-link-bubble', onOpenLinkBubble);
+        return () => window.removeEventListener('seo-editor-open-link-bubble', onOpenLinkBubble);
+    }, [editor, block?.id]);
 
     useEffect(() => {
         if (!editor || editor.isDestroyed || focusHeadingIndex == null) {

@@ -6,7 +6,7 @@ import {
 } from './articlePlainTextRange';
 import { SEO_EDITOR_LINK_CLASS, stripEditorTransientMarkup } from './articleEditorTransientMarkup';
 import { normalizeInlineLinks, SEO_LINK_DEFAULT_ATTRS } from './inlineLinkNormalizer';
-import { resolveOccurrenceRangeInRoot } from './editorPhraseOccurrence';
+import { occurrenceRunsFromDom, phraseAnchorsInRuns, resolveOccurrenceRangeInRoot } from './editorPhraseOccurrence';
 
 /**
  * Thay lần xuất hiện đầu tiên của searchText bằng text thuần (không link).
@@ -278,6 +278,35 @@ export function wrapUnlinkedPhraseOccurrence(html, phrase, href, occurrenceIndex
         replaced: ok,
         matchedText: ok ? hit.matchedText : '',
     };
+}
+
+/**
+ * Change the href of ONE existing phrase anchor (editorPhraseOccurrence Link State SSOT) — only the attribute:
+ * no new <a>, no nesting, text and inline formatting untouched. Stale guard: the anchor must still carry
+ * `fromHref`, otherwise nothing changes.
+ *
+ * @param {string} html block HTML
+ * @param {string} phrase
+ * @param {number} anchorIndex block-local phrase-anchor index
+ * @param {string} fromHref
+ * @param {string} toHref
+ * @returns {{ html: string, replaced: boolean }}
+ */
+export function setPhraseAnchorHref(html, phrase, anchorIndex, fromHref, toHref) {
+    const to = String(toHref ?? '').trim();
+    if (!to || !html || typeof DOMParser === 'undefined') {
+        return { html, replaced: false };
+    }
+    const doc = new DOMParser().parseFromString(html, 'text/html');
+    const runs = occurrenceRunsFromDom(doc.body);
+    const hit = phraseAnchorsInRuns(runs, phrase)[Math.max(0, Number(anchorIndex) || 0)];
+    const anchor = hit ? runs[hit.runIndex]?.nodes?.[0]?.node?.parentElement?.closest?.('a[href]') : null;
+    if (!anchor || hit.href !== String(fromHref ?? '').trim()) {
+        return { html, replaced: false };
+    }
+    anchor.setAttribute('href', to);
+
+    return { html: normalizeInlineLinks(stripEditorTransientMarkup(doc.body.innerHTML)), replaced: true };
 }
 
 export function wrapFirstPlainTextWithLink(html, phrase, href) {

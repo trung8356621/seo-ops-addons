@@ -29,7 +29,7 @@ import {
     normalizeLinkLabel,
 } from '../utils/articleLinkSuggestionFilter';
 import { isCtaPlainTextType } from '../utils/ctaLinkFormat';
-import { applyLinkToPhraseOccurrence, replaceFirstPlainTextWithLink, replaceFirstPlainTextWithText, wrapPlainTextWithLinkInBlocks, wrapUnlinkedPhraseOccurrence } from '../utils/articleLinkInsert';
+import { applyLinkToPhraseOccurrence, replaceFirstPlainTextWithLink, replaceFirstPlainTextWithText, setPhraseAnchorHref, wrapPlainTextWithLinkInBlocks, wrapUnlinkedPhraseOccurrence } from '../utils/articleLinkInsert';
 import { resolveSuggestionInsertMatch } from '../utils/suggestedInternalLinkInsertMatch';
 import { saveDraft } from '../utils/articleEditorStorage';
 import { SEO_LINK_DEFAULT_ATTRS } from '../utils/inlineLinkNormalizer';
@@ -884,6 +884,71 @@ export default function useArticleEditorLinksAndSnippets({ activeBlockId, active
         },
         [commitActiveBlock, scheduleAutosave],
     );
+
+    /**
+     * Internal Link "Đổi link": change only the href of one phrase anchor (same block-update + autosave path
+     * as the sidebar insert/remove). Returns { ok } so the panel can update feedback only on a real change.
+     */
+    const setInternalLinkHrefInContent = useCallback(
+        (detail) => {
+            if (!assertWritableEditorSession('link_insert_blocked')) {
+                return { ok: false };
+            }
+            const blockId = String(detail?.blockId ?? '').trim();
+            const fromHref = String(detail?.from_href ?? '').trim();
+            const href = String(detail?.href ?? '').trim();
+            const phrase = String(detail?.phrase ?? '').trim();
+            if (!blockId || !fromHref || !href || !phrase) {
+                return { ok: false };
+            }
+
+            commitActiveBlock();
+            const block = blocksRef.current.find((item) => item.id === blockId);
+            const { html, replaced } = setPhraseAnchorHref(String(block?.content ?? ''), phrase, detail?.anchor_index, fromHref, href);
+            if (!replaced) {
+                window.dispatchEvent(new CustomEvent('seo-article-editor-notify', {
+                    detail: {
+                        title: t('links_remove_not_found_title'),
+                        body: t('links_remove_not_found_body', { label: phrase }),
+                        status: 'warning',
+                    },
+                }));
+                return { ok: false };
+            }
+
+            const nextBlocks = blocksRef.current.map((item) => (item.id === blockId ? { ...item, content: html } : item));
+            if (activeBlockIdRef.current === blockId) {
+                const editor = blockEditorsRef.current.get(blockId);
+                if (editor && !editor.isDestroyed) {
+                    editor.commands.setContent(html, { emitUpdate: false, parseOptions: TIPTAP_HTML_PARSE_OPTIONS });
+                }
+            }
+            blocksRef.current = nextBlocks;
+            setBlocks(nextBlocks);
+            setExtractedLinks((prev) => {
+                const current = prev && typeof prev === 'object' ? prev : { internal: [], external: [] };
+                const fromKey = normalizeHrefForCompare(fromHref);
+                const textKey = normalizeLinkLabel(phrase);
+
+                return {
+                    ...current,
+                    internal: (Array.isArray(current.internal) ? current.internal : []).map((item) => (
+                        normalizeHrefForCompare(item?.href) === fromKey && normalizeLinkLabel(item?.text) === textKey
+                            ? { ...item, href }
+                            : item
+                    )),
+                };
+            });
+            scheduleAutosave();
+
+            return { ok: true };
+        },
+        [commitActiveBlock, scheduleAutosave],
+    );
+
+    useEffect(() => {
+        editorHostActionsRef.current.setInternalLinkHref = setInternalLinkHrefInContent;
+    }, [editorHostActionsRef, setInternalLinkHrefInContent]);
 
     const insertCtaLinkIntoContent = useCallback(
         (detail) => {

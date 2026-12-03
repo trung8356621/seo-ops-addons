@@ -372,6 +372,50 @@ export function enumeratePhraseOccurrences(runs, phrase) {
 }
 
 /**
+ * Link State SSOT: anchors whose WHOLE text is the phrase (the anchors Internal Link creates/changes).
+ * A longer link that merely contains the phrase is not one of them. `index` is block-local in document order.
+ *
+ * @param {Array<{ text: string, linked: boolean, href: string, heading: boolean }>} runs
+ * @param {string} phrase
+ * @returns {Array<{ index: number, runIndex: number, href: string, matchedText: string }>}
+ */
+export function phraseAnchorsInRuns(runs, phrase) {
+    const key = phraseOccurrenceKey(phrase);
+    const out = [];
+    if (key === '') {
+        return out;
+    }
+    (Array.isArray(runs) ? runs : []).forEach((run, runIndex) => {
+        if (run.linked && run.href !== '' && phraseOccurrenceKey(run.text) === key) {
+            out.push({ index: out.length, runIndex, href: run.href, matchedText: run.text.trim() });
+        }
+    });
+
+    return out;
+}
+
+/**
+ * @param {Array<{ id?: string, type?: string, content?: string }>} blocks
+ * @param {string} phrase
+ * @param {(html: string) => Array<any>} [runsOf] optional cached run parser
+ * @returns {Array<{ blockId: string, index: number, href: string, matchedText: string }>}
+ */
+export function phraseAnchorsInBlocks(blocks, phrase, runsOf = occurrenceRunsFromHtml) {
+    const out = [];
+    (Array.isArray(blocks) ? blocks : []).forEach((block) => {
+        const blockId = String(block?.id ?? '').trim();
+        if (block?.type === 'image' || blockId === '') {
+            return;
+        }
+        for (const anchor of phraseAnchorsInRuns(runsOf(String(block?.content ?? '')), phrase)) {
+            out.push({ blockId, index: anchor.index, href: anchor.href, matchedText: anchor.matchedText });
+        }
+    });
+
+    return out;
+}
+
+/**
  * Occurrences of one phrase in one block of HTML.
  *
  * @param {string} html
@@ -473,6 +517,82 @@ export function resolveOccurrenceRangeInRoot(root, phrase, index = 0) {
     const mapped = mapRunRange(runs[hit.runIndex], hit.from, hit.to);
 
     return mapped ? { ...mapped, matchedText: hit.matchedText } : null;
+}
+
+function editorRootOf(blockId) {
+    if (typeof document === 'undefined') {
+        return null;
+    }
+    const slot = document.querySelector(`[data-seo-block-id="${CSS.escape(String(blockId))}"]`);
+
+    return slot ? (slot.querySelector('.ProseMirror') ?? slot) : null;
+}
+
+/**
+ * Put the editor selection on one unlinked occurrence (mounted TipTap block): ProseMirror adopts the DOM
+ * selection of its focused root, so "Chèn link" can then act on exactly this occurrence.
+ *
+ * @returns {boolean}
+ */
+export function selectPhraseOccurrence(blockId, phrase, index = 0) {
+    const root = editorRootOf(blockId);
+    if (!root || !root.classList?.contains('ProseMirror')) {
+        return false;
+    }
+    const hit = resolveOccurrenceRangeInRoot(root, phrase, index);
+    const selection = window.getSelection?.();
+    if (!hit || !selection) {
+        return false;
+    }
+    const range = document.createRange();
+    range.setStart(hit.startNode, hit.startOffset);
+    range.setEnd(hit.endNode, hit.endOffset);
+    root.focus?.({ preventScroll: true });
+    selection.removeAllRanges();
+    selection.addRange(range);
+
+    return true;
+}
+
+/**
+ * The unlinked occurrence of `phrase` that the current editor selection/caret is on, or null.
+ *
+ * @param {string} phrase
+ * @returns {{ blockId: string, index: number }|null}
+ */
+export function focusedPhraseOccurrence(phrase) {
+    const selection = typeof window !== 'undefined' ? window.getSelection?.() : null;
+    if (!selection || selection.rangeCount === 0) {
+        return null;
+    }
+    const node = selection.anchorNode;
+    const el = node && node.nodeType === 3 ? node.parentElement : node;
+    const slot = el?.closest?.('[data-seo-block-id]');
+    if (!slot) {
+        return null;
+    }
+    const root = slot.querySelector('.ProseMirror') ?? slot;
+    if (!root.contains(el)) {
+        return null;
+    }
+    const current = selection.getRangeAt(0);
+    const runs = occurrenceRunsFromDom(root);
+    for (const hit of enumeratePhraseOccurrences(runs, phrase).eligible) {
+        const mapped = mapRunRange(runs[hit.runIndex], hit.from, hit.to);
+        if (!mapped) {
+            continue;
+        }
+        const range = document.createRange();
+        range.setStart(mapped.startNode, mapped.startOffset);
+        range.setEnd(mapped.endNode, mapped.endOffset);
+        // Overlap: selection start not after the occurrence and selection end not before it.
+        if (range.comparePoint(current.startContainer, current.startOffset) <= 0
+            && range.comparePoint(current.endContainer, current.endOffset) >= 0) {
+            return { blockId: String(slot.getAttribute('data-seo-block-id') ?? ''), index: hit.index };
+        }
+    }
+
+    return null;
 }
 
 const HIGHLIGHT_NAME = 'seo-internal-link-occurrence';

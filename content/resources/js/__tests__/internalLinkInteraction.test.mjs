@@ -1,0 +1,164 @@
+/**
+ * Internal Link Interaction UX hotfix — smart primary action + Link State / Feedback State separation.
+ */
+import assert from 'node:assert/strict';
+import { describe, it } from 'node:test';
+import { internalLinkRowState } from '../utils/internalLinkRowState.js';
+import { phraseAnchorsInBlocks, phraseOccurrencesInBlocks } from '../utils/editorPhraseOccurrence.js';
+import { createSemanticTagFeedback, FEEDBACK_STATE } from '../utils/semanticTagFeedback.js';
+
+const A = 'https://s.test/may-balo-a';
+const B = 'https://s.test/may-balo-b';
+const C = 'https://s.test/may-balo-c';
+const tick = () => new Promise((resolve) => setTimeout(resolve, 0));
+
+describe('internalLinkRowState (Link State only)', () => {
+    it('A/B: unlinked phrase -> Locate, or Insert when the selection is on an occurrence', () => {
+        const base = { targetUrl: A, candidateUrls: [A, B], anchors: [] };
+        assert.equal(internalLinkRowState({ ...base, focused: null }).kind, 'locate');
+        const focused = internalLinkRowState({ ...base, focused: { blockId: 'b1', index: 0 } });
+        assert.equal(focused.kind, 'insert');
+        assert.equal(focused.canRemove, false, 'remove only when a link really exists');
+    });
+
+    it('C: linked to this target with several candidates -> Change to the next one, wraps to the first', () => {
+        const anchor = { blockId: 'b1', index: 0, href: A, matchedText: 'may balo' };
+        let row = internalLinkRowState({ targetUrl: A, candidateUrls: [A, B, C], anchors: [anchor], focused: null });
+        assert.deepEqual([row.kind, row.nextUrl, row.position, row.total, row.canRemove], ['change', B, 1, 3, true]);
+        row = internalLinkRowState({ targetUrl: C, candidateUrls: [A, B, C], anchors: [{ ...anchor, href: `${C}/` }], focused: null });
+        assert.deepEqual([row.kind, row.nextUrl, row.position], ['change', A, 3], 'end of list wraps; trailing slash is the same URL');
+    });
+
+    it('C: linked to another candidate -> this row switches the link to its own target, remove stays on the linked row', () => {
+        const row = internalLinkRowState({ targetUrl: B, candidateUrls: [A, B], anchors: [{ blockId: 'b1', index: 0, href: A, matchedText: 'may balo' }], focused: null });
+        assert.deepEqual([row.kind, row.nextUrl, row.canRemove], ['change', B, false]);
+    });
+
+    it('D: linked with a single candidate -> View link', () => {
+        const row = internalLinkRowState({ targetUrl: A, candidateUrls: [A], anchors: [{ blockId: 'b1', index: 0, href: A, matchedText: 'may balo' }], focused: null });
+        assert.deepEqual([row.kind, row.canRemove], ['view', true]);
+    });
+
+    it('E: after the link is removed the row is actionable again (no memory of the past confirm)', () => {
+        const linked = internalLinkRowState({ targetUrl: A, candidateUrls: [A], anchors: [{ blockId: 'b1', index: 0, href: A, matchedText: 'may balo' }], focused: null });
+        assert.equal(linked.kind, 'view');
+        const removed = internalLinkRowState({ targetUrl: A, candidateUrls: [A], anchors: [], focused: { blockId: 'b1', index: 0 } });
+        assert.equal(removed.kind, 'insert');
+    });
+
+    it('a manual / external link on the phrase is not treated as an Internal Link candidate', () => {
+        const row = internalLinkRowState({ targetUrl: A, candidateUrls: [A], anchors: [{ blockId: 'b1', index: 0, href: 'https://other.test/x', matchedText: 'may balo' }], focused: null });
+        assert.equal(row.kind, 'locate');
+    });
+});
+
+describe('phraseAnchorsInBlocks (Link State SSOT)', () => {
+    const blocks = [
+        { id: 'b1', content: `<p>Xưởng <a href="${A}"><strong>may balo</strong></a> uy tín, <a href="${B}">may balo giá rẻ</a>.</p>` },
+        { id: 'b2', content: `<p>Lại nói <a href="${C}">May  Balo</a> và may balo chưa link.</p>` },
+    ];
+
+    it('only anchors whose whole text is the phrase; formatting inside the anchor is fine', () => {
+        const anchors = phraseAnchorsInBlocks(blocks, 'may balo');
+        assert.deepEqual(anchors.map((a) => [a.blockId, a.index, a.href]), [['b1', 0, A], ['b2', 0, C]]);
+        assert.equal(anchors[0].matchedText, 'may balo');
+    });
+
+    it('unlinked occurrences and phrase anchors are disjoint (a linked occurrence is never an insert target)', () => {
+        const found = phraseOccurrencesInBlocks(blocks, 'may balo');
+        assert.equal(found.unlinked, 1);
+        assert.equal(found.occurrences[0].blockId, 'b2');
+    });
+});
+
+function feedbackSetup({ linkPresent = () => true } = {}) {
+    const target = new EventTarget();
+    const calls = [];
+    let version = 7;
+    const feedback = createSemanticTagFeedback({
+        articleId: 42,
+        target,
+        storage: null,
+        getConfirmedVersion: () => version,
+        isLinkCurrent: (link) => linkPresent(link),
+        confirm: async (payload) => {
+            calls.push(payload);
+            return { ok: true, httpStatus: 200, error: null, data: {} };
+        },
+    });
+    const ack = (v) => {
+        version = v;
+        target.dispatchEvent(new CustomEvent('seo-article-document-version-acknowledged', { detail: { version: v, articleId: 42 } }));
+    };
+    const entry = (href, id) => ({
+        baseVersion: 7,
+        link: { href, anchor_text: 'may balo', target_article_id: id },
+        tag: { label: 'may balo', phrases: [{ phrase: 'may balo' }] },
+    });
+
+    return { calls, feedback, ack, entry };
+}
+
+describe('semanticTagFeedback — Link State changes', () => {
+    it('switching targets before the save: only the final URL is confirmed', async () => {
+        let current = A;
+        const { calls, feedback, ack, entry } = feedbackSetup({ linkPresent: (link) => link.href === current });
+        feedback.enqueue(entry(A, 1));
+        feedback.supersede({ href: A, anchor_text: 'may balo' });
+        current = B;
+        feedback.enqueue(entry(B, 2));
+        feedback.supersede({ href: B, anchor_text: 'May Balo' });
+        current = C;
+        feedback.enqueue(entry(C, 3));
+        ack(8);
+        await tick();
+        assert.deepEqual(calls.map((c) => c.link.href), [C]);
+        assert.equal(feedback.list().length, 1);
+    });
+
+    it('an URL replaced in the editor (e.g. Link Modal) without supersede is still never confirmed', async () => {
+        const { calls, feedback, ack, entry } = feedbackSetup({ linkPresent: () => false });
+        feedback.enqueue(entry(A, 1));
+        ack(8);
+        await tick();
+        assert.equal(calls.length, 0);
+        assert.equal(feedback.list().length, 0);
+    });
+
+    it('removing a confirmed link keeps the confirmed membership (no un-confirm, item stays)', async () => {
+        const { calls, feedback, ack, entry } = feedbackSetup();
+        feedback.enqueue(entry(A, 1));
+        ack(8);
+        await tick();
+        assert.equal(feedback.supersede({ href: A, anchor_text: 'may balo' }), 0);
+        assert.equal(feedback.list()[0].state, FEEDBACK_STATE.CONFIRMED);
+        assert.equal(calls.length, 1);
+    });
+
+    it('re-inserting / rapid repeated enqueue of the same link never creates a duplicate confirm', async () => {
+        const { calls, feedback, ack, entry } = feedbackSetup();
+        const first = feedback.enqueue(entry(A, 1));
+        assert.equal(feedback.enqueue(entry(A, 1)), first);
+        ack(8);
+        await tick();
+        assert.equal(feedback.enqueue(entry(A, 1)), first, 'already confirmed: no new item');
+        ack(9);
+        await tick();
+        assert.equal(calls.length, 1);
+    });
+
+    it('conflict still never confirms', async () => {
+        const target = new EventTarget();
+        const calls = [];
+        const feedback = createSemanticTagFeedback({
+            articleId: 42, target, storage: null, getConfirmedVersion: () => 7, isLinkCurrent: () => true,
+            confirm: async (p) => { calls.push(p); return { ok: true, httpStatus: 200, error: null, data: {} }; },
+        });
+        feedback.enqueue({ baseVersion: 7, link: { href: A, anchor_text: 'may balo', target_article_id: 1 }, tag: {} });
+        target.dispatchEvent(new CustomEvent('article-editor-save-finished', { detail: { conflict: true } }));
+        target.dispatchEvent(new CustomEvent('seo-article-document-version-acknowledged', { detail: { version: 8, articleId: 42 } }));
+        await tick();
+        assert.equal(calls.length, 0);
+        assert.equal(feedback.list()[0].state, FEEDBACK_STATE.SAVE_CONFLICT);
+    });
+});
