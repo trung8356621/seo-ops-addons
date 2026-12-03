@@ -98,6 +98,12 @@ function currentEditorBlocks() {
 
 /** Parsed runs per block HTML (re-renders on every editor/selection change must not re-parse everything). */
 const runsCache = new Map();
+/**
+ * Panel view state per article for this page session (selected group, target results, expanded chips).
+ * Switching widgets unmounts the Link Assistant body; coming back must not lose groups or search results.
+ * Results keep their members signature, so a changed group still shows as stale.
+ */
+const panelMemory = new Map();
 function cachedRuns(html) {
     let runs = runsCache.get(html);
     if (!runs) {
@@ -247,14 +253,15 @@ export default function InternalLinkPanel({ articleId, siteId, language = '', op
     const [reason, setReason] = useState('');
     const [tags, setTags] = useState([]);
     const [contentStale, setContentStale] = useState(false);
-    const [selectedRef, setSelectedRef] = useState('');
+    const remembered = panelMemory.get(Number(articleId)) ?? null;
+    const [selectedRef, setSelectedRef] = useState(() => remembered?.selectedRef ?? '');
     const [query, setQuery] = useState('');
-    const [expanded, setExpanded] = useState(false);
+    const [expanded, setExpanded] = useState(() => Boolean(remembered?.expanded));
     const [editing, setEditing] = useState(null); // { key, value, error }
     const [memberError, setMemberError] = useState('');
     const [activeMember, setActiveMember] = useState('');
     const [confirmRefresh, setConfirmRefresh] = useState(false);
-    const [targets, setTargets] = useState({}); // tagRef -> { loading, status, reason, results, signature, error }
+    const [targets, setTargets] = useState(() => remembered?.targets ?? {}); // tagRef -> { loading, status, reason, results, signature, error }
     const [feedbackItems, setFeedbackItems] = useState([]);
     const [blocksTick, setBlocksTick] = useState(0);
     const [busyRow, setBusyRow] = useState(''); // row key of the link action in flight ('' = idle)
@@ -267,6 +274,14 @@ export default function InternalLinkPanel({ articleId, siteId, language = '', op
     const feedbackRef = useRef(null);
     const tagsRef = useRef(tags);
     tagsRef.current = tags;
+
+    useEffect(() => {
+        if (!articleId) {
+            return;
+        }
+        const settled = Object.fromEntries(Object.entries(targets).filter(([, entry]) => entry && !entry.loading && !entry.error));
+        panelMemory.set(Number(articleId), { selectedRef, expanded, contentStale, targets: settled });
+    }, [articleId, selectedRef, expanded, contentStale, targets]);
 
     const cacheKeyFor = useCallback(
         (html) => `${articleId}|${siteId}|${language}|${clientContentHash(html)}`,
@@ -405,10 +420,12 @@ export default function InternalLinkPanel({ articleId, siteId, language = '', op
             if (session && Array.isArray(session.tags) && session.tags.length > 0 && session.status !== 'unavailable') {
                 // Same content: reuse. Changed content with user edits: keep the edits, verify on action.
                 const edited = session.tags.some((tag) => tag.edited);
-                if (session.key === key || edited) {
+                // Remounted after a widget switch in this page session: keep groups + results as they were.
+                if (session.key === key || edited || remembered) {
                     setTags(session.tags);
-                    setSelectedRef(session.tags[0]?.ref ?? '');
-                    setContentStale(session.key !== key);
+                    // Keep the group the user had selected before switching widgets.
+                    setSelectedRef((current) => (session.tags.some((tag) => tag.ref === current) ? current : (session.tags[0]?.ref ?? '')));
+                    setContentStale(remembered ? Boolean(remembered.contentStale) : session.key !== key);
                     setPhase('ready');
                     return;
                 }

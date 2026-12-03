@@ -180,6 +180,9 @@ function buildSuggestionsInputKey(articleId, content) {
     return `${articleId}|${focus}|${text.length}|${hash >>> 0}`;
 }
 
+/** Section open state per article for this page session (Link Assistant body unmounts on widget switch). */
+const linkSectionMemory = new Map();
+
 export default function ArticleLinksSidebar({
     articleId: articleIdProp = null,
     siteId: siteIdProp = null,
@@ -221,8 +224,15 @@ export default function ArticleLinksSidebar({
     });
     const [activeKey, setActiveKey] = useState('');
     const [cycleByKey, setCycleByKey] = useState({});
-    const [internalCollapsed, setInternalCollapsed] = useState(true);
-    const [externalCollapsed, setExternalCollapsed] = useState(true);
+    // Section open state survives widget switches (the sidebar body unmounts when another widget is active).
+    const sectionMemoryKey = Number(articleMetaRef.current?.articleId ?? 0);
+    const [internalCollapsed, setInternalCollapsed] = useState(() => linkSectionMemory.get(sectionMemoryKey)?.internal ?? true);
+    const [externalCollapsed, setExternalCollapsed] = useState(() => linkSectionMemory.get(sectionMemoryKey)?.external ?? true);
+    useEffect(() => {
+        if (sectionMemoryKey > 0) {
+            linkSectionMemory.set(sectionMemoryKey, { internal: internalCollapsed, external: externalCollapsed });
+        }
+    }, [sectionMemoryKey, internalCollapsed, externalCollapsed]);
     const [linkSectionFilter, setLinkSectionFilter] = useState('all');
     const [baseLoading, setBaseLoading] = useState(true);
     const [baseError, setBaseError] = useState(null);
