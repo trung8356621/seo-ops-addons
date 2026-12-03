@@ -155,6 +155,21 @@ final class SemanticFeedbackRecorder
     }
 
     /**
+     * Drop aggregates left empty by retracts (restore, undo after flush, withdrawn link). Only rows idle for
+     * $minAgeMinutes are removed, so a concurrent batch is not racing the delete.
+     */
+    public function pruneEmptyStats(int $minAgeMinutes = 1440): int
+    {
+        return DB::connection(self::CONNECTION)->table('seo_semantic_feedback_stats as s')
+            ->where('s.evidence_articles', 0)->where('s.positive', 0)->where('s.negative', 0)
+            ->where('s.updated_at', '<=', now()->subMinutes(max(0, $minAgeMinutes)))
+            ->whereNotExists(static function ($q): void {
+                $q->selectRaw('1')->from('seo_semantic_feedback_evidence as e')->whereColumn('e.stat_id', 's.id');
+            })
+            ->delete();
+    }
+
+    /**
      * @param  list<array<string, mixed>>  $signals
      * @return array{applied: int, unchanged: int}
      */

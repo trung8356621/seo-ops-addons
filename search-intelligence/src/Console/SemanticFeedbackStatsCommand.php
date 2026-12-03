@@ -91,7 +91,8 @@ final class SemanticFeedbackStatsCommand extends Command
                 'targets_replaced' => $count('anchor_target', 'replaced'),
                 'links_removed' => $count('anchor_target', 'removed'),
             ],
-            'signals_in_window' => (int) $scoped($db->table('seo_semantic_feedback_stats as s'))->where('s.last_signal_at', '>=', $since)->count(),
+            'signals_in_window' => (int) $scoped($db->table('seo_semantic_feedback_stats as s'))->where('s.last_signal_at', '>=', $since)
+                ->where(static fn ($q) => $q->where('s.positive', '>', 0)->orWhere('s.negative', '>', 0))->count(),
             'eligible_for_adjustment' => ['min_evidence' => $min] + $eligible->map(static fn ($n): int => (int) $n)->all(),
             'evidence_distribution' => $distribution->map(static fn ($r): array => ['kind' => $r->kind, 'level' => $r->level, 'articles' => $r->bucket, 'stats' => (int) $r->n])->all(),
             'batches' => array_map('intval', (array) $batches),

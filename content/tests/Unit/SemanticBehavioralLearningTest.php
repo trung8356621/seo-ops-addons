@@ -178,6 +178,11 @@ final class SemanticBehavioralLearningTest extends TestCase
         $stat = $this->stat('tag_context', 'g:10', 'kim loại');
         $this->assertSame([0.0, 0], [(float) $stat->negative, (int) $stat->evidence_articles]);
         $this->assertSame(0, DB::connection(self::C)->table('seo_semantic_feedback_evidence')->count());
+        // the emptied aggregates are pruned only once idle long enough
+        $recorder = app(SemanticFeedbackRecorder::class);
+        $this->assertSame(0, $recorder->pruneEmptyStats());
+        $this->assertSame(3, $recorder->pruneEmptyStats(0));
+        $this->assertSame(0, DB::connection(self::C)->table('seo_semantic_feedback_stats')->count());
         // restore with nothing stored is a no-op (no empty stats are created)
         [, $none] = $this->send(2, [['type' => 'tag', 'tag_label' => 'nhựa', 'state' => 'none']]);
         $this->assertSame([0, 2], [$none['applied'], $none['unchanged']]); // a:2 + f:…
