@@ -398,7 +398,8 @@ export function phraseAnchorsInRuns(runs, phrase) {
  * @param {Array<{ id?: string, type?: string, content?: string }>} blocks
  * @param {string} phrase
  * @param {(html: string) => Array<any>} [runsOf] optional cached run parser
- * @returns {Array<{ blockId: string, index: number, href: string, matchedText: string }>}
+ * @returns {Array<{ blockId: string, index: number, href: string, matchedText: string, unlinkedIndex: number }>}
+ *   `unlinkedIndex`: the block-local unlinked-occurrence index this text gets once the link is removed.
  */
 export function phraseAnchorsInBlocks(blocks, phrase, runsOf = occurrenceRunsFromHtml) {
     const out = [];
@@ -407,8 +408,11 @@ export function phraseAnchorsInBlocks(blocks, phrase, runsOf = occurrenceRunsFro
         if (block?.type === 'image' || blockId === '') {
             return;
         }
-        for (const anchor of phraseAnchorsInRuns(runsOf(String(block?.content ?? '')), phrase)) {
-            out.push({ blockId, index: anchor.index, href: anchor.href, matchedText: anchor.matchedText });
+        const runs = runsOf(String(block?.content ?? ''));
+        const eligible = enumeratePhraseOccurrences(runs, phrase).eligible;
+        for (const anchor of phraseAnchorsInRuns(runs, phrase)) {
+            const unlinkedIndex = eligible.filter((hit) => hit.runIndex < anchor.runIndex).length;
+            out.push({ blockId, index: anchor.index, href: anchor.href, matchedText: anchor.matchedText, unlinkedIndex });
         }
     });
 
@@ -585,9 +589,10 @@ export function focusedPhraseOccurrence(phrase) {
         const range = document.createRange();
         range.setStart(mapped.startNode, mapped.startOffset);
         range.setEnd(mapped.endNode, mapped.endOffset);
-        // Overlap: selection start not after the occurrence and selection end not before it.
-        if (range.comparePoint(current.startContainer, current.startOffset) <= 0
-            && range.comparePoint(current.endContainer, current.endOffset) >= 0) {
+        // Caret or selection INSIDE the occurrence (boundaries included). A wider selection ("vải oxford phù
+        // hợp") does not focus a shorter phrase it contains ("vải oxford").
+        if (range.comparePoint(current.startContainer, current.startOffset) === 0
+            && range.comparePoint(current.endContainer, current.endOffset) === 0) {
             return { blockId: String(slot.getAttribute('data-seo-block-id') ?? ''), index: hit.index };
         }
     }

@@ -64,6 +64,14 @@ describe('phraseAnchorsInBlocks (Link State SSOT)', () => {
         assert.equal(anchors[0].matchedText, 'may balo');
     });
 
+    it('unlinkedIndex = the occurrence index the text gets back after Remove (selection is restored there)', () => {
+        const html = `<p>may balo một, <a href="${A}">may balo</a> hai, may balo ba.</p>`;
+        const [anchor] = phraseAnchorsInBlocks([{ id: 'b1', content: html }], 'may balo');
+        assert.equal(anchor.unlinkedIndex, 1);
+        const removed = html.replace(`<a href="${A}">may balo</a>`, 'may balo');
+        assert.equal(phraseOccurrencesInBlocks([{ id: 'b1', content: removed }], 'may balo').occurrences[1].matchedText, 'may balo');
+    });
+
     it('unlinked occurrences and phrase anchors are disjoint (a linked occurrence is never an insert target)', () => {
         const found = phraseOccurrencesInBlocks(blocks, 'may balo');
         assert.equal(found.unlinked, 1);

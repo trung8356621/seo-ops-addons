@@ -593,6 +593,8 @@ export default function InternalLinkPanel({ articleId, siteId, language = '', op
         }
         feedbackRef.current?.supersede({ href: anchor.href, anchor_text: anchor.matchedText });
         await waitFor(() => !phraseAnchorsNow(anchor.matchedText).some((a) => hrefKey(a.href) === hrefKey(anchor.href)));
+        // Put the selection back on the now-unlinked text so the primary action is "Chèn link" right away.
+        revealAndHighlight(anchor.blockId, anchor.matchedText, anchor.unlinkedIndex ?? 0);
     });
 
     // B. Insert on the focused occurrence (never "first match anywhere"), then open the Link Modal.
