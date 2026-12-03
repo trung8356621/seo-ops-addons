@@ -16,12 +16,18 @@ import {
     selectPhraseOccurrence,
 } from '../../utils/editorPhraseOccurrence';
 import { hrefKey, internalLinkRowState, targetPhraseRows, targetsOfferingPhrase } from '../../utils/internalLinkRowState';
-import { confirmSemanticTag, discoverSemanticTags, findSemanticTagTargets } from '../../utils/semanticTagApi';
+import { confirmSemanticTag, discoverSemanticTags, findSemanticTagTargets, sendSemanticFeedback } from '../../utils/semanticTagApi';
 import { createSemanticTagFeedback, FEEDBACK_STATE } from '../../utils/semanticTagFeedback';
+import { createSemanticFeedbackBuffer } from '../../utils/semanticFeedbackBuffer';
 import {
     CHIP_PREVIEW_COUNT,
     addDraftMember,
+    applyArticleMemory,
     clientContentHash,
+    createCustomDraftTag,
+    findTagByLabel,
+    phraseFeedbackState,
+    tagLabelKey,
     draftTagPayload,
     draftTagsFromDiscovery,
     removeDraftMember,
@@ -126,6 +132,29 @@ function phraseAnchorsNow(phrase, blocks = currentEditorBlocks()) {
 function isLinkInEditor(link) {
     const href = hrefKey(link?.href);
     return phraseAnchorsNow(String(link?.anchor_text ?? '')).some((anchor) => hrefKey(anchor.href) === href);
+}
+
+/**
+ * Behavioral feedback buffer per article for this page session. Module level: switching widgets unmounts the
+ * panel, the buffer (and its unsent state) stays; the panel unmount only triggers a flush.
+ */
+const feedbackBuffers = new Map();
+function feedbackBufferFor(articleId) {
+    const id = Number(articleId) || 0;
+    let buffer = feedbackBuffers.get(id);
+    if (!buffer) {
+        buffer = createSemanticFeedbackBuffer({
+            articleId: id,
+            send: (payload, options) => sendSemanticFeedback(id, payload, options),
+            isLinkCurrent: isLinkInEditor,
+        });
+        feedbackBuffers.set(id, buffer);
+    }
+    return buffer;
+}
+
+function tagKeyOf(tag) {
+    return tag?.key ?? tagLabelKey(tag?.label);
 }
 
 /**
@@ -245,6 +274,11 @@ export default function InternalLinkPanel({ articleId, siteId, language = '', op
     const [selectedRef, setSelectedRef] = useState(() => remembered?.selectedRef ?? '');
     const [query, setQuery] = useState('');
     const [expanded, setExpanded] = useState(() => Boolean(remembered?.expanded));
+    // Tags hidden as "not relevant to this article" (keys). Kept across refresh; only an explicit undo/restore brings one back.
+    const [dismissed, setDismissed] = useState(() => remembered?.dismissed ?? readSession(articleId)?.dismissed ?? []);
+    const [lastRemoved, setLastRemoved] = useState(null); // { tag, custom } for the light undo
+    const [showDismissed, setShowDismissed] = useState(false);
+    const [customInput, setCustomInput] = useState(null); // null = closed
     const [editing, setEditing] = useState(null); // { key, value, error }
     const [memberError, setMemberError] = useState('');
     const [activeMember, setActiveMember] = useState('');
@@ -262,14 +296,32 @@ export default function InternalLinkPanel({ articleId, siteId, language = '', op
     const feedbackRef = useRef(null);
     const tagsRef = useRef(tags);
     tagsRef.current = tags;
+    const dismissedRef = useRef(dismissed);
+    dismissedRef.current = dismissed;
+    const buffer = articleId ? feedbackBufferFor(articleId) : null;
 
     useEffect(() => {
         if (!articleId) {
             return;
         }
         const settled = Object.fromEntries(Object.entries(targets).filter(([, entry]) => entry && !entry.loading && !entry.error));
-        panelMemory.set(Number(articleId), { selectedRef, expanded, contentStale, targets: settled });
-    }, [articleId, selectedRef, expanded, contentStale, targets]);
+        panelMemory.set(Number(articleId), { selectedRef, expanded, contentStale, targets: settled, dismissed });
+    }, [articleId, selectedRef, expanded, contentStale, targets, dismissed]);
+
+    // Widget switch / panel close unmounts the body: send what is pending (the buffer itself survives).
+    useEffect(() => () => {
+        if (articleId) {
+            void feedbackBufferFor(articleId).flush();
+        }
+    }, [articleId]);
+
+    useEffect(() => {
+        if (!lastRemoved) {
+            return undefined;
+        }
+        const timer = window.setTimeout(() => setLastRemoved(null), 10000);
+        return () => window.clearTimeout(timer);
+    }, [lastRemoved]);
 
     const cacheKeyFor = useCallback(
         (html) => `${articleId}|${siteId}|${language}|${clientContentHash(html)}`,
@@ -374,13 +426,23 @@ export default function InternalLinkPanel({ articleId, siteId, language = '', op
             if (result.status === 'ok' || result.status === 'empty') {
                 discoveryMemory.set(key, result);
             }
-            const nextTags = draftTagsFromDiscovery(result.data);
+            // This article's saved decisions come back (custom tags, phrase edits); hidden tags stay hidden
+            // unless the editor restored them (pending "none" in the buffer).
+            const memory = result.data?.memory ?? null;
+            buffer?.seed(memory);
+            const applied = applyArticleMemory(draftTagsFromDiscovery(result.data), memory);
+            const customs = tagsRef.current.filter((tag) => tag.custom && !findTagByLabel(applied.tags, tag.label));
+            const nextTags = [...applied.tags, ...customs];
+            const nextDismissed = [...new Set([...dismissedRef.current, ...applied.dismissedKeys])]
+                .filter((tagKey) => !buffer || buffer.tagState(tagKey) === 'dismissed');
             setTags(nextTags);
+            setDismissed(nextDismissed);
             setContentStale(false);
             setTargets({});
             located.current = {};
-            setSelectedRef((current) => (nextTags.some((tag) => tag.ref === current) ? current : (nextTags[0]?.ref ?? '')));
-            writeSession(articleId, { key, tags: nextTags, status: result.status, savedAt: Date.now() });
+            const visibleTags = nextTags.filter((tag) => !nextDismissed.includes(tagKeyOf(tag)));
+            setSelectedRef((current) => (visibleTags.some((tag) => tag.ref === current) ? current : (visibleTags[0]?.ref ?? '')));
+            writeSession(articleId, { key, tags: nextTags, dismissed: nextDismissed, status: result.status, savedAt: Date.now() });
             if (result.status === 'unavailable') {
                 setPhase('unavailable');
                 setReason(String(result.reason ?? ''));
@@ -393,7 +455,7 @@ export default function InternalLinkPanel({ articleId, siteId, language = '', op
                 setPhase('error');
             }
         }
-    }, [articleId, cacheKeyFor]);
+    }, [articleId, cacheKeyFor, buffer]);
 
     // Discover only when the user opens Internal Link for the first time (never on Editor open).
     useEffect(() => {
@@ -411,6 +473,9 @@ export default function InternalLinkPanel({ articleId, siteId, language = '', op
                 // Remounted after a widget switch in this page session: keep groups + results as they were.
                 if (session.key === key || edited || remembered) {
                     setTags(session.tags);
+                    if (Array.isArray(session.dismissed)) {
+                        setDismissed(session.dismissed);
+                    }
                     // Keep the group the user had selected before switching widgets.
                     setSelectedRef((current) => (session.tags.some((tag) => tag.ref === current) ? current : (session.tags[0]?.ref ?? '')));
                     setContentStale(remembered ? Boolean(remembered.contentStale) : session.key !== key);
@@ -430,8 +495,75 @@ export default function InternalLinkPanel({ articleId, siteId, language = '', op
         void runDiscover({ refresh: true });
     };
 
-    const view = useMemo(() => visibleDraftTags(tags, { query, expanded }), [tags, query, expanded]);
-    const selected = useMemo(() => tags.find((tag) => tag.ref === selectedRef) ?? null, [tags, selectedRef]);
+    const dismissedSet = useMemo(() => new Set(dismissed), [dismissed]);
+    const activeTags = useMemo(() => tags.filter((tag) => !dismissedSet.has(tagKeyOf(tag))), [tags, dismissedSet]);
+    const hiddenTags = useMemo(() => tags.filter((tag) => dismissedSet.has(tagKeyOf(tag))), [tags, dismissedSet]);
+    const view = useMemo(() => visibleDraftTags(activeTags, { query, expanded }), [activeTags, query, expanded]);
+    const selected = useMemo(() => activeTags.find((tag) => tag.ref === selectedRef) ?? null, [activeTags, selectedRef]);
+
+    const saveDismissed = (next) => {
+        setDismissed(next);
+        persistDraft(tagsRef.current, { dismissed: next });
+    };
+
+    // X on a chip: hide the group for THIS article (+ "not relevant" signal). A custom group is simply removed
+    // (the editor changed its mind: neutral). Nothing is deleted from Tags, Keywords or memberships.
+    const dismissTag = (tag) => {
+        const tagKey = tagKeyOf(tag);
+        if (tag.custom) {
+            applyTags(tags.filter((row) => row.ref !== tag.ref));
+            buffer?.setTag(tag.label, 'none');
+        } else {
+            saveDismissed([...new Set([...dismissed, tagKey])]);
+            buffer?.setTag(tag.label, 'dismissed');
+        }
+        setLastRemoved({ tag, custom: Boolean(tag.custom) });
+        if (selectedRef === tag.ref) {
+            const next = activeTags.find((row) => row.ref !== tag.ref);
+            setSelectedRef(next?.ref ?? '');
+        }
+        setEditing(null);
+        setMemberError('');
+    };
+
+    const restoreTag = (tag, custom = false) => {
+        if (custom) {
+            if (!findTagByLabel(tagsRef.current, tag.label)) {
+                applyTags([...tagsRef.current, tag]);
+            }
+            buffer?.setTag(tag.label, 'custom');
+        } else {
+            saveDismissed(dismissed.filter((tagKey) => tagKey !== tagKeyOf(tag)));
+            buffer?.setTag(tag.label, 'none');
+        }
+        setSelectedRef(tag.ref);
+        setLastRemoved(null);
+    };
+
+    // Custom group from the editor's knowledge: reuse an equivalent group, never a duplicate.
+    const createCustomTag = () => {
+        const label = String(customInput ?? '').normalize('NFC').replace(/\s+/g, ' ').trim();
+        if (label === '') {
+            setCustomInput(null);
+            return;
+        }
+        const existing = findTagByLabel(tags, label);
+        if (existing) {
+            if (dismissedSet.has(tagKeyOf(existing))) {
+                restoreTag(existing);
+            }
+            setSelectedRef(existing.ref);
+            setCustomInput(null);
+            notify(t('il_new_tag'), t('il_new_tag_exists'), 'info');
+            return;
+        }
+        const tag = createCustomDraftTag(label);
+        applyTags([...tags, tag]);
+        buffer?.setTag(tag.label, 'custom');
+        setSelectedRef(tag.ref);
+        setQuery('');
+        setCustomInput(null);
+    };
 
     const memberCounts = useMemo(() => {
         const out = {};
@@ -470,6 +602,13 @@ export default function InternalLinkPanel({ articleId, siteId, language = '', op
             setEditing({ ...editing, error: errorText(error) });
             return;
         }
+        const before = selected.members.find((m) => m.key === editing.key);
+        const nextKey = phraseOccurrenceKey(editing.value);
+        if (before && nextKey !== before.key) {
+            // Replace A by B = A leaves the group, B joins it (relative to the discovered group).
+            buffer?.setPhrase(selected.label, before.phrase, phraseFeedbackState(selected, before.key, false));
+            buffer?.setPhrase(selected.label, editing.value, phraseFeedbackState(selected, nextKey, true));
+        }
         setEditing(null);
         applyTags(next);
     };
@@ -492,6 +631,7 @@ export default function InternalLinkPanel({ articleId, siteId, language = '', op
             return;
         }
         setMemberError('');
+        buffer?.setPhrase(selected.label, text, phraseFeedbackState(selected, phraseOccurrenceKey(text), true));
         applyTags(next);
     };
 
@@ -558,14 +698,27 @@ export default function InternalLinkPanel({ articleId, siteId, language = '', op
         }
     };
 
-    const enqueueFeedback = (tag, target, href, anchorText, rowKey, baseVersion) => {
+    const enqueueFeedback = (tag, target, href, anchorText, rowKey, baseVersion, replacedTargetId = null) => {
+        const targetId = Number(target.target_article_id);
+        const replaced = Number(replacedTargetId ?? 0);
         feedbackRef.current?.enqueue({
             baseVersion,
             label: anchorText,
             rowKey,
-            link: { href, anchor_text: anchorText, target_article_id: Number(target.target_article_id) },
+            link: {
+                href,
+                anchor_text: anchorText,
+                target_article_id: targetId,
+                ...(replaced > 0 && replaced !== targetId ? { replaced_target_article_id: replaced } : {}),
+            },
             tag: draftTagPayload(tag),
         });
+    };
+
+    /** Target article id of a URL among the group's search results (the link being replaced). */
+    const targetIdForUrl = (tag, url) => {
+        const hit = (targets[tag.ref]?.results ?? []).find((row) => hrefKey(row.url) === hrefKey(url));
+        return hit ? Number(hit.target_article_id) : null;
     };
 
     // C. Change: only the href of the existing anchor; the replaced URL is never confirmed if it was not saved.
@@ -581,8 +734,10 @@ export default function InternalLinkPanel({ articleId, siteId, language = '', op
         if (!result?.ok) {
             return;
         }
-        feedbackRef.current?.supersede({ href: anchor.href, anchor_text: anchor.matchedText });
-        enqueueFeedback(tag, nextTarget ?? target, nextUrl, anchor.matchedText, rowKey, baseVersion);
+        const superseded = feedbackRef.current?.supersede({ href: anchor.href, anchor_text: anchor.matchedText });
+        // Preference: the saved target this link had (A → B → C before a save still replaces A).
+        const replacedTargetId = superseded?.replacedTargetId ?? targetIdForUrl(tag, anchor.href);
+        enqueueFeedback(tag, nextTarget ?? target, nextUrl, anchor.matchedText, rowKey, baseVersion, replacedTargetId);
         await waitFor(() => phraseAnchorsNow(anchor.matchedText).some((a) => hrefKey(a.href) === hrefKey(nextUrl)));
         openLinkBubble(anchor.blockId, nextUrl, anchor.matchedText, anchor.index);
     });
@@ -597,6 +752,8 @@ export default function InternalLinkPanel({ articleId, siteId, language = '', op
             window.dispatchEvent(new CustomEvent('seo-editor-remove-internal-link', { detail }));
         }
         feedbackRef.current?.supersede({ href: anchor.href, anchor_text: anchor.matchedText });
+        // Weak signal, sent only after the removal is saved (and dropped if the link comes back first).
+        buffer?.linkRemoved({ anchor_text: anchor.matchedText, href: anchor.href, baseVersion: getConfirmedDocumentVersion() });
         await waitFor(() => !phraseAnchorsNow(anchor.matchedText).some((a) => hrefKey(a.href) === hrefKey(anchor.href)));
         // Put the selection back on the now-unlinked text so the primary action is "Chèn link" right away.
         revealAndHighlight(anchor.blockId, anchor.matchedText, anchor.unlinkedIndex ?? 0);
@@ -650,6 +807,7 @@ export default function InternalLinkPanel({ articleId, siteId, language = '', op
             return; // editor already notified (read-only / not found); no feedback without a link
         }
         const anchorText = inserted.anchorText || occurrence.matchedText;
+        buffer?.cancelLinkRemoved({ anchor_text: anchorText, href });
         // 3–7. Feedback waits for the acknowledged save, then confirm (server re-checks saved content).
         enqueueFeedback(tag, target, href, anchorText, rowKey, baseVersion);
         // Show the inserted URL in the editor's own Link Modal (check / edit / remove there).
@@ -701,7 +859,48 @@ export default function InternalLinkPanel({ articleId, siteId, language = '', op
                     {phase === 'loading' ? <Loader2 size={13} className="animate-spin" aria-hidden /> : <RotateCcw size={13} aria-hidden />}
                     {t('il_refresh')}
                 </button>
+                <button
+                    type="button"
+                    className="seo-il__icon-btn"
+                    data-il-action="new-tag"
+                    onClick={() => setCustomInput((value) => (value === null ? '' : null))}
+                    disabled={phase === 'loading'}
+                    title={t('il_new_tag_title')}
+                >
+                    <Plus size={13} aria-hidden /> {t('il_new_tag')}
+                </button>
             </div>
+
+            {customInput !== null ? (
+                <div className="seo-il__new-tag">
+                    <input
+                        type="text"
+                        value={customInput}
+                        autoFocus
+                        maxLength={120}
+                        placeholder={t('il_new_tag_placeholder')}
+                        aria-label={t('il_new_tag_placeholder')}
+                        onChange={(event) => setCustomInput(event.target.value)}
+                        onKeyDown={(event) => {
+                            if (event.key === 'Enter') {
+                                event.preventDefault();
+                                createCustomTag();
+                            } else if (event.key === 'Escape') {
+                                event.preventDefault();
+                                setCustomInput(null);
+                            }
+                        }}
+                    />
+                    <button type="button" className="seo-il__icon-btn is-primary" onClick={createCustomTag}>{t('il_new_tag_add')}</button>
+                    <button type="button" className="seo-il__icon-btn" onClick={() => setCustomInput(null)} aria-label={t('il_cancel')}><X size={12} aria-hidden /></button>
+                </div>
+            ) : null}
+            {lastRemoved ? (
+                <p className="seo-il__note" role="status" data-il-undo>
+                    {t('il_tag_removed', { label: lastRemoved.tag.label })}{' '}
+                    <button type="button" className="seo-il__more" onClick={() => restoreTag(lastRemoved.tag, lastRemoved.custom)}>{t('il_undo')}</button>
+                </p>
+            ) : null}
 
             {confirmRefresh ? (
                 <p className="seo-il__note is-error" role="alert">
@@ -721,26 +920,41 @@ export default function InternalLinkPanel({ articleId, siteId, language = '', op
 
             {phase === 'ready' && tags.length === 0 ? <p className="seo-il__note">{reasonText('il_empty_', reason, 'il_empty')}</p> : null}
 
-            {tags.length > 0 && phase !== 'loading' ? (
+            {activeTags.length > 0 && phase !== 'loading' ? (
                 <>
                     <div className="seo-il__chips" role="listbox" aria-label={t('il_tags_label')}>
                         {view.visible.map((tag) => (
-                            <button
+                            <span
                                 key={tag.ref}
-                                type="button"
                                 role="option"
                                 aria-selected={tag.ref === selectedRef}
-                                className={`seo-il__chip${tag.ref === selectedRef ? ' is-active' : ''}${tag.edited ? ' is-edited' : ''}`}
-                                title={tag.members.map((m) => m.phrase).join(', ')}
-                                onClick={() => { setSelectedRef(tag.ref); setEditing(null); setMemberError(''); }}
+                                data-il-tag={tag.label}
+                                className={`seo-il__chip${tag.ref === selectedRef ? ' is-active' : ''}${tag.edited ? ' is-edited' : ''}${tag.custom ? ' is-custom' : ''}`}
                             >
-                                <span>{tag.label}</span>
-                                <span className="seo-il__chip-count">{tag.members.length}</span>
-                            </button>
+                                <button
+                                    type="button"
+                                    className="seo-il__chip-main"
+                                    title={tag.custom ? `${t('il_custom_tag')}: ${tag.members.map((m) => m.phrase).join(', ')}` : tag.members.map((m) => m.phrase).join(', ')}
+                                    onClick={() => { setSelectedRef(tag.ref); setEditing(null); setMemberError(''); }}
+                                >
+                                    <span>{tag.label}</span>
+                                    <span className="seo-il__chip-count">{tag.members.length}</span>
+                                </button>
+                                <button
+                                    type="button"
+                                    className="seo-il__chip-x"
+                                    data-il-action="dismiss-tag"
+                                    aria-label={t('il_dismiss_tag', { label: tag.label })}
+                                    title={t('il_dismiss_tag', { label: tag.label })}
+                                    onClick={(event) => { event.stopPropagation(); dismissTag(tag); }}
+                                >
+                                    <X size={11} aria-hidden />
+                                </button>
+                            </span>
                         ))}
                         {view.total === 0 ? <p className="seo-il__note">{t('il_search_none')}</p> : null}
                     </div>
-                    {query === '' && (view.hidden > 0 || (expanded && tags.length > CHIP_PREVIEW_COUNT)) ? (
+                    {query === '' && (view.hidden > 0 || (expanded && activeTags.length > CHIP_PREVIEW_COUNT)) ? (
                         <button type="button" className="seo-il__more" onClick={() => setExpanded((value) => !value)}>
                             {expanded
                                 ? <><ChevronUp size={12} aria-hidden /> {t('il_show_less')}</>
@@ -748,6 +962,33 @@ export default function InternalLinkPanel({ articleId, siteId, language = '', op
                         </button>
                     ) : null}
                 </>
+            ) : null}
+
+            {hiddenTags.length > 0 && phase !== 'loading' ? (
+                <div className="seo-il__hidden" data-il-hidden-tags>
+                    <button type="button" className="seo-il__more" onClick={() => setShowDismissed((value) => !value)}>
+                        {showDismissed ? <ChevronUp size={12} aria-hidden /> : <ChevronDown size={12} aria-hidden />} {t('il_dismissed_count', { count: hiddenTags.length })}
+                    </button>
+                    {showDismissed ? (
+                        <div className="seo-il__chips">
+                            {hiddenTags.map((tag) => (
+                                <span key={tag.ref} className="seo-il__chip is-hidden">
+                                    <span className="seo-il__chip-main"><span>{tag.label}</span></span>
+                                    <button
+                                        type="button"
+                                        className="seo-il__chip-x"
+                                        data-il-action="restore-tag"
+                                        aria-label={t('il_restore_tag', { label: tag.label })}
+                                        title={t('il_restore_tag', { label: tag.label })}
+                                        onClick={() => restoreTag(tag)}
+                                    >
+                                        <RotateCcw size={11} aria-hidden />
+                                    </button>
+                                </span>
+                            ))}
+                        </div>
+                    ) : null}
+                </div>
             ) : null}
 
             {selected && phase !== 'loading' ? (
@@ -811,7 +1052,10 @@ export default function InternalLinkPanel({ articleId, siteId, language = '', op
                                         aria-label={t('il_remove_member', { phrase: member.phrase })}
                                         title={t('il_remove_member', { phrase: member.phrase })}
                                         onMouseDown={(event) => event.preventDefault()}
-                                        onClick={() => applyTags(removeDraftMember(tags, selected.ref, member.key))}
+                                        onClick={() => {
+                                            buffer?.setPhrase(selected.label, member.phrase, phraseFeedbackState(selected, member.key, false));
+                                            applyTags(removeDraftMember(tags, selected.ref, member.key));
+                                        }}
                                     >
                                         <X size={12} aria-hidden />
                                     </button>
@@ -824,7 +1068,7 @@ export default function InternalLinkPanel({ articleId, siteId, language = '', op
                     <button
                         type="button"
                         className="seo-il__icon-btn is-primary"
-                        disabled={selectedTargets?.loading || selected.members.length === 0}
+                        disabled={selectedTargets?.loading || (selected.members.length === 0 && !selected.custom)}
                         onClick={() => void searchTargets(selected)}
                     >
                         {selectedTargets?.loading ? <Loader2 size={13} className="animate-spin" aria-hidden /> : <Search size={13} aria-hidden />}
@@ -852,6 +1096,7 @@ export default function InternalLinkPanel({ articleId, siteId, language = '', op
                                     <li key={target.target_article_id} className="seo-il__target" data-il-link-state={target.link_state ?? 'unlinked'}>
                                         <span className="seo-il__target-title">{target.title}</span>
                                         <a className="seo-il__target-url" href={target.url} target="_blank" rel="noreferrer" title={target.url}>{target.url}</a>
+                                        {targetPhraseRows(target).length === 0 ? <span className="seo-il__note" data-il-topic-only>{t('il_topic_only')}</span> : null}
                                         {targetPhraseRows(target).map((anchor) => {
                                             const anchorKey = phraseOccurrenceKey(anchor.phrase);
                                             const rowKey = `${selected.ref}|${target.target_article_id}|${anchorKey}`;

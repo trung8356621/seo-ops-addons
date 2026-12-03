@@ -242,14 +242,18 @@ export function createSemanticTagFeedback({ articleId, confirm, getConfirmedVers
         /**
          * Drop not-yet-confirmed items for a link that was replaced or removed (an in-flight confirm is left to
          * the server, which re-checks the saved content). Confirmed items stay: membership is not undone.
+         * Returns the saved target the dropped (unsaved) items had replaced, so a further change keeps it.
          *
          * @param {{ href?: string, anchor_text?: string }} link
-         * @returns {number} removed count
+         * @returns {{ removed: number, replacedTargetId: number|null }}
          */
         supersede(link) {
             let removed = 0;
+            let replacedTargetId = null;
             for (const item of [...items.values()]) {
                 if (item.state !== FEEDBACK_STATE.CONFIRMED && item.state !== FEEDBACK_STATE.CONFIRMING && sameAnchor(item.link, link)) {
+                    // A → B → C before the save: C replaces the SAVED A, never the unsaved B.
+                    replacedTargetId = item.link?.replaced_target_article_id ?? replacedTargetId;
                     items.delete(item.id);
                     removed += 1;
                 }
@@ -257,7 +261,7 @@ export function createSemanticTagFeedback({ articleId, confirm, getConfirmedVers
             if (removed > 0) {
                 emit();
             }
-            return removed;
+            return { removed, replacedTargetId };
         },
         dismiss(id) {
             if (items.delete(id)) {

@@ -42,15 +42,119 @@ export function draftTagsFromDiscovery(data) {
             });
         }
 
+        const label = String(tag?.persisted_tag_label ?? tag?.label ?? members[0]?.phrase ?? '').trim();
+
         return {
             ref: String(tag?.ref ?? ''),
-            label: String(tag?.persisted_tag_label ?? tag?.label ?? members[0]?.phrase ?? '').trim(),
+            key: tagLabelKey(label),
+            label,
             rankScore: Number(tag?.rank_score ?? 0) || 0,
             persistedTagId: tag?.persisted_tag_id != null ? Number(tag.persisted_tag_id) : null,
             edited: false,
+            custom: false,
+            // Discovered members: baseline for phrase feedback (remove = neg, add of a new phrase = pos).
+            originKeys: members.map((m) => m.key),
             members,
         };
     }).filter((tag) => tag.ref !== '' && tag.members.length > 0);
+}
+
+/** Tag identity = server SemanticTagLabelKey::of (NFC, single spaces, lowercase, diacritics kept). */
+export function tagLabelKey(label) {
+    return String(label ?? '').normalize('NFC').replace(/\s+/g, ' ').trim().toLowerCase();
+}
+
+/** @param {ReturnType<typeof draftTagsFromDiscovery>} tags */
+export function findTagByLabel(tags, label) {
+    const key = tagLabelKey(label);
+    return key === '' ? null : tags.find((tag) => (tag.key ?? tagLabelKey(tag.label)) === key) ?? null;
+}
+
+/**
+ * Custom Semantic Tag from the editor's own knowledge. The label is a topic, not an anchor: it is never added
+ * as a member automatically and needs no occurrence. Members are added from the editor selection.
+ *
+ * @param {string} label
+ */
+export function createCustomDraftTag(label) {
+    const text = String(label ?? '').normalize('NFC').replace(/\s+/g, ' ').trim().slice(0, 120);
+    const key = tagLabelKey(text);
+
+    return { ref: `c:${key}`, key, label: text, rankScore: 0, persistedTagId: null, edited: true, custom: true, originKeys: [], members: [] };
+}
+
+/**
+ * Phrase feedback state relative to the discovered group: a discovered member removed = "neg", a new phrase
+ * added = "pos", anything back to its discovered state = "none" (nothing learned, nothing sent).
+ *
+ * @param {{ originKeys?: string[] }} tag
+ * @param {string} phraseKey
+ * @param {boolean} present
+ * @returns {'pos'|'neg'|'none'}
+ */
+export function phraseFeedbackState(tag, phraseKey, present) {
+    const original = (tag?.originKeys ?? []).includes(phraseKey);
+    if (present && !original) {
+        return 'pos';
+    }
+    if (!present && original) {
+        return 'neg';
+    }
+    return 'none';
+}
+
+/**
+ * Re-apply this article's saved decisions (server memory) to fresh discovery: custom tags come back with their
+ * phrases, phrase edits are replayed on discovered groups. Dismissed tags are returned as keys (hidden, not
+ * deleted, so the editor can restore them).
+ *
+ * @param {ReturnType<typeof draftTagsFromDiscovery>} tags
+ * @param {{ dismissed_tags?: Array<{ key: string }>, custom_tags?: Array<{ label: string, phrases?: string[] }>, phrase_edits?: Array<{ tag_key: string, phrase: string, state: string }> }|null|undefined} memory
+ * @returns {{ tags: ReturnType<typeof draftTagsFromDiscovery>, dismissedKeys: string[] }}
+ */
+export function applyArticleMemory(tags, memory) {
+    let next = [...tags];
+    for (const custom of Array.isArray(memory?.custom_tags) ? memory.custom_tags : []) {
+        if (findTagByLabel(next, custom?.label)) {
+            continue;
+        }
+        const tag = createCustomDraftTag(custom?.label);
+        if (tag.key === '') {
+            continue;
+        }
+        const seen = new Set();
+        tag.members = (Array.isArray(custom?.phrases) ? custom.phrases : []).map((phrase) => String(phrase ?? '').trim())
+            .filter((phrase) => {
+                const key = phraseOccurrenceKey(phrase);
+                if (key === '' || seen.has(key)) {
+                    return false;
+                }
+                seen.add(key);
+                return true;
+            })
+            .map((phrase) => ({ key: phraseOccurrenceKey(phrase), phrase, ref: null, sources: ['user'], keywordId: null, origin: 'user' }));
+        next.push(tag);
+    }
+    for (const edit of Array.isArray(memory?.phrase_edits) ? memory.phrase_edits : []) {
+        const tag = next.find((row) => !row.custom && row.key === tagLabelKey(edit?.tag_key));
+        const phrase = String(edit?.phrase ?? '').trim();
+        const key = phraseOccurrenceKey(phrase);
+        if (!tag || key === '') {
+            continue;
+        }
+        const has = tag.members.some((m) => m.key === key);
+        if (edit.state === 'neg' && has) {
+            next = next.map((row) => (row === tag ? { ...row, edited: true, members: row.members.filter((m) => m.key !== key) } : row));
+        } else if (edit.state === 'pos' && !has) {
+            next = next.map((row) => (row === tag
+                ? { ...row, edited: true, members: [...row.members, { key, phrase, ref: null, sources: ['user'], keywordId: null, origin: 'user' }] }
+                : row));
+        }
+    }
+    const dismissedKeys = (Array.isArray(memory?.dismissed_tags) ? memory.dismissed_tags : [])
+        .map((tag) => tagLabelKey(tag?.key ?? tag?.label)).filter((key) => key !== '');
+
+    return { tags: next, dismissedKeys };
 }
 
 /**
@@ -186,6 +290,7 @@ export function visibleDraftTags(tags, { query = '', expanded = false, previewCo
 export function draftTagPayload(tag) {
     return {
         label: tag.label,
+        ...(tag.custom ? { custom: true } : {}),
         persisted_tag_id: tag.persistedTagId,
         phrases: tag.members.map((m) => ({ phrase: m.phrase, source: m.origin === 'user' ? 'user' : 'discovered' })),
     };

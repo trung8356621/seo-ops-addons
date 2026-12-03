@@ -17,6 +17,16 @@ const CSS = `
 .seo-il__chip.is-active { border-color: #2563eb; background: #eff6ff; color: #1d4ed8; }
 .seo-il__chip.is-edited { border-style: dashed; }
 .seo-il__chip-count { font-size: 11px; color: #6b7280; }
+.seo-il__chip { padding: 0 2px 0 0; gap: 0; }
+.seo-il__chip-main { display: inline-flex; align-items: center; gap: 4px; min-width: 0; padding: 2px 4px 2px 8px; font: inherit; color: inherit; background: none; border: 0; border-radius: 999px; cursor: pointer; }
+.seo-il__chip-main > span:first-child { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 170px; }
+.seo-il__chip-x { display: inline-flex; align-items: center; justify-content: center; width: 18px; height: 18px; padding: 0; color: #9ca3af; background: none; border: 0; border-radius: 999px; cursor: pointer; }
+.seo-il__chip-x:hover { color: #b91c1c; background: #fee2e2; }
+.seo-il__chip.is-custom { border-color: #c4b5fd; background: #faf5ff; }
+.seo-il__chip.is-custom.is-active { border-color: #7c3aed; background: #ede9fe; color: #5b21b6; }
+.seo-il__chip.is-hidden { opacity: .75; }
+.seo-il__new-tag { display: flex; gap: 4px; align-items: center; }
+.seo-il__new-tag input { flex: 1; min-width: 0; font-size: 12px; padding: 3px 6px; border: 1px solid #d1d5db; border-radius: 6px; }
 .seo-il__more { align-self: flex-start; display: inline-flex; align-items: center; gap: 2px; font-size: 12px; color: #2563eb; background: none; border: 0; padding: 0; cursor: pointer; }
 .seo-il__note { margin: 0; font-size: 12px; color: #6b7280; }
 .seo-il__note.is-error { color: #b91c1c; }
@@ -48,6 +58,9 @@ const CSS = `
 .dark .seo-il__icon-btn.is-primary { background: #2563eb; border-color: #2563eb; color: #fff; }
 .dark .seo-il__chip { background: #1f2937; border-color: #374151; color: #e5e7eb; }
 .dark .seo-il__chip.is-active { background: #1e3a8a; border-color: #3b82f6; color: #dbeafe; }
+.dark .seo-il__chip.is-custom { background: #2e1065; border-color: #6d28d9; }
+.dark .seo-il__chip-x:hover { background: #450a0a; color: #fca5a5; }
+.dark .seo-il__new-tag input { background: #111827; border-color: #374151; color: #e5e7eb; }
 .dark .seo-il__tag { border-color: #374151; }
 .dark .seo-il__member-text:hover { background: #1f2937; }
 .dark .seo-il__member-text.is-active { background: #713f12; }

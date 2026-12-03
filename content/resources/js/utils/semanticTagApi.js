@@ -5,7 +5,7 @@ import { csrfToken, seoArticleApiFetch } from '@seo-addon/utils/seoArticleApi.js
 
 /**
  * @param {number} articleId
- * @param {'discover'|'targets'|'confirm'} action
+ * @param {'discover'|'targets'|'confirm'|'feedback'} action
  */
 function endpoint(articleId, action) {
     const id = Number(articleId ?? 0);
@@ -94,5 +94,32 @@ export async function confirmSemanticTag(articleId, payload) {
         };
     } catch (error) {
         return { ok: false, httpStatus: 0, error: 'network_error', data: null };
+    }
+}
+
+/**
+ * Behavioral Learning V1 feedback batch. Never throws; `keepalive` lets a tab-hide / pagehide flush finish.
+ *
+ * @param {number} articleId
+ * @param {{ batch_id: string, attempt: number, events: unknown[] }} payload
+ * @param {{ keepalive?: boolean }} options
+ * @returns {Promise<{ ok: boolean, httpStatus: number, data: any }>}
+ */
+export async function sendSemanticFeedback(articleId, payload, { keepalive = false } = {}) {
+    try {
+        const { response, data } = await seoArticleApiFetch(endpoint(articleId, 'feedback'), {
+            method: 'POST',
+            keepalive,
+            headers: {
+                Accept: 'application/json',
+                'Content-Type': 'application/json',
+                ...(csrfToken() ? { 'X-CSRF-TOKEN': csrfToken() } : {}),
+            },
+            body: JSON.stringify(payload),
+        });
+
+        return { ok: Boolean(response?.ok) && data?.success !== false, httpStatus: Number(response?.status ?? 0), data };
+    } catch {
+        return { ok: false, httpStatus: 0, data: null };
     }
 }

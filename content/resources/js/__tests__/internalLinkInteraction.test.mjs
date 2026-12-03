@@ -138,7 +138,7 @@ describe('semanticTagFeedback — Link State changes', () => {
         feedback.enqueue(entry(A, 1));
         ack(8);
         await tick();
-        assert.equal(feedback.supersede({ href: A, anchor_text: 'may balo' }), 0);
+        assert.equal(feedback.supersede({ href: A, anchor_text: 'may balo' }).removed, 0);
         assert.equal(feedback.list()[0].state, FEEDBACK_STATE.CONFIRMED);
         assert.equal(calls.length, 1);
     });
