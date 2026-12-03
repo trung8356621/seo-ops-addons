@@ -284,6 +284,66 @@ final class ArticleTagCandidateExtractor
     }
 
     /**
+     * Body anchors (non-heading) whose WHOLE text is one of the phrases — the already-linked occurrences of a
+     * group. Consecutive linked pieces with the same href form one anchor (formatting inside <a> is fine).
+     * Same rule as the editor's phraseAnchorsInRuns, so server and editor agree on "linked occurrence".
+     *
+     * @param  list<string>  $phrases
+     * @return list<array{phrase: string, key: string, href: string, linked_count: int}>
+     */
+    public function linkedAnchors(string $html, array $phrases): array
+    {
+        $wanted = [];
+        foreach ($phrases as $phrase) {
+            $key = SemanticTagText::key((string) $phrase);
+            if ($key !== '' && ! isset($wanted[$key])) {
+                $wanted[$key] = trim((string) preg_replace('/\s+/u', ' ', SemanticTagText::nfc((string) $phrase)));
+            }
+        }
+        if ($wanted === []) {
+            return [];
+        }
+
+        $counts = [];
+        $flush = static function (string $text, string $href) use (&$counts, $wanted): void {
+            $key = SemanticTagText::key($text);
+            if ($href === '' || ! isset($wanted[$key])) {
+                return;
+            }
+            $counts[$key."\0".$href] = ($counts[$key."\0".$href] ?? 0) + 1;
+        };
+        foreach ($this->parser->parse($html) as $block) {
+            if ($block['heading']) {
+                continue;
+            }
+            $text = '';
+            $href = null;
+            foreach ($block['pieces'] as $piece) {
+                if ($piece['linked'] && $href === $piece['href']) {
+                    $text .= $piece['text'];
+
+                    continue;
+                }
+                if ($href !== null) {
+                    $flush($text, $href);
+                }
+                [$text, $href] = $piece['linked'] ? [$piece['text'], $piece['href']] : ['', null];
+            }
+            if ($href !== null) {
+                $flush($text, $href);
+            }
+        }
+
+        $out = [];
+        foreach ($counts as $id => $count) {
+            [$key, $href] = explode("\0", $id, 2);
+            $out[] = ['phrase' => $wanted[$key], 'key' => $key, 'href' => $href, 'linked_count' => $count];
+        }
+
+        return $out;
+    }
+
+    /**
      * Benchmark priority (bench3.prio_key): dictionary, validated evidence, recurring, specific, frequency.
      *
      * @param  array<string, mixed>  $row

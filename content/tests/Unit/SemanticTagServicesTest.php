@@ -199,6 +199,66 @@ final class SemanticTagServicesTest extends TestCase
         $this->assertSame([], $this->semanticCalls);
     }
 
+    public function test_targets_after_reload_return_link_state_for_linked_member_occurrences(): void
+    {
+        $this->fakeSemantic();
+        // 'khóa kéo' is linked (whole anchor, formatting inside) to article 3; 'răng cưa nhôm' still unlinked.
+        $html = '<p>Balo dùng <a href="https://s1.test/cach-thay-khoa-keo/"><strong>khóa</strong> kéo</a> tốt. Răng cưa nhôm bền.</p>'
+            .'<p>Xem <a href="https://en.wikipedia.org/wiki/Zipper">khóa kéo</a> ngoài.</p>';
+        $result = app(SemanticTagTargetService::class)->targets(SeoArticle::query()->findOrFail(1), $html, [
+            'phrases' => ['khóa kéo', 'răng cưa nhôm'],
+        ], [['href' => 'https://s1.test/cach-thay-khoa-keo/', 'text' => 'khóa kéo']]);
+
+        $this->assertSame('ok', $result['status']);
+        $data = $result['data'];
+        // contract: unlinked (insertable) anchors and linked occurrences are separate lists
+        $this->assertSame(['răng cưa nhôm'], array_column($data['anchors'], 'phrase'));
+        $this->assertSame([['phrase' => 'khóa kéo', 'href' => 'https://s1.test/cach-thay-khoa-keo/', 'target_article_id' => 3, 'linked_count' => 1]],
+            $data['linked_anchors'], 'external link on the same phrase is not an Internal Link of the group');
+
+        $first = $data['results'][0];
+        $this->assertSame([3, 'linked', []], [$first['target_article_id'], $first['link_state'], $first['anchors']]);
+        $this->assertSame(['khóa kéo'], array_column($first['linked_anchors'], 'phrase'));
+        $others = array_slice($data['results'], 1);
+        $this->assertNotEmpty($others);
+        foreach ($others as $row) {
+            $this->assertSame('unlinked', $row['link_state']);
+            $this->assertNotSame(3, $row['target_article_id']);
+            $this->assertNotContains('khóa kéo', array_column($row['anchors'], 'phrase'), 'a linked occurrence is never an insert anchor');
+            $this->assertSame(['khóa kéo'], array_column($row['linked_anchors'], 'phrase'));
+        }
+    }
+
+    public function test_targets_linked_target_still_goes_through_the_guard(): void
+    {
+        $this->fakeSemantic();
+        // article 7 is a draft (not in the pool), article 1 is the source itself: neither becomes a linked target.
+        $html = '<p><a href="https://s1.test/a7">khóa kéo</a> và <a href="https://s1.test/a1">đầu khóa kéo</a>.</p>';
+        $result = app(SemanticTagTargetService::class)->targets(SeoArticle::query()->findOrFail(1), $html, [
+            'phrases' => ['khóa kéo', 'đầu khóa kéo'],
+        ]);
+
+        $this->assertSame('empty', $result['status']);
+        $this->assertSame('no_unlinked_anchor', $result['reason']);
+        $this->assertSame([], $this->semanticCalls);
+    }
+
+    public function test_targets_only_linked_members_still_offer_alternatives(): void
+    {
+        $this->fakeSemantic();
+        $html = '<p>Dùng <a href="https://s1.test/a4">đầu khóa kéo</a> tốt.</p>';
+        $result = app(SemanticTagTargetService::class)->targets(SeoArticle::query()->findOrFail(1), $html, [
+            'phrases' => ['đầu khóa kéo'],
+        ], [['href' => 'https://s1.test/a4', 'text' => 'đầu khóa kéo']]);
+
+        $this->assertSame('ok', $result['status']);
+        $this->assertSame([], $result['data']['anchors']);
+        $this->assertSame([4, 'linked'], [$result['data']['results'][0]['target_article_id'], $result['data']['results'][0]['link_state']]);
+        $ids = array_column($result['data']['results'], 'target_article_id');
+        $this->assertSame(array_values(array_unique($ids)), $ids);
+        $this->assertContains(3, $ids);
+    }
+
     public function test_targets_degrade_when_semantic_is_down(): void
     {
         Http::fake(['semantic.test/*' => Http::response('down', 503)]);

@@ -170,3 +170,67 @@ describe('semanticTagFeedback — Link State changes', () => {
         assert.equal(feedback.list()[0].state, FEEDBACK_STATE.SAVE_CONFLICT);
     });
 });
+
+describe('Link State after reload (targets API: anchors vs linked_anchors)', async () => {
+    const { targetPhraseRows, targetsOfferingPhrase } = await import('../utils/internalLinkRowState.js');
+    const results = [
+        { target_article_id: 3, url: A, link_state: 'linked', anchors: [], linked_anchors: [{ phrase: 'May balo', href: A, target_article_id: 3 }] },
+        { target_article_id: 4, url: B, link_state: 'unlinked', anchors: [{ phrase: 'túi vải', context: 'ctx' }], linked_anchors: [{ phrase: 'may balo', href: A, target_article_id: 3 }] },
+        { target_article_id: 5, url: C, link_state: 'unlinked', anchors: [{ phrase: 'túi vải', context: '' }], linked_anchors: [] },
+    ];
+
+    it('rows = unlinked anchors + linked phrases (deduped, flagged)', () => {
+        assert.deepEqual(targetPhraseRows(results[1]).map((r) => [r.phrase, r.linked]), [['túi vải', false], ['may balo', true]]);
+        assert.deepEqual(targetPhraseRows(results[0]).map((r) => r.linked), [true]);
+        assert.deepEqual(targetPhraseRows({ anchors: [{ phrase: 'x' }], linked_anchors: [{ phrase: 'X' }] }).length, 1);
+    });
+
+    it('the linked phrase is recognised: current target -> Đổi link (cycle) / remove; others -> switch to them', () => {
+        const anchors = [{ blockId: 'b1', index: 0, href: A, matchedText: 'may balo' }];
+        const candidates = targetsOfferingPhrase(results, 'may balo').map((t) => t.url);
+        assert.deepEqual(candidates, [A, B]);
+        const current = internalLinkRowState({ targetUrl: A, candidateUrls: candidates, anchors, focused: null });
+        assert.deepEqual([current.kind, current.nextUrl, current.canRemove], ['change', B, true]);
+        const other = internalLinkRowState({ targetUrl: B, candidateUrls: candidates, anchors, focused: null });
+        assert.deepEqual([other.kind, other.nextUrl, other.canRemove], ['change', B, false]);
+    });
+
+    it('linked occurrence is never an insert candidate; after Remove the same row can insert again', () => {
+        const candidates = targetsOfferingPhrase(results, 'may balo').map((t) => t.url);
+        const linked = internalLinkRowState({ targetUrl: A, candidateUrls: candidates, anchors: [{ blockId: 'b1', index: 0, href: A, matchedText: 'may balo' }], focused: { blockId: 'b1', index: 0 } });
+        assert.notEqual(linked.kind, 'insert');
+        const removed = internalLinkRowState({ targetUrl: A, candidateUrls: candidates, anchors: [], focused: { blockId: 'b1', index: 0 } });
+        assert.equal(removed.kind, 'insert');
+    });
+
+    it('single linked target with no alternative -> Xem link', () => {
+        const only = [results[0]];
+        const row = internalLinkRowState({ targetUrl: A, candidateUrls: targetsOfferingPhrase(only, 'may balo').map((t) => t.url), anchors: [{ blockId: 'b1', index: 0, href: A, matchedText: 'may balo' }], focused: null });
+        assert.equal(row.kind, 'view');
+    });
+});
+
+describe('Link Assistant workspace layout (active widget state)', async () => {
+    const { installLinkWorkspaceLayout, isLinkWorkspacePanel, LINK_WORKSPACE_CLASS } = await import('../editor/runtime/linkWorkspaceLayout.js');
+
+    it('links -> 50/50 class; any other widget or close -> default layout; uninstall restores', () => {
+        const classes = new Set();
+        const body = { classList: { toggle: (c, on) => (on ? classes.add(c) : classes.delete(c)), remove: (c) => classes.delete(c) } };
+        let listener = null;
+        const uninstall = installLinkWorkspaceLayout({ body }, (fn) => { listener = fn; return () => { listener = null; }; }, () => 'seo');
+        assert.equal(classes.has(LINK_WORKSPACE_CLASS), false);
+        listener('links');
+        assert.equal(classes.has(LINK_WORKSPACE_CLASS), true);
+        listener('images');
+        assert.equal(classes.has(LINK_WORKSPACE_CLASS), false);
+        listener('links');
+        listener(null);
+        assert.equal(classes.has(LINK_WORKSPACE_CLASS), false);
+        listener('links');
+        uninstall();
+        assert.equal(classes.has(LINK_WORKSPACE_CLASS), false);
+        assert.equal(listener, null);
+        assert.equal(isLinkWorkspacePanel('cta'), false);
+        assert.equal(isLinkWorkspacePanel('faq'), false);
+    });
+});

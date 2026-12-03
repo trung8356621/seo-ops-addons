@@ -22,6 +22,10 @@ use Throwable;
  *   never the source; already linked targets go through the V2 guard as duplicate_source_target.
  * - Ranking: Semantic centroid of the CURRENT members + CSLS + lexical evidence (+ V2 distribution nudge).
  * - Anchors: only members that still have an unlinked body occurrence. No anchor is invented outside the group.
+ * - Link State (UX 2026-12-03): members whose occurrence is ALREADY an internal link are returned separately as
+ *   `linked_anchors` (never as insert anchors). The target such a link points to is returned once with
+ *   link_state "linked" — only when it passes every V2 guard except the duplicate caused by that very link —
+ *   so the editor can view / change / remove it after a reload. Other results stay link_state "unlinked".
  * - No per-member search; target vectors come from the Semantic cache, cold encoding is budgeted there.
  */
 final class SemanticTagTargetService
@@ -47,7 +51,7 @@ final class SemanticTagTargetService
         $limit = max(1, min(20, $limit ?? (int) config('semantic_tags.target_limit', 10)));
         $siteId = (int) ($article->site_id ?? 0);
         $language = ArticleLanguageCode::normalizeForStorage((string) ($article->language ?? ''));
-        $empty = ['results' => [], 'rejected' => [], 'anchors' => [], 'diagnostics' => []];
+        $empty = ['results' => [], 'rejected' => [], 'anchors' => [], 'linked_anchors' => [], 'diagnostics' => []];
         if ($siteId <= 0) {
             return ['status' => 'empty', 'reason' => 'site_unresolved', 'data' => $empty];
         }
@@ -74,7 +78,11 @@ final class SemanticTagTargetService
             static fn (array $o): bool => $o['occurrence_count'] > 0 && ! AnchorPhraseQuality::isGenericPhrase($o['key']),
         ));
         $empty['anchors'] = $anchors;
-        if ($anchors === []) {
+        $linkedRaw = array_values(array_filter(
+            $this->extractor->linkedAnchors($html, array_values($phrases)),
+            static fn (array $l): bool => ! AnchorPhraseQuality::isGenericPhrase($l['key']),
+        ));
+        if ($anchors === [] && $linkedRaw === []) {
             return ['status' => 'empty', 'reason' => 'no_unlinked_anchor', 'data' => $empty];
         }
         if (! SemanticTagClient::enabled()) {
@@ -94,7 +102,19 @@ final class SemanticTagTargetService
             return ['status' => 'unavailable', 'reason' => 'target_pool_unavailable', 'data' => $empty];
         }
         $tPool = hrtime(true);
+        [$linkedAnchors, $linkedResults] = $this->linkState($article, $linkedRaw, $pool['rows']);
+        if ($anchors === [] && $linkedAnchors === []) {
+            return ['status' => 'empty', 'reason' => 'no_unlinked_anchor', 'data' => $empty];
+        }
+        $empty['linked_anchors'] = $linkedAnchors;
         $guarded = $this->guard->filter('article:'.$article->id, $pool['rows']);
+        if ($guarded['accepted'] === [] && $linkedResults !== []) {
+            return ['status' => 'ok', 'reason' => null, 'data' => array_merge($empty, [
+                'results' => $linkedResults,
+                'rejected' => $this->mapRejected($guarded['rejected']),
+                'diagnostics' => ['pool' => count($pool['rows']), 'semantic_calls' => 0],
+            ])];
+        }
         if ($guarded['accepted'] === []) {
             return ['status' => 'empty', 'reason' => 'no_eligible_target', 'data' => array_merge($empty, [
                 'rejected' => $this->mapRejected($guarded['rejected']),
@@ -155,7 +175,10 @@ final class SemanticTagTargetService
                 'target_article_id' => $row['article_id'],
                 'title' => $row['title'],
                 'url' => $row['url'],
+                'link_state' => 'unlinked',
                 'anchors' => $this->anchorsFor($anchors, $lexical),
+                // members linked to ANOTHER group target: this target can take over that link (href only)
+                'linked_anchors' => $linkedAnchors,
                 'score' => round((float) ($s['score'] ?? 0.0), 4),
                 'components' => (array) ($s['components'] ?? []),
                 'lexical_matches' => $lexical,
@@ -164,6 +187,7 @@ final class SemanticTagTargetService
                     : 'Gần nghĩa với nhóm (cos '.number_format((float) ($s['components']['cosine'] ?? 0.0), 2).')',
             ];
         }
+        $results = array_merge($linkedResults, $results);
         $diagnostics['deferred'] = count((array) ($data['deferred_refs'] ?? []));
         $diagnostics['embedding'] = (array) ($data['embedding'] ?? []);
         $diagnostics['semantic_timings_ms'] = (array) ($data['timings_ms'] ?? []);
@@ -178,9 +202,72 @@ final class SemanticTagTargetService
                     array_values(array_filter((array) ($data['rejected'] ?? []), 'is_array')),
                 )),
                 'anchors' => $anchors,
+                'linked_anchors' => $linkedAnchors,
                 'diagnostics' => $diagnostics,
             ],
         ];
+    }
+
+    /**
+     * Resolve linked member occurrences to pool targets. A link whose href is not a pool article (external,
+     * manual, unpublished, other site / language) is NOT an Internal Link of this group and is left alone.
+     * The linked target must pass the V2 guard with its own duplicate flag cleared (self / ineligible /
+     * invalid URL still reject it).
+     *
+     * @param  list<array{phrase: string, key: string, href: string, linked_count: int}>  $linkedRaw
+     * @param  list<array<string, mixed>>  $rows
+     * @return array{0: list<array<string, mixed>>, 1: list<array<string, mixed>>}
+     */
+    private function linkState(SeoArticle $article, array $linkedRaw, array $rows): array
+    {
+        if ($linkedRaw === []) {
+            return [[], []];
+        }
+        $byUrl = [];
+        foreach ($rows as $row) {
+            $byUrl[SeoSuggestionUrlNormalizer::normalize((string) $row['url'])] ??= $row;
+        }
+        $linkedAnchors = [];
+        $targets = [];
+        foreach ($linkedRaw as $link) {
+            $row = $byUrl[SeoSuggestionUrlNormalizer::normalize(trim($link['href']))] ?? null;
+            if ($row === null) {
+                continue;
+            }
+            $id = (int) $row['article_id'];
+            if (! isset($targets[$id])) {
+                $check = $this->guard->filter('article:'.$article->id, [array_merge($row, ['already_linked_from_source' => false])]);
+                $targets[$id] = $check['accepted'] !== [] ? ['row' => $row, 'anchors' => []] : null;
+            }
+            if ($targets[$id] === null) {
+                continue;
+            }
+            $entry = [
+                'phrase' => $link['phrase'],
+                'href' => $link['href'],
+                'target_article_id' => $id,
+                'linked_count' => $link['linked_count'],
+            ];
+            $linkedAnchors[] = $entry;
+            $targets[$id]['anchors'][] = $entry;
+        }
+        $results = [];
+        foreach (array_filter($targets) as $id => $target) {
+            $results[] = [
+                'target_article_id' => $id,
+                'title' => $target['row']['title'],
+                'url' => $target['row']['url'],
+                'link_state' => 'linked',
+                'anchors' => [], // already linked from this article: never a new insert target
+                'linked_anchors' => $target['anchors'],
+                'score' => null,
+                'components' => [],
+                'lexical_matches' => [],
+                'reason' => 'Đang được link trong bài',
+            ];
+        }
+
+        return [$linkedAnchors, $results];
     }
 
     /**

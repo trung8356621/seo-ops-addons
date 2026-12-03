@@ -12,6 +12,8 @@
  * "Remove" is enabled only when the phrase is linked to this row's target.
  */
 
+import { phraseOccurrenceKey } from './editorPhraseOccurrence.js';
+
 export function hrefKey(href) {
     return String(href ?? '').trim().replace(/\/+$/, '').toLowerCase();
 }
@@ -55,4 +57,45 @@ export function internalLinkRowState({ targetUrl, candidateUrls, anchors, focuse
     }
 
     return { kind: 'change', anchor, nextUrl: candidates[(currentAt + 1) % total], position: currentAt + 1, total, canRemove: true };
+}
+
+function phraseKey(phrase) {
+    return phraseOccurrenceKey(String(phrase ?? ''));
+}
+
+/**
+ * Phrase rows of one target from the targets API contract:
+ *  - `anchors`        = members with an UNLINKED occurrence (insertable);
+ *  - `linked_anchors` = members whose occurrence is already an Internal Link of the group (view / change / remove).
+ * A linked-only phrase is listed so the row survives a reload; whether the row may insert is still decided
+ * by the live editor (internalLinkRowState), never by this list.
+ *
+ * @param {{ anchors?: Array<{ phrase: string, context?: string }>, linked_anchors?: Array<{ phrase: string }> }} target
+ * @returns {Array<{ phrase: string, context: string, linked: boolean }>}
+ */
+export function targetPhraseRows(target) {
+    const rows = [];
+    const seen = new Set();
+    for (const anchor of target?.anchors ?? []) {
+        const key = phraseKey(anchor?.phrase);
+        if (key !== '' && !seen.has(key)) {
+            seen.add(key);
+            rows.push({ phrase: String(anchor.phrase), context: String(anchor.context ?? ''), linked: false });
+        }
+    }
+    for (const anchor of target?.linked_anchors ?? []) {
+        const key = phraseKey(anchor?.phrase);
+        if (key !== '' && !seen.has(key)) {
+            seen.add(key);
+            rows.push({ phrase: String(anchor.phrase), context: '', linked: true });
+        }
+    }
+
+    return rows;
+}
+
+/** Targets that offer this phrase (unlinked or linked) — the cycle order of "Đổi link". */
+export function targetsOfferingPhrase(results, phrase) {
+    const key = phraseKey(phrase);
+    return (results ?? []).filter((target) => targetPhraseRows(target).some((row) => phraseKey(row.phrase) === key));
 }

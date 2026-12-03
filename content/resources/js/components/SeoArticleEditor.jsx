@@ -110,6 +110,7 @@ import {
     subscribeEditorNavigation,
 } from '../editor/runtime/editorRuntimeNavigation';
 import { isMainColumnOnlyPanel } from '../editor/runtime/mainColumnPanels';
+import { installLinkWorkspaceLayout } from '../editor/runtime/linkWorkspaceLayout';
 import { publishPartialRuntimeWidgetHealth } from '../editor/runtime/composeRuntimeWidgetHealth';
 import {
     bindDiagnosticsArticleScope,
@@ -601,6 +602,7 @@ export default function SeoArticleEditor({
         const uninstallBridge = installEditorShellCompatibilityBridge();
         const uninstallMediaPickerBridge = installMediaPickerCompatibilityBridge();
         const uninstallBadgeBridge = installRuntimeHealthBadgeBridge();
+        const uninstallLinkWorkspace = installLinkWorkspaceLayout(document, subscribeEditorNavigation, getActivePanel);
         setSidebarNavRoot(document.getElementById('article-editor-sidebar-navigation-root'));
         setMediaPickerRoot(document.getElementById('article-editor-media-picker-root'));
         discardLegacyMediaLocalStorage(articleId);
@@ -631,6 +633,7 @@ export default function SeoArticleEditor({
 
         return () => {
             unsubNav();
+            uninstallLinkWorkspace();
             uninstallMediaPickerBridge();
             uninstallBridge();
             uninstallBadgeBridge();

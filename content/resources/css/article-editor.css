@@ -13030,3 +13030,25 @@ body.article-editor-page:has([data-seo-editor-exclusive-lock="1"]) .wp-article-e
     background: #111827;
     color: #f9fafb;
 }
+
+/* Link Assistant workspace — active widget "links" (body.seo-link-workspace, see linkWorkspaceLayout.js).
+   Article Editor | Link Assistant 50/50; Outline / Google preview / FAQ hidden (still mounted); widget dock,
+   toolbar, Save and Autosave untouched. Editor scrolls with the page, the sidebar keeps its own sticky scroll. */
+@media (min-width: 1024px) {
+    body.seo-link-workspace .wp-article-edit-main,
+    body.seo-link-workspace .wp-article-edit-sidebar {
+        flex: 1 1 0;
+        width: auto;
+        min-width: 0;
+    }
+
+    body.seo-link-workspace .seo-article-editor-left-rail,
+    body.seo-link-workspace #seo-article-faq-root {
+        display: none !important;
+    }
+
+    body.seo-link-workspace .seo-article-editor-workspace,
+    body.seo-link-workspace .seo-article-editor-workspace:has(.seo-outline-split) {
+        grid-template-columns: minmax(0, 1fr);
+    }
+}

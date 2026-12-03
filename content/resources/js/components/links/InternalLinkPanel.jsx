@@ -14,7 +14,7 @@ import {
     phraseOccurrencesInBlocks,
     selectPhraseOccurrence,
 } from '../../utils/editorPhraseOccurrence';
-import { hrefKey, internalLinkRowState } from '../../utils/internalLinkRowState';
+import { hrefKey, internalLinkRowState, targetPhraseRows, targetsOfferingPhrase } from '../../utils/internalLinkRowState';
 import { confirmSemanticTag, discoverSemanticTags, findSemanticTagTargets } from '../../utils/semanticTagApi';
 import { createSemanticTagFeedback, FEEDBACK_STATE } from '../../utils/semanticTagFeedback';
 import {
@@ -844,15 +844,16 @@ export default function InternalLinkPanel({ articleId, siteId, language = '', op
                         ) : (
                             <ul className="seo-il__targets" data-il-targets>
                                 {selectedTargets.results.map((target) => (
-                                    <li key={target.target_article_id} className="seo-il__target">
+                                    <li key={target.target_article_id} className="seo-il__target" data-il-link-state={target.link_state ?? 'unlinked'}>
                                         <span className="seo-il__target-title">{target.title}</span>
                                         <a className="seo-il__target-url" href={target.url} target="_blank" rel="noreferrer" title={target.url}>{target.url}</a>
-                                        {(target.anchors ?? []).map((anchor) => {
+                                        {targetPhraseRows(target).map((anchor) => {
                                             const anchorKey = phraseOccurrenceKey(anchor.phrase);
                                             const rowKey = `${selected.ref}|${target.target_article_id}|${anchorKey}`;
                                             const fb = feedbackByRow[`${target.target_article_id}|${anchorKey}`];
                                             // Link State only (live editor + selection) — Feedback State never disables the row.
-                                            const candidates = selectedTargets.results.filter((row) => (row.anchors ?? []).some((a) => phraseOccurrenceKey(a.phrase) === anchorKey));
+                                            // Unlinked + linked (after reload) offers of this phrase; insert still needs a live unlinked occurrence.
+                                            const candidates = targetsOfferingPhrase(selectedTargets.results, anchor.phrase);
                                             const focused = focusedPhraseOccurrence(anchor.phrase);
                                             const row = internalLinkRowState({
                                                 targetUrl: target.url,
