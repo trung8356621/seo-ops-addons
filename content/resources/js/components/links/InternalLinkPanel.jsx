@@ -289,6 +289,8 @@ export default function InternalLinkPanel({ articleId, siteId, language = '', op
     const [busyRow, setBusyRow] = useState(''); // row key of the link action in flight ('' = idle)
     const opRef = useRef(false); // synchronous lock: rapid clicks never start two link actions
     const cycleRef = useRef({});
+    // A double-click (edit) also fires two clicks: locating would mount the editor and steal the input focus.
+    const locateTimer = useRef(null);
     const located = useRef({}); // anchorKey -> { blockId, index }
     const requestSeq = useRef(0);
     const targetSeq = useRef({});
@@ -310,6 +312,7 @@ export default function InternalLinkPanel({ articleId, siteId, language = '', op
 
     // Widget switch / panel close unmounts the body: send what is pending (the buffer itself survives).
     useEffect(() => () => {
+        window.clearTimeout(locateTimer.current);
         if (articleId) {
             void feedbackBufferFor(articleId).flush();
         }
@@ -432,7 +435,8 @@ export default function InternalLinkPanel({ articleId, siteId, language = '', op
             buffer?.seed(memory);
             const applied = applyArticleMemory(draftTagsFromDiscovery(result.data), memory);
             const customs = tagsRef.current.filter((tag) => tag.custom && !findTagByLabel(applied.tags, tag.label));
-            const nextTags = [...applied.tags, ...customs];
+            // Groups the editor created come first: they are what the editor is working with.
+            const nextTags = [...applied.tags.filter((tag) => tag.custom), ...customs, ...applied.tags.filter((tag) => !tag.custom)];
             const nextDismissed = [...new Set([...dismissedRef.current, ...applied.dismissedKeys])]
                 .filter((tagKey) => !buffer || buffer.tagState(tagKey) === 'dismissed');
             setTags(nextTags);
@@ -558,7 +562,7 @@ export default function InternalLinkPanel({ articleId, siteId, language = '', op
             return;
         }
         const tag = createCustomDraftTag(label);
-        applyTags([...tags, tag]);
+        applyTags([tag, ...tags]);
         buffer?.setTag(tag.label, 'custom');
         setSelectedRef(tag.ref);
         setQuery('');
@@ -1035,8 +1039,17 @@ export default function InternalLinkPanel({ articleId, siteId, language = '', op
                                             type="button"
                                             className={`seo-il__member-text${activeMember === member.key ? ' is-active' : ''}${count.unlinked === 0 ? ' is-zero' : ''}`}
                                             title={t('il_member_hint')}
-                                            onClick={() => locateMember(member)}
-                                            onDoubleClick={() => setEditing({ key: member.key, value: member.phrase, error: null })}
+                                            onClick={(event) => {
+                                                window.clearTimeout(locateTimer.current);
+                                                if (event.detail > 1) {
+                                                    return;
+                                                }
+                                                locateTimer.current = window.setTimeout(() => locateMember(member), 240);
+                                            }}
+                                            onDoubleClick={() => {
+                                                window.clearTimeout(locateTimer.current);
+                                                setEditing({ key: member.key, value: member.phrase, error: null });
+                                            }}
                                         >
                                             {member.phrase}
                                         </button>
