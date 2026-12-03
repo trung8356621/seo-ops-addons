@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace Omnichannel\Addons\AiPrompt\Services\Vocabulary;
 
 use Omnichannel\Addons\AiPrompt\Support\Vocabulary\VocabularyMarkdownCodec;
+use Omnichannel\Addons\AiPrompt\Support\Vocabulary\VocabularyPhraseKey;
 
 /**
  * Task 1B.2 — one Internal Vocabulary assembly (one Semantic retrieval) per Generate turn, then exact
@@ -12,6 +13,8 @@ use Omnichannel\Addons\AiPrompt\Support\Vocabulary\VocabularyMarkdownCodec;
  */
 final class VocabularySupplementPlanner
 {
+    private const EVIDENCE_LIMIT = 30;
+
     public function __construct(
         private readonly InternalVocabularyAssembler $assembler,
         private readonly VocabularySufficiencyGate $gate = new VocabularySufficiencyGate,
@@ -35,12 +38,19 @@ final class VocabularySupplementPlanner
      *
      * @param  array<string, list<string>>  $groups
      * @param  array<string, int>  $sources
-     * @param  array{total: int, kept: int}  $domainLinks
+     * @param  array{total: int, kept: int, kept_phrases?: list<string>}  $domainLinks
      */
     public function fromGroups(array $groups, int $candidates = 0, array $sources = [], array $domainLinks = ['total' => 0, 'kept' => 0]): VocabularySupplementPlan
     {
+        $evidence = self::businessEvidence($groups, $domainLinks);
+        $eligible = $evidence !== [];
+
         $gaps = [];
         foreach (VocabularySupplementPlan::ASSIGNED_GROUPS as $group) {
+            // Business Context is conditional: without business evidence it is not a missing group.
+            if ($group === VocabularySupplementPlan::BUSINESS_CONTEXT_GROUP && ! $eligible) {
+                continue;
+            }
             $free = VocabularyMarkdownCodec::ITEMS_PER_GROUP
                 - min(VocabularyMarkdownCodec::ITEMS_PER_GROUP, count($groups[$group] ?? []));
             if ($free > 0) {
@@ -49,7 +59,37 @@ final class VocabularySupplementPlanner
         }
 
         return new VocabularySupplementPlan(
-            $groups, $this->gate->isSufficient($groups), $gaps, $candidates, $sources, $domainLinks,
+            $groups, $this->gate->isSufficient($groups), $gaps, $candidates, $sources, $domainLinks, $eligible, $evidence,
         );
+    }
+
+    /**
+     * Business evidence = facts SEO-OPS already holds, never "the site sells something": verified internal
+     * Business Context items + on-topic Domain Link List offerings (kept by the relevance filter at assembly).
+     * Company identity / short description alone are not evidence for sales policies or offerings.
+     *
+     * @param  array<string, list<string>>  $groups
+     * @param  array<string, mixed>  $domainLinks
+     * @return list<string>
+     */
+    public static function businessEvidence(array $groups, array $domainLinks): array
+    {
+        $out = [];
+        $seen = [];
+        $phrases = is_array($domainLinks['kept_phrases'] ?? null) ? $domainLinks['kept_phrases'] : [];
+        foreach ([...($groups[VocabularySupplementPlan::BUSINESS_CONTEXT_GROUP] ?? []), ...$phrases] as $item) {
+            $item = is_scalar($item) ? trim((string) $item) : '';
+            $key = VocabularyPhraseKey::exact($item);
+            if ($key === '' || isset($seen[$key])) {
+                continue;
+            }
+            $seen[$key] = true;
+            $out[] = $item;
+            if (count($out) >= self::EVIDENCE_LIMIT) {
+                break;
+            }
+        }
+
+        return $out;
     }
 }

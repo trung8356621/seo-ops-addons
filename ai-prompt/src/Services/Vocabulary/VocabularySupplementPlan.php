@@ -26,6 +26,9 @@ final class VocabularySupplementPlan
 
     public const EMPTY_TEXT = '(Không có)';
 
+    /** Conditional group: filled only with business evidence, never required (2026-12-03 hotfix). */
+    public const BUSINESS_CONTEXT_GROUP = 'Business Context Keywords';
+
     /** Avoid-duplicate list sent to External is bounded (prompt size). */
     private const EXISTING_LIMIT = 150;
 
@@ -33,7 +36,9 @@ final class VocabularySupplementPlan
      * @param  array<string, list<string>>  $internalGroups
      * @param  array<string, int>  $gaps  assigned group → free slots (only > 0)
      * @param  array<string, int>  $sources  per-source internal candidate counts
-     * @param  array{total: int, kept: int}  $domainLinks
+     * @param  array{total: int, kept: int, kept_phrases?: list<string>}  $domainLinks
+     * @param  list<string>  $businessEvidence  verified business facts (internal Business Context items +
+     *                                         on-topic Domain Link List offerings); empty → group not eligible
      */
     public function __construct(
         public readonly array $internalGroups,
@@ -42,6 +47,8 @@ final class VocabularySupplementPlan
         public readonly int $candidates,
         public readonly array $sources = [],
         public readonly array $domainLinks = ['total' => 0, 'kept' => 0],
+        public readonly bool $businessContextEligible = true,
+        public readonly array $businessEvidence = [],
     ) {}
 
     /**
@@ -93,9 +100,19 @@ final class VocabularySupplementPlan
         return null;
     }
 
-    /** Free slots of a group after Internal (Codec cap 5 per group). */
+    /** External may not add Business Context Keywords without business evidence. */
+    public function acceptsExternal(string $heading): bool
+    {
+        return $heading !== self::BUSINESS_CONTEXT_GROUP || $this->businessContextEligible;
+    }
+
+    /** Free slots of a group after Internal (Codec cap 5 per group); 0 for a non-eligible conditional group. */
     public function freeSlots(string $heading): int
     {
+        if (! $this->acceptsExternal($heading)) {
+            return 0;
+        }
+
         return VocabularyMarkdownCodec::ITEMS_PER_GROUP
             - min(VocabularyMarkdownCodec::ITEMS_PER_GROUP, count($this->internalGroups[$heading] ?? []));
     }
@@ -140,10 +157,21 @@ final class VocabularySupplementPlan
         return $lines !== [] ? implode("\n", $lines) : self::EMPTY_TEXT;
     }
 
+    /** Verified business facts External may use for Business Context Keywords. */
+    public function businessEvidenceText(): string
+    {
+        if (! $this->businessContextEligible || $this->businessEvidence === []) {
+            return self::EMPTY_TEXT;
+        }
+
+        return implode("
+", array_map(static fn (string $e): string => '- '.$e, $this->businessEvidence));
+    }
+
     /**
      * Prompt variables for the (new) Prompt #23 version; the active prompt ignores unknown variables.
      *
-     * @return array{internal_vocabulary: string, vocabulary_gaps: string, vocabulary_existing: string}
+     * @return array{internal_vocabulary: string, vocabulary_gaps: string, vocabulary_existing: string, vocabulary_business_evidence: string}
      */
     public function promptVariables(): array
     {
@@ -151,6 +179,7 @@ final class VocabularySupplementPlan
             'internal_vocabulary' => $this->internalMarkdown(),
             'vocabulary_gaps' => $this->gapsText(),
             'vocabulary_existing' => $this->existingText(),
+            'vocabulary_business_evidence' => $this->businessEvidenceText(),
         ];
     }
 
@@ -165,6 +194,8 @@ final class VocabularySupplementPlan
             'sufficient' => $this->sufficient,
             'gaps' => $this->gaps,
             'external_required' => $this->externalRequired(),
+            'business_context_eligible' => $this->businessContextEligible,
+            'business_evidence' => $this->businessEvidence,
         ];
     }
 }

@@ -126,10 +126,14 @@ final class VocabularySupplementBehaviorTest extends TestCase
         $stats = $result['vocabulary_supplement'];
         self::assertSame(0, $stats['internal_accepted']);
         self::assertSame(30, $stats['external_generated']);
-        self::assertSame(30, $stats['external_accepted']);
-        self::assertSame(30, $stats['final_count']);
+        // No business evidence (no site) -> Business Context is not eligible: its 5 External items are dropped.
+        self::assertSame(25, $stats['external_accepted']);
+        self::assertSame(5, $stats['business_context_ineligible_rejected']);
+        self::assertFalse($stats['business_context_eligible']);
+        self::assertSame(25, $stats['final_count']);
         self::assertSame(1.0, $stats['external_ratio']);
         self::assertSame([], $stats['missing_slots_after_merge']);
+        self::assertStringNotContainsString('Business Context Keywords', $result['sections']['vocabulary']);
         self::assertTrue($stats['external_called']);
         // Normalized: numbering, quotes and trailing punctuation stripped; canonical heading casing.
         self::assertStringContainsString("### Synonyms\n- túi cách nhiệt\n- túi bảo ôn\n- túi trữ lạnh\n", $result['sections']['vocabulary']);
@@ -271,7 +275,7 @@ final class VocabularySupplementBehaviorTest extends TestCase
 
         self::assertSame(['Xưởng May Túi Giữ Nhiệt'], $detailed['groups']['Relevant entities']);
         self::assertSame(['Công ty Balo Thiên Phú'], $detailed['groups']['Holonymy']);
-        self::assertSame(['total' => 8, 'kept' => 1], $detailed['domain_links']);
+        self::assertSame(['total' => 8, 'kept' => 1, 'kept_phrases' => ['Xưởng May Túi Giữ Nhiệt']], $detailed['domain_links']);
         Http::assertSentCount(1); // the filter makes no Semantic call of its own
     }
 
@@ -492,6 +496,123 @@ final class VocabularySupplementBehaviorTest extends TestCase
         self::assertFalse($sufficient->externalRequired());
         self::assertSame('internal_sufficient', $sufficient->skipReason());
         self::assertNotSame([], $sufficient->gaps, 'free slots alone never force or skip External');
+    }
+
+    // ---- 13. Business Context eligibility (2026-12-03 hotfix) -----------------------------------------
+
+    public function test_no_business_evidence_means_no_business_context_gap_and_no_external_trigger(): void
+    {
+        $fiveFull = [];
+        foreach (['Synonyms', 'Long-tail keywords', 'Semantic keywords', 'Relevant entities', 'Related topics'] as $group) {
+            $fiveFull[$group] = array_map(static fn (int $i): string => "{$group} mục {$i}", range(1, 5));
+        }
+
+        // Only Business Context "missing", no evidence → nothing to supplement, External not triggered.
+        $plan = $this->plan($fiveFull);
+        self::assertFalse($plan->businessContextEligible);
+        self::assertSame([], $plan->gaps);
+        self::assertSame(VocabularySupplementPlan::EMPTY_TEXT, $plan->gapsText());
+        self::assertSame(VocabularySupplementPlan::EMPTY_TEXT, $plan->promptVariables()['vocabulary_business_evidence']);
+        self::assertFalse($plan->externalRequired());
+        $internalOnly = (new VocabularySupplementMerger)->internalOnly($plan);
+        self::assertSame([], $internalOnly->stats['missing_slots_after_merge'], 'Business Context is not a required missing group');
+
+        // Partial Internal, no evidence → other groups keep their gaps; Business Context gets none.
+        $partial = $this->plan(['Synonyms' => ['túi cách nhiệt']]);
+        self::assertArrayNotHasKey('Business Context Keywords', $partial->gaps);
+        self::assertSame(4, $partial->gaps['Synonyms']);
+        self::assertSame(5, $partial->gaps['Related topics']);
+        self::assertTrue($partial->externalRequired(), 'the Gate (not Business Context) decides External');
+    }
+
+    public function test_model_business_context_is_dropped_when_not_eligible_but_other_groups_supplement(): void
+    {
+        $plan = $this->plan(['Synonyms' => ['túi cách nhiệt'], 'Related topics' => ['bảo quản thực phẩm']]);
+
+        $result = (new VocabularySupplementMerger)->merge($plan, $this->external([
+            'Synonyms' => ['túi trữ lạnh', 'túi giữ lạnh'],
+            'Related Topics' => ['dã ngoại cuối tuần'],
+            'Business Context Keywords' => ['túi giữ nhiệt chính hãng', 'bảo hành 12 tháng', 'freeship toàn quốc', 'giá túi giữ nhiệt', 'đặt may số lượng lớn'],
+        ]));
+
+        self::assertArrayNotHasKey('Business Context Keywords', $result->groups);
+        self::assertSame(5, $result->stats['business_context_ineligible_rejected']);
+        self::assertSame(0, $result->stats['slot_full_rejected']);
+        self::assertSame(['túi cách nhiệt', 'túi trữ lạnh', 'túi giữ lạnh'], $result->groups['Synonyms']);
+        self::assertSame(['bảo quản thực phẩm', 'dã ngoại cuối tuần'], $result->groups['Related topics']);
+        self::assertArrayNotHasKey('Business Context Keywords', $result->stats['missing_slots_after_merge']);
+    }
+
+    public function test_on_topic_domain_offerings_make_business_context_eligible(): void
+    {
+        $this->domainLinks(['Xưởng May Túi Giữ Nhiệt', 'Xưởng Sản Xuất Vali Kéo', 'cặp sách học sinh']);
+
+        $plan = app(VocabularySupplementPlanner::class)->plan(
+            ['site_id' => $this->siteId],
+            ['focus_keyword' => 'túi giữ nhiệt', 'post_title' => 'Túi giữ nhiệt in logo'],
+            self::OUTLINE,
+        );
+
+        self::assertTrue($plan->businessContextEligible);
+        self::assertSame(['Xưởng May Túi Giữ Nhiệt'], $plan->businessEvidence, 'only on-topic offerings are evidence');
+        self::assertSame(5, $plan->gaps['Business Context Keywords']);
+        self::assertSame('- Xưởng May Túi Giữ Nhiệt', $plan->promptVariables()['vocabulary_business_evidence']);
+
+        $result = (new VocabularySupplementMerger)->merge($plan, $this->external([
+            'Business Context Keywords' => ['xưởng may túi giữ nhiệt theo yêu cầu', 'may túi giữ nhiệt in logo'],
+        ]));
+        self::assertSame(['xưởng may túi giữ nhiệt theo yêu cầu', 'may túi giữ nhiệt in logo'], $result->groups['Business Context Keywords']);
+        self::assertSame(0, $result->stats['business_context_ineligible_rejected']);
+        self::assertSame(3, $result->stats['missing_slots_after_merge']['Business Context Keywords']);
+    }
+
+    public function test_verified_internal_business_context_is_kept_and_counts_as_evidence(): void
+    {
+        $plan = $this->plan(['Business Context Keywords' => ['đặt may túi giữ nhiệt số lượng lớn'], 'Synonyms' => ['túi cách nhiệt']]);
+
+        self::assertTrue($plan->businessContextEligible);
+        self::assertSame(['đặt may túi giữ nhiệt số lượng lớn'], $plan->businessEvidence);
+        self::assertSame(4, $plan->gaps['Business Context Keywords']);
+
+        $result = (new VocabularySupplementMerger)->merge($plan, $this->external([
+            'Business Context Keywords' => ['xưởng may túi giữ nhiệt'],
+        ]));
+        self::assertSame(['đặt may túi giữ nhiệt số lượng lớn', 'xưởng may túi giữ nhiệt'], $result->groups['Business Context Keywords']);
+
+        // Even with nothing accepted from External, verified internal Business Context is never dropped.
+        $none = (new VocabularySupplementMerger)->internalOnly($plan);
+        self::assertSame(['đặt may túi giữ nhiệt số lượng lớn'], $none->groups['Business Context Keywords']);
+    }
+
+    public function test_generator_and_native_share_the_business_context_contract(): void
+    {
+        $external = $this->external([
+            'Synonyms' => ['túi trữ lạnh'],
+            'Business Context Keywords' => ['xưởng may túi giữ nhiệt theo yêu cầu', 'freeship toàn quốc'],
+        ]);
+        $variables = ['input' => 'túi giữ nhiệt', 'focus_keyword' => 'túi giữ nhiệt', 'post_title' => 'Túi giữ nhiệt in logo'];
+
+        foreach (['with evidence' => ['Xưởng May Túi Giữ Nhiệt'], 'no evidence' => []] as $case => $links) {
+            $this->domainLinks($links);
+            $articleId = $this->articleWithVocabulary(['Synonyms' => ['túi cách nhiệt']]);
+            $base = $this->base($articleId, $variables);
+
+            $generator = $this->executor(new RecordingBindingRunner([$this->outlineResult(), ['output' => $external]]))->execute(
+                $this->prompts(), $this->prompts()['outline_prompt'], $variables, ['article_id' => $articleId, 'site_id' => $this->siteId],
+            );
+            $native = $this->native();
+            $step = $native->supplementPlan($base, self::OUTLINE);
+            $reused = $native->supplementPlan($base, self::OUTLINE, $step['snapshot']);
+            $nativeFinal = $native->finalVocabularyResult($base, $external, self::OUTLINE, $reused['plan']);
+
+            self::assertTrue($reused['snapshot_reused'], $case);
+            self::assertSame($step['plan']->businessContextEligible, $reused['plan']->businessContextEligible, $case);
+            self::assertSame($step['plan']->businessEvidence, $reused['plan']->businessEvidence, $case);
+            self::assertSame($generator['sections']['vocabulary'], $nativeFinal->markdown, $case);
+            self::assertSame($generator['vocabulary_supplement'], $nativeFinal->stats, $case);
+            self::assertSame($links !== [], $nativeFinal->stats['business_context_eligible'], $case);
+            self::assertSame($links === [] ? 2 : 0, $nativeFinal->stats['business_context_ineligible_rejected'], $case);
+        }
     }
 
     // ---- helpers ------------------------------------------------------------------------------------------

@@ -64,6 +64,12 @@ final class VocabularySupplementMerger
 
                     continue;
                 }
+                // Defense in depth: never trust the prompt — a non-eligible conditional group takes no External item.
+                if (! $plan->acceptsExternal($assigned)) {
+                    $counters['business_context_ineligible_rejected']++;
+
+                    continue;
+                }
                 $exactKey = VocabularyPhraseKey::exact($item);
                 $nearKey = VocabularyPhraseKey::near($item);
                 if (isset($exact[$exactKey])) {
@@ -116,6 +122,9 @@ final class VocabularySupplementMerger
 
         $missing = [];
         foreach (VocabularySupplementPlan::ASSIGNED_GROUPS as $group) {
+            if (! $plan->acceptsExternal($group)) {
+                continue; // conditional group without evidence is not "missing"
+            }
             $free = VocabularyMarkdownCodec::ITEMS_PER_GROUP - count($final[$group] ?? []);
             if ($free > 0) {
                 $missing[$group] = $free;
@@ -132,6 +141,9 @@ final class VocabularySupplementMerger
             'near_duplicate_rejected' => $counters['near_duplicate_rejected'],
             'unassigned_rejected' => $counters['unassigned_rejected'],
             'slot_full_rejected' => $counters['slot_full_rejected'],
+            'business_context_ineligible_rejected' => $counters['business_context_ineligible_rejected'],
+            'business_context_eligible' => $plan->businessContextEligible,
+            'business_evidence_count' => count($plan->businessEvidence),
             'final_count' => $total,
             'internal_ratio' => $total > 0 ? round($internalKept / $total, 3) : 0.0,
             'external_ratio' => $total > 0 ? round($externalKept / $total, 3) : 0.0,
@@ -170,6 +182,7 @@ final class VocabularySupplementMerger
             'near_duplicate_rejected' => 0,
             'unassigned_rejected' => 0,
             'slot_full_rejected' => 0,
+            'business_context_ineligible_rejected' => 0,
         ];
     }
 }

@@ -31,7 +31,7 @@ final class VocabularyHookSupplementInputCompileTest extends TestCase
 {
     private const HOOK = ArticleOutlineVocabularySplitExecutor::VOCABULARY_HOOK;
 
-    private const SUPPLEMENT = ['internal_vocabulary', 'vocabulary_gaps', 'vocabulary_existing'];
+    private const SUPPLEMENT = ['internal_vocabulary', 'vocabulary_gaps', 'vocabulary_existing', 'vocabulary_business_evidence'];
 
     private const OUTLINE = "# Balo chống nước đi mưa\n## Vải phủ PU và TPU\n## Đường may dán seam\n## Cách chọn balo";
 
@@ -178,7 +178,19 @@ final class VocabularyHookSupplementInputCompileTest extends TestCase
 
     private function draftPrompt(): SeoPrompt
     {
-        return $this->prompt((string) file_get_contents(__DIR__.'/../Fixtures/Prompts/vocabulary-supplement-1b2-draft.md'));
+        return $this->prompt((string) file_get_contents(__DIR__.'/../Fixtures/Prompts/vocabulary-supplement-1b2-v2-draft.md'));
+    }
+
+    public function test_v72_draft_without_evidence_placeholder_still_compiles_clean(): void
+    {
+        $plan = $this->partialPlan();
+        $bound = $this->executor()->bindVocabularyVariables(self::VARIABLES, [], self::OUTLINE, $plan);
+        $v72 = $this->prompt((string) file_get_contents(__DIR__.'/../Fixtures/Prompts/vocabulary-supplement-1b2-draft.md'));
+
+        $compiled = $this->generatorPreview($v72, $bound)['compiled_prompt'];
+
+        self::assertStringContainsString($plan->gapsText(), $compiled);
+        self::assertNoRawPlaceholders($compiled);
     }
 
     private function prompt(string $markdown): SeoPrompt

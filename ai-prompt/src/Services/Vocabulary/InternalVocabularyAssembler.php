@@ -394,7 +394,8 @@ final class InternalVocabularyAssembler
       }
       // Generic-token statistics come from the whole link list; unknown relevance → dropped.
       $relevant = (new VocabularyRelevanceFilter)->filter($candidates, $relevanceContext);
-      $this->trace['domain_links'] = ['total' => count($candidates), 'kept' => count($relevant)];
+      // kept_phrases = on-topic offerings the site really links to → Business Context evidence (Planner).
+      $this->trace['domain_links'] = ['total' => count($candidates), 'kept' => count($relevant), 'kept_phrases' => array_values($relevant)];
       if ($relevant !== []) {
           $groups = $this->appendUnique($groups, 'Relevant entities', $relevant);
       }

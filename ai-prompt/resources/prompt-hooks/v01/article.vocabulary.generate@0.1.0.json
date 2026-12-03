@@ -113,6 +113,14 @@
       "max_length": 20000,
       "allowed_source": ["runtime"],
       "label": "Task 1B.2 existing phrases to avoid ({{vocabulary_existing}})"
+    },
+    "vocabulary_business_evidence": {
+      "type": "string",
+      "required": false,
+      "nullable": true,
+      "max_length": 20000,
+      "allowed_source": ["runtime"],
+      "label": "Verified business evidence for Business Context Keywords ({{vocabulary_business_evidence}})"
     }
   },
 
@@ -149,7 +157,8 @@
       { "key": "language", "required": false },
       { "key": "internal_vocabulary", "required": false },
       { "key": "vocabulary_gaps", "required": false },
-      { "key": "vocabulary_existing", "required": false }
+      { "key": "vocabulary_existing", "required": false },
+      { "key": "vocabulary_business_evidence", "required": false }
     ]
   },
 
