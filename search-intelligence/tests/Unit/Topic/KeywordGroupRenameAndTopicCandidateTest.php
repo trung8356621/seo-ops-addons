@@ -728,7 +728,7 @@ final class KeywordGroupRenameAndTopicCandidateTest extends TestCase
             dirname(__DIR__, 3).'/src/Filament/Resources/KeywordResource/Pages/KeywordGroups.php'
         );
         self::assertStringNotContainsString('public string $searchTerm', $pageSource);
-        self::assertStringContainsString('LOWER(name) LIKE', (string) file_get_contents(
+        self::assertStringContainsString("AccentInsensitiveLike::raw('LOWER(name)')", (string) file_get_contents(
             dirname(__DIR__, 3).'/src/Services/KeywordGroup/KeywordGroupReadModel.php'
         ));
         self::assertStringContainsString('@keydown.enter.prevent="search()"', $blade);

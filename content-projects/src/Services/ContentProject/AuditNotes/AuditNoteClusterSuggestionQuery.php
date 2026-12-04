@@ -367,9 +367,7 @@ final class AuditNoteClusterSuggestionQuery
         }
 
         $like = '%'.$needle.'%';
-        $topicIds = SeoTopicKeywordDna::query()
-            ->where('site_id', $siteId)
-            ->whereRaw('LOWER(value) LIKE ?', [$like])
+        $topicIds = \App\Support\Database\AccentInsensitiveLike::where(SeoTopicKeywordDna::query()->where('site_id', $siteId), \App\Support\Database\AccentInsensitiveLike::raw('LOWER(value)'), $like)
             ->distinct()
             ->limit(500)
             ->pluck('topic_id');

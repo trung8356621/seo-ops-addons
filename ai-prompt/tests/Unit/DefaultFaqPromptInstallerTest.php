@@ -20,7 +20,8 @@ final class DefaultFaqPromptInstallerTest extends TestCase
         $markdown = DefaultFaqPromptInstaller::canonicalDefaultMarkdown();
 
         self::assertStringContainsString('{{title}}', $markdown);
-        self::assertStringContainsString('{{content_excerpt}}', $markdown);
+        self::assertStringContainsString('{{description}}', $markdown);
+        self::assertStringNotContainsString('{{content_excerpt}}', $markdown);
         self::assertStringContainsString('{{language}}', $markdown);
     }
 

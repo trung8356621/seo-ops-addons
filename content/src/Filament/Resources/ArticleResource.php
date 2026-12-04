@@ -6,6 +6,7 @@ namespace Omnichannel\Addons\Content\Filament\Resources;
 
 
 
+use App\Support\Database\SqlExpressions;
 use Omnichannel\Addons\Seo\Filament\Resources\SeoPanelResource;
 use Omnichannel\Addons\Content\Enums\ArticleReviewActionType;
 use Omnichannel\Addons\Content\Enums\ArticleReviewStatus;
@@ -287,7 +288,7 @@ class ArticleResource extends SeoPanelResource
                         static::applyListExtensionJoins($query);
 
                         return $query
-                            ->orderByRaw('CASE WHEN list_sap.skip_seo_score = 1 THEN 1 ELSE 0 END ASC')
+                            ->orderByRaw('CASE WHEN list_sap.skip_seo_score THEN 1 ELSE 0 END ASC')
                             ->orderBy('list_sap.seo_score', $direction);
                     })
                     ->disabledClick()
@@ -558,7 +559,7 @@ class ArticleResource extends SeoPanelResource
 
                         if ($usage === 'main') {
                             $query->whereIn('articles.id', function ($subQuery) use ($keywordId): void {
-                                $subQuery->selectRaw('CAST(meta_value AS UNSIGNED)')
+                                $subQuery->selectRaw(SqlExpressions::castUnsigned('meta_value', $subQuery->getConnection()->getName()))
                                     ->from('keyword_meta')
                                     ->where('keyword_id', $keywordId)
                                     ->where('meta_key', \Omnichannel\Addons\SearchFoundation\Enums\KeywordMetaKey::MainArticleId->value);
@@ -580,7 +581,7 @@ class ArticleResource extends SeoPanelResource
                         $query->where(function (Builder $scopeQuery) use ($keywordId): void {
                             $scopeQuery
                                 ->whereIn('articles.id', function ($subQuery) use ($keywordId): void {
-                                    $subQuery->selectRaw('CAST(meta_value AS UNSIGNED)')
+                                    $subQuery->selectRaw(SqlExpressions::castUnsigned('meta_value', $subQuery->getConnection()->getName()))
                                         ->from('keyword_meta')
                                         ->where('keyword_id', $keywordId)
                                         ->where('meta_key', \Omnichannel\Addons\SearchFoundation\Enums\KeywordMetaKey::MainArticleId->value);

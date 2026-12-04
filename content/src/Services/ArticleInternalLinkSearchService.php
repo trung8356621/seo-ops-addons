@@ -78,12 +78,12 @@ final class ArticleInternalLinkSearchService
             ->where(function (Builder $inner) use ($query, $escaped, $focusKeys): void {
                 // Retrieval only — focus keyword participates before scoring.
                 // Do not require title/slug match first.
-                $inner->where('title', 'like', '%'.$escaped.'%')
-                    ->orWhere('slug', 'like', '%'.$escaped.'%')
-                    ->orWhereHas('articleMetas', static function (Builder $meta) use ($escaped, $focusKeys): void {
-                        $meta->whereIn('meta_key', $focusKeys)
-                            ->where('meta_value', 'like', '%'.$escaped.'%');
-                    });
+                \App\Support\Database\AccentInsensitiveLike::where($inner, 'title', '%'.$escaped.'%');
+                \App\Support\Database\AccentInsensitiveLike::orWhere($inner, 'slug', '%'.$escaped.'%');
+                $inner->orWhereHas('articleMetas', static function (Builder $meta) use ($escaped, $focusKeys): void {
+                    $meta->whereIn('meta_key', $focusKeys);
+                    \App\Support\Database\AccentInsensitiveLike::where($meta, 'meta_value', '%'.$escaped.'%');
+                });
 
                 if (ctype_digit($query)) {
                     $inner->orWhere('id', (int) $query);

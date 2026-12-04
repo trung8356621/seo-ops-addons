@@ -185,6 +185,9 @@ final class SerpPageEvidenceFetcher
         $redirectUrl = null;
         $tooLarge = false;
 
+        // Lab safety: throws when SEO-OPS lab mode is active and the host is not allowlisted.
+        \App\Support\LabSafety\ExternalEgressGuard::assertAllowed($url, 'GET', 'serp-evidence-curl');
+
         $handle = curl_init($url);
         if ($handle === false) {
             return ['success' => false, 'content' => null, 'redirect_url' => null, 'too_large' => false];

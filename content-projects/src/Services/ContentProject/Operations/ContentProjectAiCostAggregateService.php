@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Omnichannel\Addons\ContentProjects\Services\ContentProject\Operations;
 
+use App\Support\Database\SqlExpressions;
 use Carbon\Carbon;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Schema;
@@ -33,6 +34,10 @@ final class ContentProjectAiCostAggregateService
         $end = $date->copy()->endOfDay();
 
         $modelExpr = $this->modelExpression();
+        $c = self::CONNECTION;
+        $sums = 'COALESCE(SUM('.SqlExpressions::castUnsigned(SqlExpressions::jsonText('token_usage', 'prompt_tokens', $c), $c).'), 0) AS prompt_tokens, '
+            .'COALESCE(SUM('.SqlExpressions::castUnsigned(SqlExpressions::jsonText('token_usage', 'completion_tokens', $c), $c).'), 0) AS completion_tokens, '
+            .'COALESCE(SUM('.SqlExpressions::castDecimal(SqlExpressions::jsonText('token_usage', 'estimated_cost', $c), 14, 6, $c).'), 0) AS estimated_cost';
 
         $base = DB::connection(self::CONNECTION)
             ->table('prompt_results')
@@ -44,17 +49,13 @@ final class ContentProjectAiCostAggregateService
         }
 
         $totalsRow = (clone $base)->selectRaw("
-            COALESCE(SUM(CAST(JSON_UNQUOTE(JSON_EXTRACT(token_usage, '$.prompt_tokens')) AS UNSIGNED)), 0) AS prompt_tokens,
-            COALESCE(SUM(CAST(JSON_UNQUOTE(JSON_EXTRACT(token_usage, '$.completion_tokens')) AS UNSIGNED)), 0) AS completion_tokens,
-            COALESCE(SUM(CAST(JSON_UNQUOTE(JSON_EXTRACT(token_usage, '$.estimated_cost')) AS DECIMAL(14,6))), 0) AS estimated_cost
+            {$sums}
         ")->first();
 
         $byModel = (clone $base)
             ->selectRaw("
                 {$modelExpr} AS model,
-                COALESCE(SUM(CAST(JSON_UNQUOTE(JSON_EXTRACT(token_usage, '$.prompt_tokens')) AS UNSIGNED)), 0) AS prompt_tokens,
-                COALESCE(SUM(CAST(JSON_UNQUOTE(JSON_EXTRACT(token_usage, '$.completion_tokens')) AS UNSIGNED)), 0) AS completion_tokens,
-                COALESCE(SUM(CAST(JSON_UNQUOTE(JSON_EXTRACT(token_usage, '$.estimated_cost')) AS DECIMAL(14,6))), 0) AS estimated_cost
+                {$sums}
             ")
             ->groupBy('model')
             ->orderByDesc('estimated_cost')
@@ -71,9 +72,7 @@ final class ContentProjectAiCostAggregateService
         $bySite = (clone $base)
             ->selectRaw("
                 site_id,
-                COALESCE(SUM(CAST(JSON_UNQUOTE(JSON_EXTRACT(token_usage, '$.prompt_tokens')) AS UNSIGNED)), 0) AS prompt_tokens,
-                COALESCE(SUM(CAST(JSON_UNQUOTE(JSON_EXTRACT(token_usage, '$.completion_tokens')) AS UNSIGNED)), 0) AS completion_tokens,
-                COALESCE(SUM(CAST(JSON_UNQUOTE(JSON_EXTRACT(token_usage, '$.estimated_cost')) AS DECIMAL(14,6))), 0) AS estimated_cost
+                {$sums}
             ")
             ->groupBy('site_id')
             ->orderByDesc('estimated_cost')
@@ -103,14 +102,14 @@ final class ContentProjectAiCostAggregateService
         $schema = Schema::connection(self::CONNECTION);
 
         if ($schema->hasColumn('prompt_results', 'model_name')) {
-            return "COALESCE(NULLIF(model_name, ''), JSON_UNQUOTE(JSON_EXTRACT(token_usage, '$.model')), 'unknown')";
+            return "COALESCE(NULLIF(model_name, ''), ".SqlExpressions::jsonText('token_usage', 'model', self::CONNECTION).", 'unknown')";
         }
 
         if ($schema->hasColumn('prompt_results', 'model')) {
-            return "COALESCE(NULLIF(model, ''), JSON_UNQUOTE(JSON_EXTRACT(token_usage, '$.model')), 'unknown')";
+            return "COALESCE(NULLIF(model, ''), ".SqlExpressions::jsonText('token_usage', 'model', self::CONNECTION).", 'unknown')";
         }
 
-        return "COALESCE(JSON_UNQUOTE(JSON_EXTRACT(token_usage, '$.model')), 'unknown')";
+        return "COALESCE(".SqlExpressions::jsonText('token_usage', 'model', self::CONNECTION).", 'unknown')";
     }
 
     /**

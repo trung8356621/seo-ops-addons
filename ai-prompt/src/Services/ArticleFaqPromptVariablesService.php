@@ -151,6 +151,37 @@ final class ArticleFaqPromptVariablesService
         return $this->sitePromptContext->resolveToneForSite($article->site, $tone);
     }
 
+    /**
+     * Internal FAQ Generate Compact Input (ArticleFaqGeneratorService::generate / generatePreview, the
+     * internal Writing workflow): title + description (Meta Description, fallback Excerpt) + language,
+     * plus the effective tone the shared prompt references. No body, site context, keyword or existing
+     * FAQs. Native / External Agent and Renew keep {@see buildForFaqGeneration()}.
+     *
+     * @return array{input: string, post_title: string, article_description: string, language: string, tone: string, faq_mode: string, article_id?: int}
+     */
+    public function buildForInternalFaqGenerate(SeoArticle $article, string $itemTone = ''): array
+    {
+        $article->loadMissing(['site', 'articleMetas']);
+
+        $title = trim((string) ($article->title ?? ''));
+        $description = FaqPromptSource::description($this->resolveArticleDescription($article));
+        $settingsTone = (string) ($this->promptSettings->promptVariables(ArticlePostTypeResolver::resolve($article))['tone'] ?? '');
+
+        $variables = [
+            'input' => FaqPromptSource::buildCompact($title, $description),
+            'post_title' => $title,
+            'article_description' => $description,
+            'language' => app(PromptLanguageVariableService::class)->resolve($article->site, (string) ($article->language ?? '')),
+            'tone' => $this->effectiveFaqTone($article, $itemTone, $settingsTone),
+            'faq_mode' => FaqPromptSource::MODE_GENERATE,
+        ];
+        if ($article->getKey() !== null) {
+            $variables['article_id'] = (int) $article->getKey();
+        }
+
+        return $variables;
+    }
+
     private function resolveArticleDescription(SeoArticle $article): string
     {
         $article->loadMissing('articleMetas');

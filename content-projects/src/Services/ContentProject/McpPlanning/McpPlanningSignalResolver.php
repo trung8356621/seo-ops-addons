@@ -113,7 +113,7 @@ final class McpPlanningSignalResolver
         }
 
         $keyword = Keyword::query()
-            ->whereRaw('phrase COLLATE utf8mb4_unicode_ci = ?', [$focus])
+            ->wherePhraseIdentity($focus)
             ->first();
 
         return $keyword instanceof Keyword ? (int) $keyword->id : null;

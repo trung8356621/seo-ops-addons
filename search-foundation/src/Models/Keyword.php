@@ -4,8 +4,10 @@ declare(strict_types=1);
 
 namespace Omnichannel\Addons\SearchFoundation\Models;
 
+use App\Support\Database\SqlExpressions;
 use Omnichannel\Addons\Content\Models\SeoArticle;
 use Omnichannel\Addons\SearchFoundation\Enums\KeywordMetaKey;
+use Omnichannel\Addons\SearchFoundation\Models\Relations\TextPivotKeyBelongsToMany;
 use Omnichannel\Addons\SearchIntelligence\Enums\KeywordReviewStatus;
 use Omnichannel\Addons\SearchIntelligence\Models\KeywordReviewHistory;
 use Omnichannel\Addons\SearchIntelligence\Models\KeywordReviewReason;
@@ -116,6 +118,23 @@ class Keyword extends Model
         }
 
         return mb_substr($value, 0, $maxLength);
+    }
+
+    /**
+     * Canonical phrase identity, per driver (PG audit F03, minimal fix):
+     *  - MySQL/MariaDB: utf8mb4_unicode_ci (case- and accent-insensitive, đ ≠ d);
+     *  - PostgreSQL: seo_phrase_key() from the PG baseline, same semantics, backed by
+     *    the UNIQUE (seo_phrase_key(phrase)) index;
+     *  - SQLite (tests): exact match, as before.
+     * Callers pass a phrase prepared via preparePhraseForStorage()/decodePhrase().
+     */
+    public function scopeWherePhraseIdentity(Builder $query, string $phrase): Builder
+    {
+        return match ($query->getConnection()->getDriverName()) {
+            'pgsql' => $query->whereRaw('seo_phrase_key(phrase) = seo_phrase_key(?)', [$phrase]),
+            'sqlite' => $query->where('phrase', $phrase),
+            default => $query->whereRaw('phrase COLLATE utf8mb4_unicode_ci = ?', [$phrase]),
+        };
     }
 
     public static function preparePhraseForStorage(?string $value): string
@@ -352,14 +371,21 @@ class Keyword extends Model
 
     public function mainArticles(): BelongsToMany
     {
-        return $this->belongsToMany(
-            SeoArticle::class,
+        // meta_value is text: PostgreSQL needs a cast in the join itself (bigint = text has no operator).
+        $article = $this->newRelatedInstance(SeoArticle::class);
+
+        return (new TextPivotKeyBelongsToMany(
+            $article->newQuery(),
+            $this,
             'keyword_meta',
             'keyword_id',
             'meta_value',
-        )
+            $this->getKeyName(),
+            $article->getKeyName(),
+            'mainArticles',
+        ))
             ->where('keyword_meta.meta_key', KeywordMetaKey::MainArticleId->value)
-            ->whereColumn('articles.id', 'keyword_meta.meta_value');
+            ->whereRaw(SqlExpressions::idEqualsText('articles.id', 'keyword_meta.meta_value', (new SeoArticle)->getConnectionName()));
     }
 
     /**
@@ -410,7 +436,7 @@ class Keyword extends Model
                     ->where(function (Builder $containsQuery) use ($tagIds): void {
                         foreach ($tagIds as $tagId) {
                             $containsQuery->orWhereRaw(
-                                'JSON_CONTAINS(meta_value, ?, "$")',
+                                SqlExpressions::jsonContains('meta_value', $containsQuery->getConnection()->getName()),
                                 [json_encode($tagId, JSON_THROW_ON_ERROR)],
                             );
                         }
@@ -443,7 +469,7 @@ class Keyword extends Model
                     ->where(function (Builder $containsQuery) use ($tagIds): void {
                         foreach ($tagIds as $tagId) {
                             $containsQuery->orWhereRaw(
-                                'JSON_CONTAINS(meta_value, ?, "$")',
+                                SqlExpressions::jsonContains('meta_value', $containsQuery->getConnection()->getName()),
                                 [json_encode($tagId, JSON_THROW_ON_ERROR)],
                             );
                         }
@@ -657,9 +683,8 @@ class Keyword extends Model
                     'metas',
                     static fn (Builder $metaQuery): Builder => $metaQuery
                         ->where('meta_key', KeywordMetaKey::MainArticleId->value)
-                        ->whereIn('meta_value', SeoArticle::query()
-                            ->where('site_id', $siteId)
-                            ->select('id')),
+                        ->whereIn('meta_value', self::articleIdsAsMetaValues(SeoArticle::query()
+                            ->where('site_id', $siteId))),
                 );
         });
     }
@@ -703,11 +728,25 @@ class Keyword extends Model
                     'metas',
                     static fn (Builder $metaQuery): Builder => $metaQuery
                         ->where('meta_key', KeywordMetaKey::MainArticleId->value)
-                        ->whereIn('meta_value', SeoArticle::query()
-                            ->whereIn('site_id', $siteIds)
-                            ->select('id')),
+                        ->whereIn('meta_value', self::articleIdsAsMetaValues(SeoArticle::query()
+                            ->whereIn('site_id', $siteIds))),
                 );
         });
+    }
+
+    /**
+     * Article ids as keyword_meta.meta_value (text) candidates. PostgreSQL has no text = bigint
+     * operator, so the ids are cast to text there (keeps the meta_value comparison sargable);
+     * MySQL/SQLite compare implicitly, as before.
+     *
+     * @param  Builder<SeoArticle>  $articles
+     * @return Builder<SeoArticle>
+     */
+    private static function articleIdsAsMetaValues(Builder $articles): Builder
+    {
+        return $articles->getConnection()->getDriverName() === 'pgsql'
+            ? $articles->selectRaw('CAST('.$articles->getQuery()->getGrammar()->wrap($articles->getModel()->getQualifiedKeyName()).' AS TEXT)')
+            : $articles->select('id');
     }
 
     public function keepOnRescrapeForSite(int $siteId): bool

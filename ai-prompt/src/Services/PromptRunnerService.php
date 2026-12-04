@@ -2213,6 +2213,10 @@ class PromptRunnerService
             'quantity' => (int) ($routeVariables['quantity'] ?? 0),
             'section_count' => max(1, (int) ($routeVariables['section_count'] ?? 1)),
             'block_count' => max(1, (int) ($routeVariables['block_count'] ?? 1)),
+            // Internal FAQ Generate only (flag set by its own variables); others keep the registry reserve.
+            'requested_output_tokens' => $hookKey === 'article.faq.generate'
+                ? (int) ($routeVariables[\Omnichannel\Addons\AiPrompt\Support\FaqPromptSource::OUTPUT_TOKENS_VARIABLE] ?? 0)
+                : 0,
         ], $capability);
 
         $planOptions = [

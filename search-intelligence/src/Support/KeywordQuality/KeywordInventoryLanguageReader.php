@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Omnichannel\Addons\SearchIntelligence\Support\KeywordQuality;
 
+use App\Support\Database\SqlExpressions;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Schema;
 use Omnichannel\Addons\Content\Support\ArticleLanguageCode;
@@ -94,7 +95,7 @@ final class KeywordInventoryLanguageReader
 
         $query = DB::connection('omi_seo_ai')->table('keyword_meta as km')
             ->join('articles as a', function ($join): void {
-                $join->whereRaw('a.id = CAST(km.meta_value AS UNSIGNED)');
+                $join->whereRaw('a.id = '.SqlExpressions::castUnsigned('km.meta_value', 'omi_seo_ai'));
             })
             ->where('km.meta_key', KeywordMetaKey::siteMainArticleId($siteId))
             ->where('a.site_id', $siteId)

@@ -26,6 +26,24 @@ final class FaqPromptSource
 
     public const TASK_GENERATE = 'Write a new FAQ section for this article.';
 
+    /** Characters of article description in the internal Compact Input. */
+    public const DESCRIPTION_LIMIT = 500;
+
+    /**
+     * Internal FAQ Generate only (Free-first micro task): title + description between the markers,
+     * no article body. Native / External Agent and Renew keep {@see build()}.
+     */
+    public const TASK_COMPACT = 'Write a new FAQ section of 4 to 6 short items about the topic of this article. Only the article title and description are given between the START/END markers (no article body): stay on that topic and keep each answer short and general.';
+
+    /**
+     * Internal FAQ Generate only: output ceiling (reasoning + JSON) requested through this route
+     * variable. Read by PromptRunnerService for article.faq.generate only; the registry default (800)
+     * still applies to every other caller (Native Agent, Renew, Hook runtime).
+     */
+    public const OUTPUT_TOKENS_VARIABLE = '_faq_output_tokens';
+
+    public const INTERNAL_OUTPUT_TOKENS = 2048;
+
     public const TASK_RENEW = 'Rewrite only the FAQ item under "FAQ to rewrite": keep its topic, improve the question and the answer, and do not duplicate the other FAQ items. Return exactly one item as a JSON object with the keys "question" and "answer", and nothing else.';
 
     /**
@@ -76,6 +94,30 @@ final class FaqPromptSource
         $lines[] = self::BODY_END;
 
         return implode("\n", $lines);
+    }
+
+    /**
+     * Internal FAQ Generate Compact Input (same {{input}} slot and markers as {@see build()}, so the
+     * shared FAQ prompt works unchanged). An empty description is omitted (title only).
+     */
+    public static function buildCompact(string $title, string $description): string
+    {
+        $lines = ['FAQ task: '.self::TASK_COMPACT, '', self::BODY_START, 'Article title: '.trim($title)];
+        if (trim($description) !== '') {
+            $lines[] = 'Article description: '.trim($description);
+        }
+        $lines[] = self::BODY_END;
+
+        return implode("\n", $lines);
+    }
+
+    /** Meta Description / Excerpt → one bounded plain-text line. */
+    public static function description(string $value, int $limit = self::DESCRIPTION_LIMIT): string
+    {
+        $s = html_entity_decode(strip_tags(str_replace('[omi_faq]', '', $value)), ENT_QUOTES | ENT_HTML5, 'UTF-8');
+        $s = trim((string) preg_replace('/\s+/u', ' ', $s));
+
+        return mb_strlen($s) > $limit ? rtrim(mb_substr($s, 0, $limit)).'…' : $s;
     }
 
     /**

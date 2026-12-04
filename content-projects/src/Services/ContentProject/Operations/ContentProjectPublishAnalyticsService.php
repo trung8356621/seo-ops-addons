@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Omnichannel\Addons\ContentProjects\Services\ContentProject\Operations;
 
+use App\Support\Database\SqlExpressions;
 use Omnichannel\Addons\ContentProjects\Enums\ContentProjectPublishQueueStatus;
 use Omnichannel\Addons\ContentProjects\Models\SeoProjectTask;
 use Illuminate\Support\Facades\DB;
@@ -64,7 +65,7 @@ final class ContentProjectPublishAnalyticsService
         $avgPublishMs = null;
         if ($hasPublishedAt && $hasLastAttempt) {
             $avgRow = DB::connection(self::CONNECTION)->selectOne('
-                SELECT AVG(TIMESTAMPDIFF(MICROSECOND, last_publish_attempt_at, publish_published_at) / 1000) AS avg_ms
+                SELECT AVG('.SqlExpressions::millisBetween('last_publish_attempt_at', 'publish_published_at', self::CONNECTION).') AS avg_ms
                 FROM seo_project_tasks
                 WHERE publish_published_at IS NOT NULL
                   AND last_publish_attempt_at IS NOT NULL
@@ -154,7 +155,7 @@ final class ContentProjectPublishAnalyticsService
 
         $avgExpr = ($hasPublishedAt && Schema::connection(self::CONNECTION)->hasColumn('seo_project_tasks', 'last_publish_attempt_at'))
             ? 'AVG(CASE WHEN t.publish_published_at IS NOT NULL AND t.last_publish_attempt_at IS NOT NULL
-                THEN TIMESTAMPDIFF(MICROSECOND, t.last_publish_attempt_at, t.publish_published_at) / 1000 END)'
+                THEN '.SqlExpressions::millisBetween('t.last_publish_attempt_at', 't.publish_published_at', self::CONNECTION).' END)'
             : 'NULL';
 
         $rows = DB::connection(self::CONNECTION)->select("

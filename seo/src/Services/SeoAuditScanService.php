@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Omnichannel\Addons\Seo\Services;
 
+use App\Support\Database\SqlExpressions;
 use Omnichannel\Addons\Content\Filament\Resources\ArticleResource;
 use Omnichannel\Addons\SearchFoundation\Models\Keyword;
 use Omnichannel\Addons\Content\Models\SeoArticle;
@@ -258,7 +259,7 @@ final class SeoAuditScanService
                 $orGroup->orWhereHas('articleMetas', function (Builder $meta) use ($ruleKey): void {
                     $meta->where('meta_key', SeoScoringRulesRegistry::META_KEY_VIOLATIONS)
                         ->whereRaw(
-                            '(JSON_VALID(meta_value) = 1 AND JSON_CONTAINS(meta_value, ?))',
+                            SqlExpressions::jsonContains('meta_value', $meta->getConnection()->getName()),
                             [json_encode($ruleKey, JSON_THROW_ON_ERROR)]
                         );
                 });

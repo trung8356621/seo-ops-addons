@@ -249,7 +249,7 @@ final class KeywordRelationshipReadModel
         $article = SeoArticle::query()
             ->where('site_id', $siteId)
             ->whereKey($articleId)
-            ->first(['id', 'site_id', 'title', 'status', 'slug', 'published_at', 'updated_at']);
+            ->first(['id', 'site_id', 'title', 'status', 'slug', 'updated_at']); // published_at lives in publishing_article_states
 
         if (! $article instanceof SeoArticle) {
             return [];
@@ -261,7 +261,7 @@ final class KeywordRelationshipReadModel
             'title' => (string) ($article->title ?? ''),
             'status' => (string) ($article->status ?? ''),
             'slug' => (string) ($article->slug ?? ''),
-            'published_at' => $article->published_at?->toIso8601String(),
+            'published_at' => $article->publishingState?->published_at?->toIso8601String(),
             'updated_at' => $article->updated_at?->toIso8601String(),
         ]];
     }

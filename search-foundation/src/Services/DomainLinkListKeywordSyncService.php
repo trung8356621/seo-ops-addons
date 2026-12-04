@@ -208,7 +208,7 @@ final class DomainLinkListKeywordSyncService
         }
 
         $keyword = Keyword::query()
-            ->whereRaw('phrase COLLATE utf8mb4_unicode_ci = ?', [$phrase])
+            ->wherePhraseIdentity($phrase)
             ->first();
         if (! $keyword instanceof Keyword) {
             return false;

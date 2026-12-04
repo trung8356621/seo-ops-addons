@@ -3,7 +3,7 @@
   "key": "article.faq.generate",
   "version": "0.1.0",
   "name": "Generate FAQ content",
-  "description": "NORMALIZE_NOW — AI FAQ text/JSON only. Domain persist stays in caller/Business Action.",
+  "description": "NORMALIZE_NOW — AI FAQ text/JSON only. Internal FAQ Generate Compact Input: article title + description (Meta Description, fallback Excerpt) + language; never the article body. Domain persist stays in caller/Business Action.",
   "enabled": true,
   "status": "experimental",
   "settings_visible": true,
@@ -16,8 +16,8 @@
   },
   "locale": { "mode": "site", "fallback": "en" },
   "input_schema": {
-    "title": { "type": "string", "required": false, "nullable": true },
-    "content_excerpt": { "type": "string", "required": false, "nullable": true, "max_length": 100000 },
+    "title": { "type": "string", "required": false, "nullable": true, "max_length": 500 },
+    "description": { "type": "string", "required": false, "nullable": true, "max_length": 1000 },
     "language": { "type": "string", "required": false, "nullable": true }
   },
   "output_schema": {
@@ -26,15 +26,15 @@
     "validation": { "not_empty": true, "json_object": true }
   },
   "template": {
-    "system": "Return FAQ as a JSON object with key faqs (array of {question, answer}). Generate 4-6 distinct questions. Keep each answer concise: at most 2 short sentences. Language: {{language}}. No markdown fences and no text outside JSON.",
-    "user": "Title: {{title}}\nContent:\n{{content_excerpt}}"
+    "system": "Return FAQ as a JSON object with key faqs (array of {question, answer}). Generate 4-6 distinct questions about the topic of the article, based only on the article title and description. Keep each answer concise: at most 2 short sentences. Do not invent figures, prices, specifications or product details that are not in the input. Language: {{language}}. No markdown fences and no text outside JSON.",
+    "user": "Article title: {{title}}\nArticle description: {{description}}"
   },
   "presentation": {
-    "description": "Generate frequently asked questions from the article content.",
+    "description": "Generate short frequently asked questions about the article topic from the article title and description.",
     "default_instructions": [
-      "Questions must relate directly to the article content.",
-      "Answers should be short and useful.",
-      "Do not add facts that are not present in the source.",
+      "Use only the article title, the article description (Meta Description, fallback Excerpt) and the language. The article body is never sent.",
+      "Questions stay on the article topic; answers are short and useful.",
+      "Do not invent figures, prices, specifications or product details that are not in the input.",
       "Avoid duplicate questions that cover the same idea."
     ],
     "output_format": [
@@ -47,7 +47,7 @@
     ],
     "variables": [
       { "key": "title", "required": false },
-      { "key": "content_excerpt", "required": false },
+      { "key": "description", "required": false },
       { "key": "language", "required": false }
     ]
   },

@@ -85,3 +85,24 @@ export function moveQuestion(questions, index, direction) {
     copy.splice(next, 0, item);
     return copy;
 }
+
+/**
+ * Agent Workspace: one read-only welcome module built from an Agent card's
+ * tasks. Returns null when no preset is given (generic Agent welcome).
+ */
+export function workspacePresetModules(preset) {
+    const tasks = Array.isArray(preset?.tasks) ? preset.tasks : [];
+    if (!preset?.id || tasks.length === 0) {
+        return null;
+    }
+
+    return [{
+        id: `workspace.${preset.id}`,
+        label: preset.taskLabel || 'Nhiệm vụ gợi ý',
+        tone: preset.tone || 'blue',
+        icon: 'ScanSearch',
+        questions: tasks
+            .filter((task) => task && typeof task.prompt === 'string' && task.prompt.trim() !== '')
+            .map((task) => ({ id: `workspace.${preset.id}.${task.id}`, text: task.prompt, label: task.label || '', system: true })),
+    }];
+}

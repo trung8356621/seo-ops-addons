@@ -9,6 +9,7 @@ use Omnichannel\Addons\AiPrompt\Exceptions\PromptRunException;
 use Omnichannel\Addons\AiPrompt\Services\PromptRunnerService;
 use Omnichannel\Addons\Seo\Services\SeoCreateArticleSettingsService;
 use Omnichannel\Addons\AiPrompt\Services\ArticleFaqPromptVariablesService;
+use Omnichannel\Addons\AiPrompt\Support\FaqPromptSource;
 use Omnichannel\Addons\AiPrompt\Services\PromptResultLinkService;
 use Omnichannel\Addons\AiPrompt\Models\PromptResult;
 use Omnichannel\Addons\Content\Models\SeoArticle;
@@ -143,11 +144,9 @@ final class ArticleFaqGeneratorService
     private function runFaqGeneration(SeoArticle $article, string $editorHtml = '', array $promptContext = []): array
     {
         $prompt = $this->resolvePrompt();
-        // Editor: the unsaved editor HTML is the current body (canonical FAQ source).
-        if (trim($editorHtml) !== '' && trim((string) ($promptContext['body'] ?? '')) === '') {
-            $promptContext['body'] = $editorHtml;
-        }
-        $variables = $this->buildPromptVariables($article, $promptContext);
+        // Internal FAQ Generate = Compact Input (title + description + language, Free-first). The article
+        // body / editor HTML is not sent. The Native Agent compile path is unchanged.
+        $variables = $this->buildInternalPromptVariables($article, $promptContext);
 
         $envelope = PromptHookExecutionInput::fromArray([
             'context' => [
@@ -156,11 +155,7 @@ final class ArticleFaqGeneratorService
                 'locale' => (string) ($article->language ?? ''),
                 'prompt_id' => (int) $prompt->id,
             ],
-            'input' => [
-                'title' => (string) ($article->title ?? ''),
-                'content_excerpt' => mb_substr(trim($editorHtml), 0, 50000),
-                'language' => (string) ($variables['language'] ?? ''),
-            ],
+            'input' => self::hookInputFromVariables($variables),
             'previous_outputs' => [],
             'settings' => [],
         ]);
@@ -231,6 +226,39 @@ final class ArticleFaqGeneratorService
         ));
 
         return $this->withLegacyStructuredExecutionContract($variables);
+    }
+
+    /**
+     * Internal FAQ Generate (Legacy) variables: Compact Input + structured JSON contract flags. Only the
+     * item-run tone of $promptContext is used.
+     *
+     * @param  array<string, string>  $promptContext
+     * @return array<string, mixed>
+     */
+    public function buildInternalPromptVariables(SeoArticle $article, array $promptContext = []): array
+    {
+        $variables = $this->withLegacyStructuredExecutionContract(
+            $this->faqPromptVariables->buildForInternalFaqGenerate($article, (string) ($promptContext['tone'] ?? '')),
+        );
+        // Free reasoning models spend the completion budget on reasoning before the JSON (800 = empty output).
+        $variables[FaqPromptSource::OUTPUT_TOKENS_VARIABLE] = FaqPromptSource::INTERNAL_OUTPUT_TOKENS;
+
+        return $variables;
+    }
+
+    /**
+     * Hook runtime input (article.faq.generate@0.1.0) from the same internal variables as Legacy.
+     *
+     * @param  array<string, mixed>  $variables
+     * @return array{title: string, description: string, language: string}
+     */
+    public static function hookInputFromVariables(array $variables): array
+    {
+        return [
+            'title' => (string) ($variables['post_title'] ?? ''),
+            'description' => (string) ($variables['article_description'] ?? ''),
+            'language' => (string) ($variables['language'] ?? ''),
+        ];
     }
 
     /**

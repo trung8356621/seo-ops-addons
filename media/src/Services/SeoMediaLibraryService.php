@@ -158,9 +158,9 @@ class SeoMediaLibraryService
         if ($search !== '') {
             $like = '%'.addcslashes($search, '%_\\').'%';
             $query->where(function ($q) use ($like): void {
-                $q->where('slug', 'like', $like)
-                    ->orWhere('filename', 'like', $like)
-                    ->orWhere('alt_text', 'like', $like);
+                \App\Support\Database\AccentInsensitiveLike::where($q, 'slug', $like);
+                \App\Support\Database\AccentInsensitiveLike::orWhere($q, 'filename', $like);
+                \App\Support\Database\AccentInsensitiveLike::orWhere($q, 'alt_text', $like);
             });
         }
 

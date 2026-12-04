@@ -172,6 +172,8 @@ final class ClaudeMessagesClient
         return new Client([
             'timeout' => self::HTTP_TIMEOUT_SECONDS,
             'connect_timeout' => self::HTTP_CONNECT_TIMEOUT_SECONDS,
+            // Lab safety: refuses non-allowlisted hosts when SEO-OPS lab mode is active (no-op otherwise).
+            'handler' => \App\Support\LabSafety\ExternalEgressGuard::guzzleHandlerStack('claude-guzzle'),
         ]);
     }
 }

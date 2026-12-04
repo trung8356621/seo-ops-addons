@@ -57,7 +57,7 @@ final class TopicUserTagService
         $needle = trim((string) $search);
         if ($needle !== '') {
             $like = '%'.str_replace(['%', '_'], ['\\%', '\\_'], mb_strtolower($needle)).'%';
-            $query->whereRaw('LOWER(name) LIKE ?', [$like]);
+            \App\Support\Database\AccentInsensitiveLike::where($query, \App\Support\Database\AccentInsensitiveLike::raw('LOWER(name)'), $like);
         }
 
         if ($limit > 0) {

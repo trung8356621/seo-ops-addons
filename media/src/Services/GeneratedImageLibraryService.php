@@ -61,10 +61,9 @@ final class GeneratedImageLibraryService
         if ($search !== '') {
             $term = '%' . addcslashes($search, '%_\\') . '%';
             $query->where(static function ($builder) use ($term): void {
-                $builder
-                    ->where('slug', 'like', $term)
-                    ->orWhere('alt', 'like', $term)
-                    ->orWhere('title', 'like', $term);
+                \App\Support\Database\AccentInsensitiveLike::where($builder, 'slug', $term);
+                \App\Support\Database\AccentInsensitiveLike::orWhere($builder, 'alt', $term);
+                \App\Support\Database\AccentInsensitiveLike::orWhere($builder, 'title', $term);
             });
         }
 

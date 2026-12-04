@@ -312,10 +312,10 @@ class SeoMediaBuilder extends Builder
                 ->where(function (QueryBuilder $inner) use ($articleIds): void {
                     foreach ($articleIds as $index => $articleId) {
                         if ($index === 0) {
-                            $inner->whereJsonContains('seo_media_meta.meta_value', $articleId)
+                            $inner->whereRaw(SqlExpressions::jsonContains('seo_media_meta.meta_value', $inner->getConnection()->getName()), [json_encode($articleId)])
                                 ->orWhere('seo_media_meta.meta_value', '=', (string) $articleId);
                         } else {
-                            $inner->orWhereJsonContains('seo_media_meta.meta_value', $articleId)
+                            $inner->orWhereRaw(SqlExpressions::jsonContains('seo_media_meta.meta_value', $inner->getConnection()->getName()), [json_encode($articleId)])
                                 ->orWhere('seo_media_meta.meta_value', '=', (string) $articleId);
                         }
                     }

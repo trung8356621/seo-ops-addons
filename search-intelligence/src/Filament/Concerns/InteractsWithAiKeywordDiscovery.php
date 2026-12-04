@@ -238,7 +238,7 @@ trait InteractsWithAiKeywordDiscovery
             ];
 
             $existing = Keyword::query()
-                ->whereRaw('phrase COLLATE utf8mb4_unicode_ci = ?', [$phrase])
+                ->wherePhraseIdentity($phrase)
                 ->exists();
 
             $this->keywordPersistence->upsert(

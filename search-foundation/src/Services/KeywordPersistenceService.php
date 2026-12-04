@@ -158,15 +158,7 @@ final class KeywordPersistenceService
      */
     public function findByPhrase(string $phrase): ?Keyword
     {
-        $query = Keyword::query();
-        // MySQL CI collation; SQLite (phpunit :memory:) has no utf8mb4_unicode_ci.
-        if ($query->getConnection()->getDriverName() === 'sqlite') {
-            return $query->where('phrase', $phrase)->first();
-        }
-
-        return $query
-            ->whereRaw('phrase COLLATE utf8mb4_unicode_ci = ?', [$phrase])
-            ->first();
+        return Keyword::query()->wherePhraseIdentity($phrase)->first();
     }
 
     /**

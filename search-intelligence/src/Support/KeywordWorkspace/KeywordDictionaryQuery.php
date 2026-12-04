@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Omnichannel\Addons\SearchIntelligence\Support\KeywordWorkspace;
 
+use App\Support\Database\SqlExpressions;
 use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Support\Facades\DB;
 use Omnichannel\Addons\SearchFoundation\Enums\KeywordMetaKey;
@@ -133,7 +134,7 @@ final class KeywordDictionaryQuery
         if ($siteId > 0 && KeywordQualitySchema::tablesReady()) {
             $query->selectSub(
                 DB::connection('omi_seo_ai')->table('seo_keyword_quality_tags as kq_list')
-                    ->selectRaw('GROUP_CONCAT(kq_list.code)')
+                    ->selectRaw(SqlExpressions::groupConcat('kq_list.code', 'omi_seo_ai'))
                     ->whereColumn('kq_list.keyword_id', 'keywords.id')
                     ->where('kq_list.site_id', $siteId),
                 'quality_tag_codes',
@@ -159,7 +160,7 @@ final class KeywordDictionaryQuery
         // Do not join `articles` here. Dictionary filters use EXISTS (SELECT * FROM articles),
         // and MySQL treats review_status as ambiguous when articles is also in the outer FROM.
         $focusArticleId = '(SELECT list_focus_article.id FROM articles list_focus_article '
-            .'WHERE list_focus_article.id = COALESCE(list_site_focus_meta.meta_value, list_legacy_focus_meta.meta_value) '
+            .'WHERE '.SqlExpressions::idEqualsText('list_focus_article.id', 'COALESCE(list_site_focus_meta.meta_value, list_legacy_focus_meta.meta_value)', 'omi_seo_ai').' '
             .'AND list_focus_article.site_id = ? '
             .'AND list_focus_article.deleted_at IS NULL '
             .'LIMIT 1)';

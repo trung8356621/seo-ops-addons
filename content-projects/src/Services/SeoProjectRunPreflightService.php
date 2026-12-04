@@ -116,8 +116,7 @@ final class SeoProjectRunPreflightService
             return [];
         }
 
-        $query = SeoArticle::query()
-            ->whereRaw('LOWER(title) LIKE ?', ['%'.$this->escapeLike($needle).'%'])
+        $query = \App\Support\Database\AccentInsensitiveLike::where(SeoArticle::query(), \App\Support\Database\AccentInsensitiveLike::raw('LOWER(title)'), '%'.$this->escapeLike($needle).'%')
             ->orderByDesc('id');
 
         if ($siteId > 0) {

@@ -1447,7 +1447,11 @@ class KeywordResource extends SeoPanelResource
      */
     private static function wordCountExpression(): string
     {
-        $normalized = "TRIM(REPLACE(REPLACE(REPLACE(`keywords`.`phrase`, CHAR(9), ' '), CHAR(10), ' '), CHAR(13), ' '))";
+        // PostgreSQL: standard identifier quoting and CHR(); the MySQL/SQLite SQL is unchanged.
+        $pgsql = (new Keyword)->getConnection()->getDriverName() === 'pgsql';
+        $phrase = $pgsql ? '"keywords"."phrase"' : '`keywords`.`phrase`';
+        $chr = $pgsql ? 'CHR' : 'CHAR';
+        $normalized = "TRIM(REPLACE(REPLACE(REPLACE({$phrase}, {$chr}(9), ' '), {$chr}(10), ' '), {$chr}(13), ' '))";
         // Gộp '  ' → ' ' (4 vòng đủ cho phrase keyword thông thường).
         $collapsed = "REPLACE(REPLACE(REPLACE(REPLACE({$normalized}, '  ', ' '), '  ', ' '), '  ', ' '), '  ', ' ')";
 
@@ -1683,8 +1687,8 @@ class KeywordResource extends SeoPanelResource
         $foldedLike = '%'.$folded.'%';
 
         return $query->where(function (Builder $inner) use ($like, $foldedLike): void {
-            $inner->whereRaw('LOWER(phrase) LIKE ?', [$like])
-                ->orWhereRaw('LOWER(phrase) LIKE ?', [$foldedLike]);
+            \App\Support\Database\AccentInsensitiveLike::where($inner, \App\Support\Database\AccentInsensitiveLike::raw('LOWER(phrase)'), $like);
+            \App\Support\Database\AccentInsensitiveLike::orWhere($inner, \App\Support\Database\AccentInsensitiveLike::raw('LOWER(phrase)'), $foldedLike);
         });
     }
 

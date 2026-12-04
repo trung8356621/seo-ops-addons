@@ -26,8 +26,9 @@ final class ArticleInternalLinkAssistantLexicalFirstPassTest extends TestCase
         self::assertStringContainsString('seo_focus_keyword', $body);
         self::assertStringContainsString('rank_math_focus_keyword', $body);
         self::assertStringContainsString("orWhereHas('articleMetas'", $body);
-        self::assertStringContainsString("'title', 'like'", $body);
-        self::assertStringContainsString("'slug', 'like'", $body);
+        // Accent-insensitive LIKE (SEARCH-01): same lexical title/slug paths on MySQL and PG.
+        self::assertStringContainsString("AccentInsensitiveLike::where(\$inner, 'title'", $body);
+        self::assertStringContainsString("AccentInsensitiveLike::orWhere(\$inner, 'slug'", $body);
     }
 
     public function test_02_focus_keyword_scores_without_title_match(): void
@@ -69,8 +70,8 @@ final class ArticleInternalLinkAssistantLexicalFirstPassTest extends TestCase
         $searchBody = $this->methodBody(ArticleInternalLinkSearchService::class, 'search');
         $lexical = $this->classSource(ArticleInternalLinkLexicalSuggester::class);
 
-        self::assertStringContainsString("'title', 'like'", $searchBody);
-        self::assertStringContainsString("'slug', 'like'", $searchBody);
+        self::assertStringContainsString("AccentInsensitiveLike::where(\$inner, 'title'", $searchBody);
+        self::assertStringContainsString("AccentInsensitiveLike::orWhere(\$inner, 'slug'", $searchBody);
         self::assertStringContainsString('title_exact', $lexical);
         self::assertStringContainsString('slug_match', $lexical);
     }

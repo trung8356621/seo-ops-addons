@@ -411,7 +411,13 @@ final class ArticleTagCandidateExtractor
         $found = [];
         $wanted = array_fill_keys($keys, true);
         foreach (array_chunk($keys, 500) as $chunk) {
-            $phrases = DB::connection('omi_seo_ai')->table('keywords')->whereIn('phrase', $chunk)->pluck('phrase');
+            $query = DB::connection('omi_seo_ai')->table('keywords');
+            // Keys are lowercase. MySQL utf8mb4_unicode_ci matches stored phrases of any case/accent;
+            // PostgreSQL compares exactly, so match on the same identity as the unique index.
+            $query->getConnection()->getDriverName() === 'pgsql'
+                ? $query->whereRaw('seo_phrase_key(phrase) IN ('.implode(',', array_fill(0, count($chunk), 'seo_phrase_key(?)')).')', $chunk)
+                : $query->whereIn('phrase', $chunk);
+            $phrases = $query->pluck('phrase');
             foreach ($phrases as $phrase) {
                 $key = SemanticTagText::key(Keyword::decodePhrase((string) $phrase));
                 if (isset($wanted[$key])) {

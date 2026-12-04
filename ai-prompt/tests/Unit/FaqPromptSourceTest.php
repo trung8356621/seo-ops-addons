@@ -33,6 +33,18 @@ final class FaqPromptSourceTest extends TestCase
         self::assertStringNotContainsStringIgnoringCase('json', $input, 'generate mode leaves the output contract to the backend');
     }
 
+    public function test_internal_compact_input_is_title_and_description_between_markers(): void
+    {
+        self::assertSame(
+            'FAQ task: '.F::TASK_COMPACT."\n\n".F::BODY_START."\nArticle title: Balo\nArticle description: Mô tả.\n".F::BODY_END,
+            F::buildCompact(' Balo ', ' Mô tả. '),
+        );
+        self::assertSame('FAQ task: '.F::TASK_COMPACT."\n\n".F::BODY_START."\nArticle title: Balo\n".F::BODY_END, F::buildCompact('Balo', '  '));
+        self::assertStringNotContainsStringIgnoringCase('json', F::buildCompact('Balo', 'x'), 'list contract stays in the backend');
+        self::assertSame('A & B', F::description("<p>A &amp;\n B</p>"));
+        self::assertSame(F::DESCRIPTION_LIMIT + 1, mb_strlen(F::description(str_repeat('a', F::DESCRIPTION_LIMIT + 50))));
+    }
+
     public function test_target_audience_only_when_the_system_holds_it(): void
     {
         self::assertStringContainsString('Target audience: Phụ huynh có con mầm non', F::build(['target_audience' => 'Phụ huynh có con mầm non']));
@@ -107,7 +119,8 @@ final class FaqPromptSourceTest extends TestCase
         self::assertStringNotContainsString('meta_description', $faqBuilder);
 
         self::assertStringContainsString('->buildForFaqGeneration($article, array_merge(', $gen);
-        self::assertStringContainsString("\$promptContext['body'] = \$editorHtml;", $gen);
+        // Internal FAQ Generate uses the Compact Input; the Native Agent path (buildPromptVariables) is unchanged.
+        self::assertStringContainsString('->buildForInternalFaqGenerate($article', $gen);
         self::assertStringContainsString("'mode' => 'renew'", $editor);
         self::assertStringContainsString('->buildForFaqGeneration($article, [', $editor);
         self::assertStringContainsString('promptContext: $promptContext', $integration);

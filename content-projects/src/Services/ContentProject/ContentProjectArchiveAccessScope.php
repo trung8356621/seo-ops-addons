@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Omnichannel\Addons\ContentProjects\Services\ContentProject;
 
+use App\Support\Database\SqlExpressions;
 use Omnichannel\Addons\Content\Models\SeoArticle;
 use Omnichannel\Addons\ContentProjects\Models\SeoProjectArchive;
 use Omnichannel\Addons\ContentProjects\Models\SeoProjectArchiveItem;
@@ -208,7 +209,7 @@ final class ContentProjectArchiveAccessScope
                 ->where(function ($inner) use ($siteIds, $articlesTable, $articlesSoftDelete): void {
                     $inner
                         ->whereIn(
-                            DB::raw("CAST(JSON_UNQUOTE(JSON_EXTRACT(cai.article_snapshot, '$.site_id')) AS UNSIGNED)"),
+                            DB::raw(SqlExpressions::castUnsigned(SqlExpressions::jsonText('cai.article_snapshot', 'site_id', 'omi_seo_ai'), 'omi_seo_ai')),
                             $siteIds,
                         )
                         ->orWhereExists(function ($articleSub) use ($siteIds, $articlesTable, $articlesSoftDelete): void {

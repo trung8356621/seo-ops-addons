@@ -69,18 +69,24 @@ final class ContentProjectOpsMetrics
     }
 
     /**
-     * MySQL atomic increment. Laravel upsert() cannot add to an existing value
+     * Atomic increment. Laravel upsert() cannot add to an existing value
      * without a lost-update race. See DB_DIALECT_EXCEPTIONS.md.
+     * PostgreSQL: ON CONFLICT on cp_ops_metrics_unique (metric_key, bucket_date, site_id, project_id).
      */
     private function atomicIncrement(string $key, int $by, ?int $siteId, ?int $projectId, Carbon $now): void
     {
+        $upsert = DB::connection(self::CONNECTION)->getDriverName() === 'pgsql'
+            ? 'ON CONFLICT (metric_key, bucket_date, site_id, project_id) DO UPDATE SET
+                value = seo_content_project_ops_metrics.value + EXCLUDED.value,
+                updated_at = EXCLUDED.updated_at'
+            : 'ON DUPLICATE KEY UPDATE
+                value = value + VALUES(value),
+                updated_at = VALUES(updated_at)';
         DB::connection(self::CONNECTION)->statement(
             'INSERT INTO seo_content_project_ops_metrics
                 (metric_key, bucket_date, site_id, project_id, value, created_at, updated_at)
              VALUES (?, ?, ?, ?, ?, ?, ?)
-             ON DUPLICATE KEY UPDATE
-                value = value + VALUES(value),
-                updated_at = VALUES(updated_at)',
+             '.$upsert,
             [
                 $key,
                 $now->toDateString(),

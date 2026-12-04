@@ -1,0 +1,86 @@
+{
+  "generated": "2026-12-04",
+  "total": 203,
+  "totals": {
+    "EXTERNAL_DEPENDENCY": 51,
+    "MERGED": 7,
+    "MISSING": 36,
+    "PARTIAL": 65,
+    "READY": 27,
+    "REUSE_ADAPTER": 17
+  },
+  "implementation": {
+    "IMPLEMENTED_ANALYSIS": 19,
+    "IMPLEMENTED_SHORTCUT": 5,
+    "IMPLEMENTED_WORKFLOW": 12,
+    "LINKED_WORKFLOW": 6,
+    "NOT_IMPLEMENTED": 161
+  },
+  "foundations": [
+    {
+      "id": "G12",
+      "label": "Agent Read Adapters for existing services",
+      "agents": 35
+    },
+    {
+      "id": "G04",
+      "label": "Performance & Historical Data",
+      "agents": 19
+    },
+    {
+      "id": "G11",
+      "label": "Specialized Integrations",
+      "agents": 16
+    },
+    {
+      "id": "G08",
+      "label": "SEO Project & Task Management",
+      "agents": 15
+    },
+    {
+      "id": "G01",
+      "label": "Website Crawler & URL Inventory",
+      "agents": 15
+    },
+    {
+      "id": "G06",
+      "label": "Business Knowledge Base",
+      "agents": 13
+    },
+    {
+      "id": "G13",
+      "label": "Missing content generators",
+      "agents": 11
+    },
+    {
+      "id": "G05",
+      "label": "Backlink Intelligence",
+      "agents": 11
+    },
+    {
+      "id": "G07",
+      "label": "AI Search Intelligence",
+      "agents": 10
+    },
+    {
+      "id": "G02",
+      "label": "External SEO Data Hub",
+      "agents": 9
+    },
+    {
+      "id": "G10",
+      "label": "Monitoring & Event System",
+      "agents": 9
+    },
+    {
+      "id": "G09",
+      "label": "Execution Orchestration (preview/approval adapters)",
+      "agents": 4
+    },
+    {
+      "id": "G03",
+      "label": "Competitor Intelligence",
+      "agents": 3
+    }
+  ]
+}

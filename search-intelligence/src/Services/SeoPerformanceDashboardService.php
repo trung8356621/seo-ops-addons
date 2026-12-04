@@ -432,7 +432,7 @@ final class SeoPerformanceDashboardService
 
         if (trim($keywordSearch) !== '') {
             $needle = '%'.addcslashes(trim($keywordSearch), '%_').'%';
-            $itemsQuery->whereHas('keyword', static fn ($builder) => $builder->where('phrase', 'like', $needle));
+            $itemsQuery->whereHas('keyword', static fn ($builder) => \App\Support\Database\AccentInsensitiveLike::where($builder, 'phrase', $needle));
         }
 
         $items = $itemsQuery->get();

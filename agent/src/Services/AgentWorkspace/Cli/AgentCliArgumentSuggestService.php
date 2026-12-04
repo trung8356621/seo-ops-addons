@@ -67,9 +67,8 @@ final class AgentCliArgumentSuggestService
             if ($needle !== '') {
                 $like = '%'.$needle.'%';
                 $queryBuilder->where(function ($builder) use ($like, $needle): void {
-                    $builder
-                        ->where('name', 'like', $like)
-                        ->orWhere('email', 'like', $like);
+                    \App\Support\Database\AccentInsensitiveLike::where($builder, 'name', $like);
+                    \App\Support\Database\AccentInsensitiveLike::orWhere($builder, 'email', $like);
                     if (ctype_digit($needle)) {
                         $builder->orWhere('id', (int) $needle);
                     }

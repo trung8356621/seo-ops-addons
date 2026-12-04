@@ -1132,7 +1132,7 @@ final class SeoProjectRunItemService
             && (
                 str_contains($message, 'Duplicate')
                 || str_contains($message, 'UNIQUE')
-                || (string) $exception->getCode() === '23000'
+                || in_array((string) $exception->getCode(), ['23000', '23505'], true)
             );
     }
 }

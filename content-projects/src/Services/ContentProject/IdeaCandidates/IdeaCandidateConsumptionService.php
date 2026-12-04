@@ -207,6 +207,7 @@ final class IdeaCandidateConsumptionService
         $message = strtolower($e->getMessage());
 
         return $code === '23000'
+            || $code === '23505'
             || $driverCode === 1062
             || str_contains($message, 'duplicate')
             || str_contains($message, 'unique');

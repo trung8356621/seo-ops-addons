@@ -69,9 +69,8 @@ final class ContentProjectStaffAvailabilityService
         if ($search !== '') {
             $like = '%'.$search.'%';
             $query->where(function (Builder $builder) use ($like): void {
-                $builder
-                    ->where('name', 'like', $like)
-                    ->orWhere('email', 'like', $like);
+                \App\Support\Database\AccentInsensitiveLike::where($builder, 'name', $like);
+                \App\Support\Database\AccentInsensitiveLike::orWhere($builder, 'email', $like);
             });
         }
 
@@ -212,9 +211,8 @@ final class ContentProjectStaffAvailabilityService
         if ($search !== '') {
             $like = '%'.$search.'%';
             $all->where(function (Builder $builder) use ($like): void {
-                $builder
-                    ->where('name', 'like', $like)
-                    ->orWhere('email', 'like', $like);
+                \App\Support\Database\AccentInsensitiveLike::where($builder, 'name', $like);
+                \App\Support\Database\AccentInsensitiveLike::orWhere($builder, 'email', $like);
             });
         }
 

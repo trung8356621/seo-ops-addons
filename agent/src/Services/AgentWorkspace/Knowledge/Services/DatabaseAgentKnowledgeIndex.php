@@ -115,9 +115,9 @@ final class DatabaseAgentKnowledgeIndex implements AgentKnowledgeIndex
                 $q->where(function ($inner) use ($terms): void {
                     foreach ($terms as $term) {
                         $like = '%'.$term.'%';
-                        $inner->orWhere('title', 'like', $like)
-                            ->orWhere('content', 'like', $like)
-                            ->orWhere('summary', 'like', $like);
+                        \App\Support\Database\AccentInsensitiveLike::orWhere($inner, 'title', $like);
+                        \App\Support\Database\AccentInsensitiveLike::orWhere($inner, 'content', $like);
+                        \App\Support\Database\AccentInsensitiveLike::orWhere($inner, 'summary', $like);
                     }
                 });
             }

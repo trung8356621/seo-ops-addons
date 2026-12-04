@@ -7,6 +7,7 @@ namespace Omnichannel\Addons\Seo\Services\Access;
 use Illuminate\Support\Facades\DB;
 use Omnichannel\Addons\SearchFoundation\Enums\KeywordMetaKey;
 use Omnichannel\Addons\SearchIntelligence\Services\Topic\TopicLinkedArticleCounter;
+use Omnichannel\Addons\Seo\Support\ArticlePublicationStatus;
 
 /**
  * Bounded, site-scoped relationship evidence for a small set of candidate articles.
@@ -141,6 +142,7 @@ final class ArticleRelationshipResolver
                 'confirmed' => 'Stored relation validated for this site.',
                 'unlinked' => 'Complete bounded lookup found no stored focus binding; content may still cover the subject.',
                 'unknown' => 'Lookup budget truncated before this article was resolved; absence is not evidence.',
+                'dna.total' => 'Rows in seo_topic_keyword_dna (DNA facets per keyword). Not the same set as topic dna_count / topic_dna_terms_count from the Keyword Landscape.',
             ],
             'limitations' => array_values(array_unique($limitations)),
         ];
@@ -291,7 +293,8 @@ final class ArticleRelationshipResolver
                 $related[] = [
                     'article_ref' => 'article:'.$articleId,
                     'title' => $articles[$articleId]['title'],
-                    'status' => $articles[$articleId]['status'],
+                    'status' => ArticlePublicationStatus::canonical($articles[$articleId]['status']),
+                    'stored_status' => $articles[$articleId]['status'],
                     'via_keyword_ref' => 'keyword:'.$keywordId,
                     'type' => 'same_topic_focus_article',
                     'status_basis' => 'confirmed',
@@ -302,7 +305,12 @@ final class ArticleRelationshipResolver
                 'topic_ref' => 'topic:'.$topicId,
                 'topic_name' => $topic['name'],
                 'keyword_group_ref' => $topic['keyword_group_id'] !== null ? 'keyword_group:'.$topic['keyword_group_id'] : null,
-                'dna' => ['total' => (int) ($dnaTotals[$topicId] ?? 0), 'sample' => $dna[$topicId] ?? []],
+                'dna' => [
+                    'total' => (int) ($dnaTotals[$topicId] ?? 0),
+                    'facets_total' => (int) ($dnaTotals[$topicId] ?? 0),
+                    'count_basis' => 'seo_topic_keyword_dna_rows',
+                    'sample' => $dna[$topicId] ?? [],
+                ],
                 'related_articles' => [
                     'items' => $related,
                     'scan_truncated' => $scanTruncated,

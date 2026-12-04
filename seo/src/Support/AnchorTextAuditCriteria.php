@@ -12,17 +12,18 @@ final class AnchorTextAuditCriteria
 {
     public static function anchorWordCountSql(): string
     {
-        return '(CHAR_LENGTH(TRIM(anchor_text)) - CHAR_LENGTH(REPLACE(TRIM(anchor_text), " ", "")) + 1)';
+        // Single-quoted literals: "" is an identifier on PostgreSQL (and on MySQL with ANSI_QUOTES).
+        return "(CHAR_LENGTH(TRIM(anchor_text)) - CHAR_LENGTH(REPLACE(TRIM(anchor_text), ' ', '')) + 1)";
     }
 
     public static function contextBeforeLengthSql(): string
     {
-        return 'CHAR_LENGTH(TRIM(COALESCE(context_before, "")))';
+        return "CHAR_LENGTH(TRIM(COALESCE(context_before, '')))";
     }
 
     public static function contextAfterLengthSql(): string
     {
-        return 'CHAR_LENGTH(TRIM(COALESCE(context_after, "")))';
+        return "CHAR_LENGTH(TRIM(COALESCE(context_after, '')))";
     }
 
     /**

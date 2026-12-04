@@ -6,6 +6,7 @@ namespace Omnichannel\Addons\AgentRuntime\StructuredRag;
 
 use Illuminate\Support\Str;
 use Omnichannel\Addons\Content\Models\SeoArticle;
+use Omnichannel\Addons\Seo\Support\ArticlePublicationStatus;
 use RuntimeException;
 
 final class DatasetPackageWriter
@@ -37,10 +38,9 @@ final class DatasetPackageWriter
         if ($handle === false) throw new RuntimeException('Dataset package cannot be opened.');
 
         $query = SeoArticle::query()->where('site_id', $siteId)->where('status', '!=', 'trash');
-        if (in_array($status, SeoArticle::PUBLISHED_STATUSES, true)) {
-            $query->whereIn('status', SeoArticle::PUBLISHED_STATUSES);
-        } elseif ($status !== '') {
-            $query->where('status', $status);
+        $storedStatuses = $status !== '' ? ArticlePublicationStatus::storedValuesFor($status) : null;
+        if ($storedStatuses !== null) {
+            $query->whereIn('status', $storedStatuses);
         }
         $matched = (clone $query)->count();
         $written = 0;
@@ -52,7 +52,8 @@ final class DatasetPackageWriter
                     'article_ref' => 'article:'.(int) $article->id,
                     'title' => (string) $article->title,
                     'slug' => $article->slug !== null ? (string) $article->slug : null,
-                    'status' => (string) $article->status,
+                    'status' => ArticlePublicationStatus::canonical((string) $article->status),
+                    'stored_status' => (string) $article->status,
                 ];
                 $line = json_encode($row, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES | JSON_THROW_ON_ERROR)."\n";
                 if ($bytes + strlen($line) > $this->maxBytes) break;
@@ -76,10 +77,15 @@ final class DatasetPackageWriter
             'id' => $id,
             'status' => 'ready',
             'format' => 'jsonl',
-            'schema' => 'seo.agent.dataset.articles.v1',
+            'schema' => 'seo.agent.dataset.articles.v2',
             'site_ref' => 'site:'.$siteId,
-            'filters' => ['status' => $status !== '' ? $status : 'not_trash'],
-            'projection' => ['article_ref', 'title', 'slug', 'status'],
+            'filters' => [
+                'status' => $status !== '' ? ArticlePublicationStatus::canonical($status) : 'not_trash',
+                'stored_statuses' => $storedStatuses,
+                'source' => $status !== '' ? (string) ($parameters['status_source'] ?? 'request') : 'default_all_statuses',
+            ],
+            'projection' => ['article_ref', 'title', 'slug', 'status', 'stored_status'],
+            'status_semantics' => 'status = canonical business status (publish/published → published); stored_status = raw stored value',
             'requested' => $requested,
             'row_limit' => $limit,
             'ordering' => ['article_id' => 'asc'],

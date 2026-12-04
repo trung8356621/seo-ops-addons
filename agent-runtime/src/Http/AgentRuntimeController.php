@@ -637,6 +637,14 @@ final class AgentRuntimeController
                 $scope->siteRef ?? 'global',
                 $title
             );
+            $workspaceTag = \Omnichannel\Addons\AgentRuntime\Workspace\WorkspaceThreadTag::fromPayload(
+                $payload,
+                \Omnichannel\Addons\AgentRuntime\Workspace\WorkspaceThreadTag::registryWhenEnabled(),
+            );
+            if ($workspaceTag !== null) {
+                $thread->metadata = [...(array) ($thread->metadata ?? []), 'workspace_agent' => $workspaceTag];
+                $thread->save();
+            }
         }
 
         $clientRunUlid = is_string($payload['run_ulid'] ?? ($payload['client_run_ulid'] ?? null))

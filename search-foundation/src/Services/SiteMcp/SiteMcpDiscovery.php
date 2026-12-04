@@ -525,6 +525,7 @@ final class SiteMcpDiscovery
         }
 
         try {
+            \App\Support\LabSafety\ExternalEgressGuard::assertAllowed($url, 'GET', 'site-mcp-discovery');
             if (! function_exists('curl_init')) {
                 $ctx = stream_context_create([
                     'http' => [

@@ -2614,7 +2614,7 @@ class SeoProjectResource extends SeoPanelResource
             $escaped = str_replace(['%', '_'], ['\\%', '\\_'], $search);
 
             $query->where(function (Builder $inner) use ($search, $escaped): void {
-                $inner->where('title', 'like', '%'.$escaped.'%');
+                \App\Support\Database\AccentInsensitiveLike::where($inner, 'title', '%'.$escaped.'%');
 
                 if (ctype_digit($search)) {
                     $inner->orWhere('id', (int) $search);

@@ -301,12 +301,10 @@ final class ContentProjectArchive extends Page
         if ($search !== '') {
             $like = '%'.$search.'%';
             $query->where(function (Builder $builder) use ($like): void {
+                \App\Support\Database\AccentInsensitiveLike::where($builder, 'project_name', $like);
                 $builder
-                    ->where('project_name', 'like', $like)
-                    ->orWhereHas('site', fn (Builder $siteQuery): Builder => $siteQuery->where('domain', 'like', $like))
-                    ->orWhereHas('owner', fn (Builder $ownerQuery): Builder => $ownerQuery
-                        ->where('name', 'like', $like)
-                        ->orWhere('email', 'like', $like));
+                    ->orWhereHas('site', fn (Builder $siteQuery): Builder => \App\Support\Database\AccentInsensitiveLike::where($siteQuery, 'domain', $like))
+                    ->orWhereHas('owner', fn (Builder $ownerQuery): Builder => \App\Support\Database\AccentInsensitiveLike::orWhere(\App\Support\Database\AccentInsensitiveLike::where($ownerQuery, 'name', $like), 'email', $like));
             });
         }
 

@@ -172,7 +172,7 @@ final class KeywordGroupAnalysisDispatcher
     private function payloadNeedles(string $serializedFragment): array
     {
         $escaped = str_replace('"', '\\"', $serializedFragment);
-        if (DB::connection()->getDriverName() === 'mysql') {
+        if (in_array(DB::connection()->getDriverName(), ['mysql', 'mariadb', 'pgsql'], true)) {
             $escaped = str_replace('\\', '\\\\', $escaped);
         }
 

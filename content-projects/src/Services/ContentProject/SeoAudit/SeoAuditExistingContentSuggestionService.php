@@ -103,8 +103,8 @@ final class SeoAuditExistingContentSuggestionService
         } elseif ($search !== '') {
             $like = '%'.$search.'%';
             $base->where(function (Builder $q) use ($like): void {
-                $q->where('articles.title', 'like', $like)
-                    ->orWhere('articles.slug', 'like', $like);
+                \App\Support\Database\AccentInsensitiveLike::where($q, 'articles.title', $like);
+                \App\Support\Database\AccentInsensitiveLike::orWhere($q, 'articles.slug', $like);
             });
         }
 

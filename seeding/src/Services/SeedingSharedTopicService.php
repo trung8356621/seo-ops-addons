@@ -259,9 +259,9 @@ final class SeedingSharedTopicService
         if ($search !== '') {
             $like = '%'.$search.'%';
             $query->where(function ($q) use ($like): void {
-                $q->where('title', 'like', $like)
-                    ->orWhere('full_text', 'like', $like)
-                    ->orWhere('social_url', 'like', $like);
+                \App\Support\Database\AccentInsensitiveLike::where($q, 'title', $like);
+                \App\Support\Database\AccentInsensitiveLike::orWhere($q, 'full_text', $like);
+                $q->orWhere('social_url', 'like', $like);
             });
         }
 

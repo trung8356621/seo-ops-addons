@@ -42,6 +42,12 @@ final class ExternalAgentSeoAnalysisService implements ExternalAgentSeoAnalysisP
 
     private const MAX_LIMIT = 100;
 
+    /** Records one list page can deliver inside the shared evidence budget (EvidenceContextBuilder). */
+    public const LIST_DELIVERY_LIMIT = 25;
+
+    /** List resources and their continuation style. */
+    private const PAGINATED = ['articles' => 'offset', 'topics' => 'page', 'keywords' => 'page', 'keyword_inventory' => 'page'];
+
     public function __construct(
         private readonly SiteAccess $siteAccess,
         private readonly RetrievalExecutor $retrieval,
@@ -82,10 +88,18 @@ final class ExternalAgentSeoAnalysisService implements ExternalAgentSeoAnalysisP
             throw new RuntimeException("Capability {$capability} is not available.", 503);
         }
 
+        $requestedLimit = isset($parameters['limit_max']) ? (int) $parameters['limit_max'] : null;
+        $isList = $this->isListRequest($resource, $parameters);
+        if ($isList) {
+            $parameters['limit_max'] = min($requestedLimit ?? self::LIST_DELIVERY_LIMIT, self::LIST_DELIVERY_LIMIT);
+            $parameters['limit_explicit'] = true;
+        }
+
         $scope = AgentProjectScope::site($siteId);
         $decision = new RetrievalDecision(true, 'factual', $capability, [$capability], $resource, [$resource], $parameters, false, false, 'table', 'vi');
         $built = $this->context->build($this->retrieval->execute($decision, $scope));
         $source = $built->bundle->sources[0] ?? null;
+        unset($parameters['limit_explicit']);
 
         return $this->sanitize([
             'site_ref' => 'site:'.$siteId,
@@ -96,6 +110,7 @@ final class ExternalAgentSeoAnalysisService implements ExternalAgentSeoAnalysisP
             'reason' => $source instanceof RetrievalSource ? $source->reason : 'no_source_returned',
             'request' => $source instanceof RetrievalSource ? $source->request : null,
             'data' => $source instanceof RetrievalSource ? $source->data : null,
+            ...($isList ? ['pagination' => $this->listPagination($resource, $parameters, $requestedLimit, $source)] : []),
             'limitations' => $built->limitations,
             'context_budget' => $built->budget(),
             'runtime_metrics' => ['php_peak_memory_bytes' => memory_get_peak_usage(true)],
@@ -112,9 +127,25 @@ final class ExternalAgentSeoAnalysisService implements ExternalAgentSeoAnalysisP
         $result = $this->pipeline->prepare(AgentProjectScope::site($siteId), $question, $this->history($arguments['history'] ?? null))->toArray();
         if (($arguments['include_model_input'] ?? false) !== true) {
             unset($result['model_input']);
+        } elseif (is_array($result['model_input'] ?? null) && array_key_exists('export_text', $result['model_input'])) {
+            // V2.5.1 (R4-03): export_text is a byte-for-byte rendering of `messages`; send it once, with the rule to rebuild it.
+            $bytes = strlen((string) $result['model_input']['export_text']);
+            unset($result['model_input']['export_text']);
+            $result['model_input']['export_text_omitted'] = [
+                'reason' => 'duplicate_of_messages',
+                'bytes' => $bytes,
+                'derivation' => 'join(UPPER(role) + "\n" + content, "\n\n") over messages',
+            ];
         }
         if ($result['status'] === 'dataset_requested') {
             $result['next_tool'] = 'seo.dataset_export';
+            // The explicit filters understood from the question travel with the route, so the export cannot drop them.
+            $understood = is_array($result['retrieval_parameters'] ?? null) ? $result['retrieval_parameters'] : [];
+            $result['next_tool_arguments'] = array_filter([
+                'site_id' => $siteId,
+                'status' => is_string($understood['status'] ?? null) ? $understood['status'] : null,
+                'limit' => isset($understood['limit_max']) ? (int) $understood['limit_max'] : null,
+            ], static fn (mixed $value): bool => $value !== null);
         }
 
         return $this->sanitize([
@@ -133,6 +164,7 @@ final class ExternalAgentSeoAnalysisService implements ExternalAgentSeoAnalysisP
         }
         if (is_string($arguments['status'] ?? null) && trim($arguments['status']) !== '') {
             $parameters['status'] = mb_substr(trim($arguments['status']), 0, 32);
+            $parameters['status_source'] = 'request';
         }
         $manifest = $this->datasets->writeArticleInventory($siteId, $parameters);
         unset($manifest['download_url']);
@@ -204,6 +236,18 @@ final class ExternalAgentSeoAnalysisService implements ExternalAgentSeoAnalysisP
                 $parameters['projection'] = 'article_identity';
             }
         }
+        if (isset($arguments['offset'])) {
+            if ((self::PAGINATED[$resource] ?? null) !== 'offset' || ! ((is_int($arguments['offset']) && $arguments['offset'] >= 0) || (is_string($arguments['offset']) && ctype_digit($arguments['offset'])))) {
+                throw new InvalidArgumentException('offset must be a non-negative integer and is only valid for resource=articles.');
+            }
+            $parameters['offset'] = (int) $arguments['offset'];
+        }
+        if (isset($arguments['page'])) {
+            if ((self::PAGINATED[$resource] ?? null) !== 'page') {
+                throw new InvalidArgumentException('page is only valid for resource=topics, keywords or keyword_inventory.');
+            }
+            $parameters['page'] = $this->positiveInt($arguments['page'], 'page');
+        }
         if (isset($arguments['period'])) {
             if ($resource !== 'content_projects' || ! is_string($arguments['period']) || preg_match('/^\d{4}-\d{2}$/', $arguments['period']) !== 1) {
                 throw new InvalidArgumentException('period must be YYYY-MM and is only valid for resource=content_projects.');
@@ -212,6 +256,63 @@ final class ExternalAgentSeoAnalysisService implements ExternalAgentSeoAnalysisP
         }
 
         return $parameters;
+    }
+
+    /** @param array<string, mixed> $parameters */
+    private function isListRequest(string $resource, array $parameters): bool
+    {
+        if (! isset(self::PAGINATED[$resource])) {
+            return false;
+        }
+        foreach (['article_ref', 'topic_ref', 'keyword_ref', 'entity_query'] as $single) {
+            if (isset($parameters[$single])) {
+                return false;
+            }
+        }
+
+        return true;
+    }
+
+    /**
+     * Honest list contract: requested vs effective size, retrieved vs delivered records and an exact continuation.
+     *
+     * @param array<string, mixed> $parameters
+     * @return array<string, mixed>
+     */
+    private function listPagination(string $resource, array $parameters, ?int $requestedLimit, mixed $source): array
+    {
+        $data = $source instanceof RetrievalSource ? $source->data : [];
+        $upstream = is_array($data['pagination'] ?? null) ? $data['pagination'] : [];
+        $meta = is_array($data['_context_meta'] ?? null) ? $data['_context_meta'] : [];
+        $effective = (int) $parameters['limit_max'];
+        $delivered = (int) ($upstream['delivered_count'] ?? $meta['included'] ?? 0);
+        $retrieved = (int) ($upstream['retrieved_count'] ?? $meta['retrieved'] ?? $delivered);
+        $total = isset($upstream['total']) && is_numeric($upstream['total']) ? (int) $upstream['total'] : null;
+        $out = [
+            'style' => self::PAGINATED[$resource],
+            'requested_limit' => $requestedLimit,
+            'effective_limit' => $effective,
+            'limit_capped' => $requestedLimit !== null && $requestedLimit > $effective,
+            'cap_reason' => $requestedLimit !== null && $requestedLimit > $effective ? 'list_delivery_limit_'.self::LIST_DELIVERY_LIMIT : null,
+            'retrieved_count' => $retrieved,
+            'delivered_count' => $delivered,
+            'total' => $total,
+            'ordering' => $data['selection']['order'] ?? ($data['selection']['tie_breaker'] ?? null),
+        ];
+        if (self::PAGINATED[$resource] === 'offset') {
+            $offset = (int) ($parameters['offset'] ?? 0);
+            $next = $upstream['next_offset'] ?? null;
+            if ($next === null && $total !== null && $offset + $delivered < $total && $delivered > 0) {
+                $next = $offset + $delivered;
+            }
+
+            return $out + ['offset' => $offset, 'next_offset' => $next, 'has_more' => $next !== null];
+        }
+        $page = (int) ($parameters['page'] ?? 1);
+        $pages = isset($upstream['total_pages']) && is_numeric($upstream['total_pages']) ? (int) $upstream['total_pages'] : null;
+        $next = $pages !== null && $page < $pages && $delivered >= $retrieved ? $page + 1 : null;
+
+        return $out + ['page' => $page, 'total_pages' => $pages, 'next_page' => $next, 'has_more' => $next !== null || ($delivered < $retrieved)];
     }
 
     private function resolveSite(ExternalAgentContext $context, mixed $raw): int

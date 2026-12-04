@@ -198,7 +198,7 @@ class DomainResource extends SeoPanelResource
                     ->label(__('seo-content-ai::filament.domain.domain'))
                     ->view('seo-content-ai::filament.tables.columns.domain-with-description')
                     ->searchable(query: function (Builder $query, string $search): Builder {
-                        return $query->where('domain', 'like', '%'.$search.'%');
+                        return \App\Support\Database\AccentInsensitiveLike::where($query, 'domain', '%'.$search.'%');
                     })
                     ->sortable(),
                 Tables\Columns\TextColumn::make('seo_platform')

@@ -1,7 +1,7 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Archive, Copy, History, ImageIcon, Loader2, Mic, MicOff, Plus, RotateCcw, Send, Sparkles, Square, Trash2, Video, Volume2, Vote } from 'lucide-react';
 import { WelcomeAccordion } from '../welcome/WelcomeAccordion.jsx';
-import { draftAfterSuggestion, userQuestionsPayload, WELCOME_MODULES } from '../welcome/welcomeQuestions.js';
+import { draftAfterSuggestion, userQuestionsPayload, WELCOME_MODULES, workspacePresetModules } from '../welcome/welcomeQuestions.js';
 import { buildProjectItems, scopePayload, switchProject } from '../projects/projectCatalog.js';
 import { executedModelsText } from '../projects/testModelPresentation.js';
 import { normalizeHostContext } from '../host/hostContext.js';
@@ -498,8 +498,15 @@ export function AgentWidget({
     mode = 'standalone',
     onClose = null,
     className = '',
+    agentPreset = null,
 }) {
     const hostContext = normalizeHostContext(rawHostContext);
+    // Agent Workspace preset: the card's tasks replace the generic welcome
+    // questions and each Agent keeps its own last-thread memory. Routing,
+    // retrieval and permissions are unchanged.
+    const presetModules = useMemo(() => workspacePresetModules(agentPreset), [agentPreset]);
+    const threadStoreKey = agentPreset?.id ? `${hostContext.appKey}:workspace:${agentPreset.id}` : hostContext.appKey;
+    const [presetTaskId, setPresetTaskId] = useState('');
     const locale = resolveLocale(hostContext);
     const t = I18N[locale] || I18N.en;
     const endpoints = {
@@ -554,11 +561,14 @@ export function AgentWidget({
     const [loadingThreads, setLoadingThreads] = useState(false);
 
     const [draft, setDraft] = useState('');
-    const [welcomeModules, setWelcomeModules] = useState(WELCOME_MODULES);
-    const [welcomeOpenId, setWelcomeOpenId] = useState('seo_audit');
+    const [welcomeModules, setWelcomeModules] = useState(presetModules || WELCOME_MODULES);
+    const [welcomeOpenId, setWelcomeOpenId] = useState(presetModules ? presetModules[0].id : 'seo_audit');
     const [suggestionsOpen, setSuggestionsOpen] = useState(false);
 
     useEffect(() => {
+        if (presetModules) {
+            return undefined;
+        }
         let cancelled = false;
         fetch(endpoints.welcomeQuestionsUrl, { credentials: 'same-origin', headers: { Accept: 'application/json' } })
             .then((response) => response.ok ? response.json() : null)
@@ -569,7 +579,7 @@ export function AgentWidget({
             })
             .catch(() => {});
         return () => { cancelled = true; };
-    }, [endpoints.welcomeQuestionsUrl]);
+    }, [endpoints.welcomeQuestionsUrl, presetModules]);
 
     const persistWelcome = useCallback((modules) => {
         setWelcomeModules(modules);
@@ -604,6 +614,10 @@ export function AgentWidget({
     }, [suggestionsOpen]);
 
     const pickWelcomeQuestion = (text) => {
+        if (presetModules) {
+            const task = (agentPreset?.tasks || []).find((item) => item.prompt === text);
+            setPresetTaskId(task ? task.id : '');
+        }
         setDraft((current) => draftAfterSuggestion(current, text, isViewingArchived));
         setSuggestionsOpen(false);
         if (!isViewingArchived) textareaRef.current?.focus();
@@ -615,7 +629,8 @@ export function AgentWidget({
             openId={welcomeOpenId}
             onToggle={(id) => setWelcomeOpenId((current) => (current === id ? '' : id))}
             onPick={pickWelcomeQuestion}
-            onChangeModules={persistWelcome}
+            onChangeModules={presetModules ? () => {} : persistWelcome}
+            editable={!presetModules}
         />
     );
     const [messages, setMessages] = useState([]);
@@ -1104,7 +1119,7 @@ export function AgentWidget({
             if (!res.ok) {
                 const body = await res.json().catch(() => ({}));
                 if (res.status === 404) {
-                    clearStoredThreadUlid(hostContext.appKey, scopeRef, hostContext.principalId);
+                    clearStoredThreadUlid(threadStoreKey, scopeRef, hostContext.principalId);
                     if (!threadLoadCurrent(seq, scopeRef)) {
                         return;
                     }
@@ -1160,7 +1175,7 @@ export function AgentWidget({
             setIsViewingArchived(threadIsArchived);
             if (!threadIsArchived) {
                 setActiveThreadUlid(ulid);
-                setStoredThreadUlid(hostContext.appKey, scopeRef, ulid, hostContext.principalId);
+                setStoredThreadUlid(threadStoreKey, scopeRef, ulid, hostContext.principalId);
             }
 
             const pending = threadData.pending_model_call || null;
@@ -1200,7 +1215,7 @@ export function AgentWidget({
                 setThreadLoadingUlid('');
             }
         }
-    }, [endpoints.threadsUrl, endpoints.modelDebugApplyUrl, csrf, hostContext.appKey, hostContext.principalId, resetDebugState]);
+    }, [endpoints.threadsUrl, endpoints.modelDebugApplyUrl, csrf, hostContext.appKey, hostContext.principalId, resetDebugState, threadStoreKey]);
 
     // New conversation action
     const onNewConversation = useCallback(() => {
@@ -1215,11 +1230,11 @@ export function AgentWidget({
         setRerunTargetId(null);
         setRerunNotice('');
         setRerunErrorByTurn(null);
-        clearStoredThreadUlid(hostContext.appKey, currentScopeRef, hostContext.principalId);
+        clearStoredThreadUlid(threadStoreKey, currentScopeRef, hostContext.principalId);
         resetDebugState();
         setDebugOpen(false);
         setOpenReviewRunUlid(null);
-    }, [hostContext.appKey, hostContext.principalId, currentScopeRef, resetDebugState]);
+    }, [hostContext.appKey, hostContext.principalId, currentScopeRef, resetDebugState, threadStoreKey]);
 
     // Archive conversation action
     const onArchiveThread = useCallback(async (ulid) => {
@@ -1398,7 +1413,7 @@ export function AgentWidget({
         if (!currentScopeRef) {
             return;
         }
-        const storedUlid = getStoredThreadUlid(hostContext.appKey, currentScopeRef, hostContext.principalId);
+        const storedUlid = getStoredThreadUlid(threadStoreKey, currentScopeRef, hostContext.principalId);
         const action = scopeEntryAction(lastScopeRef.current, currentScopeRef, storedUlid);
         if (action === 'ignore') {
             return;
@@ -1423,7 +1438,7 @@ export function AgentWidget({
         setViewingThreadUlid(null);
         setIsViewingArchived(false);
         setMessages([]);
-    }, [currentScopeRef, fetchThreads, loadThread, hostContext.appKey, hostContext.principalId, resetDebugState]);
+    }, [currentScopeRef, fetchThreads, loadThread, threadStoreKey, hostContext.principalId, resetDebugState]);
 
     async function copyText(text) {
         await copyPlainText(text);
@@ -1495,10 +1510,14 @@ export function AgentWidget({
                 ? `${endpoints.threadsUrl}/${activeThreadUlid}/turns`
                 : endpoints.turnUrl;
 
+            const sentTaskId = presetTaskId;
+            setPresetTaskId('');
             const payload = await postJson(sendUrl, csrf, {
                 message: userMessageText,
                 scope: scopePayload(selected),
-                hostContext,
+                hostContext: agentPreset?.id
+                    ? { ...hostContext, agent: sentTaskId ? { id: agentPreset.id, taskId: sentTaskId } : { id: agentPreset.id } }
+                    : hostContext,
                 thread_ulid: activeThreadUlid,
                 debug_mode: isDebugMode,
                 diagnostics: isDiagnostics,
@@ -1524,7 +1543,7 @@ export function AgentWidget({
             if (returnedUlid && !activeThreadUlid) {
                 setActiveThreadUlid(returnedUlid);
                 setViewingThreadUlid(returnedUlid);
-                setStoredThreadUlid(hostContext.appKey, currentScopeRef, returnedUlid, hostContext.principalId);
+                setStoredThreadUlid(threadStoreKey, currentScopeRef, returnedUlid, hostContext.principalId);
                 setActiveThreads((current) => prependThread(current, {
                     ulid: returnedUlid,
                     title: data.title || threadTitleFromMessage(userMessageText),
@@ -1568,7 +1587,7 @@ export function AgentWidget({
         } catch (caught) {
             if (caught.status === 404) {
                 const recovered = recoverMissingThread({ pendingText: userMessageText });
-                clearStoredThreadUlid(hostContext.appKey, currentScopeRef, hostContext.principalId);
+                clearStoredThreadUlid(threadStoreKey, currentScopeRef, hostContext.principalId);
                 setActiveThreadUlid(recovered.activeThreadUlid);
                 setViewingThreadUlid(recovered.viewingThreadUlid);
                 setIsViewingArchived(recovered.isViewingArchived);
@@ -2198,10 +2217,10 @@ export function AgentWidget({
                                     <Sparkles size={26} className="agent-sparkles-icon agent-welcome__icon" />
                                 </div>
                                 <h2 className="agent-welcome__title">
-                                    {t.welcomeTitle}
+                                    {agentPreset?.name || t.welcomeTitle}
                                 </h2>
                                 <p className="agent-welcome__desc">
-                                    {t.welcomeDesc(selected.label)}
+                                    {agentPreset?.description || t.welcomeDesc(selected.label)}
                                 </p>
                                 {renderSuggestions()}
                             </div>

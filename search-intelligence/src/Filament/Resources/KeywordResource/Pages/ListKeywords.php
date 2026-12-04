@@ -826,7 +826,7 @@ class ListKeywords extends ListRecords
                     }
 
                     $alreadyExists = Keyword::query()
-                        ->whereRaw('phrase COLLATE utf8mb4_unicode_ci = ?', [$decodedPhrase])
+                        ->wherePhraseIdentity($decodedPhrase)
                         ->exists();
 
                     app(KeywordPersistenceService::class)->upsert(

@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Omnichannel\Addons\Seo\Services;
 
+use App\Support\Database\SqlExpressions;
 use Illuminate\Database\Eloquent\Builder;
 use Omnichannel\Addons\Content\Models\SeoArticle;
 use Omnichannel\Addons\Content\Support\ArticleSeoInventoryPolicy;
@@ -49,7 +50,7 @@ final class FocusKeywordCoverageQuery
                     $sub->selectRaw('1')
                         ->from('keyword_meta')
                         ->join('keywords', 'keywords.id', '=', 'keyword_meta.keyword_id')
-                        ->whereColumn('keyword_meta.meta_value', 'articles.id')
+                        ->whereRaw(SqlExpressions::idEqualsText('articles.id', 'keyword_meta.meta_value', 'omi_seo_ai'))
                         ->where('keyword_meta.meta_key', KeywordMetaKey::MainArticleId->value)
                         ->whereNotNull('keywords.phrase')
                         ->where('keywords.phrase', '!=', '')

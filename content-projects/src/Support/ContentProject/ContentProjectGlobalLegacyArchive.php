@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Omnichannel\Addons\ContentProjects\Support\ContentProject;
 
+use App\Support\Database\SqlExpressions;
 use Omnichannel\Addons\ContentProjects\Models\SeoProject;
 use Omnichannel\Addons\ContentProjects\Models\SeoProjectArchive;
 use Illuminate\Database\Eloquent\Builder;
@@ -117,14 +118,15 @@ final class ContentProjectGlobalLegacyArchive
     public static function orderPinnedFirst(Builder $query): Builder
     {
         $archivesTable = $query->getModel()->getTable();
+        $c = $query->getModel()->getConnectionName();
 
         return $query
             ->orderByRaw(
                 'CASE WHEN EXISTS (
                     SELECT 1 FROM seo_projects AS glp
                     WHERE glp.id = '.$archivesTable.'.project_id
-                      AND JSON_UNQUOTE(JSON_EXTRACT(glp.meta, \'$.import_source\')) = ?
-                ) OR JSON_UNQUOTE(JSON_EXTRACT('.$archivesTable.'.summary_snapshot, \'$.import_source\')) = ?
+                      AND '.SqlExpressions::jsonText('glp.meta', 'import_source', $c).' = ?
+                ) OR '.SqlExpressions::jsonText($archivesTable.'.summary_snapshot', 'import_source', $c).' = ?
                 THEN 0 ELSE 1 END',
                 [self::META_IMPORT_SOURCE, self::META_IMPORT_SOURCE],
             )
@@ -143,7 +145,7 @@ final class ContentProjectGlobalLegacyArchive
             $builder
                 ->whereNull("{$alias}.meta")
                 ->orWhereRaw(
-                    "COALESCE(JSON_UNQUOTE(JSON_EXTRACT({$alias}.meta, '$.import_source')), '') <> ?",
+                    'COALESCE('.SqlExpressions::jsonText("{$alias}.meta", 'import_source', $builder->getConnection()->getName()).", '') <> ?",
                     [self::META_IMPORT_SOURCE],
                 );
         });

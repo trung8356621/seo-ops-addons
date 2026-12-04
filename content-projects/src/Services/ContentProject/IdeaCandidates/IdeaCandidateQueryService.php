@@ -250,7 +250,7 @@ final class IdeaCandidateQueryService
             return;
         }
 
-        $query->whereRaw('LOWER(phrase) LIKE ?', ['%'.$needle.'%']);
+        \App\Support\Database\AccentInsensitiveLike::where($query, \App\Support\Database\AccentInsensitiveLike::raw('LOWER(phrase)'), '%'.$needle.'%');
     }
 
     /**

@@ -20,6 +20,7 @@ return [
         'outline' => 'Dàn ý bài viết',
         'section_content' => 'Nội dung phần hiện tại',
         'content_excerpt' => 'Nội dung tóm tắt',
+        'description' => 'Mô tả bài viết (Meta Description, fallback Excerpt)',
         'language' => 'Ngôn ngữ đầu ra',
         'domain' => 'Tên miền',
         'post_title' => 'Tiêu đề bài viết',
@@ -200,12 +201,12 @@ PROMPT,
 
     'article_faq_generate' => [
         'label' => 'Tạo FAQ bài viết',
-        'description' => 'Tạo các câu hỏi thường gặp dựa trên nội dung bài viết.',
+        'description' => 'Tạo các câu hỏi thường gặp ngắn gọn theo chủ đề, chỉ từ tiêu đề và mô tả bài viết.',
         'presentation' => [
             'default_instructions' => [
-                'Câu hỏi phải liên quan trực tiếp đến bài viết.',
-                'Câu trả lời ngắn gọn, hữu ích.',
-                'Không thêm dữ kiện không có trong nguồn.',
+                'Chỉ dùng tiêu đề, mô tả bài viết (Meta Description, fallback Excerpt) và ngôn ngữ. Không gửi thân bài.',
+                'Câu hỏi bám chủ đề bài viết; câu trả lời ngắn gọn, hữu ích.',
+                'Không bịa số liệu, giá cả hay thông tin sản phẩm cụ thể không có trong input.',
                 'Tránh tạo các câu hỏi trùng ý.',
             ],
             'output_format' => [

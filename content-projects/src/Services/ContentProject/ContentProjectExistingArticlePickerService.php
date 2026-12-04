@@ -140,8 +140,8 @@ final class ContentProjectExistingArticlePickerService
         $escaped = str_replace(['%', '_'], ['\\%', '\\_'], $query);
 
         $builder->where(function (Builder $inner) use ($query, $escaped): void {
-            $inner->where('title', 'like', '%'.$escaped.'%')
-                ->orWhere('slug', 'like', '%'.$escaped.'%');
+            \App\Support\Database\AccentInsensitiveLike::where($inner, 'title', '%'.$escaped.'%');
+            \App\Support\Database\AccentInsensitiveLike::orWhere($inner, 'slug', '%'.$escaped.'%');
 
             if (ctype_digit($query)) {
                 $id = (int) $query;

@@ -20,6 +20,7 @@ return [
         'outline' => 'Article outline',
         'section_content' => 'Current section content',
         'content_excerpt' => 'Content excerpt',
+        'description' => 'Article description (Meta Description, fallback Excerpt)',
         'language' => 'Output language',
         'domain' => 'Domain',
         'post_title' => 'Article title',
@@ -200,12 +201,12 @@ PROMPT,
 
     'article_faq_generate' => [
         'label' => 'Generate article FAQ',
-        'description' => 'Generate frequently asked questions from the article content.',
+        'description' => 'Generate short frequently asked questions about the article topic from the article title and description.',
         'presentation' => [
             'default_instructions' => [
-                'Questions must relate directly to the article content.',
-                'Answers should be short and useful.',
-                'Do not add facts that are not present in the source.',
+                'Use only the article title, the article description (Meta Description, fallback Excerpt) and the language. The article body is never sent.',
+                'Questions stay on the article topic; answers are short and useful.',
+                'Do not invent figures, prices, specifications or product details that are not in the input.',
                 'Avoid duplicate questions that cover the same idea.',
             ],
             'output_format' => [

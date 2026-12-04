@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Omnichannel\Addons\ContentProjects\Services\ContentProject;
 
+use App\Support\Database\SqlExpressions;
 use Omnichannel\Addons\ContentProjects\Enums\ContentProjectPublishQueueStatus;
 use Omnichannel\Addons\ContentProjects\Models\SeoProject;
 use Omnichannel\Addons\ContentProjects\Models\SeoProjectRun;
@@ -92,7 +93,7 @@ final class ContentProjectDashboardStatsService
                     AND t.status = 'pending' THEN 1 ELSE 0 END) AS waiting_ai,
                 SUM(CASE WHEN {$notArchived} AND NOT {$isPublished}
                     AND t.status = 'writing'
-                    AND t.updated_at >= DATE_SUB(NOW(), INTERVAL {$staleMinutes} MINUTE)
+                    AND t.updated_at >= ".SqlExpressions::minutesAgo((int) $staleMinutes, 'omi_seo_ai')."
                     THEN 1 ELSE 0 END) AS ai_running,
                 {$waitingReviewExpr} AS waiting_review,
                 SUM(CASE WHEN {$notArchived} AND NOT {$isPublished}

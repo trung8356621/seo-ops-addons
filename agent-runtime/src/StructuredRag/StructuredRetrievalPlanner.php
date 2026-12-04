@@ -32,12 +32,14 @@ final class StructuredRetrievalPlanner
 
         $capabilities = [];
         $missing = [];
-        $requirements = match ($understanding->parameters['entity_type'] ?? null) {
-            'article' => ['articles'],
-            'keyword' => ['keyword_inventory'],
-            'topic' => ['topic_coverage'],
-            default => $understanding->dataRequirements,
-        };
+        $requirements = ($understanding->parameters['entity_discovery'] ?? false) === true
+            ? ['keyword_inventory', 'topic_coverage', 'articles']
+            : match ($understanding->parameters['entity_type'] ?? null) {
+                'article' => ['articles'],
+                'keyword' => ['keyword_inventory'],
+                'topic' => ['topic_coverage'],
+                default => $understanding->dataRequirements,
+            };
         foreach ($requirements as $requirement) {
             $candidates = $mapping[$requirement] ?? [];
             $accepted = false;

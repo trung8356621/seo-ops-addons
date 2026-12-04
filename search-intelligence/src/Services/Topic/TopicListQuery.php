@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Omnichannel\Addons\SearchIntelligence\Services\Topic;
 
+use App\Support\Database\SqlExpressions;
 use Illuminate\Contracts\Pagination\LengthAwarePaginator;
 use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Database\Query\Builder as QueryBuilder;
@@ -244,7 +245,7 @@ final class TopicListQuery
 
         if ($search !== '') {
             $like = '%'.str_replace(['%', '_'], ['\\%', '\\_'], mb_strtolower($search)).'%';
-            $query->whereRaw('LOWER(name) LIKE ?', [$like]);
+            \App\Support\Database\AccentInsensitiveLike::where($query, \App\Support\Database\AccentInsensitiveLike::raw('LOWER(name)'), $like);
         }
 
         if ($lockFilter === 'topic_locked') {
@@ -323,7 +324,7 @@ final class TopicListQuery
         }
         app(KeywordQualityTopicFilter::class)->apply($memberQuery, $siteId, 'seo_topic_keywords.keyword_id');
         $memberCounts = $memberQuery
-            ->selectRaw('topic_id, COUNT(*) as member_count, SUM(CASE WHEN is_locked = 1 THEN 1 ELSE 0 END) as locked_member_count')
+            ->selectRaw('topic_id, COUNT(*) as member_count, SUM(CASE WHEN is_locked THEN 1 ELSE 0 END) as locked_member_count')
             ->groupBy('topic_id')
             ->get()
             ->keyBy(static fn ($row): int => (int) $row->topic_id);
@@ -480,7 +481,7 @@ final class TopicListQuery
         $search = trim((string) ($filters['search'] ?? ''));
         if ($search !== '') {
             $like = '%'.str_replace(['%', '_'], ['\\%', '\\_'], mb_strtolower($search)).'%';
-            $query->whereRaw('LOWER(name) LIKE ?', [$like]);
+            \App\Support\Database\AccentInsensitiveLike::where($query, \App\Support\Database\AccentInsensitiveLike::raw('LOWER(name)'), $like);
         }
 
         $lockFilter = (string) ($filters['lock_filter'] ?? '');
@@ -557,10 +558,19 @@ final class TopicListQuery
         $query->selectSub($this->lockedMembershipCountQuery($siteId, $allowedKeywordIds), 'locked_member_count');
         $query->selectSub($this->articleCountQuery($siteId, $allowedKeywordIds, false), 'article_count_sort');
         $query->selectSub($this->articleCountQuery($siteId, $allowedKeywordIds, true), 'eligible_article_count_sort');
+        // PostgreSQL only accepts an output alias as a bare ORDER BY item, not inside CASE:
+        // project the topical-share sort key so applyDatabaseSort() can order by it directly.
+        if (TopicMcpExclusionService::columnReady() && $query->getConnection()->getDriverName() === 'pgsql') {
+            $eligible = $this->articleCountQuery($siteId, $allowedKeywordIds, true);
+            $query->selectRaw('CASE WHEN mcp_excluded THEN 0 ELSE ('.$eligible->toSql().') END as topical_share_sort', $eligible->getBindings());
+        }
     }
 
     private function applyDatabaseSort(Builder $query, string $sort): void
     {
+        $topicalShare = $query->getConnection()->getDriverName() === 'pgsql'
+            ? 'topical_share_sort'
+            : 'CASE WHEN mcp_excluded THEN 0 ELSE eligible_article_count_sort END';
         match ($sort) {
             'name_desc' => $query->orderByDesc('name')->orderByDesc('id'),
             'keywords_desc' => $query->orderByDesc('keyword_count')->orderBy('name')->orderBy('id'),
@@ -568,10 +578,10 @@ final class TopicListQuery
             'articles_desc' => $query->orderByDesc('article_count_sort')->orderBy('name')->orderBy('id'),
             'articles_asc' => $query->orderBy('article_count_sort')->orderBy('name')->orderBy('id'),
             'topical_share_desc' => TopicMcpExclusionService::columnReady()
-                ? $query->orderByRaw('CASE WHEN mcp_excluded = 1 THEN 0 ELSE eligible_article_count_sort END DESC')->orderBy('name')->orderBy('id')
+                ? $query->orderByRaw($topicalShare.' DESC')->orderBy('name')->orderBy('id')
                 : $query->orderByDesc('eligible_article_count_sort')->orderBy('name')->orderBy('id'),
             'topical_share_asc' => TopicMcpExclusionService::columnReady()
-                ? $query->orderByRaw('CASE WHEN mcp_excluded = 1 THEN 0 ELSE eligible_article_count_sort END ASC')->orderBy('name')->orderBy('id')
+                ? $query->orderByRaw($topicalShare.' ASC')->orderBy('name')->orderBy('id')
                 : $query->orderBy('eligible_article_count_sort')->orderBy('name')->orderBy('id'),
             default => $query->orderBy('name')->orderBy('id'),
         };
@@ -628,7 +638,7 @@ final class TopicListQuery
                     ->where('legacy_focus.meta_key', $legacyKey);
             })
             ->join('articles as focus_articles', function ($join): void {
-                $join->on('focus_articles.id', '=', DB::raw('COALESCE(scoped_focus.meta_value, legacy_focus.meta_value)'));
+                $join->whereRaw(SqlExpressions::idEqualsText('focus_articles.id', 'COALESCE(scoped_focus.meta_value, legacy_focus.meta_value)', 'omi_seo_ai'));
             })
             ->whereColumn('focus_members.topic_id', $topicColumn)
             ->where('focus_members.site_id', $siteId)

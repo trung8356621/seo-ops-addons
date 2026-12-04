@@ -97,6 +97,7 @@ final class TemporarySeoAccessController
             'phrase' => $request->query('phrase'),
             'keyword_ref' => $request->query('keyword_ref'),
             'search_mode' => $request->query('search_mode'),
+            'mentioned_in' => $request->query('mentioned_in'),
         ]));
     }
 
@@ -176,6 +177,7 @@ final class TemporarySeoAccessController
             'status' => $request->query('status'),
             'projection' => $request->query('projection'),
             'search' => $request->query('search'),
+            'offset' => $request->query('offset'),
         ];
 
         return $this->runReadSafely(fn (): array => $this->business->articles(

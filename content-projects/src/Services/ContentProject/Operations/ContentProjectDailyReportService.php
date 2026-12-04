@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Omnichannel\Addons\ContentProjects\Services\ContentProject\Operations;
 
+use App\Support\Database\SqlExpressions;
 use Omnichannel\Addons\ContentProjects\Models\SeoProjectTask;
 use Carbon\Carbon;
 use Illuminate\Support\Facades\DB;
@@ -127,7 +128,7 @@ final class ContentProjectDailyReportService
         }
 
         $row = DB::connection('omi_seo_ai')->selectOne("
-            SELECT AVG(TIMESTAMPDIFF(MICROSECOND, scheduled_publish_at, last_publish_attempt_at) / 1000) AS avg_ms
+            SELECT AVG(".SqlExpressions::millisBetween('scheduled_publish_at', 'last_publish_attempt_at', 'omi_seo_ai').") AS avg_ms
             FROM seo_project_tasks
             WHERE scheduled_publish_at IS NOT NULL
               AND last_publish_attempt_at IS NOT NULL

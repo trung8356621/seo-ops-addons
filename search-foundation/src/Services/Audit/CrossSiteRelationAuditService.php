@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Omnichannel\Addons\SearchFoundation\Services\Audit;
 
+use App\Support\Database\SqlExpressions;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Schema;
 use Omnichannel\Addons\SearchFoundation\Enums\KeywordMetaKey;
@@ -68,7 +69,7 @@ final class CrossSiteRelationAuditService
     {
         $rows = DB::connection('omi_seo_ai')->table('keyword_meta as km')
             ->join('keywords as k', 'k.id', '=', 'km.keyword_id')
-            ->leftJoin('articles as a', 'a.id', '=', DB::raw('CAST(km.meta_value AS UNSIGNED)'))
+            ->leftJoin('articles as a', 'a.id', '=', DB::raw(SqlExpressions::castUnsigned('km.meta_value', 'omi_seo_ai')))
             ->where(function ($q): void {
                 $q->where('km.meta_key', KeywordMetaKey::MainArticleId->value)
                     ->orWhere('km.meta_key', 'like', 'site.%.main_article_id');

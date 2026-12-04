@@ -379,14 +379,14 @@ final class SeedingReportService
 
         $like = '%'.$search.'%';
         $query->where(function (Builder $q) use ($like): void {
-            $q->where('comment_text', 'like', $like)
-                ->orWhere('user_display_name', 'like', $like)
-                ->orWhere('seed_url', 'like', $like)
+            \App\Support\Database\AccentInsensitiveLike::where($q, 'comment_text', $like);
+            \App\Support\Database\AccentInsensitiveLike::orWhere($q, 'user_display_name', $like);
+            $q->orWhere('seed_url', 'like', $like)
                 ->orWhere('seed_link_id', 'like', $like)
                 ->orWhereHas('topic', static function (Builder $topic) use ($like): void {
-                    $topic->where('title', 'like', $like)
-                        ->orWhere('full_text', 'like', $like)
-                        ->orWhere('social_url', 'like', $like);
+                    \App\Support\Database\AccentInsensitiveLike::where($topic, 'title', $like);
+                    \App\Support\Database\AccentInsensitiveLike::orWhere($topic, 'full_text', $like);
+                    $topic->orWhere('social_url', 'like', $like);
                 });
         });
     }

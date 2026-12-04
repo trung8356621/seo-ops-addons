@@ -395,8 +395,7 @@ final class KeywordGroupReadModel
         }
 
         $like = '%'.addcslashes(mb_strtolower($needle, 'UTF-8'), '%_\\').'%';
-        $rows = $this->unassignedBaseQuery($siteId, $languageVariants, $languageCode, $acceptLegacyNullLanguage)
-            ->whereRaw('LOWER(phrase) LIKE ?', [$like])
+        $rows = \App\Support\Database\AccentInsensitiveLike::where($this->unassignedBaseQuery($siteId, $languageVariants, $languageCode, $acceptLegacyNullLanguage), \App\Support\Database\AccentInsensitiveLike::raw('LOWER(phrase)'), $like)
             ->orderBy('phrase')
             ->orderBy('id')
             ->limit($limit)
@@ -443,7 +442,7 @@ final class KeywordGroupReadModel
             $base->where(function (Builder $inner) use ($tokens): void {
                 foreach ($tokens as $token) {
                     $like = '%'.addcslashes($token, '%_\\').'%';
-                    $inner->orWhereRaw('LOWER(phrase) LIKE ?', [$like]);
+                    \App\Support\Database\AccentInsensitiveLike::orWhere($inner, \App\Support\Database\AccentInsensitiveLike::raw('LOWER(phrase)'), $like);
                 }
             });
         }
@@ -561,7 +560,7 @@ final class KeywordGroupReadModel
         }
 
         $like = '%'.addcslashes(mb_strtolower($needle, 'UTF-8'), '%_\\').'%';
-        $query->whereRaw('LOWER(name) LIKE ?', [$like]);
+        \App\Support\Database\AccentInsensitiveLike::where($query, \App\Support\Database\AccentInsensitiveLike::raw('LOWER(name)'), $like);
     }
 
     /**

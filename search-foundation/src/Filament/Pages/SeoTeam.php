@@ -488,8 +488,7 @@ class SeoTeam extends SeoPanelPage implements HasTable
             return [];
         }
 
-        return User::query()
-            ->where('email', 'like', '%'.$term.'%')
+        return \App\Support\Database\AccentInsensitiveLike::where(User::query(), 'email', '%'.$term.'%')
             ->whereKeyNot($ownerId)
             ->where(function ($query) use ($ownerId): void {
                 $query->whereNull('parent_id')

@@ -18,7 +18,7 @@ final class AgentTestArticleCatalogService
             ->where('user_id', $ownerId)
             ->where('site_id', $siteId)
             ->when($search !== '', static function ($query) use ($search): void {
-                $query->where('title', 'like', '%'.self::escapeLike($search).'%');
+                \App\Support\Database\AccentInsensitiveLike::where($query, 'title', '%'.self::escapeLike($search).'%');
             })
             ->orderByDesc('id')
             ->limit(20)
