@@ -18,7 +18,7 @@ final class OnPageCapabilities
                 'High-score articles',
                 'Highest stored SEO scores in the SEO Audit eligible universe.',
                 'articles',
-                '/bài (?:viết )?(?:có )?(?:điểm )?seo (?:score )?cao nhất|bài (?:viết )?điểm (?:seo )?cao nhất|seo score cao nhất|high[- ]score (?:article|asset)s?/u',
+                '/bài (?:viết )?(?:nào )?(?:có )?(?:điểm )?seo (?:score )?cao nhất|bài (?:viết )?điểm (?:seo )?cao nhất|seo score cao nhất|high[- ]score (?:article|asset)s?/u',
                 ['OP05'],
                 [OnPageHandler::class, 'highScoreAssets'],
             ),

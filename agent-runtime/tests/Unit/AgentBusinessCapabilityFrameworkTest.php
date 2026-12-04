@@ -97,6 +97,42 @@ final class AgentBusinessCapabilityFrameworkTest extends TestCase
     }
 
     #[Test]
+    public function analytical_questions_keep_the_pre_wave2_route_while_factual_free_text_is_deterministic(): void
+    {
+        BusinessCapabilityRegistry::flush();
+        $factual = [
+            'Từ khóa nào bị gắn cờ chất lượng?' => 'biz.keyword.quality',
+            'Có bao nhiêu từ khóa chưa thuộc nhóm?' => 'biz.keyword.clusters',
+            'Topic nào chưa có bài viết?' => 'biz.topic.gaps',
+            'Bài nào có điểm SEO cao nhất?' => 'biz.onpage.high_score',
+            'Bài nào thiếu meta description?' => 'biz.onpage.metadata',
+            'Có trang mồ côi nào không?' => 'biz.link.orphans',
+            'Có link hỏng không?' => 'biz.link.broken',
+            'Trạng thái đồng bộ WordPress thế nào?' => 'biz.ops.wp_sync',
+        ];
+        foreach ($factual as $text => $key) {
+            self::assertSame($key, BusinessCapabilityRegistry::match($text)?->key, $text);
+        }
+
+        $analytical = [
+            'Phân tích vì sao chất lượng từ khóa kém và đề xuất kế hoạch cải thiện',
+            'So sánh nhóm từ khóa với topic chưa có bài để lên kế hoạch nội dung',
+            'Dựa trên topical map, nên viết bài nào trước?',
+            'Trang mồ côi ảnh hưởng thế nào tới thứ hạng, nên ưu tiên sửa trang nào?',
+            'Bài có điểm SEO cao nhất có điểm chung gì, áp dụng cho bài yếu ra sao?',
+            'Link hỏng và thiếu meta, cái nào cần xử lý trước?',
+        ];
+        $evaluator = $this->createMock(WeightedRouteEvaluator::class);
+        $evaluator->expects($this->exactly(count($analytical)))->method('evaluate')
+            ->willReturn(new \Omnichannel\Addons\AgentRuntime\Routing\WeightedEvaluation('none', null, []));
+        $router = new LocalAgentToolRouter($evaluator, new SemanticRoutingConfig());
+        foreach ($analytical as $text) {
+            self::assertNull(BusinessCapabilityRegistry::match($text), $text);
+            self::assertStringStartsNotWith('biz.', (string) $router->route($text)->capability, $text);
+        }
+    }
+
+    #[Test]
     public function wave2_phrases_do_not_capture_existing_routing_utterances(): void
     {
         BusinessCapabilityRegistry::flush();

@@ -22,6 +22,13 @@ final class BusinessCapabilityRegistry
 {
     private const ROLE_RANK = ['content_manager' => 1, 'planner' => 2, 'manager' => 3];
 
+    /**
+     * Analysis / recommendation intent. Such questions keep the pre-Wave-2 route
+     * (semantic router, Structured RAG, Answer model): a deterministic fact table
+     * would drop the reasoning the user asked for.
+     */
+    private const ANALYTICAL_INTENT = '/\b(?:vì sao|tại sao|phân tích|so sánh|đề xuất|gợi ý|kế hoạch|chiến lược|ưu tiên|nguyên nhân|lý do|ảnh hưởng|áp dụng|cái nào|nên (?:viết|sửa|làm|xử lý|ưu tiên|tối ưu|cải thiện)|why|analy[sz]e|compare|recommend|prioriti[sz]e)\b/u';
+
     /** @var array<string, BusinessCapability>|null */
     private static ?array $definitions = null;
 
@@ -56,7 +63,7 @@ final class BusinessCapabilityRegistry
     public static function match(string $message): ?BusinessCapability
     {
         $text = mb_strtolower(trim($message));
-        if ($text === '') {
+        if ($text === '' || self::isAnalytical($text)) {
             return null;
         }
         foreach (self::definitions() as $capability) {
@@ -66,6 +73,11 @@ final class BusinessCapabilityRegistry
         }
 
         return null;
+    }
+
+    public static function isAnalytical(string $message): bool
+    {
+        return preg_match(self::ANALYTICAL_INTENT, mb_strtolower($message)) === 1;
     }
 
     public static function registerCatalog(?BusinessCapability $only = null): void
