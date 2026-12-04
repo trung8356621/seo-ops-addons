@@ -23,6 +23,9 @@ use Omnichannel\Addons\Seo\Services\SiteContext\Support\EligibleContentScope;
  */
 final class InternalLinkHandler
 {
+    /** Below this share of resolved internal links the orphan list is only a candidate list. */
+    public const MIN_RESOLVED_RATIO = 0.8;
+
     /** IL03 — articles with no inbound internal link (only when the link graph exists). */
     public function orphanPages(BusinessCapabilityRequest $request): AgentResponse
     {
@@ -88,13 +91,19 @@ final class InternalLinkHandler
                 ->toResponse();
         }
         $without = (int) ($aggregate['articles_without_internal_links'] ?? 0);
-        $answer = BusinessAnswer::make($key, $without > 0 ? BusinessAnswer::OK : BusinessAnswer::EMPTY, 'Trang mồ côi', $service)
-            ->line(sprintf('%d/%d bài đủ điều kiện chưa có internal link trỏ tới; %d bài chỉ có đúng 1 link trỏ tới. Tổng %d internal link.',
+        $resolvedRatio = ((int) $total + $unresolved) > 0 ? (int) $total / ((int) $total + $unresolved) : 1.0;
+        $reliable = $resolvedRatio >= self::MIN_RESOLVED_RATIO;
+        $state = ! $reliable ? BusinessAnswer::MISSING_DATA : ($without > 0 ? BusinessAnswer::OK : BusinessAnswer::EMPTY);
+        $answer = BusinessAnswer::make($key, $state, 'Trang mồ côi', $service)
+            ->line(sprintf('%d/%d bài đủ điều kiện chưa có internal link trỏ tới; %d bài chỉ có đúng 1 link trỏ tới. Tổng %d internal link đã xác định bài đích.',
                 $without, (int) ($aggregate['eligible_articles'] ?? 0), (int) ($aggregate['articles_single_internal_link'] ?? 0), (int) $total));
-        if ($orphans !== []) {
-            $answer->table('Bài chưa có internal link trỏ tới', ['title' => 'Bài viết', 'ref' => 'Mã'], $orphans, $without);
+        if (! $reliable) {
+            $answer->line(sprintf('Link map mới xác định được bài đích cho %d/%d internal link (%s%%), chưa đủ để kết luận trang mồ côi. Danh sách dưới đây chỉ là ứng viên cần kiểm tra.',
+                (int) $total, (int) $total + $unresolved, number_format($resolvedRatio * 100, 1)));
         }
-
+        if ($orphans !== []) {
+            $answer->table($reliable ? 'Bài chưa có internal link trỏ tới' : 'Ứng viên (chưa xác nhận)', ['title' => 'Bài viết', 'ref' => 'Mã'], $orphans, $without);
+        }
         if ($unresolved > 0) {
             $answer->note(sprintf('%d internal link chưa xác định được bài đích nên không được tính là link trỏ tới; số bài "chưa có link trỏ tới" có thể cao hơn thực tế cho tới khi link map được đối chiếu đủ.', $unresolved));
         }

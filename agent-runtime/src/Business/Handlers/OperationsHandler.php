@@ -18,6 +18,7 @@ final class OperationsHandler
     private const VALUE_LABELS = [
         'yes' => 'Có', 'no' => 'Không', 'configured' => 'Đã cấu hình', 'stale' => 'Cũ (quá hạn kiểm tra)',
         'never_checked' => 'Chưa kiểm tra', 'unknown_due_to_missing_data' => 'Không rõ (thiếu dữ liệu)',
+        'healthy' => 'Tốt', 'unhealthy' => 'Có lỗi', 'unknown' => 'Không rõ',
     ];
 
     /** OS08 — SEO data / connection quality of one site. */
@@ -42,7 +43,7 @@ final class OperationsHandler
         }
         $gaps = array_values(array_filter(array_map('strval', (array) ($health['capability_gaps'] ?? []))));
         $rows = [
-            ['check' => 'Tình trạng tổng', 'value' => (string) ($health['health'] ?? 'unknown')],
+            ['check' => 'Tình trạng tổng', 'value' => $this->label($health['health'] ?? 'unknown')],
             ['check' => 'WordPress kết nối được', 'value' => $this->label($health['wp_reachable'] ?? null)],
             ['check' => 'Token plugin', 'value' => $this->label($health['token_ok'] ?? null)],
             ['check' => 'Snapshot dữ liệu đã nhận', 'value' => $this->bool($health['snapshot_received'] ?? null)],

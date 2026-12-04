@@ -123,8 +123,13 @@ final class AgentBusinessBatchesTest extends TestCase
         $ok = $handler->presentOrphans(['available' => true, 'source' => 'link_maps', 'total_internal_links' => 120, 'eligible_articles' => 80, 'articles_without_internal_links' => 7, 'articles_single_internal_link' => 9], [['title' => 'X', 'ref' => 'article:3']]);
         self::assertSame(BusinessAnswer::OK, $ok->sources[0]['status']);
         self::assertStringContainsString('7/80', $ok->message);
-        $caveat = $handler->presentOrphans(['available' => true, 'source' => 'link_maps', 'total_internal_links' => 120, 'eligible_articles' => 80, 'articles_without_internal_links' => 7], [], 33);
-        self::assertStringContainsString('33 internal link chưa xác định', json_encode($caveat->blocks, JSON_UNESCAPED_UNICODE));
+        $caveat = $handler->presentOrphans(['available' => true, 'source' => 'link_maps', 'total_internal_links' => 120, 'eligible_articles' => 80, 'articles_without_internal_links' => 7], [], 20);
+        self::assertStringContainsString('20 internal link chưa xác định', json_encode($caveat->blocks, JSON_UNESCAPED_UNICODE));
+        self::assertSame(BusinessAnswer::OK, $caveat->sources[0]['status']);
+        $partial = $handler->presentOrphans(['available' => true, 'source' => 'link_maps', 'total_internal_links' => 564, 'eligible_articles' => 1064, 'articles_without_internal_links' => 856], [['title' => 'X', 'ref' => 'article:3']], 3956);
+        self::assertSame(BusinessAnswer::MISSING_DATA, $partial->sources[0]['status']);
+        self::assertSame('Ứng viên (chưa xác nhận)', $partial->blocks[1]['title']);
+        self::assertStringContainsString('564/4520', $partial->message);
     }
 
     #[Test]
@@ -151,6 +156,7 @@ final class AgentBusinessBatchesTest extends TestCase
         $healthy = $handler->presentDataQuality(['wp_reachable' => 'yes', 'token_ok' => 'configured', 'health' => 'healthy', 'capability_gaps' => ['media'], 'snapshot_received' => true]);
         self::assertSame(BusinessAnswer::OK, $healthy->sources[0]['status']);
         self::assertSame('Đã cấu hình', $healthy->blocks[1]['rows'][2]['value']);
+        self::assertSame('Tốt', $healthy->blocks[1]['rows'][0]['value']);
 
         self::assertSame(BusinessAnswer::NOT_SYNCED, $handler->presentWordPressSync(['sync_status' => null, 'last_sync' => null])->sources[0]['status']);
         $sync = $handler->presentWordPressSync(['sync_status' => 'completed', 'last_sync' => 'x', 'publish_failed' => 2]);
