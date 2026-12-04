@@ -3,7 +3,7 @@
  */
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
-import { internalLinkRowState } from '../utils/internalLinkRowState.js';
+import { anchorRowState, groupCandidates } from '../utils/internalLinkRowState.js';
 import { phraseAnchorsInBlocks, phraseOccurrencesInBlocks } from '../utils/editorPhraseOccurrence.js';
 import { createSemanticTagFeedback, FEEDBACK_STATE } from '../utils/semanticTagFeedback.js';
 
@@ -12,43 +12,66 @@ const B = 'https://s.test/may-balo-b';
 const C = 'https://s.test/may-balo-c';
 const tick = () => new Promise((resolve) => setTimeout(resolve, 0));
 
-describe('internalLinkRowState (Link State only)', () => {
-    it('A/B: unlinked phrase -> Locate, or Insert when the selection is on an occurrence', () => {
-        const base = { targetUrl: A, candidateUrls: [A, B], anchors: [] };
-        assert.equal(internalLinkRowState({ ...base, focused: null }).kind, 'locate');
-        const focused = internalLinkRowState({ ...base, focused: { blockId: 'b1', index: 0 } });
+describe('anchorRowState (anchor-centric, Link State only)', () => {
+    const anchor = { blockId: 'b1', index: 0, href: A, matchedText: 'may balo' };
+
+    it('unlinked phrase -> Locate, or Insert (Link Picker) when the selection is on / overlaps an occurrence', () => {
+        const base = { candidateUrls: [A, B], anchors: [], unlinkedCount: 2 };
+        assert.equal(anchorRowState(base).kind, 'locate');
+        const focused = anchorRowState({ ...base, focusedOccurrence: { blockId: 'b1', index: 1, exact: false } });
         assert.equal(focused.kind, 'insert');
         assert.equal(focused.canRemove, false, 'remove only when a link really exists');
     });
 
-    it('C: linked to this target with several candidates -> Change to the next one, wraps to the first', () => {
-        const anchor = { blockId: 'b1', index: 0, href: A, matchedText: 'may balo' };
-        let row = internalLinkRowState({ targetUrl: A, candidateUrls: [A, B, C], anchors: [anchor], focused: null });
+    it('no candidates at all (empty group search) -> the anchor stays actionable: Locate / Insert', () => {
+        assert.equal(anchorRowState({ candidateUrls: [], anchors: [], unlinkedCount: 1 }).kind, 'locate');
+        assert.equal(anchorRowState({ candidateUrls: [], anchors: [], focusedOccurrence: { blockId: 'b1', index: 0 } }).kind, 'insert');
+    });
+
+    it('Switch Link: linked to a candidate -> Change to the next one with position/total, wraps', () => {
+        let row = anchorRowState({ candidateUrls: [A, B, C], anchors: [anchor] });
         assert.deepEqual([row.kind, row.nextUrl, row.position, row.total, row.canRemove], ['change', B, 1, 3, true]);
-        row = internalLinkRowState({ targetUrl: C, candidateUrls: [A, B, C], anchors: [{ ...anchor, href: `${C}/` }], focused: null });
+        row = anchorRowState({ candidateUrls: [A, B, C], anchors: [{ ...anchor, href: `${C}/` }] });
         assert.deepEqual([row.kind, row.nextUrl, row.position], ['change', A, 3], 'end of list wraps; trailing slash is the same URL');
     });
 
-    it('C: linked to another candidate -> this row switches the link to its own target, remove stays on the linked row', () => {
-        const row = internalLinkRowState({ targetUrl: B, candidateUrls: [A, B], anchors: [{ blockId: 'b1', index: 0, href: A, matchedText: 'may balo' }], focused: null });
-        assert.deepEqual([row.kind, row.nextUrl, row.canRemove], ['change', B, false]);
+    it('several linked occurrences: Switch index follows the link last applied on the row (caret gone)', () => {
+        const other = { blockId: 'b2', index: 0, href: C, matchedText: 'may balo' };
+        assert.equal(anchorRowState({ candidateUrls: [A, B, C], anchors: [anchor, other] }).position, 1);
+        const row = anchorRowState({ candidateUrls: [A, B, C], anchors: [anchor, other], preferredHref: `${C}/` });
+        assert.deepEqual([row.anchor.blockId, row.position, row.nextUrl], ['b2', 3, A]);
+        const focused = anchorRowState({ candidateUrls: [A, B, C], anchors: [anchor, other], preferredHref: C, focusedAnchor: { blockId: 'b1', index: 0 } });
+        assert.equal(focused.anchor.blockId, 'b1', 'the focused anchor still wins');
+        assert.equal(anchorRowState({ candidateUrls: [A, B, C], anchors: [anchor], preferredHref: 'https://gone.test' }).position, 1, 'stale preference ignored');
     });
 
-    it('D: linked with a single candidate -> View link', () => {
-        const row = internalLinkRowState({ targetUrl: A, candidateUrls: [A], anchors: [{ blockId: 'b1', index: 0, href: A, matchedText: 'may balo' }], focused: null });
-        assert.deepEqual([row.kind, row.canRemove], ['view', true]);
+    it('single candidate -> View link', () => {
+        const row = anchorRowState({ candidateUrls: [A], anchors: [anchor] });
+        assert.deepEqual([row.kind, row.canRemove, row.position], ['view', true, 1]);
     });
 
-    it('E: after the link is removed the row is actionable again (no memory of the past confirm)', () => {
-        const linked = internalLinkRowState({ targetUrl: A, candidateUrls: [A], anchors: [{ blockId: 'b1', index: 0, href: A, matchedText: 'may balo' }], focused: null });
-        assert.equal(linked.kind, 'view');
-        const removed = internalLinkRowState({ targetUrl: A, candidateUrls: [A], anchors: [], focused: { blockId: 'b1', index: 0 } });
-        assert.equal(removed.kind, 'insert');
+    it('manual URL outside the candidates -> View, no Switch index; unlinked occurrences left -> Locate first', () => {
+        const manual = { ...anchor, href: 'https://other.test/x' };
+        const onlyManual = anchorRowState({ candidateUrls: [A, B], anchors: [manual], unlinkedCount: 0 });
+        assert.deepEqual([onlyManual.kind, onlyManual.manual, onlyManual.position, onlyManual.canRemove], ['view', true, 0, true]);
+        assert.equal(anchorRowState({ candidateUrls: [A, B], anchors: [manual], unlinkedCount: 1 }).kind, 'locate');
+        const focusedManual = anchorRowState({ candidateUrls: [A, B], anchors: [manual], unlinkedCount: 1, focusedAnchor: { blockId: 'b1', index: 0 } });
+        assert.deepEqual([focusedManual.kind, focusedManual.manual], ['view', true]);
     });
 
-    it('a manual / external link on the phrase is not treated as an Internal Link candidate', () => {
-        const row = internalLinkRowState({ targetUrl: A, candidateUrls: [A], anchors: [{ blockId: 'b1', index: 0, href: 'https://other.test/x', matchedText: 'may balo' }], focused: null });
-        assert.equal(row.kind, 'locate');
+    it('several occurrences: acts on the focused one, never on all of them', () => {
+        const first = { blockId: 'b1', index: 0, href: A, matchedText: 'may balo' };
+        const second = { blockId: 'b2', index: 0, href: B, matchedText: 'may balo' };
+        const row = anchorRowState({ candidateUrls: [A, B, C], anchors: [first, second], focusedAnchor: { blockId: 'b2', index: 0 } });
+        assert.deepEqual([row.anchor, row.position, row.nextUrl], [second, 2, C]);
+        // Caret on an unlinked occurrence wins over any linked one: insert there only.
+        const insert = anchorRowState({ candidateUrls: [A, B], anchors: [first], focusedOccurrence: { blockId: 'b1', index: 1 }, unlinkedCount: 1 });
+        assert.deepEqual([insert.kind, insert.anchor], ['insert', null]);
+    });
+
+    it('after the link is removed the row is actionable again (no memory of the past confirm)', () => {
+        assert.equal(anchorRowState({ candidateUrls: [A], anchors: [anchor] }).kind, 'view');
+        assert.equal(anchorRowState({ candidateUrls: [A], anchors: [], focusedOccurrence: { blockId: 'b1', index: 0 }, unlinkedCount: 1 }).kind, 'insert');
     });
 });
 
@@ -171,42 +194,31 @@ describe('semanticTagFeedback — Link State changes', () => {
     });
 });
 
-describe('Link State after reload (targets API: anchors vs linked_anchors)', async () => {
-    const { targetPhraseRows, targetsOfferingPhrase } = await import('../utils/internalLinkRowState.js');
+describe('groupCandidates (targets API -> one candidate list per group)', () => {
+    // Per-target `anchors` is capped (top 3) by the API: the candidate list must not depend on it.
     const results = [
-        { target_article_id: 3, url: A, link_state: 'linked', anchors: [], linked_anchors: [{ phrase: 'May balo', href: A, target_article_id: 3 }] },
-        { target_article_id: 4, url: B, link_state: 'unlinked', anchors: [{ phrase: 'túi vải', context: 'ctx' }], linked_anchors: [{ phrase: 'may balo', href: A, target_article_id: 3 }] },
-        { target_article_id: 5, url: C, link_state: 'unlinked', anchors: [{ phrase: 'túi vải', context: '' }], linked_anchors: [] },
+        { target_article_id: 3, url: A, title: 'A', link_state: 'linked', anchors: [], linked_anchors: [{ phrase: 'May balo', href: A, target_article_id: 3 }] },
+        { target_article_id: 4, url: B, title: 'B', link_state: 'unlinked', inbound_sources: 0, anchors: [{ phrase: 'túi vải', context: 'ctx' }], linked_anchors: [] },
+        { target_article_id: 5, url: C, title: 'C', link_state: 'unlinked', anchors: [], linked_anchors: [] },
+        { target_article_id: 4, url: `${B}/`, title: 'B dup', anchors: [] },
+        { target_article_id: 9, url: `${C}/`, title: 'C dup url', anchors: [] },
+        { target_article_id: 10, url: '', title: 'no url' },
     ];
 
-    it('rows = unlinked anchors + linked phrases (deduped, flagged)', () => {
-        assert.deepEqual(targetPhraseRows(results[1]).map((r) => [r.phrase, r.linked]), [['túi vải', false], ['may balo', true]]);
-        assert.deepEqual(targetPhraseRows(results[0]).map((r) => r.linked), [true]);
-        assert.deepEqual(targetPhraseRows({ anchors: [{ phrase: 'x' }], linked_anchors: [{ phrase: 'X' }] }).length, 1);
+    it('keeps ranking order, dedupes by id then URL, keeps targets offering no anchor', () => {
+        const list = groupCandidates(results);
+        assert.deepEqual(list.map((c) => c.url), [A, B, C]);
+        assert.deepEqual(list.map((c) => c.target_article_id), [3, 4, 5]);
+        assert.equal(list[1].inbound_sources, 0);
+        assert.equal(list[2].inbound_sources, null);
     });
 
-    it('the linked phrase is recognised: current target -> Đổi link (cycle) / remove; others -> switch to them', () => {
-        const anchors = [{ blockId: 'b1', index: 0, href: A, matchedText: 'may balo' }];
-        const candidates = targetsOfferingPhrase(results, 'may balo').map((t) => t.url);
-        assert.deepEqual(candidates, [A, B]);
-        const current = internalLinkRowState({ targetUrl: A, candidateUrls: candidates, anchors, focused: null });
-        assert.deepEqual([current.kind, current.nextUrl, current.canRemove], ['change', B, true]);
-        const other = internalLinkRowState({ targetUrl: B, candidateUrls: candidates, anchors, focused: null });
-        assert.deepEqual([other.kind, other.nextUrl, other.canRemove], ['change', B, false]);
-    });
-
-    it('linked occurrence is never an insert candidate; after Remove the same row can insert again', () => {
-        const candidates = targetsOfferingPhrase(results, 'may balo').map((t) => t.url);
-        const linked = internalLinkRowState({ targetUrl: A, candidateUrls: candidates, anchors: [{ blockId: 'b1', index: 0, href: A, matchedText: 'may balo' }], focused: { blockId: 'b1', index: 0 } });
-        assert.notEqual(linked.kind, 'insert');
-        const removed = internalLinkRowState({ targetUrl: A, candidateUrls: candidates, anchors: [], focused: { blockId: 'b1', index: 0 } });
-        assert.equal(removed.kind, 'insert');
-    });
-
-    it('single linked target with no alternative -> Xem link', () => {
-        const only = [results[0]];
-        const row = internalLinkRowState({ targetUrl: A, candidateUrls: targetsOfferingPhrase(only, 'may balo').map((t) => t.url), anchors: [{ blockId: 'b1', index: 0, href: A, matchedText: 'may balo' }], focused: null });
-        assert.equal(row.kind, 'view');
+    it('every anchor of the group gets the same candidates (Switch Link + Link Picker share them)', () => {
+        const urls = groupCandidates(results).map((c) => c.url);
+        const linked = anchorRowState({ candidateUrls: urls, anchors: [{ blockId: 'b1', index: 0, href: A, matchedText: 'may balo' }] });
+        const other = anchorRowState({ candidateUrls: urls, anchors: [{ blockId: 'b3', index: 0, href: C, matchedText: 'thời trang nhanh' }] });
+        assert.deepEqual([linked.kind, linked.position, linked.total, linked.nextUrl], ['change', 1, 3, B]);
+        assert.deepEqual([other.position, other.total, other.nextUrl], [3, 3, A]);
     });
 });
 

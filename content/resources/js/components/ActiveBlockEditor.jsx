@@ -65,6 +65,8 @@ function ActiveBlockEditor({
     focusHeadingToken = 0,
 }) {
     const [linkAnchor, setLinkAnchor] = useState(null);
+    // Link Assistant group candidates for THIS opening of the Link Picker (null = toolbar / click behaviour).
+    const [linkGroupContext, setLinkGroupContext] = useState(null);
     const [htmlInspectorOpen, setHtmlInspectorOpen] = useState(false);
     const [htmlInspectorSnapshot, setHtmlInspectorSnapshot] = useState('');
     const [blockStyleTick, setBlockStyleTick] = useState(0);
@@ -287,10 +289,11 @@ function ActiveBlockEditor({
         };
     }, [editor]);
 
-    const openLinkEditorAtSelection = useCallback((savedSelection = null) => {
+    const openLinkEditorAtSelection = useCallback((savedSelection = null, groupContext = null) => {
         if (!editor) {
             return;
         }
+        setLinkGroupContext(groupContext);
 
         if (
             savedSelection &&
@@ -330,6 +333,7 @@ function ActiveBlockEditor({
             editor.chain().focus().setTextSelection({ from: start, to: end }).run();
             const rect = resolveLinkEditorAnchorRect(editor);
             if (rect) {
+                setLinkGroupContext(null);
                 setLinkAnchor(rect);
             }
         };
@@ -345,6 +349,13 @@ function ActiveBlockEditor({
         const onOpenLinkBubble = (event) => {
             const detail = event?.detail ?? {};
             if (detail.handled || String(detail.blockId ?? '') !== String(block?.id ?? '') || editor.isDestroyed) return;
+            if (detail.mode === 'selection') {
+                // Link Assistant "Chèn link": the Link Picker links the user's real selection (located + widened).
+                if (editor.state.selection.empty) return;
+                detail.handled = true;
+                openLinkEditorAtSelection(null, detail.groupContext ?? null);
+                return;
+            }
             const href = linkHrefKey(detail.href);
             const textKey = phraseOccurrenceKey(String(detail.text ?? ''));
             const anchors = Array.from(editor.view.dom.querySelectorAll('a[href]')).filter((a) => (
@@ -359,13 +370,14 @@ function ActiveBlockEditor({
             editor.chain().focus().setTextSelection({ from: start, to: end }).run();
             const rect = resolveLinkEditorAnchorRect(editor);
             if (rect) {
+                setLinkGroupContext(detail.groupContext ?? null);
                 setLinkAnchor(rect);
             }
         };
 
         window.addEventListener('seo-editor-open-link-bubble', onOpenLinkBubble);
         return () => window.removeEventListener('seo-editor-open-link-bubble', onOpenLinkBubble);
-    }, [editor, block?.id]);
+    }, [editor, block?.id, openLinkEditorAtSelection]);
 
     useEffect(() => {
         if (!editor || editor.isDestroyed || focusHeadingIndex == null) {
@@ -492,9 +504,10 @@ function ActiveBlockEditor({
                     editor={editor}
                     anchorRect={linkAnchor}
                     containerRef={editorContainerRef}
-                    onClose={() => setLinkAnchor(null)}
+                    onClose={() => { setLinkAnchor(null); setLinkGroupContext(null); }}
                     articleId={articleId}
                     siteId={siteId}
+                    groupContext={linkGroupContext}
                 />
             ) : null}
             <ArticleHtmlInspectorModal

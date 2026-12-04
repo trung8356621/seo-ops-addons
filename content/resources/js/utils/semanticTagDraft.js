@@ -4,7 +4,7 @@
  * Pure state helpers: nothing here writes the database or edits the article. A group edit only changes the
  * draft; the database is written by confirm after a saved link (semanticTagFeedback).
  */
-import { phraseOccurrenceKey, phraseOccurrencesInBlocks } from './editorPhraseOccurrence.js';
+import { phraseInBlocksText, phraseOccurrenceKey, phraseOccurrencesInBlocks } from './editorPhraseOccurrence.js';
 
 export const CHIP_PREVIEW_COUNT = 6;
 
@@ -174,7 +174,8 @@ export function verifyMemberPhrase(blocks, phrase) {
         return { ok: false, key, unlinked: 0, linked: 0, reason: 'too_long' };
     }
     const found = phraseOccurrencesInBlocks(blocks, text);
-    if (found.unlinked + found.linked === 0) {
+    // Presence only: linked, heading or split by inline markup still counts as "in the article".
+    if (found.unlinked + found.linked + found.heading === 0 && !phraseInBlocksText(blocks, text)) {
         return { ok: false, key, unlinked: 0, linked: 0, reason: 'not_in_article' };
     }
 

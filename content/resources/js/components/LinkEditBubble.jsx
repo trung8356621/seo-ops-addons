@@ -10,6 +10,39 @@ import { t } from '../utils/i18n';
 
 const ARTICLE_SEARCH_DEBOUNCE_MS = 450;
 const ARTICLE_SEARCH_MIN_CHARS = 2;
+const GROUP_STYLE_ID = 'seo-link-bubble-group-style';
+
+/** Styles of the Link Assistant group candidates (article-editor.css is under widget locks). */
+function ensureGroupSourceStyles() {
+    if (typeof document === 'undefined' || document.getElementById(GROUP_STYLE_ID)) {
+        return;
+    }
+    const style = document.createElement('style');
+    style.id = GROUP_STYLE_ID;
+    style.textContent = `
+.seo-link-bubble-results-divider { height: 0; margin: 0.3rem 0; border-top: 1px dashed #d1d5db; }
+.dark .seo-link-bubble-results-divider { border-top-color: rgb(71 85 105); }
+.seo-link-bubble-result__hint { font-size: 11px; color: #9ca3af; }
+.seo-link-bubble-result__hint.is-priority-high { color: #15803d; }
+.seo-link-bubble-result__hint.is-priority-medium { color: #b45309; }
+.seo-link-bubble-group-note { margin: 0.3rem 0 0; font-size: 11px; color: #b45309; }
+.seo-link-bubble-apply-error { margin: 0.4rem 0 0; font-size: 12px; color: #b91c1c; }
+`;
+    document.head.appendChild(style);
+}
+
+/** Text of a saved PM range (same normalisation at open and at apply: stale-selection guard). */
+function textOfRange(editor, range) {
+    if (!editor || !range) {
+        return '';
+    }
+    const size = editor.state.doc.content.size;
+    if (range.from < 0 || range.to > size || range.from >= range.to) {
+        return '';
+    }
+
+    return editor.state.doc.textBetween(range.from, range.to, ' ').replace(/\s+/gu, ' ').trim();
+}
 
 function readEditorSelectionText(editor) {
     if (!editor) {
@@ -39,7 +72,13 @@ function isFilamentModalTarget(target) {
     );
 }
 
-export default function LinkEditBubble({ editor, anchorRect, containerRef, onClose, articleId = null, siteId = null }) {
+/**
+ * Link Picker. `groupContext` (Link Assistant only; null from toolbar / link click = unchanged behaviour):
+ * { label, candidates: [{ url, title, hint?, hintClass? }], searched, stale, onApplied?, onRemoved? }: the group's
+ * candidates are fixed at the top of the result list, same-domain / semantic search results are listed below them
+ * (one list, no tabs). Picking an item only fills the URL field; nothing is written before Áp dụng, Hủy changes nothing.
+ */
+export default function LinkEditBubble({ editor, anchorRect, containerRef, onClose, articleId = null, siteId = null, groupContext = null }) {
     const [url, setUrl] = useState('');
     const [anchorPhrase, setAnchorPhrase] = useState('');
     const [articleQuery, setArticleQuery] = useState('');
@@ -53,12 +92,28 @@ export default function LinkEditBubble({ editor, anchorRect, containerRef, onClo
     const [assigning, setAssigning] = useState(false);
     const [searchUrlFallback, setSearchUrlFallback] = useState('');
     const [position, setPosition] = useState({ top: 0, left: 0 });
+    const groupCandidates = Array.isArray(groupContext?.candidates) ? groupContext.candidates : [];
+    const [applyError, setApplyError] = useState('');
+    const openedTextRef = useRef('');
+    const initialUrlRef = useRef('');
+    const groupMode = Boolean(groupContext);
+    const candidateKey = (href) => String(href ?? '').trim().replace(/\/+$/u, '').toLowerCase();
+    const candidateKeys = new Set(groupCandidates.map((item) => candidateKey(item.url)));
+    if (groupMode) {
+        ensureGroupSourceStyles();
+    }
     const inputRef = useRef(null);
     const articleInputRef = useRef(null);
     const panelRef = useRef(null);
     const searchSeqRef = useRef(0);
     const savedSelectionRef = useRef(null);
     const positionLockedRef = useRef(false);
+    // Group candidates: bring the current link's candidate (e.g. the Switch Link target) into view once per opening.
+    useEffect(() => {
+        if (groupMode && url !== '' && url === initialUrlRef.current) {
+            panelRef.current?.querySelector('[data-link-picker-candidate].is-selected')?.scrollIntoView?.({ block: 'nearest' });
+        }
+    }, [groupMode, anchorRect, url]);
     const canSearchArticles = articleId != null && Number(articleId) > 0;
 
     const captureEditorSelection = useCallback(() => {
@@ -131,6 +186,7 @@ export default function LinkEditBubble({ editor, anchorRect, containerRef, onClo
         setAssignNotice('');
         setSearchUrlFallback('');
         setArticleLoading(false);
+        setApplyError('');
         searchSeqRef.current += 1;
         positionLockedRef.current = false;
         captureEditorSelection();
@@ -141,11 +197,13 @@ export default function LinkEditBubble({ editor, anchorRect, containerRef, onClo
         if (editor.isActive('link') && empty) {
             editor.chain().focus().extendMarkRange('link').run();
             setUrl(editor.getAttributes('link').href ?? '');
+            initialUrlRef.current = String(editor.getAttributes('link').href ?? '');
             setAnchorPhrase(readEditorSelectionText(editor) || selectedPhrase);
             setArticleQuery(readEditorSelectionText(editor) || selectedPhrase);
             setTimeout(() => inputRef.current?.focus(), 0);
         } else {
             setUrl(editor.isActive('link') ? (editor.getAttributes('link').href ?? '') : '');
+            initialUrlRef.current = editor.isActive('link') ? String(editor.getAttributes('link').href ?? '') : '';
             setAnchorPhrase(selectedPhrase);
             setArticleQuery(selectedPhrase);
             setTimeout(() => {
@@ -156,7 +214,8 @@ export default function LinkEditBubble({ editor, anchorRect, containerRef, onClo
                 }
             }, 0);
         }
-    }, [editor, anchorRect, canSearchArticles, captureEditorSelection]);
+        openedTextRef.current = textOfRange(editor, savedSelectionRef.current) || readEditorSelectionText(editor);
+    }, [editor, anchorRect, canSearchArticles, captureEditorSelection, groupContext]);
 
     useEffect(() => {
         const onDocMouseDown = (e) => {
@@ -312,6 +371,12 @@ export default function LinkEditBubble({ editor, anchorRect, containerRef, onClo
 
     const applyLink = () => {
         const trimmed = url.trim();
+        // Link Assistant: the range captured at open must still hold the same text (content edited / undone
+        // meanwhile) — never link a shifted range.
+        if (groupMode && savedSelectionRef.current && openedTextRef.current !== '' && textOfRange(editor, savedSelectionRef.current) !== openedTextRef.current) {
+            setApplyError(t('link_bubble_selection_stale'));
+            return;
+        }
         restoreEditorSelection();
         if (trimmed === '') {
             if (editor.isActive('link')) {
@@ -339,12 +404,23 @@ export default function LinkEditBubble({ editor, anchorRect, containerRef, onClo
             }
         }
 
+        if (groupMode) {
+            const info = { href: trimmed, previousHref: initialUrlRef.current, anchorText: openedTextRef.current || readEditorSelectionText(editor) };
+            if (trimmed === '') {
+                groupContext.onRemoved?.(info);
+            } else {
+                groupContext.onApplied?.(info);
+            }
+        }
         onClose();
     };
 
     const removeLink = () => {
         restoreEditorSelection();
         executeEditorCommand('remove_link_keep_text', { editor }, { notifyOnFailure: false });
+        if (groupMode && initialUrlRef.current !== '') {
+            groupContext.onRemoved?.({ href: initialUrlRef.current, previousHref: initialUrlRef.current, anchorText: openedTextRef.current });
+        }
         onClose();
     };
 
@@ -364,6 +440,7 @@ export default function LinkEditBubble({ editor, anchorRect, containerRef, onClo
         // Fill URL only — never rewrite Search input (avoids re-search + layout jump).
         setUrl(nextUrl);
         setArticleSearchError('');
+        setApplyError('');
         inputRef.current?.focus();
     };
 
@@ -493,7 +570,29 @@ export default function LinkEditBubble({ editor, anchorRect, containerRef, onClo
                             </button>
                         </div>
                     ) : null}
+                    {groupContext?.stale ? <p className="seo-link-bubble-group-note">{t('link_bubble_group_stale')}</p> : null}
                     <div className="seo-link-bubble-results" role="listbox" aria-label={t('link_bubble_article_search_label')}>
+                        {groupCandidates.map((item) => {
+                            const isSelected = url.trim() !== '' && candidateKey(url) === candidateKey(item.url);
+
+                            return (
+                                <button
+                                    key={`group-${item.url}`}
+                                    type="button"
+                                    role="option"
+                                    aria-selected={isSelected}
+                                    className={`seo-link-bubble-result${isSelected ? ' is-selected' : ''}`}
+                                    data-link-picker-candidate={item.url}
+                                    onMouseDown={(e) => e.preventDefault()}
+                                    onClick={() => selectArticleResult(item)}
+                                >
+                                    <span className="seo-link-bubble-result__title">{item.title || item.url}</span>
+                                    <span className="seo-link-bubble-result__url">{item.url}</span>
+                                    {item.hint ? <span className={`seo-link-bubble-result__hint${item.hintClass ?? ''}`}>{item.hint}</span> : null}
+                                </button>
+                            );
+                        })}
+                        {groupCandidates.length > 0 ? <div className="seo-link-bubble-results-divider" aria-hidden /> : null}
                         {articleLoading || semanticLoading ? (
                             <p className="seo-link-bubble-results-empty is-loading">
                                 <Loader2 size={14} className="seo-link-bubble-results-spinner animate-spin" aria-hidden />
@@ -503,8 +602,8 @@ export default function LinkEditBubble({ editor, anchorRect, containerRef, onClo
                                         : t('link_bubble_article_search_loading')}
                                 </span>
                             </p>
-                        ) : articleResults.length > 0 ? (
-                            articleResults.map((item) => {
+                        ) : articleResults.some((item) => !candidateKeys.has(candidateKey(item.url))) ? (
+                            articleResults.filter((item) => !candidateKeys.has(candidateKey(item.url))).map((item) => {
                                 const key = `${item.id ?? item.url}-${item.title}`;
                                 const isSelected = url.trim() !== '' && url.trim() === String(item.url ?? '').trim();
 
@@ -514,6 +613,7 @@ export default function LinkEditBubble({ editor, anchorRect, containerRef, onClo
                                         type="button"
                                         role="option"
                                         className={`seo-link-bubble-result${isSelected ? ' is-selected' : ''}`}
+                                        data-link-picker-search-result={item.url}
                                         onMouseDown={(e) => e.preventDefault()}
                                         onClick={() => selectArticleResult(item)}
                                     >
@@ -598,6 +698,7 @@ export default function LinkEditBubble({ editor, anchorRect, containerRef, onClo
                     <Trash2 size={15} />
                 </button>
             </div>
+            {applyError ? <p className="seo-link-bubble-apply-error" role="alert">{applyError}</p> : null}
             <div className="seo-link-bubble-actions">
                 <button type="button" className="seo-link-bubble-btn" onClick={onClose}>
                     {t('cancel')}

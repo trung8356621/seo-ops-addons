@@ -58,11 +58,13 @@ describe('semanticTagDraft', () => {
         assert.equal(tags[0].members[1].phrase, 'vali nhựa', 'input state is not mutated');
     });
 
-    it('add/remove only change the draft; heading-only or sub-word phrases are rejected', () => {
+    it('add/remove only change the draft; present anywhere is enough (heading, across a link); sub-word rejected', () => {
         let tags = draftTagsFromDiscovery(discovery);
         tags = removeDraftMember(tags, 't0', 'vali khung nhôm');
         assert.deepEqual(tags[0].members.map((m) => m.key), ['vali kéo', 'vali nhựa']);
-        assert.equal(addDraftMember(tags, 't0', 'vali size 20', blocks).error, 'not_in_article'); // heading only
+        assert.equal(addDraftMember(tags, 't0', 'vali size 20', blocks).error, null); // heading only: still in the article
+        assert.equal(addDraftMember(tags, 't0', 'chọn vali size', blocks).error, null); // spans plain text + link
+        assert.equal(addDraftMember(tags, 't0', 'cổ điển vali', blocks).error, 'not_in_article'); // blocks never join
         assert.equal(addDraftMember(tags, 't0', 'valis', blocks).error, 'not_in_article');
         const added = addDraftMember(tags, 't0', '  Vali   kéo du lịch ', blocks);
         assert.equal(added.error, null);

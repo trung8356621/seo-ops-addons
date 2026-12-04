@@ -28,8 +28,6 @@ const CSS = `
 .seo-il__chip.is-priority-high { border-color: #86efac; background: #f0fdf4; }
 .seo-il__chip.is-priority-medium { border-color: #fde68a; background: #fefce8; }
 .seo-il__chip.is-priority-high.is-active, .seo-il__chip.is-priority-medium.is-active { border-color: #2563eb; }
-.seo-il__target-title.is-priority-high { box-shadow: inset 3px 0 0 #86efac; padding-left: 6px; }
-.seo-il__target-title.is-priority-medium { box-shadow: inset 3px 0 0 #fde68a; padding-left: 6px; }
 .seo-il__new-tag { display: flex; gap: 4px; align-items: center; }
 .seo-il__new-tag input { flex: 1; min-width: 0; font-size: 12px; padding: 3px 6px; border: 1px solid #d1d5db; border-radius: 6px; }
 .seo-il__more { align-self: flex-start; display: inline-flex; align-items: center; gap: 2px; font-size: 12px; color: #2563eb; background: none; border: 0; padding: 0; cursor: pointer; }
@@ -37,8 +35,12 @@ const CSS = `
 .seo-il__note.is-error { color: #b91c1c; }
 .seo-il__tag { border: 1px solid #e5e7eb; border-radius: 8px; padding: 8px; display: flex; flex-direction: column; gap: 6px; }
 .seo-il__tag-head { display: flex; align-items: center; justify-content: space-between; gap: 6px; font-size: 12px; font-weight: 600; }
-.seo-il__members { display: flex; flex-direction: column; gap: 2px; max-height: 220px; overflow-y: auto; margin: 0; padding: 0; list-style: none; }
-.seo-il__member { display: flex; align-items: center; gap: 4px; min-width: 0; }
+.seo-il__members { display: flex; flex-direction: column; gap: 2px; max-height: 420px; overflow-y: auto; margin: 0; padding: 0; list-style: none; }
+.seo-il__member { display: flex; flex-direction: column; gap: 1px; min-width: 0; padding: 2px 0; border-bottom: 1px solid #f3f4f6; }
+.seo-il__member:last-child { border-bottom: 0; }
+.seo-il__member-row { display: flex; align-items: center; gap: 4px; min-width: 0; }
+.seo-il__member .seo-il__feedback { padding-left: 6px; }
+.seo-il__find { align-self: center; }
 .seo-il__member-text { flex: 1 1 auto; min-width: 0; text-align: left; font-size: 12px; padding: 2px 6px; border-radius: 4px; border: 0; background: none; color: inherit; cursor: pointer; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .seo-il__member-text:hover { background: #f3f4f6; }
 .seo-il__member-text.is-active { background: #fef9c3; }
@@ -47,14 +49,6 @@ const CSS = `
 .seo-il__member-input { flex: 1 1 auto; min-width: 0; height: 24px; font-size: 12px; padding: 1px 6px; border: 1px solid #2563eb; border-radius: 4px; }
 .seo-il__x { border: 0; background: none; color: #9ca3af; cursor: pointer; padding: 0 2px; line-height: 1; }
 .seo-il__x:hover { color: #b91c1c; }
-.seo-il__targets { display: flex; flex-direction: column; gap: 6px; margin: 0; padding: 0; list-style: none; }
-.seo-il__target { border-top: 1px solid #f3f4f6; padding-top: 6px; display: flex; flex-direction: column; gap: 3px; min-width: 0; }
-.seo-il__target-title { font-size: 12px; font-weight: 600; color: #111827; overflow-wrap: anywhere; }
-.seo-il__target-url { font-size: 11px; color: #6b7280; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.seo-il__anchor { display: flex; flex-direction: column; gap: 2px; padding: 4px 6px; border-radius: 6px; background: #f9fafb; }
-.seo-il__anchor-row { display: flex; align-items: center; gap: 4px; justify-content: space-between; }
-.seo-il__anchor-phrase { font-size: 12px; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.seo-il__anchor-context { font-size: 11px; color: #6b7280; overflow-wrap: anywhere; }
 .seo-il__anchor-actions { display: inline-flex; gap: 4px; flex: 0 0 auto; }
 .seo-il__feedback { font-size: 11px; color: #6b7280; display: flex; align-items: center; gap: 4px; flex-wrap: wrap; }
 .seo-il__feedback.is-ok { color: #047857; }
@@ -72,9 +66,7 @@ const CSS = `
 .dark .seo-il__tag { border-color: #374151; }
 .dark .seo-il__member-text:hover { background: #1f2937; }
 .dark .seo-il__member-text.is-active { background: #713f12; }
-.dark .seo-il__target { border-color: #1f2937; }
-.dark .seo-il__target-title { color: #f3f4f6; }
-.dark .seo-il__anchor { background: #1f2937; }
+.dark .seo-il__member { border-color: #1f2937; }
 `;
 
 export function ensureInternalLinkPanelStyles() {

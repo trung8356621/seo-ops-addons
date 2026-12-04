@@ -13,6 +13,7 @@ export function EditorInspectorBubbleHost({
     onClose = null,
     articleId = null,
     siteId = null,
+    groupContext = null,
 }) {
     const entry = useMemo(() => {
         if (typeof runtime?.getSlotItems === 'function') {
@@ -38,6 +39,7 @@ export function EditorInspectorBubbleHost({
                     onClose={onClose}
                     articleId={articleId}
                     siteId={siteId}
+                    groupContext={groupContext}
                 />
             </Suspense>
         </EditorModuleErrorBoundary>

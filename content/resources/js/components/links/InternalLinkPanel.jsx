@@ -2,11 +2,13 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { ChevronDown, ChevronUp, Crosshair, Eye, Link2, Loader2, Plus, Repeat, RotateCcw, Search, Unlink, X } from 'lucide-react';
 import { t } from '../../utils/i18n';
 import { getEditorCommandHost } from '../../utils/editorCommands';
-import { openLinkEditBubble } from '../../utils/linkEditBubble';
+import { openLinkEditBubble, openLinkPickerAtSelection } from '../../utils/linkEditBubble';
 import { getConfirmedDocumentVersion } from '../../utils/editorDocumentRevision';
 import { requestEditorDocumentHtml } from '../../utils/editorDocumentHtml';
 import {
     collectLiveEditorBlocks,
+    editorSelectionBlockId,
+    focusedPhraseAnchor,
     focusedPhraseOccurrence,
     highlightPhraseOccurrence,
     occurrenceRunsFromHtml,
@@ -15,7 +17,7 @@ import {
     phraseOccurrencesInBlocks,
     selectPhraseOccurrence,
 } from '../../utils/editorPhraseOccurrence';
-import { hrefKey, internalLinkRowState, targetPhraseRows, targetsOfferingPhrase } from '../../utils/internalLinkRowState';
+import { anchorKey, anchorRowState, groupCandidates, hrefKey } from '../../utils/internalLinkRowState';
 import { confirmSemanticTag, discoverSemanticTags, findSemanticTagTargets, refreshSemanticTagCoverage, sendSemanticFeedback } from '../../utils/semanticTagApi';
 import { createSemanticTagFeedback, FEEDBACK_STATE } from '../../utils/semanticTagFeedback';
 import { createSemanticFeedbackBuffer } from '../../utils/semanticFeedbackBuffer';
@@ -196,11 +198,11 @@ function tagKeyOf(tag) {
  * Open the editor's existing Link Modal (LinkEditBubble) on one anchor: activate the block if needed, then
  * ask its ActiveBlockEditor (retry while TipTap mounts).
  */
-function openLinkBubble(blockId, href, text, phraseIndex = 0) {
+function openLinkBubble(blockId, href, text, phraseIndex = 0, groupContext = null) {
     // The editor matches anchors by href + text: convert the phrase-anchor index to that ordinal.
     const sameHref = phraseAnchorsNow(text).filter((a) => a.blockId === String(blockId) && hrefKey(a.href) === hrefKey(href));
     const index = Math.max(0, sameHref.findIndex((a) => a.index === phraseIndex));
-    openLinkEditBubble({ blockId, href, text, index });
+    openLinkEditBubble({ blockId, href, text, index, groupContext });
 }
 
 /** Resolve when `check()` holds (editor re-rendered) or after the timeout. */
@@ -242,33 +244,6 @@ function revealAndHighlight(blockId, phrase, index) {
         }
     };
     window.setTimeout(attempt, 50);
-}
-
-/**
- * Wait for the editor to report the inserted link (wrap path), or give up.
- *
- * @param {string} href
- * @param {number} timeoutMs
- * @returns {Promise<{ blockId: string, anchorText: string }|null>}
- */
-function awaitInserted(href, timeoutMs = 2500) {
-    return new Promise((resolve) => {
-        const done = (value) => {
-            window.removeEventListener('seo-editor-suggested-link-inserted', onInserted);
-            window.clearTimeout(timer);
-            resolve(value);
-        };
-        const onInserted = (event) => {
-            if (String(event?.detail?.href ?? '').trim() === href) {
-                done({
-                    blockId: String(event.detail.blockId ?? ''),
-                    anchorText: String(event.detail.anchor_text ?? event.detail.text ?? ''),
-                });
-            }
-        };
-        const timer = window.setTimeout(() => done(null), timeoutMs);
-        window.addEventListener('seo-editor-suggested-link-inserted', onInserted);
-    });
 }
 
 function FeedbackLine({ item, onRetry }) {
@@ -328,13 +303,16 @@ export default function InternalLinkPanel({ articleId, siteId, language = '', op
     const cycleRef = useRef({});
     // A double-click (edit) also fires two clicks: locating would mount the editor and steal the input focus.
     const locateTimer = useRef(null);
-    const located = useRef({}); // anchorKey -> { blockId, index }
     const requestSeq = useRef(0);
     const targetSeq = useRef({});
     const startedRef = useRef(false);
     const feedbackRef = useRef(null);
     const tagsRef = useRef(tags);
     tagsRef.current = tags;
+    const targetsRef = useRef(targets);
+    /** rowKey (`tag|anchorKey`) → URL last applied / switched on that row (Switch index follows it). */
+    const lastHrefRef = useRef({});
+    targetsRef.current = targets;
     const dismissedRef = useRef(dismissed);
     dismissedRef.current = dismissed;
     const buffer = articleId ? feedbackBufferFor(articleId) : null;
@@ -481,7 +459,6 @@ export default function InternalLinkPanel({ articleId, siteId, language = '', op
             setDismissed(nextDismissed);
             setContentStale(false);
             setTargets({});
-            located.current = {};
             const visibleTags = nextTags.filter((tag) => !nextDismissed.includes(tagKeyOf(tag)));
             setSelectedRef((current) => (visibleTags.some((tag) => tag.ref === current) ? current : (visibleTags[0]?.ref ?? '')));
             writeSession(articleId, { key, tags: nextTags, dismissed: nextDismissed, coverage: result.data?.coverage ?? null, status: result.status, savedAt: Date.now() });
@@ -659,7 +636,6 @@ export default function InternalLinkPanel({ articleId, siteId, language = '', op
         const cycle = Number(cycleRef.current[member.key] ?? 0);
         cycleRef.current[member.key] = cycle + 1;
         const hit = occurrences[cycle % occurrences.length];
-        located.current[member.key] = { blockId: hit.blockId, index: hit.index };
         revealAndHighlight(hit.blockId, member.phrase, hit.index);
     };
 
@@ -720,38 +696,25 @@ export default function InternalLinkPanel({ articleId, siteId, language = '', op
             if (seq !== targetSeq.current[tag.ref]) {
                 return;
             }
-            setTargets((prev) => ({
-                ...prev,
-                [tag.ref]: {
-                    loading: false,
-                    status: result.status,
-                    reason: result.reason,
-                    results: Array.isArray(result.data?.results) ? result.data.results : [],
-                    coverageAvailable: result.data?.coverage?.available ?? null,
-                    signature,
-                    error: null,
-                },
-            }));
+            const entry = {
+                loading: false,
+                status: result.status,
+                reason: result.reason,
+                results: Array.isArray(result.data?.results) ? result.data.results : [],
+                coverageAvailable: result.data?.coverage?.available ?? null,
+                signature,
+                error: null,
+            };
+            setTargets((prev) => ({ ...prev, [tag.ref]: entry }));
+
+            return entry;
         } catch {
             if (seq === targetSeq.current[tag.ref]) {
                 setTargets((prev) => ({ ...prev, [tag.ref]: { ...(prev[tag.ref] ?? {}), loading: false, error: 'request_failed' } }));
             }
         }
-    };
 
-    // A. Locate: reveal the section, scroll, highlight and SELECT the occurrence (no link yet).
-    const locateAnchor = (phrase) => {
-        const key = phraseOccurrenceKey(phrase);
-        const occurrences = phraseOccurrencesInBlocks(currentEditorBlocks(), phrase).occurrences;
-        if (occurrences.length === 0) {
-            notify(t('il_locate_title'), t('il_locate_none', { phrase }));
-            return;
-        }
-        const cycle = Number(cycleRef.current[`a:${key}`] ?? 0);
-        cycleRef.current[`a:${key}`] = cycle + 1;
-        const hit = occurrences[cycle % occurrences.length];
-        located.current[key] = { blockId: hit.blockId, index: hit.index };
-        revealAndHighlight(hit.blockId, phrase, hit.index);
+        return null;
     };
 
     /** Run one link action under the synchronous lock; release once the editor reflects it. */
@@ -792,8 +755,12 @@ export default function InternalLinkPanel({ articleId, siteId, language = '', op
         return hit ? Number(hit.target_article_id) : null;
     };
 
-    // C. Change: only the href of the existing anchor; the replaced URL is never confirmed if it was not saved.
-    const changeLink = (tag, target, rowKey, anchor, nextUrl, nextTarget) => runLinkAction(rowKey, async () => {
+    // Switch Link: only the href of the existing anchor; the replaced URL is never confirmed if it was not saved.
+    const changeLink = (tag, rowKey, anchor, nextUrl) => runLinkAction(rowKey, async () => {
+        const nextTarget = (targets[tag.ref]?.results ?? []).find((row) => hrefKey(row.url) === hrefKey(nextUrl));
+        if (!nextTarget) {
+            return;
+        }
         const baseVersion = getConfirmedDocumentVersion();
         const result = getEditorCommandHost()?.actions?.setInternalLinkHref?.({
             blockId: anchor.blockId,
@@ -805,12 +772,13 @@ export default function InternalLinkPanel({ articleId, siteId, language = '', op
         if (!result?.ok) {
             return;
         }
+        lastHrefRef.current[rowKey] = nextUrl;
         const superseded = feedbackRef.current?.supersede({ href: anchor.href, anchor_text: anchor.matchedText });
         // Preference: the saved target this link had (A → B → C before a save still replaces A).
         const replacedTargetId = superseded?.replacedTargetId ?? targetIdForUrl(tag, anchor.href);
-        enqueueFeedback(tag, nextTarget ?? target, nextUrl, anchor.matchedText, rowKey, baseVersion, replacedTargetId);
+        enqueueFeedback(tag, nextTarget, nextUrl, anchor.matchedText, rowKey, baseVersion, replacedTargetId);
         await waitFor(() => phraseAnchorsNow(anchor.matchedText).some((a) => hrefKey(a.href) === hrefKey(nextUrl)));
-        openLinkBubble(anchor.blockId, nextUrl, anchor.matchedText, anchor.index);
+        openLinkBubble(anchor.blockId, nextUrl, anchor.matchedText, anchor.index, groupContextFor(tag));
     });
 
     // E. Remove: hyperlink only (text + formatting kept); Vocabulary/Semantic membership is not touched.
@@ -830,68 +798,94 @@ export default function InternalLinkPanel({ articleId, siteId, language = '', op
         revealAndHighlight(anchor.blockId, anchor.matchedText, anchor.unlinkedIndex ?? 0);
     });
 
-    // B. Insert on the focused occurrence (never "first match anywhere"), then open the Link Modal.
-    const insertLink = (tag, target, anchor, focused) => runLinkAction(
-        `${tag.ref}|${target.target_article_id}|${phraseOccurrenceKey(anchor?.phrase)}`,
-        () => insertLinkNow(tag, target, anchor, focused),
-    );
+    /**
+     * Link Picker context for one group: the group's URL candidates (target search results, ranking order,
+     * deduplicated) — the same list Switch Link cycles. Built from this panel's `targets` state (no copy kept
+     * elsewhere); the Link Picker reports an applied / removed link back for the save-gated tag feedback.
+     */
+    const groupContextFor = (tag, entryOverride = null) => {
+        const entry = entryOverride ?? targets[tag.ref];
+        const candidates = groupCandidates(entry?.results ?? []).map((candidate) => ({
+            ...candidate,
+            hint: targetInboundText(candidate),
+            hintClass: targetInboundClass(candidate, coverage, isLinkedNow(candidate.url)),
+        }));
 
-    const insertLinkNow = async (tag, target, anchor, focused) => {
-        const href = String(target?.url ?? '').trim();
-        const phrase = String(anchor?.phrase ?? '').trim();
-        const key = phraseOccurrenceKey(phrase);
-        const rowKey = `${tag.ref}|${target.target_article_id}|${key}`;
-        if (href === '' || key === '') {
-            return;
-        }
-        // 1. Re-verify against the CURRENT article (content may have changed since targets were fetched).
-        const occurrences = phraseOccurrencesInBlocks(currentEditorBlocks(), phrase).occurrences;
-        const occurrence = focused
-            ? occurrences.find((o) => o.blockId === focused.blockId && o.index === focused.index) ?? null
-            : null;
-        if (!occurrence) {
-            notify(t('il_insert_title'), t('il_insert_no_occurrence', { phrase }));
+        return {
+            key: `${articleId}|${tag.ref}`,
+            label: tag.label,
+            candidates,
+            searched: Boolean(entry && Array.isArray(entry.results) && !entry.loading && !entry.error),
+            stale: Boolean(entry?.results && entry.signature !== membersSignature(tag)),
+            onApplied: (info) => onPickerApplied(tag, info),
+            onRemoved: (info) => onPickerRemoved(info),
+        };
+    };
+
+    /** A link applied in the Link Picker (new or changed URL, on the user's real selection). */
+    const onPickerApplied = (tag, { href, previousHref, anchorText }) => {
+        const text = String(anchorText ?? '').trim();
+        if (href === '' || text === '' || hrefKey(href) === hrefKey(previousHref)) {
             return;
         }
         const baseVersion = getConfirmedDocumentVersion();
-        const detail = {
-            text: occurrence.matchedText,
-            href,
-            blockId: occurrence.blockId,
-            block_id: occurrence.blockId,
-            occurrence_index: occurrence.index,
-            insert_mode: 'wrap',
-            link_occurrence_mode: 'unlinked',
-            matched_phrase: occurrence.matchedText,
-        };
-        // 2. Insert through the existing editor command (same wrap path + autosave as other link inserts).
-        const waitInserted = awaitInserted(href);
-        const actions = getEditorCommandHost()?.actions;
-        if (typeof actions?.insertSuggestedLink === 'function') {
-            actions.insertSuggestedLink(detail);
-        } else {
-            window.dispatchEvent(new CustomEvent('seo-editor-insert-suggested-link', { detail }));
+        const superseded = previousHref ? feedbackRef.current?.supersede({ href: previousHref, anchor_text: text }) : null;
+        buffer?.cancelLinkRemoved({ anchor_text: text, href });
+        const key = anchorKey(text);
+        // A widened / custom anchor is not a group member: the link stays a plain link (the confirm gate would
+        // refuse it with anchor_not_in_group), the user may add it with "Thêm vùng chọn" to make it one.
+        if (!(tag.members ?? []).some((member) => member.key === key)) {
+            return;
         }
-        const inserted = await waitInserted;
-        delete located.current[key];
-        if (!inserted) {
-            return; // editor already notified (read-only / not found); no feedback without a link
+        const rowKey = `${tag.ref}|${key}`;
+        lastHrefRef.current[rowKey] = href;
+        const target = (targetsRef.current[tag.ref]?.results ?? []).find((row) => hrefKey(row.url) === hrefKey(href));
+        if (!target) {
+            return; // manual URL outside the group candidates: a plain link, no tag feedback
         }
-        const anchorText = inserted.anchorText || occurrence.matchedText;
-        buffer?.cancelLinkRemoved({ anchor_text: anchorText, href });
-        // 3–7. Feedback waits for the acknowledged save, then confirm (server re-checks saved content).
-        enqueueFeedback(tag, target, href, anchorText, rowKey, baseVersion);
-        // Show the inserted URL in the editor's own Link Modal (check / edit / remove there).
-        await waitFor(() => phraseAnchorsNow(anchorText).some((a) => hrefKey(a.href) === hrefKey(href)));
-        const created = phraseAnchorsNow(anchorText).find((a) => a.blockId === (inserted.blockId || occurrence.blockId) && hrefKey(a.href) === hrefKey(href));
-        openLinkBubble(inserted.blockId || occurrence.blockId, href, anchorText, created?.index ?? 0);
+        const replacedTargetId = superseded?.replacedTargetId ?? (previousHref ? targetIdForUrl(tag, previousHref) : null);
+        enqueueFeedback(tag, target, href, text, rowKey, baseVersion, replacedTargetId);
     };
 
-    const feedbackByRow = useMemo(() => {
+    const onPickerRemoved = ({ href, anchorText }) => {
+        const text = String(anchorText ?? '').trim();
+        if (!href || text === '') {
+            return;
+        }
+        feedbackRef.current?.supersede({ href, anchor_text: text });
+        buffer?.linkRemoved({ anchor_text: text, href, baseVersion: getConfirmedDocumentVersion() });
+    };
+
+    // Insert: the Link Picker opens on the editor's CURRENT selection (the located occurrence, possibly widened
+    // by the user) with the group's candidates. Nothing is written before Áp dụng in the Link Picker.
+    // Group not searched yet: run "Tìm link theo nhóm" once first, so the Picker always gets the candidates.
+    const insertViaPicker = (tag, phrase) => {
+        const fail = () => notify(t('il_insert_title'), t('il_insert_no_occurrence', { phrase }));
+        if (editorSelectionBlockId() === '') {
+            fail();
+            return;
+        }
+        const entry = targets[tag.ref];
+        const openPicker = (override) => {
+            const blockId = editorSelectionBlockId();
+            if (blockId === '' || !openLinkPickerAtSelection({ blockId, groupContext: groupContextFor(tag, override) })) {
+                fail();
+            }
+        };
+        if (Array.isArray(entry?.results) && !entry.loading) {
+            openPicker(null);
+            return;
+        }
+        void runLinkAction(`${tag.ref}|${anchorKey(phrase)}`, async () => {
+            openPicker(await searchTargets(tag));
+        });
+    };
+
+    // Applied Link save state per anchor (latest item wins).
+    const feedbackByAnchor = useMemo(() => {
         const map = {};
         for (const item of feedbackItems) {
-            const anchorKey = phraseOccurrenceKey(String(item.link?.anchor_text ?? ''));
-            map[`${item.link?.target_article_id}|${anchorKey}`] = item;
+            map[anchorKey(item.link?.anchor_text)] = item;
         }
         return map;
     }, [feedbackItems]);
@@ -906,7 +900,11 @@ export default function InternalLinkPanel({ articleId, siteId, language = '', op
     const targetsStale = Boolean(selected && selectedTargets?.results && selectedTargets.signature !== membersSignature(selected));
     const openFeedback = feedbackItems.filter((item) => item.state !== FEEDBACK_STATE.CONFIRMED);
     // Re-read on every render: blocksTick (editor mutation / selection) re-renders, rows follow the live editor.
-    const editorBlocks = selectedTargets?.results?.length ? currentEditorBlocks() : [];
+    const editorBlocks = selected ? currentEditorBlocks() : [];
+    // Switch Link and the Link Picker share ONE candidate list per group (kept while the group is edited:
+    // a stale note asks for a new search, the candidates stay usable).
+    const candidateUrls = groupCandidates(selectedTargets?.results ?? []).map((row) => row.url);
+    const memberKeys = new Set((selected?.members ?? []).map((m) => m.key));
 
     return (
         <div className="seo-il" data-internal-link-panel>
@@ -1082,64 +1080,150 @@ export default function InternalLinkPanel({ articleId, siteId, language = '', op
                         {selected.members.map((member) => {
                             const count = memberCounts[member.key] ?? { unlinked: 0, linked: 0 };
                             const isEditing = editing?.key === member.key;
+                            const rowKey = `${selected.ref}|${member.key}`;
+                            // Link State only (live editor + selection) — Feedback State never disables the row.
+                            const row = anchorRowState({
+                                candidateUrls,
+                                anchors: phraseAnchorsNow(member.phrase, editorBlocks),
+                                focusedOccurrence: focusedPhraseOccurrence(member.phrase, { overlap: true }),
+                                focusedAnchor: focusedPhraseAnchor(member.phrase),
+                                unlinkedCount: count.unlinked,
+                                preferredHref: lastHrefRef.current[rowKey] ?? '',
+                            });
+                            const busy = busyRow !== '';
+                            const viewLink = () => openLinkBubble(row.anchor.blockId, row.anchor.href, row.anchor.matchedText, row.anchor.index, groupContextFor(selected));
+                            const primary = {
+                                locate: { icon: Crosshair, label: t('il_locate_anchor'), title: t('il_locate_title_hint'), run: () => locateMember(member) },
+                                insert: { icon: Link2, label: t('il_insert_link'), title: t('il_insert_picker_hint'), run: () => insertViaPicker(selected, member.phrase) },
+                                change: {
+                                    icon: Repeat,
+                                    label: `${t('il_change_link')} ${row.position}/${row.total}`,
+                                    title: t('il_change_title_hint'),
+                                    run: () => void changeLink(selected, rowKey, row.anchor, row.nextUrl),
+                                },
+                                view: { icon: Eye, label: t('il_view_link'), title: row.manual ? t('il_view_manual_hint') : t('il_view_link'), run: viewLink },
+                            }[row.kind];
+                            const PrimaryIcon = primary.icon;
                             return (
-                                <li key={member.key} className="seo-il__member">
-                                    {isEditing ? (
-                                        <input
-                                            className="seo-il__member-input"
-                                            value={editing.value}
-                                            autoFocus
-                                            aria-label={t('il_edit_member')}
-                                            onChange={(event) => setEditing({ ...editing, value: event.target.value, error: null })}
-                                            onKeyDown={(event) => {
-                                                if (event.key === 'Enter') {
-                                                    event.preventDefault();
-                                                    commitEdit();
-                                                } else if (event.key === 'Escape') {
-                                                    event.preventDefault();
-                                                    setEditing(null);
-                                                }
-                                            }}
-                                            onBlur={() => setEditing(null)}
-                                        />
-                                    ) : (
+                                <li key={member.key} className="seo-il__member" data-il-member={member.phrase} data-il-row-state={row.kind}>
+                                    <div className="seo-il__member-row">
+                                        {isEditing ? (
+                                            <input
+                                                className="seo-il__member-input"
+                                                value={editing.value}
+                                                autoFocus
+                                                aria-label={t('il_edit_member')}
+                                                onChange={(event) => setEditing({ ...editing, value: event.target.value, error: null })}
+                                                onKeyDown={(event) => {
+                                                    if (event.key === 'Enter') {
+                                                        event.preventDefault();
+                                                        commitEdit();
+                                                    } else if (event.key === 'Escape') {
+                                                        event.preventDefault();
+                                                        setEditing(null);
+                                                    }
+                                                }}
+                                                onBlur={() => setEditing(null)}
+                                            />
+                                        ) : (
+                                            <button
+                                                type="button"
+                                                className={`seo-il__member-text${activeMember === member.key ? ' is-active' : ''}${count.unlinked === 0 ? ' is-zero' : ''}`}
+                                                title={t('il_member_hint')}
+                                                onMouseDown={(event) => event.preventDefault()}
+                                                onClick={(event) => {
+                                                    window.clearTimeout(locateTimer.current);
+                                                    if (event.detail > 1) {
+                                                        return;
+                                                    }
+                                                    locateTimer.current = window.setTimeout(() => locateMember(member), 240);
+                                                }}
+                                                onDoubleClick={() => {
+                                                    window.clearTimeout(locateTimer.current);
+                                                    setEditing({ key: member.key, value: member.phrase, error: null });
+                                                }}
+                                            >
+                                                {member.phrase}
+                                            </button>
+                                        )}
+                                        {!isEditing ? (
+                                            <span className="seo-il__member-count" title={t('il_member_count_title', { unlinked: count.unlinked, linked: count.linked })}>
+                                                {count.unlinked}{count.linked > 0 ? ` · ${count.linked}🔗` : ''}
+                                            </span>
+                                        ) : null}
+                                        {!isEditing ? (
+                                            <span className="seo-il__anchor-actions">
+                                                <button
+                                                    type="button"
+                                                    className="seo-il__icon-btn is-primary"
+                                                    data-il-action={row.kind}
+                                                    title={primary.title}
+                                                    disabled={busy}
+                                                    onMouseDown={(event) => event.preventDefault()}
+                                                    onClick={primary.run}
+                                                >
+                                                    {busyRow === rowKey ? <Loader2 size={12} className="animate-spin" aria-hidden /> : <PrimaryIcon size={12} aria-hidden />}
+                                                    {primary.label}
+                                                </button>
+                                                {row.kind === 'insert' && count.unlinked > 1 ? (
+                                                    <button
+                                                        type="button"
+                                                        className="seo-il__icon-btn"
+                                                        data-il-action="next-occurrence"
+                                                        title={t('il_next_occurrence')}
+                                                        aria-label={t('il_next_occurrence')}
+                                                        disabled={busy}
+                                                        onMouseDown={(event) => event.preventDefault()}
+                                                        onClick={() => locateMember(member)}
+                                                    >
+                                                        <Crosshair size={12} aria-hidden />
+                                                    </button>
+                                                ) : null}
+                                                {row.kind === 'change' ? (
+                                                    <button
+                                                        type="button"
+                                                        className="seo-il__icon-btn"
+                                                        data-il-action="pick"
+                                                        title={t('il_pick_link_hint')}
+                                                        aria-label={t('il_pick_link_hint')}
+                                                        disabled={busy}
+                                                        onMouseDown={(event) => event.preventDefault()}
+                                                        onClick={viewLink}
+                                                    >
+                                                        <Eye size={12} aria-hidden />
+                                                    </button>
+                                                ) : null}
+                                                {row.canRemove ? (
+                                                    <button
+                                                        type="button"
+                                                        className="seo-il__icon-btn"
+                                                        data-il-action="remove"
+                                                        title={t('il_remove_link')}
+                                                        aria-label={t('il_remove_link')}
+                                                        disabled={busy}
+                                                        onMouseDown={(event) => event.preventDefault()}
+                                                        onClick={() => void removeLink(rowKey, row.anchor)}
+                                                    >
+                                                        <Unlink size={12} aria-hidden />
+                                                    </button>
+                                                ) : null}
+                                            </span>
+                                        ) : null}
                                         <button
                                             type="button"
-                                            className={`seo-il__member-text${activeMember === member.key ? ' is-active' : ''}${count.unlinked === 0 ? ' is-zero' : ''}`}
-                                            title={t('il_member_hint')}
-                                            onClick={(event) => {
-                                                window.clearTimeout(locateTimer.current);
-                                                if (event.detail > 1) {
-                                                    return;
-                                                }
-                                                locateTimer.current = window.setTimeout(() => locateMember(member), 240);
-                                            }}
-                                            onDoubleClick={() => {
-                                                window.clearTimeout(locateTimer.current);
-                                                setEditing({ key: member.key, value: member.phrase, error: null });
+                                            className="seo-il__x"
+                                            aria-label={t('il_remove_member', { phrase: member.phrase })}
+                                            title={t('il_remove_member', { phrase: member.phrase })}
+                                            onMouseDown={(event) => event.preventDefault()}
+                                            onClick={() => {
+                                                buffer?.setPhrase(selected.label, member.phrase, phraseFeedbackState(selected, member.key, false));
+                                                applyTags(removeDraftMember(tags, selected.ref, member.key));
                                             }}
                                         >
-                                            {member.phrase}
+                                            <X size={12} aria-hidden />
                                         </button>
-                                    )}
-                                    {!isEditing ? (
-                                        <span className="seo-il__member-count" title={t('il_member_count_title', { unlinked: count.unlinked, linked: count.linked })}>
-                                            {count.unlinked}{count.linked > 0 ? ` · ${count.linked}🔗` : ''}
-                                        </span>
-                                    ) : null}
-                                    <button
-                                        type="button"
-                                        className="seo-il__x"
-                                        aria-label={t('il_remove_member', { phrase: member.phrase })}
-                                        title={t('il_remove_member', { phrase: member.phrase })}
-                                        onMouseDown={(event) => event.preventDefault()}
-                                        onClick={() => {
-                                            buffer?.setPhrase(selected.label, member.phrase, phraseFeedbackState(selected, member.key, false));
-                                            applyTags(removeDraftMember(tags, selected.ref, member.key));
-                                        }}
-                                    >
-                                        <X size={12} aria-hidden />
-                                    </button>
+                                    </div>
+                                    <FeedbackLine item={feedbackByAnchor[member.key]} onRetry={retryFeedback} />
                                 </li>
                             );
                         })}
@@ -1148,7 +1232,8 @@ export default function InternalLinkPanel({ articleId, siteId, language = '', op
 
                     <button
                         type="button"
-                        className="seo-il__icon-btn is-primary"
+                        className="seo-il__icon-btn is-primary seo-il__find"
+                        data-il-action="find-targets"
                         disabled={selectedTargets?.loading || (selected.members.length === 0 && !selected.custom)}
                         onClick={() => void searchTargets(selected)}
                     >
@@ -1163,94 +1248,22 @@ export default function InternalLinkPanel({ articleId, siteId, language = '', op
                         </p>
                     ) : null}
                     {targetsStale ? <p className="seo-il__note is-error">{t('il_targets_stale')}</p> : null}
-                    {selectedTargets && !selectedTargets.loading && !selectedTargets.error && !targetsStale ? (
+                    {selectedTargets && !selectedTargets.loading && !selectedTargets.error ? (
                         selectedTargets.status === 'unavailable' ? (
                             <p className="seo-il__note is-error" role="alert">
                                 {t('il_semantic_unavailable')}{' '}
                                 <button type="button" className="seo-il__more" onClick={() => void searchTargets(selected)}>{t('il_retry')}</button>
                             </p>
-                        ) : (selectedTargets.results ?? []).length === 0 ? (
-                            <p className="seo-il__note">{reasonText('il_targets_empty_', selectedTargets.reason, 'il_targets_empty')}</p>
+                        ) : candidateUrls.length === 0 ? (
+                            <p className="seo-il__note" data-il-candidates="0">{reasonText('il_targets_empty_', selectedTargets.reason, 'il_targets_empty')} {t('il_candidates_manual')}</p>
                         ) : (
-                            <ul className="seo-il__targets" data-il-targets>
-                                {selectedTargets.results.map((target) => (
-                                    <li key={target.target_article_id} className="seo-il__target" data-il-link-state={target.link_state ?? 'unlinked'}>
-                                        <span className={`seo-il__target-title${targetInboundClass(target, coverage, isLinkedNow(String(target.url ?? '')))}`} title={targetInboundText(target)} data-il-inbound={target.inbound_sources ?? ''}>{target.title}</span>
-                                        <a className="seo-il__target-url" href={target.url} target="_blank" rel="noreferrer" title={target.url}>{target.url}</a>
-                                        {targetPhraseRows(target).length === 0 ? <span className="seo-il__note" data-il-topic-only>{t('il_topic_only')}</span> : null}
-                                        {targetPhraseRows(target).map((anchor) => {
-                                            const anchorKey = phraseOccurrenceKey(anchor.phrase);
-                                            const rowKey = `${selected.ref}|${target.target_article_id}|${anchorKey}`;
-                                            const fb = feedbackByRow[`${target.target_article_id}|${anchorKey}`];
-                                            // Link State only (live editor + selection) — Feedback State never disables the row.
-                                            // Unlinked + linked (after reload) offers of this phrase; insert still needs a live unlinked occurrence.
-                                            const candidates = targetsOfferingPhrase(selectedTargets.results, anchor.phrase);
-                                            const focused = focusedPhraseOccurrence(anchor.phrase);
-                                            const row = internalLinkRowState({
-                                                targetUrl: target.url,
-                                                candidateUrls: candidates.map((c) => c.url),
-                                                anchors: phraseAnchorsNow(anchor.phrase, editorBlocks),
-                                                focused,
-                                            });
-                                            const nextTarget = candidates.find((c) => hrefKey(c.url) === hrefKey(row.nextUrl)) ?? target;
-                                            const busy = busyRow !== '';
-                                            const primary = {
-                                                locate: { icon: Crosshair, label: t('il_locate_anchor'), title: t('il_locate_title_hint'), run: () => locateAnchor(anchor.phrase) },
-                                                insert: { icon: Link2, label: t('il_insert_link'), title: t('il_insert_title'), run: () => void insertLink(selected, target, anchor, focused) },
-                                                change: {
-                                                    icon: Repeat,
-                                                    label: row.total > 1 && row.canRemove ? `${t('il_change_link')} ${row.position}/${row.total}` : t('il_change_link'),
-                                                    title: t('il_change_title_hint'),
-                                                    run: () => void changeLink(selected, target, rowKey, row.anchor, row.nextUrl, nextTarget),
-                                                },
-                                                view: { icon: Eye, label: t('il_view_link'), title: t('il_view_link'), run: () => openLinkBubble(row.anchor.blockId, row.anchor.href, row.anchor.matchedText, row.anchor.index) },
-                                            }[row.kind];
-                                            const PrimaryIcon = primary.icon;
-                                            return (
-                                                <div key={anchorKey} className="seo-il__anchor" data-il-row-state={row.kind}>
-                                                    <div className="seo-il__anchor-row">
-                                                        <span className="seo-il__anchor-phrase" title={anchor.phrase}>{anchor.phrase}</span>
-                                                        <span className="seo-il__anchor-actions">
-                                                            <button
-                                                                type="button"
-                                                                className="seo-il__icon-btn is-primary"
-                                                                data-il-action={row.kind}
-                                                                title={primary.title}
-                                                                disabled={busy}
-                                                                onMouseDown={(event) => event.preventDefault()}
-                                                                onClick={primary.run}
-                                                            >
-                                                                {busyRow === rowKey ? <Loader2 size={12} className="animate-spin" aria-hidden /> : <PrimaryIcon size={12} aria-hidden />}
-                                                                {primary.label}
-                                                            </button>
-                                                            <button
-                                                                type="button"
-                                                                className="seo-il__icon-btn"
-                                                                data-il-action="remove"
-                                                                title={t('il_remove_link')}
-                                                                aria-label={t('il_remove_link')}
-                                                                disabled={busy || !row.canRemove}
-                                                                onMouseDown={(event) => event.preventDefault()}
-                                                                onClick={() => void removeLink(rowKey, row.anchor)}
-                                                            >
-                                                                <Unlink size={12} aria-hidden />
-                                                            </button>
-                                                        </span>
-                                                    </div>
-                                                    {anchor.context ? <span className="seo-il__anchor-context">{anchor.context}</span> : null}
-                                                    <FeedbackLine item={fb} onRetry={retryFeedback} />
-                                                </div>
-                                            );
-                                        })}
-                                    </li>
-                                ))}
-                            </ul>
+                            <p className="seo-il__note" data-il-candidates={candidateUrls.length}>{t('il_candidates_ready', { count: candidateUrls.length })}</p>
                         )
                     ) : null}
                 </div>
             ) : null}
 
-            {openFeedback.filter((item) => !(selectedTargets?.results ?? []).some((target) => feedbackByRow[`${target.target_article_id}|${phraseOccurrenceKey(String(item.link?.anchor_text ?? ''))}`] === item)).map((item) => (
+            {openFeedback.filter((item) => !memberKeys.has(anchorKey(item.link?.anchor_text)) || feedbackByAnchor[anchorKey(item.link?.anchor_text)] !== item).map((item) => (
                 <p key={item.id} className="seo-il__note">
                     «{item.label}» <FeedbackLine item={item} onRetry={retryFeedback} />
                 </p>

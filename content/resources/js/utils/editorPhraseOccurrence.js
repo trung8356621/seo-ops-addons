@@ -420,6 +420,42 @@ export function phraseAnchorsInBlocks(blocks, phrase, runsOf = occurrenceRunsFro
 }
 
 /**
+ * Membership presence check (Keyword Group member add / rename): the phrase only has to be IN the article —
+ * headings, links and inline formatting included, across inline boundaries ("túi <a>canvas</a>" counts).
+ * Block elements still separate text. Not used for insert targets (those stay on enumeratePhraseOccurrences).
+ *
+ * @param {Array<{ type?: string, content?: string }>} blocks
+ * @param {string} phrase
+ * @returns {boolean}
+ */
+export function phraseInBlocksText(blocks, phrase) {
+    const key = phraseOccurrenceKey(phrase);
+    if (key === '') {
+        return false;
+    }
+    const entities = { amp: '&', lt: '<', gt: '>', quot: '"', apos: "'", nbsp: ' ' };
+
+    return (Array.isArray(blocks) ? blocks : []).some((block) => {
+        if (block?.type === 'image') {
+            return false;
+        }
+        const text = String(block?.content ?? '')
+            .replace(/<(script|style|figcaption)\b[\s\S]*?<\/\1>/gi, ' ')
+            .replace(/<\/?(?:p|li|td|th|tr|h[1-6]|div|blockquote|dd|dt|pre|br|hr|ul|ol|table|figure)\b[^>]*>/gi, ' ')
+            .replace(/<[^>]*>/g, '')
+            .replace(/&(#x?[0-9a-f]+|[a-z]+);/gi, (m, name) => {
+                if (name[0] === '#') {
+                    const code = name[1] === 'x' || name[1] === 'X' ? parseInt(name.slice(2), 16) : parseInt(name.slice(1), 10);
+                    return Number.isFinite(code) ? String.fromCodePoint(code) : ' ';
+                }
+                return entities[name.toLowerCase()] ?? m;
+            });
+
+        return ` ${phraseOccurrenceKey(text)} `.includes(` ${key} `);
+    });
+}
+
+/**
  * Occurrences of one phrase in one block of HTML.
  *
  * @param {string} html
@@ -564,7 +600,8 @@ export function selectPhraseOccurrence(blockId, phrase, index = 0) {
  * @param {string} phrase
  * @returns {{ blockId: string, index: number }|null}
  */
-export function focusedPhraseOccurrence(phrase) {
+/** Editor block slot + ProseMirror root holding the current DOM selection, or null. */
+function selectionEditorContext() {
     const selection = typeof window !== 'undefined' ? window.getSelection?.() : null;
     if (!selection || selection.rangeCount === 0) {
         return null;
@@ -579,8 +616,29 @@ export function focusedPhraseOccurrence(phrase) {
     if (!root.contains(el)) {
         return null;
     }
-    const current = selection.getRangeAt(0);
-    const runs = occurrenceRunsFromDom(root);
+
+    return { selection, el, slot, root, blockId: String(slot.getAttribute('data-seo-block-id') ?? '') };
+}
+
+/**
+ * The unlinked occurrence of `phrase` the editor selection is on.
+ * Default: caret or selection INSIDE the occurrence (boundaries included); a wider selection ("vải oxford phù
+ * hợp") does not focus a shorter phrase it contains ("vải oxford").
+ * `overlap: true` also accepts a selection the user widened / moved from the located occurrence (the anchor the
+ * user really wants), as long as it still overlaps that occurrence — `exact` tells the two apart.
+ *
+ * @param {string} phrase
+ * @param {{ overlap?: boolean }} [options]
+ * @returns {{ blockId: string, index: number, exact: boolean }|null}
+ */
+export function focusedPhraseOccurrence(phrase, { overlap = false } = {}) {
+    const ctx = selectionEditorContext();
+    if (!ctx) {
+        return null;
+    }
+    const current = ctx.selection.getRangeAt(0);
+    const runs = occurrenceRunsFromDom(ctx.root);
+    let overlapping = null;
     for (const hit of enumeratePhraseOccurrences(runs, phrase).eligible) {
         const mapped = mapRunRange(runs[hit.runIndex], hit.from, hit.to);
         if (!mapped) {
@@ -589,15 +647,48 @@ export function focusedPhraseOccurrence(phrase) {
         const range = document.createRange();
         range.setStart(mapped.startNode, mapped.startOffset);
         range.setEnd(mapped.endNode, mapped.endOffset);
-        // Caret or selection INSIDE the occurrence (boundaries included). A wider selection ("vải oxford phù
-        // hợp") does not focus a shorter phrase it contains ("vải oxford").
         if (range.comparePoint(current.startContainer, current.startOffset) === 0
             && range.comparePoint(current.endContainer, current.endOffset) === 0) {
-            return { blockId: String(slot.getAttribute('data-seo-block-id') ?? ''), index: hit.index };
+            return { blockId: ctx.blockId, index: hit.index, exact: true };
+        }
+        if (overlap && overlapping === null && !current.collapsed
+            && current.compareBoundaryPoints(Range.START_TO_END, range) > 0
+            && current.compareBoundaryPoints(Range.END_TO_START, range) < 0) {
+            overlapping = { blockId: ctx.blockId, index: hit.index, exact: false };
         }
     }
 
-    return null;
+    return overlapping;
+}
+
+/**
+ * The phrase anchor (link whose whole text is `phrase`) the editor selection / caret is in, so the Link
+ * Assistant acts on THAT occurrence when the phrase is linked several times. `index` follows
+ * phraseAnchorsInRuns (block-local, document order).
+ *
+ * @param {string} phrase
+ * @returns {{ blockId: string, index: number, href: string }|null}
+ */
+export function focusedPhraseAnchor(phrase) {
+    const ctx = selectionEditorContext();
+    const key = phraseOccurrenceKey(phrase);
+    const link = ctx?.el?.closest?.('a[href]');
+    if (!ctx || key === '' || !link || !ctx.root.contains(link) || phraseOccurrenceKey(link.textContent ?? '') !== key) {
+        return null;
+    }
+    const same = Array.from(ctx.root.querySelectorAll('a[href]')).filter((a) => phraseOccurrenceKey(a.textContent ?? '') === key);
+
+    return { blockId: ctx.blockId, index: Math.max(0, same.indexOf(link)), href: String(link.getAttribute('href') ?? '') };
+}
+
+/** Block id of a non-empty editor selection (the range the Link Picker will link), or ''. */
+export function editorSelectionBlockId() {
+    const ctx = selectionEditorContext();
+    if (!ctx || ctx.selection.isCollapsed || String(ctx.selection.toString()).trim() === '') {
+        return '';
+    }
+
+    return ctx.blockId;
 }
 
 const HIGHLIGHT_NAME = 'seo-internal-link-occurrence';
