@@ -10,10 +10,11 @@ use Omnichannel\Addons\ContentProjects\Models\SeoProjectTask;
  * Batch list KPIs for editorial mode — Normal / Cần biên tập / Đã biên tập.
  *
  * Same scope and same resolver as Project Detail summary cards + filters:
- * every planned item of the project (Content Project working set ∪ Publishing Queue),
+ * every item of the Content Project working set (items handed to Publishing Queue are a
+ * separate compartment and never counted here),
  * each resolved by {@see ContentProjectEditorialStatus} through
  * {@see ContentProjectEditorialEvidenceLoader}. Counts are disjoint and sum to the
- * project item total (Content Manager presentation: planning-only tasks excluded,
+ * working-set total (Content Manager presentation: planning-only tasks excluded,
  * exactly like the Content Manager detail list).
  */
 final class ContentProjectEditorialListIndex
@@ -37,6 +38,7 @@ final class ContentProjectEditorialListIndex
         $tasks = SeoProjectTask::query()
             ->whereIn('project_id', $projectIds)
             ->planned()
+            ->inContentProjectWorkingSet()
             ->get(['id', 'project_id', 'status', 'type', 'article_id'])
             ->all();
         if ($contentManagerPresentation) {

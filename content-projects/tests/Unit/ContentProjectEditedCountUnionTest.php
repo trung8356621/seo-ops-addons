@@ -96,13 +96,30 @@ final class ContentProjectEditedCountUnionTest extends TestCase
         }
     }
 
-    public function test_detail_read_model_counts_editorial_over_working_set_and_queue(): void
+    public function test_detail_read_model_counts_and_lists_editorial_over_working_set_only(): void
     {
         $src = (string) file_get_contents(
             (string) (new ReflectionClass(ContentProjectItemOperationsReadModel::class))->getFileName(),
         );
         self::assertStringContainsString('ContentProjectEditorialEvidenceLoader::forTaskIds', $src);
-        self::assertStringContainsString('readOnlyPublishingQueueRow', $src);
+        $start = strpos($src, 'public function forProject');
+        $end = strpos($src, 'public function forSiteMonth', (int) $start);
+        self::assertNotFalse($start);
+        self::assertNotFalse($end);
+        $chunk = substr($src, (int) $start, (int) $end - (int) $start);
+        // Publishing Queue is a separate compartment: never listed or counted as Đã biên tập here.
+        self::assertStringContainsString('->inContentProjectWorkingSet()', $chunk);
+        self::assertStringContainsString('self::applyEditorialCounts($stats, $listRows)', $chunk);
+        self::assertStringNotContainsString('readOnlyPublishingQueueRow', $src);
+        self::assertStringNotContainsString('isEditorialFilter', $src);
         self::assertStringNotContainsString('$editedWorkingSet + $publishingQueueCount', $src);
+    }
+
+    public function test_listing_index_counts_working_set_only(): void
+    {
+        $src = (string) file_get_contents(
+            (string) (new ReflectionClass(\Omnichannel\Addons\ContentProjects\Support\ContentProject\ContentProjectEditorialListIndex::class))->getFileName(),
+        );
+        self::assertStringContainsString('->inContentProjectWorkingSet()', $src);
     }
 }

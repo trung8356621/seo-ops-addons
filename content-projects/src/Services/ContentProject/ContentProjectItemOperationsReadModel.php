@@ -109,12 +109,13 @@ final class ContentProjectItemOperationsReadModel
 
         $viewerUserId = max(0, (int) ($filters['viewer_user_id'] ?? 0));
 
-        // Working set ∪ Publishing Queue: the editorial scope (Normal / Cần biên tập /
-        // Đã biên tập) covers every planned item, like the project listing. Queue rows are
-        // listed only under editorial filters, read-only (see below).
+        // Content Project working set only. Publishing Queue is a separate compartment with its
+        // own screen: items handed off (publishing_queued_at set) never appear in this list,
+        // under any filter, editorial ones included. Editorial status itself stays queue-blind.
         $tasks = SeoProjectTask::query()
             ->where('project_id', $projectId)
             ->planned()
+            ->inContentProjectWorkingSet()
             ->with([
                 'article.articleMetas' => static fn ($q) => $q->whereIn('meta_key', [
                     'wp_featured_image_url',
@@ -213,9 +214,6 @@ final class ContentProjectItemOperationsReadModel
                 $runtimeContext,
                 $editorialByTask[$tid] ?? null,
             );
-            if (! empty($row['in_publishing_queue'])) {
-                $row = self::readOnlyPublishingQueueRow($row);
-            }
             $latestReview = $articleId > 0 ? ($latestReviewByArticle[$articleId] ?? null) : null;
             if (is_array($latestReview)) {
                 $row['latest_review_note'] = $latestReview['note'];
@@ -233,12 +231,6 @@ final class ContentProjectItemOperationsReadModel
             $rows[] = $row;
         }
 
-        $allRows = $rows;
-        $rows = array_values(array_filter(
-            $allRows,
-            static fn (array $row): bool => empty($row['in_publishing_queue']),
-        ));
-
         $contentManager = $this->viewerIsContentManager($viewerUserId);
         $operationalRows = self::contentManagerOperationalRows($rows);
         $planningSummary = ContentProjectOpsStateClassifier::countSummary($rows);
@@ -253,19 +245,20 @@ final class ContentProjectItemOperationsReadModel
 
         // Badge SoT (B): project total INCLUDES items handed to Publishing Queue.
         $workingSetCount = count($rows);
+        $publishingQueueCount = SeoProjectTask::query()
+            ->where('project_id', $projectId)
+            ->planned()
+            ->inPublishingQueue()
+            ->count();
         $stats['working_set'] = $workingSetCount;
-        $stats['publishing_queue'] = count($allRows) - $workingSetCount;
-        $stats['total_items'] = count($allRows);
+        $stats['publishing_queue'] = $publishingQueueCount;
+        $stats['total_items'] = $workingSetCount + $publishingQueueCount;
 
-        // Editorial counters: one status per item over the editorial scope (working set ∪
-        // Publishing Queue; Content Manager: planning-only tasks excluded). Disjoint; sum =
-        // scope size; identical to the listing and to the editorial filters below.
-        $editorialScope = $contentManager ? self::contentManagerOperationalRows($allRows) : $allRows;
-        $stats = self::applyEditorialCounts($stats, $editorialScope);
-
-        $listRows = self::isEditorialFilter($filters)
-            ? $editorialScope
-            : ($contentManager ? $operationalRows : $rows);
+        // Editorial counters: one status per item over the list scope (working set; Content
+        // Manager: planning-only tasks excluded). Disjoint; sum = list scope size; identical
+        // to the editorial filters below. Publishing Queue items are never counted here.
+        $listRows = $contentManager ? $operationalRows : $rows;
+        $stats = self::applyEditorialCounts($stats, $listRows);
         $filtered = $this->applyFilters(collect($listRows), $filters);
         $generationFilter = trim((string) ($filters['generation'] ?? ''));
         if ($generationFilter === ContentProjectRecentlyCompletedDefinition::FILTER) {
@@ -875,45 +868,6 @@ final class ContentProjectItemOperationsReadModel
     }
 
     /**
-     * True when the list is filtered by an editorial status (Normal / Cần biên tập / Đã biên tập).
-     *
-     * @param  array<string, mixed>  $filters
-     */
-    private static function isEditorialFilter(array $filters): bool
-    {
-        foreach (['workflow', 'reporting', 'generation'] as $key) {
-            $value = trim((string) ($filters[$key] ?? ''));
-            if ($value !== '' && ContentProjectEditorialStatus::statusForFilterKey($value) !== null) {
-                return true;
-            }
-        }
-
-        return false;
-    }
-
-    /**
-     * Publishing Queue items appear in editorial lists only to keep counters == filter results.
-     * They are owned by the Publishing Queue module, so Content Project actions stay off.
-     *
-     * @param  array<string, mixed>  $row
-     * @return array<string, mixed>
-     */
-    private static function readOnlyPublishingQueueRow(array $row): array
-    {
-        $row['is_publishing_queue_row'] = true;
-        $row['available_actions'] = [];
-        $row['can_generate'] = false;
-        $row['can_regen'] = false;
-        $row['can_run_again'] = false;
-        $row['can_send_to_publishing_queue'] = false;
-        $row['can_edit_keyword_override'] = false;
-        $row['can_skip_seo_audit'] = false;
-        $row['is_generate_pending_runnable'] = false;
-
-        return $row;
-    }
-
-    /**
      * Same predicate as the Content Manager item list: planning-only tasks stay out.
      *
      * @param  list<array<string, mixed>>  $rows
@@ -1168,7 +1122,7 @@ final class ContentProjectItemOperationsReadModel
                 && ! $task->isGenerationBlocked(),
             'message' => is_string($message) ? $message : '',
             'current_error_source' => $state->currentErrorSource->value,
-            // Rows come from the project planned scope (Publishing Queue rows flagged) — kept explicit
+            // forProject() rows always come from scopeInContentProjectWorkingSet() — kept explicit
             // for eligibility computation and to stay a stable contract for consumers.
             'article_id' => $articleId > 0 ? $articleId : 0,
             'type' => $type,

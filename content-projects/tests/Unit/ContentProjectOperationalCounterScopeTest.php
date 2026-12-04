@@ -76,7 +76,7 @@ final class ContentProjectOperationalCounterScopeTest extends TestCase
             (string) (new ReflectionClass(ContentProjectItemOperationsReadModel::class))->getFileName(),
         );
         self::assertStringContainsString('usesContentManagerOpsPresentation()', $src);
-        self::assertStringContainsString('self::contentManagerOperationalRows($allRows)', $src);
-        self::assertStringContainsString('self::applyEditorialCounts($stats, $editorialScope)', $src);
+        self::assertStringContainsString('$listRows = $contentManager ? $operationalRows : $rows;', $src);
+        self::assertStringContainsString('self::applyEditorialCounts($stats, $listRows)', $src);
     }
 }
