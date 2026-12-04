@@ -61,6 +61,7 @@ final class AgentRuntimeServiceProvider extends ServiceProvider
     {
         SeoOpsAgentIntegration::registerCapabilities();
         $this->mergeConfigFrom(dirname(__DIR__).'/config/agent-runtime.php', 'agent-runtime');
+        $this->mergeConfigFrom(dirname(__DIR__).'/config/agent-runtime-structured-rag.php', 'agent-runtime-structured-rag');
         $this->app->singleton(SiteDirectory::class, EloquentSiteDirectory::class);
         $this->app->singleton(SeoAccessCredential::class, ConfigSeoAccessCredential::class);
         $this->app->singleton(SeoAccessTransport::class, LaravelSeoAccessTransport::class);
@@ -141,6 +142,10 @@ final class AgentRuntimeServiceProvider extends ServiceProvider
             ttlSeconds: max(60, (int) config('agent-runtime.structured_rag.dataset_ttl_seconds', 3600)),
             maxRows: max(1, (int) config('agent-runtime.structured_rag.dataset_max_rows', 250)),
             maxBytes: max(1024, (int) config('agent-runtime.structured_rag.dataset_max_bytes', 5242880)),
+        ));
+        // Internal Agent on Structured RAG V2.5.1: mode is read from config on every turn (default off).
+        $this->app->bind(\Omnichannel\Addons\AgentRuntime\Runtime\StructuredRagTurnAdapter::class, static fn ($app): \Omnichannel\Addons\AgentRuntime\Runtime\StructuredRagTurnAdapter => new \Omnichannel\Addons\AgentRuntime\Runtime\StructuredRagTurnAdapter(
+            $app->make(\Omnichannel\Addons\AgentRuntime\StructuredRag\StructuredRagPipeline::class),
         ));
         $this->app->singleton(AnswerModelGateway::class, static function ($app): AnswerModelGateway {
             $max = (int) config('agent-runtime.answer_max_output_tokens', 2048);

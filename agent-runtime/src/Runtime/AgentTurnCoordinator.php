@@ -133,6 +133,7 @@ class AgentTurnCoordinator
         private readonly ?GscContextSource $gscContext = null,
         private readonly ?AgentOperationHandlerRegistry $operationHandlers = null,
         private readonly TopicSuggestionsResponseParser $topicSuggestionsParser = new TopicSuggestionsResponseParser(),
+        private readonly ?StructuredRagTurnAdapter $structuredRag = null,
     ) {}
 
     /**
@@ -148,10 +149,123 @@ class AgentTurnCoordinator
         ?string $tier = null,
         ?string $runUlid = null,
     ): AgentTurnResult {
+        // Structured RAG V2.5.1 for the Internal Agent (off by default). "off" never touches the adapter.
+        $mode = $this->structuredRag?->mode($scope) ?? 'off';
+        if ($mode === 'off') {
+            return $this->sendTurn($userId, $scope, $message, $history, $diagnostics, $routingPolicy, $tier, $runUlid);
+        }
+
+        $gate = $this->structuredRagGate($scope, $message);
+        $routeOverride = $gate['resolved'] ? ['route' => $gate['route']] : null;
+        $structuredPrepared = null;
+        $structuredTrace = null;
+        if ($mode === 'on') {
+            if ($gate['eligible']) {
+                $attempt = $this->structuredRag->prepareTurn($scope, $message, $history, $this->buildRoutingInput($scope, $message, $history));
+                $structuredPrepared = $attempt['prepared'];
+                $structuredTrace = $attempt['trace'];
+                if ($structuredPrepared !== null && $this->isImprovementComposite(null, $message, $structuredPrepared['bundle'] ?? null)) {
+                    // The composite site-improvement flow has its own prompt and parser on V1.
+                    $structuredPrepared = null;
+                    $structuredTrace = ['mode' => 'on', 'engine' => 'v1', 'fallback_reason' => 'improvement_composite_v1'];
+                }
+            } else {
+                $structuredTrace = ['mode' => 'on', 'engine' => 'v1', 'fallback_reason' => $gate['reason']];
+            }
+        }
+
+        $result = $this->sendTurn($userId, $scope, $message, $history, $diagnostics, $routingPolicy, $tier, $runUlid, $structuredPrepared, $routeOverride);
+
+        if ($mode === 'on' && $structuredPrepared === null && is_array($result->executionTrace)) {
+            $result->executionTrace['structured_rag'] = $structuredTrace;
+        }
+        if ($mode === 'shadow' && $this->structuredRag->shadowSampled()) {
+            // After V1 answered: the pipeline only retrieves (no model call, no tool, no mutation).
+            $shadow = $this->structuredRag->shadow($scope, $message, $history, $gate, $this->shadowV1Facts($result));
+            if (is_array($result->executionTrace)) {
+                $result->executionTrace['structured_rag_shadow'] = $shadow;
+            }
+        }
+
+        return $result;
+    }
+
+    /**
+     * Which turns Structured RAG may take. V1 keeps drafts and Content Project intake, the composite
+     * site-improvement flow, local guidance, GSC, confirmation tools and registered operations.
+     *
+     * @return array{eligible: bool, reason: string, resolved: bool, route: ?LocalToolRoute}
+     */
+    private function structuredRagGate(AgentProjectScope $scope, string $message): array
+    {
+        $deny = static fn (string $reason, bool $resolved = false, ?LocalToolRoute $route = null): array => ['eligible' => false, 'reason' => $reason, 'resolved' => $resolved, 'route' => $route];
+        if (! $scope->isSite()) {
+            return $deny('scope_not_site');
+        }
+        if ($this->factual->isExplicitDraftRequest($message)) {
+            return $deny('draft_request_v1');
+        }
+        try {
+            $route = $this->resolveLocalRoute($message);
+        } catch (Throwable) {
+            return $deny('local_route_error');
+        }
+        if ($route instanceof LocalToolRoute) {
+            if (is_string($route->guidance) && $route->guidance !== '') {
+                return $deny('local_guidance_v1', true, $route);
+            }
+            if ($this->isImprovementComposite($route)) {
+                return $deny('improvement_composite_v1', true, $route);
+            }
+            $capability = (string) ($route->capability ?? '');
+            if ($capability !== '' && (
+                in_array($capability, StructuredRagTurnAdapter::V1_ONLY_CAPABILITIES, true)
+                || AgentCapabilityCatalog::requiresConfirmation($capability)
+                || AgentCapabilityCatalog::isRuntimeRegistered($capability)
+                || $this->operationHandlers?->canDispatch($capability) === true
+            )) {
+                return $deny('v1_only_capability:'.$capability, true, $route);
+            }
+        }
+
+        return ['eligible' => true, 'reason' => 'eligible', 'resolved' => true, 'route' => $route];
+    }
+
+    /** @return array<string, mixed> */
+    private function shadowV1Facts(AgentTurnResult $result): array
+    {
+        $trace = is_array($result->executionTrace) ? $result->executionTrace : [];
+
+        return [
+            'router' => $trace['router'] ?? null,
+            'tools' => array_values(array_filter((array) ($trace['tools'] ?? []), 'is_string')),
+            'answer_model_called' => $result->answerModelCalled,
+            'failure_code' => $result->failureCode,
+            'confirmation' => $result->confirmationProposal !== null,
+        ];
+    }
+
+    /**
+     * @param  list<array{role: string, content: string}>  $history
+     * @param  array<string, mixed>|null  $structuredPrepared  prepared turn from StructuredRagTurnAdapter (mode on)
+     * @param  array{route: ?LocalToolRoute}|null  $routeOverride  local route already resolved by the gate
+     */
+    private function sendTurn(
+        int $userId,
+        AgentProjectScope $scope,
+        string $message,
+        array $history,
+        bool $diagnostics,
+        ?AiRoutingPolicy $routingPolicy,
+        ?string $tier,
+        ?string $runUlid,
+        ?array $structuredPrepared = null,
+        ?array $routeOverride = null,
+    ): AgentTurnResult {
         $effectiveRunUlid = ($runUlid !== null && trim($runUlid) !== '') ? trim($runUlid) : (string) Str::ulid();
         $tracker = new AgentRunExecutionTracker($effectiveRunUlid, $userId, $tier, $routingPolicy?->value);
 
-        $prepared = $this->prepare($userId, $scope, $message, $history, $diagnostics);
+        $prepared = $structuredPrepared ?? $this->prepare($userId, $scope, $message, $history, $diagnostics, $routeOverride);
         $modelDiagnostics = null;
         if ($diagnostics) {
             $modelDiagnostics = [];
@@ -789,7 +903,7 @@ class AgentTurnCoordinator
      * @param  list<array{role: string, content: string}>  $history
      * @return array{routing: PreparedModelInput, answer: PreparedModelInput|null, bundle: RetrievalBundle|null, response: AgentResponse|null, confirmationProposal: AgentToolConfirmationProposal|null, failureCode: string|null, decisionDiagnostics?: array|null}
      */
-    private function prepare(int $userId, AgentProjectScope $scope, string $message, array $history, bool $diagnostics = false): array
+    private function prepare(int $userId, AgentProjectScope $scope, string $message, array $history, bool $diagnostics = false, ?array $routeOverride = null): array
     {
         $routingInput = $this->buildRoutingInput($scope, $message, $history);
         if ($scope->isGlobal()) {
@@ -810,7 +924,7 @@ class AgentTurnCoordinator
             ];
         }
 
-        $localRoute = $this->resolveLocalRoute($message);
+        $localRoute = $routeOverride !== null ? $routeOverride['route'] : $this->resolveLocalRoute($message);
         if ($localRoute instanceof LocalToolRoute) {
             return $this->finishFromLocalRoute($userId, $scope, $message, $history, $routingInput, $localRoute, $diagnostics);
         }
