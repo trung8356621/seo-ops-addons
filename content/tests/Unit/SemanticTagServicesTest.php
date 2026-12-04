@@ -13,6 +13,7 @@ use Illuminate\Support\Facades\Http;
 use Illuminate\Support\Facades\Route;
 use Illuminate\Support\Facades\Schema;
 use Omnichannel\Addons\Content\Models\SeoArticle;
+use Omnichannel\Addons\Content\Services\ArticleInboundLinkGraphService;
 use Omnichannel\Addons\Content\Services\InternalLink\SemanticTag\SemanticTagConfirmGate;
 use Omnichannel\Addons\Content\Services\InternalLink\SemanticTag\SemanticTagDiscoveryService;
 use Omnichannel\Addons\Content\Services\InternalLink\SemanticTag\SemanticTagFeedbackGate;
@@ -526,6 +527,132 @@ final class SemanticTagServicesTest extends TestCase
         }
     }
 
+    // ------------------------------------------------------------------------- Internal Link coverage priority
+    public function test_distinct_source_counts_separate_zero_from_no_data(): void
+    {
+        $graph = new ArticleInboundLinkGraphService();
+        // site 1 has no link-map row at all: no data, never "0"
+        $this->assertSame(['available' => false, 'counts' => []], $graph->distinctSourceCounts(1, [3, 4]));
+        $this->assertSame(['available' => null, 'counts' => []], $graph->distinctSourceCounts(1, []));
+
+        $links = [
+            [4, 3, 'internal', 'active'], [4, 3, 'internal', 'active'],   // two links from one article = 1
+            [6, 3, 'internal', 'broken'],                                 // still an existing link
+            [7, 3, 'internal', 'ignored'],                                // ignored never counts
+            [8, 3, 'external', 'active'],                                 // not internal
+            [5, 3, 'internal', 'active'],                                 // source on another site
+            [3, 3, 'internal', 'active'],                                 // self link
+        ];
+        foreach ($links as [$source, $target, $type, $status]) {
+            DB::connection(self::C)->table('seo_link_maps')->insert([
+                'source_article_id' => $source, 'target_article_id' => $target, 'link_type' => $type, 'status' => $status, 'anchor_text' => 'x',
+            ]);
+        }
+
+        $this->assertSame(['available' => true, 'counts' => [3 => 2, 4 => 0]], $graph->distinctSourceCounts(1, [3, 4]));
+
+        // rows stored unresolved (target_article_id NULL, URL only) count when the URL is the target's permalink
+        DB::connection(self::C)->table('seo_link_maps')->insert([
+            ['source_article_id' => 1, 'target_article_id' => null, 'target_external_url' => 'https://s1.test/cach-thay-khoa-keo/', 'link_type' => 'internal', 'status' => 'active', 'anchor_text' => 'x'],
+            ['source_article_id' => 4, 'target_article_id' => null, 'target_external_url' => 'https://s1.test/cach-thay-khoa-keo', 'link_type' => 'internal', 'status' => 'active', 'anchor_text' => 'x'], // already counted by id
+            ['source_article_id' => 8, 'target_article_id' => null, 'target_external_url' => 'https://s1.test/a4', 'link_type' => 'internal', 'status' => 'active', 'anchor_text' => 'x'],
+            ['source_article_id' => 3, 'target_article_id' => null, 'target_external_url' => 'https://s1.test/other', 'link_type' => 'internal', 'status' => 'active', 'anchor_text' => 'x'],
+        ]);
+        $this->assertSame(['available' => true, 'counts' => [3 => 3, 4 => 1]], $graph->distinctSourceCounts(1, [3, 4]));
+        // the edited article (1) is left out
+        // the article being edited is left out (its own links are read from the live editor)
+        $this->assertSame(['available' => true, 'counts' => [3 => 2]], $graph->distinctSourceCounts(1, [3], 1));
+        $this->assertSame(['available' => true, 'counts' => [3 => 2]], $graph->distinctSourceCounts(1, [3], 4));
+    }
+
+    public function test_discover_coverage_uses_eligible_keyword_focus_articles_only(): void
+    {
+        $this->fakeSemantic();
+        DB::connection(self::C)->table('keyword_meta')->insert([
+            ['keyword_id' => 101, 'meta_key' => 'site.1.main_article_id', 'meta_value' => '4'],
+            ['keyword_id' => 102, 'meta_key' => 'site.1.main_article_id', 'meta_value' => '7'],  // unpublished
+            ['keyword_id' => 101, 'meta_key' => 'site.2.main_article_id', 'meta_value' => '5'],  // other site key
+        ]);
+        DB::connection(self::C)->table('seo_link_maps')->insert([
+            ['source_article_id' => 3, 'target_article_id' => 8, 'link_type' => 'internal', 'anchor_text' => 'x'],
+            // saved link from the edited article itself: neither counted nor used to drop the target
+            ['source_article_id' => 1, 'target_article_id' => 4, 'link_type' => 'internal', 'anchor_text' => 'x'],
+        ]);
+        $before = $this->businessCounts();
+
+        $data = app(SemanticTagDiscoveryService::class)->discover(SeoArticle::query()->findOrFail(1), $this->sourceHtml())['data'];
+
+        $this->assertSame(['101' => [4]], $data['coverage']['keyword_targets']);
+        $this->assertTrue($data['coverage']['available']);
+        $this->assertSame(['4' => 0], $data['coverage']['inbound']);  // known zero, not missing
+        $this->assertSame(['4' => 'https://s1.test/a4'], $data['coverage']['urls']);
+        $this->assertSame(2, $data['coverage']['medium_max']);
+        $this->assertSame($before, $this->businessCounts());
+        $this->assertSame(['/v1/semantic-tags/discover'], array_column($this->semanticCalls, 'path'));
+
+        // fresh on every call (outside the result cache): a new link from another article is seen at once
+        DB::connection(self::C)->table('seo_link_maps')->insert([
+            'source_article_id' => 3, 'target_article_id' => 4, 'link_type' => 'internal', 'anchor_text' => 'x',
+        ]);
+        $again = app(SemanticTagDiscoveryService::class)->discover(SeoArticle::query()->findOrFail(1), $this->sourceHtml())['data'];
+        $this->assertSame(['4' => 1], $again['coverage']['inbound']);
+        $this->assertSame('hit', $again['diagnostics']['result_cache']);
+    }
+
+    public function test_coverage_only_refresh_reads_fresh_counts_without_semantic(): void
+    {
+        $this->fakeSemantic();
+        DB::connection(self::C)->table('keyword_meta')->insert(['keyword_id' => 101, 'meta_key' => 'site.1.main_article_id', 'meta_value' => '4']);
+        DB::connection(self::C)->table('seo_link_maps')->insert([
+            ['source_article_id' => 3, 'target_article_id' => 4, 'link_type' => 'internal', 'anchor_text' => 'x'],
+            ['source_article_id' => 8, 'target_article_id' => 4, 'link_type' => 'internal', 'anchor_text' => 'y'],
+        ]);
+
+        $coverage = app(SemanticTagDiscoveryService::class)->coverageForKeywords(SeoArticle::query()->findOrFail(1), [101, 'x', 0, 999]);
+
+        $this->assertSame(['101' => [4]], $coverage['keyword_targets']);
+        $this->assertSame(['4' => 2], $coverage['inbound']);
+        $this->assertTrue($coverage['available']);
+        $this->assertSame([], $this->semanticCalls);
+    }
+
+    public function test_targets_carry_distinct_inbound_without_changing_the_semantic_request(): void
+    {
+        $this->fakeSemantic();
+        foreach ([[4, 3], [4, 3], [8, 3]] as [$source, $target]) {
+            DB::connection(self::C)->table('seo_link_maps')->insert([
+                'source_article_id' => $source, 'target_article_id' => $target, 'link_type' => 'internal', 'anchor_text' => 'x',
+            ]);
+        }
+
+        $result = app(SemanticTagTargetService::class)->targets(SeoArticle::query()->findOrFail(1), $this->sourceHtml(), [
+            'label' => 'Khóa kéo', 'phrases' => ['khóa kéo', 'đầu khóa kéo'],
+        ]);
+
+        $this->assertTrue($result['data']['coverage']['available']);
+        $inbound = array_column($result['data']['results'], 'inbound_sources', 'target_article_id');
+        $this->assertSame(2, $inbound[3]);  // 3 rows, 2 distinct articles
+        $this->assertSame(0, $inbound[4]);
+        // Semantic still gets the unchanged pool signal (raw internal row count) and order is Semantic's
+        $sent = array_column($this->semanticCalls[0]['body']['candidates'], 'inbound_count', 'ref');
+        $this->assertSame(3, $sent['article:3']);
+        $this->assertSame([4, 3], array_column($result['data']['results'], 'target_article_id'));  // Semantic order kept
+    }
+
+    public function test_targets_report_no_coverage_data_as_null_not_zero(): void
+    {
+        $this->fakeSemantic();
+        $result = app(SemanticTagTargetService::class)->targets(SeoArticle::query()->findOrFail(1), $this->sourceHtml(), [
+            'label' => 'Khóa kéo', 'phrases' => ['khóa kéo', 'đầu khóa kéo'],
+        ]);
+
+        $this->assertFalse($result['data']['coverage']['available']);
+        $this->assertNotEmpty($result['data']['results']);
+        foreach ($result['data']['results'] as $row) {
+            $this->assertNull($row['inbound_sources']);
+        }
+    }
+
     // ------------------------------------------------------------------------------------------ helpers
     private function gate(): SemanticTagConfirmGate
     {
@@ -738,8 +865,10 @@ final class SemanticTagServicesTest extends TestCase
             $t->unsignedBigInteger('keyword_id')->nullable();
             $t->unsignedBigInteger('source_article_id')->nullable();
             $t->unsignedBigInteger('target_article_id')->nullable();
+            $t->string('target_external_url')->nullable();
             $t->string('anchor_text')->nullable();
             $t->string('link_type')->default('internal');
+            $t->string('status')->default('active');
             $t->timestamps();
         });
         $migration = require dirname(__DIR__, 3).'/search-intelligence/database/migrations/2026_12_03_120000_create_seo_semantic_tags.php';

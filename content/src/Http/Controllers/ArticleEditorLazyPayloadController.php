@@ -225,6 +225,14 @@ final class ArticleEditorLazyPayloadController extends Controller
     {
         abort_unless(SeoAccessControl::canAccessArticle($article), 403);
 
+        // Coverage-only refresh (panel restored from the session): no extraction, no Semantic call.
+        $coverageIds = $request->input('coverage_keyword_ids');
+        if (is_array($coverageIds)) {
+            return response()->json(['success' => true, 'status' => 'ok', 'reason' => null, 'data' => [
+                'coverage' => app(SemanticTagDiscoveryService::class)->coverageForKeywords($article, array_slice(array_values($coverageIds), 0, 1000)),
+            ]]);
+        }
+
         $result = app(SemanticTagDiscoveryService::class)->discover(
             $article,
             $this->submittedEditorContent($request) ?? (string) ($article->body ?? ''),

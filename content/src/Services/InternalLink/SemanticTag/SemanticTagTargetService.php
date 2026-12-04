@@ -7,6 +7,7 @@ namespace Omnichannel\Addons\Content\Services\InternalLink\SemanticTag;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Schema;
 use Omnichannel\Addons\Content\Models\SeoArticle;
+use Omnichannel\Addons\Content\Services\ArticleInboundLinkGraphService;
 use Omnichannel\Addons\Content\Support\ArticleLanguageCode;
 use Omnichannel\Addons\SearchFoundation\Enums\KeywordMetaKey;
 use Omnichannel\Addons\SearchIntelligence\Services\Semantic\SemanticTag\SemanticTagClient;
@@ -29,6 +30,9 @@ use Throwable;
  *   link_state "linked" — only when it passes every V2 guard except the duplicate caused by that very link —
  *   so the editor can view / change / remove it after a reload. Other results stay link_state "unlinked".
  * - No per-member search; target vectors come from the Semantic cache, cold encoding is budgeted there.
+ * - Coverage (Link Assistant priority): each returned target carries `inbound_sources` = distinct OTHER same-site
+ *   articles already linking to it (null = no Internal Link data; see data.coverage.available). Read AFTER
+ *   ranking, one batch query: it never changes the Semantic request, the pool or the order of results.
  */
 final class SemanticTagTargetService
 {
@@ -43,6 +47,7 @@ final class SemanticTagTargetService
         private readonly SemanticBehaviorScorer $behavior,
         private readonly SemanticFeedbackContext $feedbackContext,
         private readonly InternalLinkV2Guard $guard = new InternalLinkV2Guard(),
+        private readonly ArticleInboundLinkGraphService $linkGraph = new ArticleInboundLinkGraphService(),
     ) {}
 
     /**
@@ -200,6 +205,10 @@ final class SemanticTagTargetService
             ];
         }
         $results = array_merge($linkedResults, $this->applyBehavior($article, $siteId, $language, array_keys($phrases), $results, $diagnostics));
+        $coverage = $this->linkGraph->distinctSourceCounts($siteId, array_column($results, 'target_article_id'), (int) $article->id);
+        foreach ($results as $i => $r) {
+            $results[$i]['inbound_sources'] = $coverage['available'] === true ? ($coverage['counts'][(int) $r['target_article_id']] ?? 0) : null;
+        }
         $diagnostics['deferred'] = count((array) ($data['deferred_refs'] ?? []));
         $diagnostics['embedding'] = (array) ($data['embedding'] ?? []);
         $diagnostics['semantic_timings_ms'] = (array) ($data['timings_ms'] ?? []);
@@ -215,6 +224,7 @@ final class SemanticTagTargetService
                 )),
                 'anchors' => $anchors,
                 'linked_anchors' => $linkedAnchors,
+                'coverage' => ['available' => $coverage['available']],
                 'diagnostics' => $diagnostics,
             ],
         ];
@@ -380,10 +390,17 @@ final class SemanticTagTargetService
     /**
      * @param  list<string>  $phraseKeys
      * @param  list<mixed>  $existingInternal
+     * @param  list<int>|null  $onlyIds  restrict the eligibility check to these articles (null = whole site)
      * @return array{rows: list<array<string, mixed>>, total: int, truncated: int}
      */
-    public function pool(SeoArticle $article, int $siteId, string $language, array $phraseKeys, array $existingInternal): array
+    public function pool(SeoArticle $article, int $siteId, string $language, array $phraseKeys, array $existingInternal, ?array $onlyIds = null): array
     {
+        if ($onlyIds !== null) {
+            $onlyIds = array_values(array_unique(array_filter(array_map('intval', $onlyIds), static fn (int $id): bool => $id > 0)));
+            if ($onlyIds === []) {
+                return ['rows' => [], 'total' => 0, 'truncated' => 0];
+            }
+        }
         $db = DB::connection(self::CONNECTION);
         if (! Schema::connection(self::CONNECTION)->hasTable('publishing_article_states')) {
             return ['rows' => [], 'total' => 0, 'truncated' => 0];
@@ -392,6 +409,7 @@ final class SemanticTagTargetService
             ->join('publishing_article_states as p', 'p.article_id', '=', 'a.id')
             ->where('a.site_id', $siteId)
             ->where('a.id', '!=', (int) $article->id)
+            ->when($onlyIds !== null, static fn ($q) => $q->whereIn('a.id', $onlyIds))
             ->whereNull('a.deleted_at')
             ->where(static function ($q): void {
                 $q->where(static function ($w): void {

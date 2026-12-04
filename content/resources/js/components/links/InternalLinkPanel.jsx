@@ -16,7 +16,7 @@ import {
     selectPhraseOccurrence,
 } from '../../utils/editorPhraseOccurrence';
 import { hrefKey, internalLinkRowState, targetPhraseRows, targetsOfferingPhrase } from '../../utils/internalLinkRowState';
-import { confirmSemanticTag, discoverSemanticTags, findSemanticTagTargets, sendSemanticFeedback } from '../../utils/semanticTagApi';
+import { confirmSemanticTag, discoverSemanticTags, findSemanticTagTargets, refreshSemanticTagCoverage, sendSemanticFeedback } from '../../utils/semanticTagApi';
 import { createSemanticTagFeedback, FEEDBACK_STATE } from '../../utils/semanticTagFeedback';
 import { createSemanticFeedbackBuffer } from '../../utils/semanticFeedbackBuffer';
 import {
@@ -32,6 +32,8 @@ import {
     draftTagsFromDiscovery,
     removeDraftMember,
     renameDraftMember,
+    sortTagsByLinkPriority,
+    tagLinkPriority,
     visibleDraftTags,
 } from '../../utils/semanticTagDraft';
 import { ensureInternalLinkPanelStyles } from './internalLinkPanelStyles';
@@ -151,6 +153,39 @@ function feedbackBufferFor(articleId) {
         feedbackBuffers.set(id, buffer);
     }
     return buffer;
+}
+
+/** Light colour only for high / medium; normal keeps the current chip style. */
+function priorityClass(priority) {
+    return priority?.level === 'high' || priority?.level === 'medium' ? ` is-priority-${priority.level}` : '';
+}
+
+function priorityText(priority) {
+    if (!priority || priority.reason === 'no_candidate') {
+        return t('il_priority_no_candidate');
+    }
+    const main = priority.reason === 'no_data'
+        ? t('il_priority_no_data')
+        : t(`il_priority_${priority.level}`, { count: priority.minInbound ?? 0 });
+    return `${main} (${t(priority.source === 'targets' ? 'il_priority_source_targets' : 'il_priority_source_keywords')})`;
+}
+
+function targetInboundText(target) {
+    const count = target?.inbound_sources;
+    if (!Number.isFinite(count)) {
+        return t('il_target_inbound_unknown');
+    }
+    return count === 0 ? t('il_target_inbound_none') : t('il_target_inbound', { count });
+}
+
+/** Same thresholds as the tag priority; a target this article links now is not a candidate. */
+function targetInboundClass(target, coverage, linkedNow) {
+    const count = target?.inbound_sources;
+    if (linkedNow || !Number.isFinite(count)) {
+        return '';
+    }
+    const mediumMax = Math.max(1, Number(coverage?.medium_max ?? 2) || 2);
+    return count === 0 ? ' is-priority-high' : (count <= mediumMax ? ' is-priority-medium' : '');
 }
 
 function tagKeyOf(tag) {
@@ -283,7 +318,9 @@ export default function InternalLinkPanel({ articleId, siteId, language = '', op
     const [memberError, setMemberError] = useState('');
     const [activeMember, setActiveMember] = useState('');
     const [confirmRefresh, setConfirmRefresh] = useState(false);
-    const [targets, setTargets] = useState(() => remembered?.targets ?? {}); // tagRef -> { loading, status, reason, results, signature, error }
+    const [targets, setTargets] = useState(() => remembered?.targets ?? {}); // tagRef -> { loading, status, reason, results, signature, error, coverageAvailable }
+    // Discovery Internal Link coverage (focus articles of member keywords + distinct inbound) for tag priority.
+    const [coverage, setCoverage] = useState(() => readSession(articleId)?.coverage ?? null);
     const [feedbackItems, setFeedbackItems] = useState([]);
     const [blocksTick, setBlocksTick] = useState(0);
     const [busyRow, setBusyRow] = useState(''); // row key of the link action in flight ('' = idle)
@@ -440,13 +477,14 @@ export default function InternalLinkPanel({ articleId, siteId, language = '', op
             const nextDismissed = [...new Set([...dismissedRef.current, ...applied.dismissedKeys])]
                 .filter((tagKey) => !buffer || buffer.tagState(tagKey) === 'dismissed');
             setTags(nextTags);
+            setCoverage(result.data?.coverage ?? null);
             setDismissed(nextDismissed);
             setContentStale(false);
             setTargets({});
             located.current = {};
             const visibleTags = nextTags.filter((tag) => !nextDismissed.includes(tagKeyOf(tag)));
             setSelectedRef((current) => (visibleTags.some((tag) => tag.ref === current) ? current : (visibleTags[0]?.ref ?? '')));
-            writeSession(articleId, { key, tags: nextTags, dismissed: nextDismissed, status: result.status, savedAt: Date.now() });
+            writeSession(articleId, { key, tags: nextTags, dismissed: nextDismissed, coverage: result.data?.coverage ?? null, status: result.status, savedAt: Date.now() });
             if (result.status === 'unavailable') {
                 setPhase('unavailable');
                 setReason(String(result.reason ?? ''));
@@ -477,6 +515,17 @@ export default function InternalLinkPanel({ articleId, siteId, language = '', op
                 // Remounted after a widget switch in this page session: keep groups + results as they were.
                 if (session.key === key || edited || remembered) {
                     setTags(session.tags);
+                    setCoverage(session.coverage ?? null);
+                    // Reopened article: groups come from the session, coverage is read fresh (links saved elsewhere).
+                    const keywordIds = [...new Set(session.tags.flatMap((tag) => tag.members.map((m) => Number(m.keywordId ?? 0))).filter((id) => id > 0))];
+                    if (keywordIds.length > 0) {
+                        void refreshSemanticTagCoverage(articleId, keywordIds).then((fresh) => {
+                            if (fresh) {
+                                setCoverage(fresh);
+                                writeSession(articleId, { ...(readSession(articleId) ?? {}), coverage: fresh });
+                            }
+                        });
+                    }
                     if (Array.isArray(session.dismissed)) {
                         setDismissed(session.dismissed);
                     }
@@ -502,7 +551,24 @@ export default function InternalLinkPanel({ articleId, siteId, language = '', op
     const dismissedSet = useMemo(() => new Set(dismissed), [dismissed]);
     const activeTags = useMemo(() => tags.filter((tag) => !dismissedSet.has(tagKeyOf(tag))), [tags, dismissedSet]);
     const hiddenTags = useMemo(() => tags.filter((tag) => dismissedSet.has(tagKeyOf(tag))), [tags, dismissedSet]);
-    const view = useMemo(() => visibleDraftTags(activeTags, { query, expanded }), [activeTags, query, expanded]);
+    // Coverage priority per tag: Semantic results for the current members once searched, else keyword focus articles.
+    // Targets this article links right now (live editor list, saved or not) are never priority candidates.
+    const linkedHrefs = useMemo(
+        () => new Set((existingInternal ?? []).map((row) => hrefKey(row?.href ?? '')).filter((key) => key !== '')),
+        [existingInternal],
+    );
+    const isLinkedNow = useCallback((url) => url !== '' && linkedHrefs.has(hrefKey(url)), [linkedHrefs]);
+    const priorities = useMemo(() => {
+        const out = {};
+        for (const tag of activeTags) {
+            const entry = targets[tag.ref];
+            const searched = entry && entry.signature === membersSignature(tag) ? entry : null;
+            out[tag.ref] = tagLinkPriority(tag, coverage, searched, isLinkedNow);
+        }
+        return out;
+    }, [activeTags, coverage, targets, isLinkedNow]);
+    const sortedTags = useMemo(() => sortTagsByLinkPriority(activeTags, (tag) => priorities[tag.ref]), [activeTags, priorities]);
+    const view = useMemo(() => visibleDraftTags(sortedTags, { query, expanded }), [sortedTags, query, expanded]);
     const selected = useMemo(() => activeTags.find((tag) => tag.ref === selectedRef) ?? null, [activeTags, selectedRef]);
 
     const saveDismissed = (next) => {
@@ -661,6 +727,7 @@ export default function InternalLinkPanel({ articleId, siteId, language = '', op
                     status: result.status,
                     reason: result.reason,
                     results: Array.isArray(result.data?.results) ? result.data.results : [],
+                    coverageAvailable: result.data?.coverage?.available ?? null,
                     signature,
                     error: null,
                 },
@@ -933,12 +1000,13 @@ export default function InternalLinkPanel({ articleId, siteId, language = '', op
                                 role="option"
                                 aria-selected={tag.ref === selectedRef}
                                 data-il-tag={tag.label}
-                                className={`seo-il__chip${tag.ref === selectedRef ? ' is-active' : ''}${tag.edited ? ' is-edited' : ''}${tag.custom ? ' is-custom' : ''}`}
+                                data-il-priority={priorities[tag.ref]?.level ?? 'normal'}
+                                className={`seo-il__chip${tag.ref === selectedRef ? ' is-active' : ''}${tag.edited ? ' is-edited' : ''}${tag.custom ? ' is-custom' : ''}${priorityClass(priorities[tag.ref])}`}
                             >
                                 <button
                                     type="button"
                                     className="seo-il__chip-main"
-                                    title={tag.custom ? `${t('il_custom_tag')}: ${tag.members.map((m) => m.phrase).join(', ')}` : tag.members.map((m) => m.phrase).join(', ')}
+                                    title={`${tag.custom ? `${t('il_custom_tag')}: ` : ''}${tag.members.map((m) => m.phrase).join(', ')}\n${priorityText(priorities[tag.ref])}`}
                                     onClick={() => { setSelectedRef(tag.ref); setEditing(null); setMemberError(''); }}
                                 >
                                     <span>{tag.label}</span>
@@ -1107,7 +1175,7 @@ export default function InternalLinkPanel({ articleId, siteId, language = '', op
                             <ul className="seo-il__targets" data-il-targets>
                                 {selectedTargets.results.map((target) => (
                                     <li key={target.target_article_id} className="seo-il__target" data-il-link-state={target.link_state ?? 'unlinked'}>
-                                        <span className="seo-il__target-title">{target.title}</span>
+                                        <span className={`seo-il__target-title${targetInboundClass(target, coverage, isLinkedNow(String(target.url ?? '')))}`} title={targetInboundText(target)} data-il-inbound={target.inbound_sources ?? ''}>{target.title}</span>
                                         <a className="seo-il__target-url" href={target.url} target="_blank" rel="noreferrer" title={target.url}>{target.url}</a>
                                         {targetPhraseRows(target).length === 0 ? <span className="seo-il__note" data-il-topic-only>{t('il_topic_only')}</span> : null}
                                         {targetPhraseRows(target).map((anchor) => {

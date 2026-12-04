@@ -25,6 +25,9 @@ return [
     // Pool sent to Semantic per request. Cached vectors are reused there; at most max_cold_embed are encoded.
     'target_pool_limit' => (int) env('SEMANTIC_TAGS_TARGET_POOL_LIMIT', 3000),
     'target_max_cold_embed' => (int) env('SEMANTIC_TAGS_TARGET_MAX_COLD_EMBED', 64),
+    // Link Assistant tag priority (UI order + colour only; never a relevance filter). A relevant target with 0
+    // distinct linking articles = high; up to this many = medium.
+    'coverage_medium_max' => (int) env('SEMANTIC_TAGS_COVERAGE_MEDIUM_MAX', 2),
 
     // site title / heading / dictionary evidence cache (Laravel cache; key includes a data signature)
     'site_cache_ttl_seconds' => (int) env('SEMANTIC_TAGS_SITE_CACHE_TTL', 21600),

@@ -312,3 +312,76 @@ export function clientContentHash(text) {
 
     return `${source.length}:${(hash >>> 0).toString(16)}`;
 }
+
+const PRIORITY_RANK = { high: 0, medium: 1, normal: 2 };
+
+/**
+ * Internal Link coverage priority of one tag (UI order + colour only; never filters a tag or a target).
+ *
+ * Relevance decides the candidates, coverage only ranks inside them:
+ * - searched tag (results for the CURRENT members): the Semantic target results, with `inbound_sources` from the
+ *   targets endpoint;
+ * - otherwise: the focus articles of the members' Keywords from discovery `coverage.keyword_targets`.
+ * A target the LIVE editor already links (`isLinked(url)`, saved or not) is not a candidate; counts never include
+ * this article, so inserting / removing a link updates the priority at once without a new request.
+ * Level from the least-covered candidate: 0 distinct linking articles = high, ≤ medium_max = medium.
+ * `reason`: 'no_data' (no Internal Link data — never shown as 0) or 'no_candidate' (no relevant target known).
+ *
+ * @param {{ members: Array<{ keywordId?: number|null }> }} tag
+ * @param {{ available?: boolean|null, medium_max?: number, keyword_targets?: Record<string, number[]>, inbound?: Record<string, number> }|null|undefined} coverage
+ * @param {{ results?: any[], coverageAvailable?: boolean|null, loading?: boolean, error?: string|null }|null|undefined} searched  only when its signature matches the tag
+ * @param {(url: string) => boolean} [isLinked]  live editor Internal Link check
+ * @returns {{ level: 'high'|'medium'|'normal', source: 'targets'|'keywords'|null, minInbound: number|null, candidates: number, reason: 'no_data'|'no_candidate'|null }}
+ */
+export function tagLinkPriority(tag, coverage, searched = null, isLinked = () => false) {
+    const mediumMax = Math.max(1, Number(coverage?.medium_max ?? 2) || 2);
+    let source = null;
+    let available = null;
+    let counts = [];
+    let candidates = 0;
+    if (searched && !searched.loading && !searched.error && Array.isArray(searched.results)) {
+        const open = searched.results.filter((row) => !isLinked(String(row?.url ?? '')));
+        source = 'targets';
+        candidates = open.length;
+        available = searched.coverageAvailable ?? null;
+        counts = open.map((row) => row?.inbound_sources).filter((n) => Number.isFinite(n));
+    } else {
+        const ids = new Set();
+        for (const member of tag?.members ?? []) {
+            for (const id of coverage?.keyword_targets?.[String(member?.keywordId ?? '')] ?? []) {
+                if (!isLinked(String(coverage?.urls?.[String(id)] ?? ''))) {
+                    ids.add(String(id));
+                }
+            }
+        }
+        source = 'keywords';
+        candidates = ids.size;
+        available = coverage?.available ?? null;
+        counts = [...ids].map((id) => coverage?.inbound?.[id]).filter((n) => Number.isFinite(n));
+    }
+    if (candidates === 0) {
+        return { level: 'normal', source, minInbound: null, candidates: 0, reason: 'no_candidate' };
+    }
+    if (available !== true || counts.length === 0) {
+        return { level: 'normal', source, minInbound: null, candidates, reason: 'no_data' };
+    }
+    const minInbound = Math.min(...counts);
+    const level = minInbound === 0 ? 'high' : (minInbound <= mediumMax ? 'medium' : 'normal');
+
+    return { level, source, minInbound, candidates, reason: null };
+}
+
+/**
+ * Stable sort: high → medium → normal; the existing order (custom first, then server rank) is kept inside a level.
+ *
+ * @template T
+ * @param {T[]} tags
+ * @param {(tag: T) => { level: string }} priorityOf
+ * @returns {T[]}
+ */
+export function sortTagsByLinkPriority(tags, priorityOf) {
+    return tags
+        .map((tag, index) => ({ tag, index, rank: PRIORITY_RANK[priorityOf(tag)?.level] ?? PRIORITY_RANK.normal }))
+        .sort((a, b) => a.rank - b.rank || a.index - b.index)
+        .map((row) => row.tag);
+}

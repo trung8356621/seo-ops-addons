@@ -55,6 +55,22 @@ export async function discoverSemanticTags(articleId, { content, refresh = false
 }
 
 /**
+ * Coverage-only refresh for tags restored from the session (no extraction, no Semantic call).
+ *
+ * @param {number} articleId
+ * @param {number[]} keywordIds
+ * @returns {Promise<object|null>} discovery-shaped `coverage`, or null when the request failed
+ */
+export async function refreshSemanticTagCoverage(articleId, keywordIds) {
+    try {
+        const result = await postJson(endpoint(articleId, 'discover'), { coverage_keyword_ids: keywordIds }, undefined);
+        return result.ok ? (result.data?.data?.coverage ?? null) : null;
+    } catch {
+        return null;
+    }
+}
+
+/**
  * @param {number} articleId
  * @param {{ content: string, tag: { label: string, phrases: Array<{ phrase: string }> }, existingInternal?: unknown[], signal?: AbortSignal }} options
  */

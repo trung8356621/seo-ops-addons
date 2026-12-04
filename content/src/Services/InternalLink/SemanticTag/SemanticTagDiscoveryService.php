@@ -5,8 +5,11 @@ declare(strict_types=1);
 namespace Omnichannel\Addons\Content\Services\InternalLink\SemanticTag;
 
 use Illuminate\Support\Facades\Cache;
+use Illuminate\Support\Facades\DB;
 use Omnichannel\Addons\Content\Models\SeoArticle;
+use Omnichannel\Addons\Content\Services\ArticleInboundLinkGraphService;
 use Omnichannel\Addons\Content\Support\ArticleLanguageCode;
+use Omnichannel\Addons\SearchFoundation\Enums\KeywordMetaKey;
 use Omnichannel\Addons\SearchIntelligence\Contracts\SemanticTagReadModel;
 use Omnichannel\Addons\SearchIntelligence\Models\SeoKeywordGroupKeyword;
 use Omnichannel\Addons\SearchIntelligence\Services\Semantic\SemanticTag\SemanticTagClient;
@@ -31,6 +34,8 @@ final class SemanticTagDiscoveryService
         private readonly SemanticTagReadModel $tags,
         private readonly SemanticBehaviorScorer $behavior,
         private readonly SemanticFeedbackContext $feedbackContext,
+        private readonly SemanticTagTargetService $targets,
+        private readonly ArticleInboundLinkGraphService $linkGraph = new ArticleInboundLinkGraphService(),
     ) {}
 
     public static function contentHash(SeoArticle $article, string $language, string $html): string
@@ -57,8 +62,95 @@ final class SemanticTagDiscoveryService
             )
             : ['dismissed_tags' => [], 'custom_tags' => [], 'phrase_edits' => []];
         $result['data']['feedback_enabled'] = SemanticTagFeedbackGate::enabled();
+        // Fresh on every call (outside the result cache): links saved elsewhere change the coverage.
+        $result['data']['coverage'] = $this->coverage($article, (array) ($result['data']['candidates'] ?? []));
 
         return $result;
+    }
+
+    /**
+     * Internal Link coverage for tag priority BEFORE any target search. Relevance stays the condition: the only
+     * candidates here are the existing focus articles of member Keywords (keyword_meta site.{id}.main_article_id)
+     * that pass the same eligibility as the target pool (same site + language, published, permalink, not the
+     * source). Their inbound = distinct OTHER source articles; `urls` lets the UI drop targets the live editor
+     * already links (saved or not). The UI derives the tag priority from its CURRENT members, and prefers the
+     * Semantic target results once a tag was searched.
+     *
+     * Constant query count: 1 keyword_meta + pool eligibility (few batch queries) + 2 link-map queries.
+     *
+     * @param  list<array<string, mixed>>  $candidates
+     * @return array{available: bool|null, medium_max: int, keyword_targets: array<string, list<int>>, inbound: array<string, int>, urls: array<string, string>}
+     */
+    private function coverage(SeoArticle $article, array $candidates): array
+    {
+        $out = ['available' => null, 'medium_max' => self::coverageMediumMax(), 'keyword_targets' => [], 'inbound' => [], 'urls' => []];
+        $siteId = (int) ($article->site_id ?? 0);
+        $keywordIds = array_values(array_unique(array_filter(array_map(
+            static fn ($c): int => is_array($c) ? (int) ($c['keyword_id'] ?? 0) : 0,
+            $candidates,
+        ))));
+        if ($siteId <= 0 || $keywordIds === []) {
+            return $out;
+        }
+        try {
+            $focus = [];
+            foreach (array_chunk($keywordIds, 1000) as $chunk) {
+                foreach (DB::connection('omi_seo_ai')->table('keyword_meta')
+                    ->whereIn('keyword_id', $chunk)
+                    ->where('meta_key', KeywordMetaKey::siteMainArticleId($siteId))
+                    ->get(['keyword_id', 'meta_value']) as $row) {
+                    $targetId = (int) $row->meta_value;
+                    if ($targetId > 0 && $targetId !== (int) $article->id) {
+                        $focus[(int) $row->keyword_id][$targetId] = $targetId;
+                    }
+                }
+            }
+            $allIds = array_values(array_unique(array_merge([], ...array_map('array_values', array_values($focus)))));
+            if ($allIds === []) {
+                return $out;
+            }
+            $language = ArticleLanguageCode::normalizeForStorage((string) ($article->language ?? ''));
+            $eligible = [];
+            foreach ($this->targets->pool($article, $siteId, $language, [], [], $allIds)['rows'] as $row) {
+                $eligible[(int) $row['article_id']] = true;
+                $out['urls'][(string) $row['article_id']] = (string) $row['url'];
+            }
+        } catch (Throwable $e) {
+            report($e);
+
+            return $out;
+        }
+        foreach ($focus as $keywordId => $ids) {
+            $ids = array_values(array_filter($ids, static fn (int $id): bool => isset($eligible[$id])));
+            if ($ids !== []) {
+                $out['keyword_targets'][(string) $keywordId] = $ids;
+            }
+        }
+        $coverage = $this->linkGraph->distinctSourceCounts($siteId, array_keys($eligible), (int) $article->id);
+        $out['available'] = $coverage['available'];
+        foreach ($coverage['counts'] as $id => $count) {
+            $out['inbound'][(string) $id] = $count;
+        }
+
+        return $out;
+    }
+
+    /**
+     * Coverage for the keywords of draft tags restored from the editor session (reopened article): same rules as
+     * discovery, without extraction or a Semantic call, so links saved meanwhile in other articles are seen.
+     *
+     * @param  list<mixed>  $keywordIds
+     * @return array{available: bool|null, medium_max: int, keyword_targets: array<string, list<int>>, inbound: array<string, int>, urls: array<string, string>}
+     */
+    public function coverageForKeywords(SeoArticle $article, array $keywordIds): array
+    {
+        return $this->coverage($article, array_map(static fn ($id): array => ['keyword_id' => (int) $id], $keywordIds));
+    }
+
+    /** Inbound distinct-source count up to which a relevant target is "medium" priority (0 = high). */
+    public static function coverageMediumMax(): int
+    {
+        return max(1, (int) config('semantic_tags.coverage_medium_max', 2));
     }
 
     /**
