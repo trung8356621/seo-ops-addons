@@ -1,0 +1,92 @@
+.aw-root { display: grid; gap: 18px; color: #0f172a; font-size: 14px; }
+.aw-muted { color: #64748b; margin: 2px 0 0; }
+.aw-header { display: flex; flex-wrap: wrap; align-items: flex-end; justify-content: space-between; gap: 12px; }
+.aw-header h1 { font-size: 22px; font-weight: 700; margin: 0; }
+.aw-site { display: grid; gap: 4px; font-size: 12px; color: #475569; }
+.aw-site select, .aw-state select { min-width: 240px; border: 1px solid #cbd5e1; border-radius: 8px; padding: 7px 10px; background: #fff; font-size: 14px; }
+
+.aw-toolbar { display: grid; gap: 10px; }
+.aw-search { display: flex; align-items: center; gap: 8px; border: 1px solid #cbd5e1; border-radius: 10px; padding: 0 12px; background: #fff; max-width: 560px; }
+.aw-search input { border: 0; outline: 0; flex: 1; padding: 9px 0; font-size: 14px; background: transparent; box-shadow: none; }
+.aw-chips { display: flex; flex-wrap: wrap; gap: 6px; }
+.aw-chips button { border: 1px solid #e2e8f0; background: #fff; border-radius: 999px; padding: 5px 12px; font-size: 13px; color: #334155; }
+.aw-chips button.is-active { background: #059669; border-color: #059669; color: #fff; }
+
+.aw-section { display: grid; gap: 14px; }
+.aw-section__title { font-size: 15px; font-weight: 700; margin: 4px 0 0; }
+.aw-section.is-blocked .aw-section__title { color: #92400e; }
+.aw-group { display: grid; gap: 8px; }
+.aw-group__title { font-size: 12px; font-weight: 600; text-transform: uppercase; letter-spacing: .04em; color: #64748b; margin: 0; display: flex; gap: 6px; align-items: center; }
+.aw-group__title span { background: #f1f5f9; border-radius: 999px; padding: 0 7px; font-size: 11px; }
+.aw-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(260px, 1fr)); gap: 12px; }
+
+.aw-card { display: grid; gap: 8px; align-content: start; text-align: left; border: 1px solid #e2e8f0; border-radius: 12px; padding: 14px; background: #fff; cursor: pointer; transition: border-color .15s, box-shadow .15s; }
+.aw-card:hover:not(:disabled) { border-color: #10b981; box-shadow: 0 2px 10px rgba(16, 185, 129, .12); }
+.aw-card:disabled { cursor: not-allowed; opacity: .65; }
+.aw-card.is-needs_site { border-style: dashed; }
+.aw-card__head { display: flex; gap: 10px; align-items: center; }
+.aw-card__icon { width: 36px; height: 36px; border-radius: 10px; display: inline-flex; align-items: center; justify-content: center; background: #ecfdf5; color: #047857; flex: none; }
+.aw-card.is-workflow .aw-card__icon { background: #eff6ff; color: #1d4ed8; }
+.aw-card.is-shortcut .aw-card__icon { background: #f1f5f9; color: #475569; }
+.aw-card__icon.is-large { width: 44px; height: 44px; }
+.aw-card__titles { display: grid; }
+.aw-card__name { font-weight: 600; font-size: 14px; }
+.aw-card__en { font-size: 12px; color: #94a3b8; }
+.aw-card__desc { color: #475569; font-size: 13px; line-height: 1.45; }
+.aw-card__example { font-size: 12px; color: #0f766e; background: #f0fdfa; border-radius: 8px; padding: 6px 8px; }
+.aw-card__foot { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
+.aw-card__ids { margin-left: auto; font-size: 11px; color: #94a3b8; }
+.aw-badge { display: inline-flex; gap: 3px; align-items: center; font-size: 11px; border-radius: 999px; padding: 2px 8px; background: #f1f5f9; color: #334155; width: max-content; }
+.aw-badge.is-type-analysis { background: #ecfdf5; color: #047857; }
+.aw-badge.is-type-workflow { background: #eff6ff; color: #1d4ed8; }
+.aw-badge.is-state-needs_site { background: #fef3c7; color: #92400e; }
+.aw-badge.is-state-unauthorized, .aw-badge.is-state-dependency_missing { background: #fee2e2; color: #991b1b; }
+.aw-empty { color: #64748b; }
+
+.aw-detail { display: grid; grid-template-columns: minmax(260px, 340px) 1fr; gap: 16px; align-items: start; }
+.aw-detail__info { display: grid; gap: 10px; border: 1px solid #e2e8f0; border-radius: 12px; padding: 14px; background: #fff; }
+.aw-detail__info p { margin: 0; color: #334155; line-height: 1.5; }
+.aw-detail__head { display: flex; gap: 10px; align-items: center; }
+.aw-detail__head h2 { margin: 0; font-size: 17px; font-weight: 700; }
+.aw-back { display: inline-flex; gap: 4px; align-items: center; font-size: 13px; color: #047857; background: none; border: 0; padding: 0; cursor: pointer; width: max-content; }
+.aw-facts { display: grid; gap: 4px; margin: 0; font-size: 13px; }
+.aw-facts dt { font-weight: 600; color: #475569; }
+.aw-facts dd { margin: 0 0 4px; color: #334155; }
+.aw-workflows, .aw-limits { display: grid; gap: 6px; }
+.aw-workflows h4, .aw-limits h4 { margin: 0; font-size: 12px; text-transform: uppercase; color: #64748b; display: flex; gap: 4px; align-items: center; }
+.aw-workflow { display: flex; justify-content: space-between; gap: 8px; align-items: center; border: 1px solid #e2e8f0; border-radius: 10px; padding: 8px 10px; color: #0f172a; text-decoration: none; }
+.aw-workflow:hover { border-color: #3b82f6; }
+.aw-workflow span { display: grid; }
+.aw-workflow small { color: #64748b; font-size: 12px; }
+.aw-limits ul { margin: 0; padding-left: 18px; color: #92400e; font-size: 12.5px; display: grid; gap: 4px; }
+.aw-detail__main { min-width: 0; }
+.aw-chat { display: grid; gap: 6px; }
+/* The base .agent-shell grid (240px + main) expects two children; embedded
+   mode renders one layout child, so lay it out like the drawer does. */
+.aw-chat .agent-shell--embedded {
+    display: flex;
+    flex-direction: column;
+    height: min(760px, calc(100vh - 200px));
+    min-height: 520px;
+    border: 1px solid #e2e8f0;
+    border-radius: 12px;
+    overflow: hidden;
+}
+.aw-note { font-size: 12px; color: #64748b; margin: 0; }
+.aw-state, .aw-handoff { border: 1px solid #e2e8f0; border-radius: 12px; padding: 18px; background: #fff; display: grid; gap: 8px; }
+.aw-state.is-needs_site { border-color: #fcd34d; background: #fffbeb; }
+.aw-state.is-unauthorized, .aw-state.is-dependency_missing { border-color: #fca5a5; background: #fef2f2; }
+.aw-handoff h3 { margin: 0; font-size: 15px; }
+.aw-handoff ol { margin: 0; padding-left: 18px; display: grid; gap: 6px; color: #334155; }
+
+.aw-backlog { border: 1px dashed #cbd5e1; border-radius: 12px; padding: 10px 14px; background: #f8fafc; }
+.aw-backlog__toggle { background: none; border: 0; padding: 0; font-size: 13px; color: #475569; cursor: pointer; font-weight: 600; }
+.aw-backlog__body { display: grid; gap: 8px; font-size: 13px; color: #475569; margin-top: 8px; }
+.aw-backlog__body p { margin: 0; }
+.aw-backlog__totals, .aw-backlog__foundations { margin: 0; padding-left: 18px; display: grid; gap: 2px; }
+
+@media (max-width: 900px) {
+    .aw-detail { grid-template-columns: 1fr; }
+    .aw-site select { min-width: 0; width: 100%; }
+    .aw-header { align-items: stretch; }
+}

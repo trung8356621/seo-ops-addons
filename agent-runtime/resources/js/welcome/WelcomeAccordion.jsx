@@ -4,7 +4,7 @@ import { moveQuestion } from './welcomeQuestions.js';
 
 const ICONS = { ScanSearch, Tags, FolderKanban, ChartNoAxesCombined, FileText };
 
-export function WelcomeAccordion({ modules, openId, onToggle, onPick, onChangeModules, compact = false }) {
+export function WelcomeAccordion({ modules, openId, onToggle, onPick, onChangeModules, compact = false, editable = true }) {
     function update(moduleId, questions) {
         onChangeModules(modules.map((module) => module.id === moduleId ? { ...module, questions } : module));
     }
@@ -61,10 +61,12 @@ export function WelcomeAccordion({ modules, openId, onToggle, onPick, onChangeMo
                                         )}
                                     </div>
                                 ))}
-                                <button type="button" className="agent-welcome-add" onClick={() => add(module.id)}>
-                                    <Plus size={13} aria-hidden="true" />
-                                    <span>Thêm câu hỏi</span>
-                                </button>
+                                {editable ? (
+                                    <button type="button" className="agent-welcome-add" onClick={() => add(module.id)}>
+                                        <Plus size={13} aria-hidden="true" />
+                                        <span>Thêm câu hỏi</span>
+                                    </button>
+                                ) : null}
                             </div>
                         ) : null}
                     </section>

@@ -4,7 +4,8 @@
  *   appKey: string,
  *   scope: { type: 'global' | 'site', ref: string, siteId?: number, label?: string } | null,
  *   capabilities: string[],
- *   principalId: string
+ *   principalId: string,
+ *   agent?: { id: string, taskId?: string }  // Agent Workspace history hint only
  * }
  */
 export function normalizeHostContext(raw = {}) {
@@ -46,12 +47,35 @@ export function normalizeHostContext(raw = {}) {
 
     const principalId = String(raw?.principalId ?? raw?.principal_id ?? '').trim();
 
-    return {
+    const normalized = {
         appKey,
         scope,
         capabilities,
         principalId,
     };
+    const agent = normalizeAgentHint(raw?.agent);
+    if (agent) {
+        normalized.agent = agent;
+    }
+
+    return normalized;
+}
+
+/**
+ * Agent Workspace hint: which Agent card opened the chat. History metadata only;
+ * the server validates it against the Workspace registry and never routes on it.
+ */
+export function normalizeAgentHint(raw) {
+    if (!raw || typeof raw !== 'object') {
+        return null;
+    }
+    const id = String(raw.id || '').trim();
+    if (!/^[a-z][a-z0-9_]{2,63}$/.test(id)) {
+        return null;
+    }
+    const taskId = String(raw.taskId || raw.task_id || '').trim();
+
+    return taskId ? { id, taskId } : { id };
 }
 
 /**

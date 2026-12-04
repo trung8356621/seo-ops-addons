@@ -81,7 +81,7 @@ test('first Send uses /turns and stores thread_ulid while subsequent Send reuses
     assert.equal(source.includes('const data = payload?.data || {};'), true);
     assert.equal(source.includes('const returnedUlid = data.thread_ulid;'), true);
     assert.equal(source.includes('setActiveThreadUlid(returnedUlid)'), true);
-    assert.equal(source.includes('setStoredThreadUlid(hostContext.appKey, currentScopeRef, returnedUlid, hostContext.principalId)'), true);
+    assert.equal(source.includes('setStoredThreadUlid(threadStoreKey, currentScopeRef, returnedUlid, hostContext.principalId)'), true);
 });
 
 test('New Conversation clears active thread, messages, and saved state', () => {
@@ -90,7 +90,7 @@ test('New Conversation clears active thread, messages, and saved state', () => {
     assert.equal(source.includes('const onNewConversation = useCallback(() => {'), true);
     assert.equal(source.includes('setActiveThreadUlid(null);'), true);
     assert.equal(source.includes('setMessages([]);'), true);
-    assert.equal(source.includes('clearStoredThreadUlid(hostContext.appKey, currentScopeRef, hostContext.principalId);'), true);
+    assert.equal(source.includes('clearStoredThreadUlid(threadStoreKey, currentScopeRef, hostContext.principalId);'), true);
 });
 
 test('selecting history hydrates thread messages without calling any model', () => {
@@ -163,7 +163,7 @@ test('switching scope resets or hydrates scoped thread and refreshes thread list
     const source = readFileSync(new URL('./AgentWidget.jsx', import.meta.url), 'utf8');
 
     assert.equal(source.includes('fetchThreads(currentScopeRef)'), true);
-    assert.equal(source.includes('const storedUlid = getStoredThreadUlid(hostContext.appKey, currentScopeRef, hostContext.principalId)'), true);
+    assert.equal(source.includes('const storedUlid = getStoredThreadUlid(threadStoreKey, currentScopeRef, hostContext.principalId)'), true);
     assert.equal(source.includes('recoverMissingThread'), true);
     assert.equal(source.includes('resubmit'), false);
     assert.equal(source.includes('loadThread(storedUlid, currentScopeRef)'), true);
@@ -186,4 +186,9 @@ test('All Sites behavior remains unsupported for retrieval', () => {
 
     assert.equal(source.includes('globalUnsupported'), true);
     assert.equal(source.includes('All Sites retrieval is unsupported'), true);
+});
+
+test('thread memory key is the app key unless an Agent Workspace preset scopes it per agent', () => {
+    const source = readFileSync(new URL('./AgentWidget.jsx', import.meta.url), 'utf8');
+    assert.equal(source.includes("const threadStoreKey = agentPreset?.id ? `${hostContext.appKey}:workspace:${agentPreset.id}` : hostContext.appKey;"), true);
 });

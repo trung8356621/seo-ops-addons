@@ -43,6 +43,14 @@ return [
     'standalone_harness_enabled' => (bool) env('AGENT_RUNTIME_STANDALONE_HARNESS_ENABLED', false),
 
     /*
+    | Agent Workspace (/seo/agent-workspace): card library of business Agents
+    | on top of this runtime. Off by default; no production cutover implied.
+    */
+    'workspace' => [
+        'enabled' => (bool) env('AGENT_WORKSPACE_ENABLED', false),
+    ],
+
+    /*
     | Local semantic tool router.
     | A coordinator constructed with LocalAgentToolRouter never calls the
     | decision model. This flag still gates topic-group intersection and the
