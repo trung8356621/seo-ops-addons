@@ -13,7 +13,7 @@ use Tests\TestCase;
 final class WorkStatsTaskLedgerTest extends TestCase
 {
     #[Test]
-    public function generated_article_waiting_for_content_manager_edit_is_outstanding(): void
+    public function generated_article_waiting_for_approval_is_outstanding(): void
     {
         $row = WorkStatsTaskLedger::evidenceRow(
             SeoProjectTask::STATUS_COMPLETED,
@@ -22,6 +22,7 @@ final class WorkStatsTaskLedgerTest extends TestCase
             null,
             null,
             null,
+            articleId: 13626,
         );
         $row['task_status'] = SeoProjectTask::STATUS_COMPLETED;
 

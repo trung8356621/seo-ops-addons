@@ -60,8 +60,11 @@ final class ContentProjectOperationalCounterScopeTest extends TestCase
         $summary = ContentProjectOpsStateClassifier::countSummary($operational);
 
         self::assertSame([9354, 9368, 9369], array_column($operational, 'task_id'));
-        self::assertSame(20, $planning['normal']);
+        // Normal = not generated successfully (17 plans + 2 skipped rewrites with no success).
+        self::assertSame(19, $planning['normal']);
+        self::assertSame(20, $planning['normal'] + $planning['recently_completed'] + $planning['waiting_review']);
         self::assertSame(3, count($operational));
+        self::assertSame(2, $summary['normal']);
         self::assertSame(1, $summary['recently_completed']);
         self::assertSame(0, $summary['waiting_review']);
         self::assertSame($planning['generated'], $summary['generated']);
@@ -73,6 +76,7 @@ final class ContentProjectOperationalCounterScopeTest extends TestCase
             (string) (new ReflectionClass(ContentProjectItemOperationsReadModel::class))->getFileName(),
         );
         self::assertStringContainsString('usesContentManagerOpsPresentation()', $src);
-        self::assertStringContainsString("\$stats['normal'] = \$contentManager ? count(\$operationalRows) : \$workingSetCount;", $src);
+        self::assertStringContainsString('self::contentManagerOperationalRows($allRows)', $src);
+        self::assertStringContainsString('self::applyEditorialCounts($stats, $editorialScope)', $src);
     }
 }

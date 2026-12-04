@@ -65,123 +65,70 @@ final class ContentProjectRoleWorkflowContractTest extends TestCase
         self::assertStringNotContainsString('canAccessManagerFeatures', $snippet);
     }
 
-    public function test_needs_review_excludes_cm_stamp_and_legacy_handoff(): void
+    public function test_needs_review_ignores_cm_stamp_and_legacy_handoff(): void
     {
-        self::assertFalse(ContentProjectRecentlyCompletedDefinition::matches([
-            'generation_status' => 'completed',
+        $generated = [
+            'task_status' => 'completed',
+            'article_id' => 4370,
             'execution_status' => 'success',
-            'is_genuinely_running' => false,
             'generation_completed_at' => '2026-08-01T10:00:00+00:00',
-            'viewed_generation_completed_at' => null,
             'review_status' => 'draft',
-            'is_content_manager_reviewed' => true,
-        ]));
-
-        self::assertFalse(ContentProjectRecentlyCompletedDefinition::matches([
-            'generation_status' => 'completed',
-            'execution_status' => 'success',
-            'is_genuinely_running' => false,
-            'generation_completed_at' => '2026-08-01T10:00:00+00:00',
-            'viewed_generation_completed_at' => null,
-            'review_status' => 'pending_review',
-        ]));
-
-        self::assertFalse(ContentProjectRecentlyCompletedDefinition::matches([
-            'generation_status' => 'reviewing',
-            'execution_status' => 'success',
-            'is_genuinely_running' => false,
-            'generation_completed_at' => '2026-08-01T10:00:00+00:00',
-            'viewed_generation_completed_at' => null,
-            'review_status' => 'draft',
-        ]));
-
-        self::assertTrue(ContentProjectRecentlyCompletedDefinition::matches([
-            'generation_status' => 'completed',
-            'execution_status' => 'success',
-            'is_genuinely_running' => false,
-            'generation_completed_at' => '2026-08-01T10:00:00+00:00',
-            'viewed_generation_completed_at' => null,
-            'review_status' => 'draft',
-        ]));
+        ];
+        // CM Save stamp / submit_review / reviewing are not approvals → still Cần biên tập.
+        self::assertTrue(ContentProjectRecentlyCompletedDefinition::matches($generated + ['is_content_manager_reviewed' => true]));
+        self::assertTrue(ContentProjectRecentlyCompletedDefinition::matches(array_merge($generated, ['review_status' => 'pending_review'])));
+        self::assertTrue(ContentProjectRecentlyCompletedDefinition::matches(array_merge($generated, ['task_status' => 'reviewing'])));
+        self::assertTrue(ContentProjectRecentlyCompletedDefinition::matches($generated));
     }
 
-    public function test_in_review_reporting_matches_stamp_or_publishing_queue(): void
+    public function test_in_review_reporting_requires_job_approval(): void
     {
-        self::assertTrue(ContentProjectInReviewReportingDefinition::matches([
-            'is_content_manager_reviewed' => true,
-            'lifecycle' => 'review',
+        $generated = [
+            'task_status' => 'completed',
+            'article_id' => 4370,
+            'execution_status' => 'success',
+            'generation_completed_at' => '2026-08-01T10:00:00+00:00',
             'review_status' => 'draft',
-            'is_scheduled' => false,
-            'queue_status' => 'none',
-        ]));
-
-        self::assertTrue(ContentProjectInReviewReportingDefinition::matches([
-            'is_content_manager_reviewed' => false,
+        ];
+        self::assertFalse(ContentProjectInReviewReportingDefinition::matches($generated + ['is_content_manager_reviewed' => true]));
+        self::assertFalse(ContentProjectInReviewReportingDefinition::matches($generated + [
             'in_publishing_queue' => true,
             'publishing_queued_at' => '2026-11-14T00:00:00+00:00',
-            'lifecycle' => 'review',
-            'review_status' => 'draft',
-            'generation_status' => 'completed',
         ]));
-
-        self::assertFalse(ContentProjectInReviewReportingDefinition::matches([
-            'is_content_manager_reviewed' => true,
-            'lifecycle' => 'approved',
+        self::assertTrue(ContentProjectInReviewReportingDefinition::matches(array_merge($generated, [
             'review_status' => 'approved',
-        ]));
-
-        self::assertFalse(ContentProjectInReviewReportingDefinition::matches([
-            'is_content_manager_reviewed' => false,
-            'lifecycle' => 'review',
-            'review_status' => 'draft',
-            'generation_status' => 'completed',
-        ]));
+            'approval_at' => '2026-08-01T11:00:00+00:00',
+        ])));
+        // Approval older than this job's generation (Rewrite of an approved article).
+        self::assertFalse(ContentProjectInReviewReportingDefinition::matches(array_merge($generated, [
+            'review_status' => 'approved',
+            'approval_at' => '2026-07-01T11:00:00+00:00',
+        ])));
     }
 
-    public function test_counter_map_atomic_handoff_approve_and_schedule_paths(): void
+    public function test_counter_map_only_approval_moves_editorial_counters(): void
     {
-        self::assertSame(
-            ['needs_review' => -1, 'review' => 1],
-            ContentProjectOpsCounterTransitionMap::deltas(
-                ContentProjectOpsCounterTransitionMap::ACTION_CONTENT_MANAGER_HANDOFF,
-            ),
-        );
-        self::assertSame(
-            ['needs_review' => -1, 'approved' => 1],
-            ContentProjectOpsCounterTransitionMap::deltas(
-                ContentProjectOpsCounterTransitionMap::ACTION_APPROVE_FROM_NEEDS_REVIEW,
-            ),
-        );
-        self::assertSame(
-            ['review' => -1, 'approved' => 1],
-            ContentProjectOpsCounterTransitionMap::deltas(
-                ContentProjectOpsCounterTransitionMap::ACTION_APPROVE,
-            ),
-        );
-        self::assertSame(
-            ['approved' => 1],
-            ContentProjectOpsCounterTransitionMap::deltas(
-                ContentProjectOpsCounterTransitionMap::ACTION_APPROVE_SELF_EDIT,
-            ),
-        );
-        self::assertSame(
-            ['approved' => -1, 'scheduled' => 1],
-            ContentProjectOpsCounterTransitionMap::deltas(
-                ContentProjectOpsCounterTransitionMap::ACTION_SCHEDULE,
-            ),
-        );
-        self::assertSame(
-            ['needs_review' => -1, 'scheduled' => 1],
-            ContentProjectOpsCounterTransitionMap::deltas(
-                ContentProjectOpsCounterTransitionMap::ACTION_SCHEDULE_FROM_NEEDS_REVIEW,
-            ),
-        );
-        self::assertSame(
-            ['review' => -1, 'scheduled' => 1],
-            ContentProjectOpsCounterTransitionMap::deltas(
-                ContentProjectOpsCounterTransitionMap::ACTION_SCHEDULE_FROM_REVIEW,
-            ),
-        );
+        self::assertSame([], ContentProjectOpsCounterTransitionMap::deltas(
+            ContentProjectOpsCounterTransitionMap::ACTION_CONTENT_MANAGER_HANDOFF,
+        ));
+        self::assertSame(['approved' => 1, 'needs_review' => -1, 'review' => 1], ContentProjectOpsCounterTransitionMap::deltas(
+            ContentProjectOpsCounterTransitionMap::ACTION_APPROVE_FROM_NEEDS_REVIEW,
+        ));
+        self::assertSame(['approved' => 1, 'needs_review' => -1, 'review' => 1], ContentProjectOpsCounterTransitionMap::deltas(
+            ContentProjectOpsCounterTransitionMap::ACTION_APPROVE,
+        ));
+        self::assertSame(['approved' => 1, 'needs_review' => -1, 'review' => 1], ContentProjectOpsCounterTransitionMap::deltas(
+            ContentProjectOpsCounterTransitionMap::ACTION_APPROVE_SELF_EDIT,
+        ));
+        self::assertSame(['approved' => -1, 'scheduled' => 1], ContentProjectOpsCounterTransitionMap::deltas(
+            ContentProjectOpsCounterTransitionMap::ACTION_SCHEDULE,
+        ));
+        self::assertSame(['scheduled' => 1], ContentProjectOpsCounterTransitionMap::deltas(
+            ContentProjectOpsCounterTransitionMap::ACTION_SCHEDULE_FROM_NEEDS_REVIEW,
+        ));
+        self::assertSame(['scheduled' => 1], ContentProjectOpsCounterTransitionMap::deltas(
+            ContentProjectOpsCounterTransitionMap::ACTION_SCHEDULE_FROM_REVIEW,
+        ));
     }
 
     public function test_approve_action_for_row_resolution(): void
@@ -378,7 +325,7 @@ final class ContentProjectRoleWorkflowContractTest extends TestCase
         $vi = (string) file_get_contents(LegacyAddonPath::resolve('lang/vi/filament.php'));
         self::assertStringContainsString("'ops_needs_review' => 'Needs Review'", $en);
         self::assertStringContainsString("'ops_in_review' => 'In Review'", $en);
-        self::assertStringContainsString('reporting badge only', $en);
+        self::assertStringContainsString('A normal save is not an approval.', $en);
         self::assertStringContainsString("'ops_needs_review' => 'Cáº§n biÃªn táº­p'", $vi);
         self::assertStringContainsString("'ops_in_review' => 'ÄÃ£ biÃªn táº­p'", $vi);
         self::assertStringContainsString('reporting badge', $vi);

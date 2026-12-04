@@ -19,78 +19,69 @@ use ReflectionClass;
 
 final class ContentProjectRecentlyCompletedTest extends TestCase
 {
+    /**
+     * @param  array<string, mixed>  $overrides
+     * @return array<string, mixed>
+     */
+    private static function generatedRow(array $overrides = []): array
+    {
+        return array_merge([
+            'task_status' => 'completed',
+            'type' => 'create',
+            'article_id' => 13626,
+            'generation_status' => 'completed',
+            'execution_status' => 'success',
+            'is_genuinely_running' => false,
+            'generation_completed_at' => '2026-08-01T10:00:00+00:00',
+            'review_status' => 'draft',
+        ], $overrides);
+    }
+
     public function test_running_item_not_in_needs_review(): void
     {
-        self::assertFalse(ContentProjectRecentlyCompletedDefinition::matches([
-            'generation_status' => 'completed',
-            'execution_status' => 'success',
-            'is_genuinely_running' => true,
-            'generation_completed_at' => '2026-08-01T10:00:00+00:00',
-            'viewed_generation_completed_at' => null,
-        ]));
+        self::assertFalse(ContentProjectRecentlyCompletedDefinition::matches(self::generatedRow([
+            'task_status' => 'writing',
+            'execution_status' => 'processing',
+            'generation_completed_at' => null,
+        ])));
     }
 
-    public function test_successful_unread_item_counts_as_needs_review(): void
+    public function test_successful_item_counts_as_needs_review(): void
     {
-        self::assertTrue(ContentProjectRecentlyCompletedDefinition::matches([
-            'generation_status' => 'completed',
-            'execution_status' => 'success',
-            'is_genuinely_running' => false,
-            'generation_completed_at' => '2026-08-01T10:00:00+00:00',
-            'viewed_generation_completed_at' => null,
-        ]));
+        self::assertTrue(ContentProjectRecentlyCompletedDefinition::matches(self::generatedRow()));
     }
 
-    public function test_viewed_same_completion_not_in_needs_review(): void
+    public function test_viewing_does_not_leave_needs_review(): void
     {
-        self::assertFalse(ContentProjectRecentlyCompletedDefinition::matches([
-            'generation_status' => 'completed',
-            'execution_status' => 'success',
-            'is_genuinely_running' => false,
-            'generation_completed_at' => '2026-08-01T10:00:00+00:00',
+        self::assertTrue(ContentProjectRecentlyCompletedDefinition::matches(self::generatedRow([
             'viewed_generation_completed_at' => '2026-08-01T10:00:00+00:00',
-        ]));
+        ])));
     }
 
-    public function test_rerun_after_view_returns_to_needs_review(): void
+    public function test_rerun_after_approval_returns_to_needs_review(): void
     {
-        self::assertTrue(ContentProjectRecentlyCompletedDefinition::matches([
-            'generation_status' => 'completed',
-            'execution_status' => 'success',
-            'is_genuinely_running' => false,
+        self::assertTrue(ContentProjectRecentlyCompletedDefinition::matches(self::generatedRow([
             'generation_completed_at' => '2026-08-02T12:00:00+00:00',
-            'viewed_generation_completed_at' => '2026-08-01T10:00:00+00:00',
-        ]));
+            'review_status' => 'approved',
+            'approval_at' => '2026-08-01T11:00:00+00:00',
+        ])));
     }
 
     public function test_failed_run_not_in_needs_review(): void
     {
-        self::assertFalse(ContentProjectRecentlyCompletedDefinition::matches([
+        self::assertFalse(ContentProjectRecentlyCompletedDefinition::matches(self::generatedRow([
+            'task_status' => 'failed',
             'generation_status' => 'failed',
             'execution_status' => 'failed',
-            'is_genuinely_running' => false,
-            'generation_completed_at' => '2026-08-01T10:00:00+00:00',
-            'viewed_generation_completed_at' => null,
-        ]));
+        ])));
     }
 
     public function test_latest_failed_even_with_older_success_not_in_needs_review(): void
     {
-        self::assertFalse(ContentProjectRecentlyCompletedDefinition::matches([
-            'generation_status' => 'failed',
+        // Acknowledged error flips task back to completed — latest attempt still failed.
+        self::assertFalse(ContentProjectRecentlyCompletedDefinition::matches(self::generatedRow([
             'execution_status' => 'failed',
-            'is_genuinely_running' => false,
-            'generation_completed_at' => null,
-            'viewed_generation_completed_at' => null,
-        ]));
-
-        self::assertFalse(ContentProjectRecentlyCompletedDefinition::matches([
-            'generation_status' => 'completed',
-            'execution_status' => 'failed',
-            'is_genuinely_running' => false,
-            'generation_completed_at' => '2026-08-01T10:00:00+00:00',
-            'viewed_generation_completed_at' => null,
-        ]));
+        ])));
     }
 
     public function test_filter_sort_newest_first(): void
@@ -107,25 +98,14 @@ final class ContentProjectRecentlyCompletedTest extends TestCase
         ));
     }
 
-    public function test_user_a_view_state_independent_of_user_b(): void
+    public function test_status_is_viewer_independent(): void
     {
-        $completed = '2026-08-01T10:00:00+00:00';
-        $forA = ContentProjectRecentlyCompletedDefinition::matches([
-            'generation_status' => 'completed',
-            'execution_status' => 'success',
-            'is_genuinely_running' => false,
-            'generation_completed_at' => $completed,
-            'viewed_generation_completed_at' => $completed,
-        ]);
-        $forB = ContentProjectRecentlyCompletedDefinition::matches([
-            'generation_status' => 'completed',
-            'execution_status' => 'success',
-            'is_genuinely_running' => false,
-            'generation_completed_at' => $completed,
-            'viewed_generation_completed_at' => null,
-        ]);
+        $forA = ContentProjectRecentlyCompletedDefinition::matches(self::generatedRow([
+            'viewed_generation_completed_at' => '2026-08-01T10:00:00+00:00',
+        ]));
+        $forB = ContentProjectRecentlyCompletedDefinition::matches(self::generatedRow());
 
-        self::assertFalse($forA);
+        self::assertTrue($forA);
         self::assertTrue($forB);
     }
 
@@ -166,7 +146,7 @@ final class ContentProjectRecentlyCompletedTest extends TestCase
     public function test_counter_transition_map_deltas(): void
     {
         self::assertSame(
-            ['needs_review' => -1],
+            [],
             ContentProjectOpsCounterTransitionMap::deltas(ContentProjectOpsCounterTransitionMap::ACTION_MARK_VIEWED),
         );
         self::assertSame(
@@ -178,11 +158,11 @@ final class ContentProjectRecentlyCompletedTest extends TestCase
             ContentProjectOpsCounterTransitionMap::deltas(ContentProjectOpsCounterTransitionMap::ACTION_ENQUEUE),
         );
         self::assertSame(
-            ['review' => -1, 'approved' => 1],
+            ['approved' => 1, 'needs_review' => -1, 'review' => 1],
             ContentProjectOpsCounterTransitionMap::deltas(ContentProjectOpsCounterTransitionMap::ACTION_APPROVE),
         );
         self::assertSame(
-            ['needs_review' => -1, 'review' => 1],
+            [],
             ContentProjectOpsCounterTransitionMap::deltas(ContentProjectOpsCounterTransitionMap::ACTION_CONTENT_MANAGER_HANDOFF),
         );
         self::assertSame([], ContentProjectOpsCounterTransitionMap::deltas('unknown'));

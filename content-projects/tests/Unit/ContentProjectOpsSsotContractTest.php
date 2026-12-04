@@ -23,7 +23,7 @@ use PHPUnit\Framework\TestCase;
 
 /**
  * SSOT: Summary bucket definitions â‰¡ list filter predicates.
- * Reporting chips hide after Approve/Schedule/Publish.
+ * Editorial status (Normal / Cần biên tập / Đã biên tập) changes only on Generate success / approval.
  */
 final class ContentProjectOpsSsotContractTest extends TestCase
 {
@@ -61,10 +61,15 @@ final class ContentProjectOpsSsotContractTest extends TestCase
                 'is_genuinely_running' => true,
                 'can_generate' => false,
             ])],
-            ['needs_review', $baseGen],
+            ['needs_review', array_merge($baseGen, [
+                'task_status' => 'completed',
+                'article_id' => 13626,
+            ])],
             ['in_review', array_merge($baseGen, [
-                'is_content_manager_reviewed' => true,
-                'content_manager_reviewed_at' => '2026-08-01T11:00:00+00:00',
+                'task_status' => 'completed',
+                'article_id' => 13626,
+                'review_status' => 'approved',
+                'approval_at' => '2026-08-01T11:00:00+00:00',
             ])],
             ['approved', array_merge($baseGen, [
                 'lifecycle' => 'approved',
@@ -113,30 +118,35 @@ final class ContentProjectOpsSsotContractTest extends TestCase
         self::assertSame(1, $counts[$cardKey] ?? 0, 'Summary count must be 1 for '.$filter);
     }
 
-    public function test_reporting_clears_after_approve_schedule_publish(): void
+    public function test_editorial_status_moves_only_on_approval(): void
     {
-        $stamped = [
-            'generation_status' => 'completed',
+        $generated = [
+            'task_status' => 'completed',
+            'article_id' => 13626,
             'execution_status' => 'success',
             'generation_completed_at' => '2026-08-01T10:00:00+00:00',
-            'is_content_manager_reviewed' => true,
-            'content_manager_reviewed_at' => '2026-08-01T11:00:00+00:00',
             'review_status' => 'draft',
             'lifecycle' => 'review',
             'queue_status' => 'none',
         ];
-        self::assertTrue(ContentProjectInReviewReportingDefinition::matches($stamped));
-        self::assertTrue(ContentProjectOpsStateClassifier::classify($stamped)['show_reporting_chip']);
+        self::assertTrue(ContentProjectRecentlyCompletedDefinition::matches($generated));
 
+        // Content Manager Save stamp is not an approval.
+        $saved = $generated + ['is_content_manager_reviewed' => true, 'content_manager_reviewed_at' => '2026-08-01T11:00:00+00:00'];
+        self::assertTrue(ContentProjectRecentlyCompletedDefinition::matches($saved));
+        self::assertFalse(ContentProjectInReviewReportingDefinition::matches($saved));
+
+        $approved = array_merge($generated, ['review_status' => 'approved', 'approval_at' => '2026-08-01T12:00:00+00:00']);
+        self::assertTrue(ContentProjectInReviewReportingDefinition::matches($approved));
+        self::assertSame('in_review', ContentProjectOpsStateClassifier::classify($approved)['reporting_key']);
+
+        // Schedule / publish never change the editorial status.
         foreach ([
-            ['lifecycle' => 'approved', 'review_status' => 'approved'],
             ['lifecycle' => 'waiting_publish', 'is_scheduled' => true, 'queue_status' => 'waiting'],
             ['lifecycle' => 'published', 'queue_status' => 'published', 'publish_published_at' => '2026-08-02T00:00:00+00:00'],
         ] as $overlay) {
-            $row = array_merge($stamped, $overlay);
-            self::assertFalse(ContentProjectRecentlyCompletedDefinition::matches($row));
-            self::assertFalse(ContentProjectInReviewReportingDefinition::matches($row));
-            self::assertFalse(ContentProjectOpsStateClassifier::classify($row)['show_reporting_chip']);
+            self::assertTrue(ContentProjectInReviewReportingDefinition::matches(array_merge($approved, $overlay)));
+            self::assertTrue(ContentProjectRecentlyCompletedDefinition::matches(array_merge($generated, $overlay)));
         }
     }
 

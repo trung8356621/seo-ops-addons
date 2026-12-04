@@ -24,6 +24,8 @@ use Omnichannel\Addons\ContentProjects\Support\ContentProject\ContentProjectFail
 use Omnichannel\Addons\ContentProjects\Support\ContentProject\ContentProjectFailureTypeMapper;
 use Omnichannel\Addons\ContentProjects\Support\ContentProject\ContentProjectInReviewReportingDefinition;
 use Omnichannel\Addons\ContentProjects\Support\ContentProject\ContentProjectLifecycle;
+use Omnichannel\Addons\ContentProjects\Support\ContentProject\ContentProjectEditorialEvidenceLoader;
+use Omnichannel\Addons\ContentProjects\Support\ContentProject\ContentProjectEditorialStatus;
 use Omnichannel\Addons\ContentProjects\Support\ContentProject\ContentProjectOpsStateClassifier;
 use Omnichannel\Addons\ContentProjects\Support\ContentProject\ContentProjectPublishedEvidence;
 use Omnichannel\Addons\ContentProjects\Support\ContentProject\ContentProjectRecentlyCompletedDefinition;
@@ -107,10 +109,12 @@ final class ContentProjectItemOperationsReadModel
 
         $viewerUserId = max(0, (int) ($filters['viewer_user_id'] ?? 0));
 
+        // Working set ∪ Publishing Queue: the editorial scope (Normal / Cần biên tập /
+        // Đã biên tập) covers every planned item, like the project listing. Queue rows are
+        // listed only under editorial filters, read-only (see below).
         $tasks = SeoProjectTask::query()
             ->where('project_id', $projectId)
             ->planned()
-            ->inContentProjectWorkingSet()
             ->with([
                 'article.articleMetas' => static fn ($q) => $q->whereIn('meta_key', [
                     'wp_featured_image_url',
@@ -185,6 +189,7 @@ final class ContentProjectItemOperationsReadModel
             ->values()
             ->all();
         $latestReviewByArticle = $this->latestHumanReviewsByArticleIds($articleIds);
+        $editorialByTask = ContentProjectEditorialEvidenceLoader::forTaskIds($taskIds);
 
         $rows = [];
         $index = 0;
@@ -206,7 +211,11 @@ final class ContentProjectItemOperationsReadModel
                 isset($generatePendingRunnable[$tid]),
                 isset($keywordDirtyByTask[$tid]),
                 $runtimeContext,
+                $editorialByTask[$tid] ?? null,
             );
+            if (! empty($row['in_publishing_queue'])) {
+                $row = self::readOnlyPublishingQueueRow($row);
+            }
             $latestReview = $articleId > 0 ? ($latestReviewByArticle[$articleId] ?? null) : null;
             if (is_array($latestReview)) {
                 $row['latest_review_note'] = $latestReview['note'];
@@ -224,6 +233,12 @@ final class ContentProjectItemOperationsReadModel
             $rows[] = $row;
         }
 
+        $allRows = $rows;
+        $rows = array_values(array_filter(
+            $allRows,
+            static fn (array $row): bool => empty($row['in_publishing_queue']),
+        ));
+
         $contentManager = $this->viewerIsContentManager($viewerUserId);
         $operationalRows = self::contentManagerOperationalRows($rows);
         $planningSummary = ContentProjectOpsStateClassifier::countSummary($rows);
@@ -237,23 +252,20 @@ final class ContentProjectItemOperationsReadModel
         $stats['runtime_revision'] = self::runtimeRevisionFingerprint($rows, $runtimeContext);
 
         // Badge SoT (B): project total INCLUDES items handed to Publishing Queue.
-        // Planner/Manager Normal = full working set. Content Manager Normal = operational list.
         $workingSetCount = count($rows);
-        $publishingQueueCount = SeoProjectTask::query()
-            ->where('project_id', $projectId)
-            ->planned()
-            ->inPublishingQueue()
-            ->count();
         $stats['working_set'] = $workingSetCount;
-        $stats['publishing_queue'] = $publishingQueueCount;
-        $stats['normal'] = $contentManager ? count($operationalRows) : $workingSetCount;
-        $stats['total_items'] = $workingSetCount + $publishingQueueCount;
-        // Đã biên tập = DISTINCT(stamped working-set ∪ publishing queue).
-        // Sets are disjoint (publishing_queued_at null vs not null) → safe sum.
-        $editedWorkingSet = (int) ($stats['waiting_review'] ?? 0);
-        $stats['waiting_review'] = $editedWorkingSet + $publishingQueueCount;
+        $stats['publishing_queue'] = count($allRows) - $workingSetCount;
+        $stats['total_items'] = count($allRows);
 
-        $listRows = $contentManager ? $operationalRows : $rows;
+        // Editorial counters: one status per item over the editorial scope (working set ∪
+        // Publishing Queue; Content Manager: planning-only tasks excluded). Disjoint; sum =
+        // scope size; identical to the listing and to the editorial filters below.
+        $editorialScope = $contentManager ? self::contentManagerOperationalRows($allRows) : $allRows;
+        $stats = self::applyEditorialCounts($stats, $editorialScope);
+
+        $listRows = self::isEditorialFilter($filters)
+            ? $editorialScope
+            : ($contentManager ? $operationalRows : $rows);
         $filtered = $this->applyFilters(collect($listRows), $filters);
         $generationFilter = trim((string) ($filters['generation'] ?? ''));
         if ($generationFilter === ContentProjectRecentlyCompletedDefinition::FILTER) {
@@ -426,6 +438,7 @@ final class ContentProjectItemOperationsReadModel
                 ->values()
                 ->all();
             $latestReviewByArticle = $this->latestHumanReviewsByArticleIds($articleIds);
+            $editorialByTask = ContentProjectEditorialEvidenceLoader::forTaskIds($projectTaskIds);
 
             foreach ($projectTasks as $task) {
                 if (! $task instanceof SeoProjectTask) {
@@ -445,6 +458,7 @@ final class ContentProjectItemOperationsReadModel
                     isset($generatePendingRunnable[$tid]),
                     isset($keywordDirtyByTask[$tid]),
                     $runtimeContext,
+                    $editorialByTask[$tid] ?? null,
                 );
 
                 $latestReview = $articleId > 0 ? ($latestReviewByArticle[$articleId] ?? null) : null;
@@ -490,9 +504,8 @@ final class ContentProjectItemOperationsReadModel
         $stats['total_items'] = $planningTotal;
         $stats['working_set'] = $planningTotal;
         $stats['publishing_queue'] = $publishingQueueCount;
-        $stats['normal'] = $contentManager ? count($operationalRows) : $planningTotal;
-
         $listRows = $contentManager ? $operationalRows : $rows;
+        $stats = self::applyEditorialCounts($stats, $listRows);
         $filtered = $this->applyFilters(collect($listRows), $filters);
         $generationFilter = trim((string) ($filters['generation'] ?? ''));
         if ($generationFilter === ContentProjectRecentlyCompletedDefinition::FILTER) {
@@ -844,6 +857,63 @@ final class ContentProjectItemOperationsReadModel
     }
 
     /**
+     * Editorial counters from {@see ContentProjectEditorialStatus} — never from workflow buckets.
+     *
+     * @param  array<string, mixed>  $stats
+     * @param  list<array<string, mixed>>  $scopeRows
+     * @return array<string, mixed>
+     */
+    private static function applyEditorialCounts(array $stats, array $scopeRows): array
+    {
+        $editorial = ContentProjectEditorialStatus::count($scopeRows);
+        $stats['editorial_scope'] = count($scopeRows);
+        $stats['normal'] = $editorial[ContentProjectEditorialStatus::NORMAL];
+        $stats['recently_completed'] = $editorial[ContentProjectEditorialStatus::NEEDS_EDITING];
+        $stats['waiting_review'] = $editorial[ContentProjectEditorialStatus::EDITED];
+
+        return $stats;
+    }
+
+    /**
+     * True when the list is filtered by an editorial status (Normal / Cần biên tập / Đã biên tập).
+     *
+     * @param  array<string, mixed>  $filters
+     */
+    private static function isEditorialFilter(array $filters): bool
+    {
+        foreach (['workflow', 'reporting', 'generation'] as $key) {
+            $value = trim((string) ($filters[$key] ?? ''));
+            if ($value !== '' && ContentProjectEditorialStatus::statusForFilterKey($value) !== null) {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    /**
+     * Publishing Queue items appear in editorial lists only to keep counters == filter results.
+     * They are owned by the Publishing Queue module, so Content Project actions stay off.
+     *
+     * @param  array<string, mixed>  $row
+     * @return array<string, mixed>
+     */
+    private static function readOnlyPublishingQueueRow(array $row): array
+    {
+        $row['is_publishing_queue_row'] = true;
+        $row['available_actions'] = [];
+        $row['can_generate'] = false;
+        $row['can_regen'] = false;
+        $row['can_run_again'] = false;
+        $row['can_send_to_publishing_queue'] = false;
+        $row['can_edit_keyword_override'] = false;
+        $row['can_skip_seo_audit'] = false;
+        $row['is_generate_pending_runnable'] = false;
+
+        return $row;
+    }
+
+    /**
      * Same predicate as the Content Manager item list: planning-only tasks stay out.
      *
      * @param  list<array<string, mixed>>  $rows
@@ -896,6 +966,7 @@ final class ContentProjectItemOperationsReadModel
         bool $isGeneratePendingRunnable = false,
         bool $isGenerationKeywordDirty = false,
         array $runtimeContext = [],
+        ?array $editorial = null,
     ): array {
         $tid = (int) $task->id;
         $article = $task->article;
@@ -1097,7 +1168,7 @@ final class ContentProjectItemOperationsReadModel
                 && ! $task->isGenerationBlocked(),
             'message' => is_string($message) ? $message : '',
             'current_error_source' => $state->currentErrorSource->value,
-            // Rows here always come from scopeInContentProjectWorkingSet() — kept explicit
+            // Rows come from the project planned scope (Publishing Queue rows flagged) — kept explicit
             // for eligibility computation and to stay a stable contract for consumers.
             'article_id' => $articleId > 0 ? $articleId : 0,
             'type' => $type,
@@ -1111,6 +1182,11 @@ final class ContentProjectItemOperationsReadModel
             'generation_block_reason' => $task->generation_block_reason !== null
                 ? (string) $task->generation_block_reason
                 : null,
+            // Editorial status SoT — same loader/resolver as Project listing + Agent.
+            'task_status' => (string) ($task->status ?? ''),
+            'task_created_at' => $editorial['task_created_at'] ?? $task->created_at?->toIso8601String(),
+            'approval_at' => $editorial['approval_at'] ?? null,
+            'editorial_status' => $editorial['editorial_status'] ?? null,
         ];
         $classified = ContentProjectOpsStateClassifier::classify($rowBase);
         // Generation badge SoT comes from partitioned evidence presenter (not membership-as-exec).
@@ -1218,6 +1294,9 @@ final class ContentProjectItemOperationsReadModel
             'is_content_manager_reviewed' => (bool) ($rowBase['is_content_manager_reviewed'] ?? false),
             'is_recently_completed' => $classified['is_needs_review'],
             'is_in_review_reporting' => $classified['is_in_review_reporting'],
+            'editorial_status' => $classified['editorial_status'],
+            'approval_at' => $rowBase['approval_at'],
+            'task_created_at' => $rowBase['task_created_at'],
             'show_reporting_chip' => $classified['show_reporting_chip'],
             'can_generate' => (bool) $rowBase['can_generate'],
             'is_generate_pending_runnable' => $isGeneratePendingRunnable,

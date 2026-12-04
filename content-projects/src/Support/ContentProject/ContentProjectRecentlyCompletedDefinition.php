@@ -5,11 +5,10 @@ declare(strict_types=1);
 namespace Omnichannel\Addons\ContentProjects\Support\ContentProject;
 
 /**
- * Reporting state — Needs Review.
+ * Editorial status "Cần biên tập" — thin adapter over {@see ContentProjectEditorialStatus}.
  *
- * AI generated AND Content Manager has not canonical-Saved.
- * Not generation. Not lifecycle. Not Schedule/Approve/Publish gate.
- * Auto-clears (does not match) once Approved / Scheduled / Published.
+ * Generated successfully for the current project job AND no valid approval for that job.
+ * Not per-viewer "unread" state, not Content Manager Save: one item, one editorial status.
  * Filter key `recently_completed` kept for query-string compatibility.
  */
 final class ContentProjectRecentlyCompletedDefinition
@@ -21,57 +20,7 @@ final class ContentProjectRecentlyCompletedDefinition
      */
     public static function matches(array $row): bool
     {
-        if (ContentProjectPublishedDefinition::matches($row)) {
-            return false;
-        }
-        if (ContentProjectScheduledDefinition::matches($row)) {
-            return false;
-        }
-        if (ContentProjectApprovedDefinition::matches($row)) {
-            return false;
-        }
-        if (! empty($row['is_genuinely_running'])) {
-            return false;
-        }
-
-        if (! empty($row['is_content_manager_reviewed'])) {
-            return false;
-        }
-
-        $cmReviewedAt = trim((string) ($row['content_manager_reviewed_at'] ?? ''));
-        if ($cmReviewedAt !== '') {
-            return false;
-        }
-
-        $reviewStatus = strtolower(trim((string) ($row['review_status'] ?? '')));
-        if (in_array($reviewStatus, ['pending_review', 'approved', 'archived'], true)) {
-            return false;
-        }
-
-        $generationStatus = strtolower(trim((string) ($row['generation_status'] ?? '')));
-        if ($generationStatus === 'reviewing') {
-            return false;
-        }
-        if ($generationStatus !== 'completed') {
-            return false;
-        }
-
-        $executionStatus = strtolower(trim((string) ($row['execution_status'] ?? '')));
-        if (! in_array($executionStatus, ['success', 'completed'], true)) {
-            return false;
-        }
-
-        $completedAt = self::parseTimestamp($row['generation_completed_at'] ?? null);
-        if ($completedAt === null) {
-            return false;
-        }
-
-        $viewedAt = self::parseTimestamp($row['viewed_generation_completed_at'] ?? null);
-        if ($viewedAt === null) {
-            return true;
-        }
-
-        return $completedAt->gt($viewedAt);
+        return ContentProjectEditorialStatus::resolve($row) === ContentProjectEditorialStatus::NEEDS_EDITING;
     }
 
     public static function parseTimestamp(mixed $value): ?\Carbon\CarbonInterface

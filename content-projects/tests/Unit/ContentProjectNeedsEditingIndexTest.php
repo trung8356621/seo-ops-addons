@@ -15,18 +15,22 @@ use ReflectionClass;
 
 final class ContentProjectNeedsEditingIndexTest extends TestCase
 {
-    public function test_reviewed_save_clears_listing_detail_and_agent_outstanding_together(): void
+    public function test_approval_clears_listing_detail_and_agent_outstanding_together(): void
     {
         $waiting = $this->row(null);
-        $reviewed = $this->row('2026-09-21 09:00:00');
+        $cmSaved = $this->row('2026-09-21 09:00:00');
+        $approved = $this->row(null, 'approved', '2026-09-21 10:00:00');
 
         self::assertTrue(ContentProjectRecentlyCompletedDefinition::matches($waiting));
         self::assertTrue(ContentProjectNeedsEditingIndex::isOutstanding($waiting));
         self::assertTrue(WorkStatsTaskLedger::isOutstanding($waiting));
 
-        self::assertFalse(ContentProjectRecentlyCompletedDefinition::matches($reviewed));
-        self::assertFalse(ContentProjectNeedsEditingIndex::isOutstanding($reviewed));
-        self::assertFalse(WorkStatsTaskLedger::isOutstanding($reviewed));
+        // Content Manager Save is not an approval.
+        self::assertTrue(ContentProjectNeedsEditingIndex::isOutstanding($cmSaved));
+
+        self::assertFalse(ContentProjectRecentlyCompletedDefinition::matches($approved));
+        self::assertFalse(ContentProjectNeedsEditingIndex::isOutstanding($approved));
+        self::assertFalse(WorkStatsTaskLedger::isOutstanding($approved));
     }
 
     public function test_skipped_generation_is_not_needs_editing(): void
@@ -61,22 +65,24 @@ final class ContentProjectNeedsEditingIndexTest extends TestCase
         self::assertStringContainsString('displayGeneratedCount()', $resource);
         self::assertStringContainsString('ops_needs_review_count', $resource);
         self::assertStringContainsString('ContentProjectEditorialListIndex::countsByProject', $list);
-        self::assertStringContainsString('ContentProjectNeedsEditingIndex::evidenceRow', $index);
+        self::assertStringContainsString('ContentProjectEditorialEvidenceLoader::forTaskIds', $index);
         self::assertStringContainsString('ops_needs_review_count', $list);
     }
 
     /**
      * @return array<string, mixed>
      */
-    private function row(?string $reviewedAt): array
+    private function row(?string $reviewedAt, ?string $reviewStatus = null, ?string $approvalAt = null): array
     {
         $row = ContentProjectNeedsEditingIndex::evidenceRow(
             SeoProjectTask::STATUS_COMPLETED,
             ['status' => 'success', 'finished_at' => '2026-09-20 17:22:39'],
             $reviewedAt,
+            $reviewStatus,
             null,
             null,
-            null,
+            articleId: 13862,
+            approvalAt: $approvalAt,
         );
         $row['task_status'] = SeoProjectTask::STATUS_COMPLETED;
 

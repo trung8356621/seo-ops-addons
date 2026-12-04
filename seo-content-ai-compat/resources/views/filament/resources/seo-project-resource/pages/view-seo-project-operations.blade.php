@@ -794,39 +794,16 @@
                 if (this.claimBusy[tid]) return;
                 this.claimBusy = { ...this.claimBusy, [tid]: true };
 
-                const deltas = this.transitionMap.mark_viewed || { needs_review: -1 };
-                const operationId = 'mark-viewed-' + tid + '-' + this.nowMs();
-                const claimPromise = $wire.claimNeedsReviewItem(tid, !!isNeedsReview);
-
+                // Opening an article is NOT an editorial transition: the item stays in
+                // Cần biên tập until it is approved (ContentProjectEditorialStatus).
+                // The page re-syncs counters when the user returns (pageshow/visibility).
                 try {
-                    if (isNeedsReview) {
-                        if (this.onNeedsReviewFilter) {
-                            this.beginRowExit(tid);
-                        }
-                        await this.wait(this.reducedMotion() ? 80 : 150);
-                        this.registerPendingTransition({
-                            operationId,
-                            itemId: tid,
-                            action: 'mark_viewed',
-                            deltas,
-                        });
-                        if (this.onNeedsReviewFilter) {
-                            this.markRowRemoved(tid);
-                            try { await $wire.persistOptimisticRemovals([tid]); } catch (e) {}
-                        }
-                    }
-
-                    const result = await claimPromise;
+                    const result = await $wire.claimNeedsReviewItem(tid, !!isNeedsReview);
                     if (! result?.ok) {
                         throw new Error('claim_failed');
                     }
+                    this.markDirty();
                 } catch (e) {
-                    if (isNeedsReview) {
-                        this.rollbackPendingByOperationIds([operationId]);
-                        this.unmarkRowRemoved(tid);
-                        try { await $wire.clearOptimisticRemovals([tid]); } catch (err) {}
-                        await this.rollbackRowExit(tid);
-                    }
                     await this.notifyFailure();
                 } finally {
                     const busy = { ...this.claimBusy };
@@ -839,7 +816,7 @@
                 const taskIds = Array.isArray(detail?.taskIds) ? detail.taskIds : [];
                 const deltas = detail?.deltas || this.transitionMap[action] || {};
                 const baseOperationId = String(detail?.operationId || ('cp-op-' + this.nowMs()));
-                const shouldExit = ['approve', 'approve_from_needs_review', 'approve_self_edit', 'schedule', 'schedule_from_needs_review', 'schedule_from_review', 'mark_viewed', 'content_manager_handoff', 'debug_published_to_scheduled', 'debug_published_to_approved', 'debug_scheduled_to_approved', 'debug_approved_to_scheduled', 'debug_approved_to_published', 'debug_scheduled_to_published'].includes(action);
+                const shouldExit = ['approve', 'approve_from_needs_review', 'approve_self_edit', 'schedule', 'schedule_from_needs_review', 'schedule_from_review', 'debug_published_to_scheduled', 'debug_published_to_approved', 'debug_scheduled_to_approved', 'debug_approved_to_scheduled', 'debug_approved_to_published', 'debug_scheduled_to_published'].includes(action);
                 const ids = [];
 
                 for (const rawId of taskIds) {
@@ -1104,25 +1081,7 @@
                     </label>
                 </div>
             @endif
-            @if ($onNeedsReviewFilter)
-                <div class="mt-2 flex flex-wrap items-center gap-2">
-                    <button
-                        type="button"
-                        wire:click="markAllRecentlyCompletedViewed"
-                        wire:confirm="{{ __('seo-content-ai::filament.projects.ops_mark_all_viewed_confirm') }}"
-                        wire:loading.attr="disabled"
-                        wire:target="markAllRecentlyCompletedViewed"
-                        class="fi-btn fi-btn-color-gray fi-size-sm inline-flex items-center gap-1"
-                    >
-                        <x-filament::icon wire:loading.remove wire:target="markAllRecentlyCompletedViewed" icon="heroicon-o-check-circle" class="h-4 w-4" />
-                        <svg wire:loading wire:target="markAllRecentlyCompletedViewed" class="h-4 w-4 animate-spin" xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24" aria-hidden="true">
-                            <circle class="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" stroke-width="4"></circle>
-                            <path class="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8v4a4 4 0 00-4 4H4z"></path>
-                        </svg>
-                        <span>{{ __('seo-content-ai::filament.projects.ops_mark_all_viewed') }}</span>
-                    </button>
-                </div>
-            @endif
+            {{-- "Mark all viewed" removed: viewing never changes the editorial status (only approval does). --}}
             @if ($cmOps && $onNeedsReviewFilter && (int) ($summarySnapshot['needs_review'] ?? 0) === 0)
                 <p class="mt-2 text-sm text-gray-500 dark:text-gray-400">{{ __('seo-content-ai::filament.projects.ops_needs_review_empty') }}</p>
             @endif

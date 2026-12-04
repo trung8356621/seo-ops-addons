@@ -124,12 +124,27 @@ final class ArticleReviewService
                 if ($current === ArticleReviewStatus::Approved) {
                     $this->applyApprovalSideEffects($locked, true);
 
+                    // Re-approval is an independent, append-only event (same as Article Editor
+                    // "Duyệt lại"). It is the approval evidence Content Project uses to mark the
+                    // current job "Đã biên tập" (e.g. a Rewrite of an already-approved article).
+                    $review = SeoArticleReview::query()->create([
+                        'article_id' => (int) $locked->getKey(),
+                        'action_type' => ArticleReviewActionType::Approve->value,
+                        'from_status' => $current->value,
+                        'to_status' => $current->value,
+                        'reviewer_id' => (int) $user->id,
+                        'reviewer_role' => SeoAccessControl::effectiveRole(),
+                        'note' => $normalizedNote !== null
+                            ? $normalizedNote
+                            : 'ensureApproved:'.$source,
+                    ]);
+
                     $article->setRawAttributes($locked->getAttributes());
                     $article->syncOriginal();
 
                     return [
                         'already_approved' => true,
-                        'review' => null,
+                        'review' => $review,
                         'status' => $current,
                     ];
                 }

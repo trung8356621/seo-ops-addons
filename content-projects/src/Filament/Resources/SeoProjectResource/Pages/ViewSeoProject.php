@@ -659,11 +659,8 @@ class ViewSeoProject extends Page
             return 'review';
         }
 
-        // No filter active at all — Normal (full working set) is the implicit default view.
-        if (! $this->hasActiveFilters) {
-            return 'normal';
-        }
-
+        // No filter = full working set. Normal is an editorial status (chưa Generate),
+        // so no card is highlighted for the unfiltered list.
         return '';
     }
 
@@ -1054,10 +1051,10 @@ class ViewSeoProject extends Page
         $this->resetClientOptimisticHints();
 
         match ($card) {
-            // Normal = full working set — clearFilters(false) above already reset
-            // workflowFilter to '' so every working-set row shows. 'draft' kept as
-            // legacy alias (same clears-filters behavior).
-            'normal', 'draft' => null,
+            // Normal = editorial status "chưa Generate" (ContentProjectEditorialStatus).
+            // 'draft' kept as legacy alias. 'all' clears to the full working set.
+            'normal', 'draft' => $this->workflowFilter = 'normal',
+            'all' => null,
             'pending' => $this->workflowFilter = 'pending',
             'recently_completed' => $this->workflowFilter = ContentProjectRecentlyCompletedDefinition::FILTER,
             'failed' => $this->failedOnly = true,

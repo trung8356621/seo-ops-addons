@@ -7,7 +7,7 @@ namespace Omnichannel\Addons\AgentRuntime\Access;
 use Omnichannel\Addons\ContentProjects\Support\ContentProject\ContentProjectNeedsEditingIndex;
 
 /**
- * Outstanding assigned work is the Content Project "Cần biên tập" card.
+ * Outstanding assigned work is the Content Project "Cần biên tập" editorial status.
  * Matching lives in {@see ContentProjectNeedsEditingIndex}.
  */
 final class WorkStatsTaskLedger
@@ -26,6 +26,9 @@ final class WorkStatsTaskLedger
         ?string $publishQueueStatus = null,
         ?string $publishPublishedAt = null,
         ?string $publishingQueuedAt = null,
+        int $articleId = 0,
+        ?string $approvalAt = null,
+        ?string $taskCreatedAt = null,
     ): array {
         return ContentProjectNeedsEditingIndex::evidenceRow(
             $taskStatus,
@@ -37,6 +40,9 @@ final class WorkStatsTaskLedger
             $publishQueueStatus,
             $publishPublishedAt,
             $publishingQueuedAt,
+            $articleId,
+            $approvalAt,
+            $taskCreatedAt,
         );
     }
 

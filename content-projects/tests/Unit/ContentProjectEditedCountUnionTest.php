@@ -11,125 +11,98 @@ use PHPUnit\Framework\TestCase;
 use ReflectionClass;
 
 /**
- * CP-04: edited = DISTINCT(stamped ∪ publishing_queue); working set ∩ queue = ∅.
+ * Đã biên tập = approval valid for the job. Publishing Queue membership and the Content
+ * Manager Save stamp are workflow facts, not approvals. Queue items stay in the editorial
+ * scope (counted once) so the three editorial counters sum to the project total.
  */
 final class ContentProjectEditedCountUnionTest extends TestCase
 {
-    public function test_queue_membership_counts_as_edited_without_stamp(): void
+    /**
+     * @return array<string, mixed>
+     */
+    private static function generated(array $overrides = []): array
     {
-        $queued = [
+        return array_merge([
+            'task_status' => 'completed',
+            'article_id' => 13626,
             'generation_status' => 'completed',
             'execution_status' => 'success',
-            'is_content_manager_reviewed' => false,
-            'content_manager_reviewed_at' => null,
-            'in_publishing_queue' => true,
-            'publishing_queued_at' => '2026-11-01T00:00:00+00:00',
+            'generation_completed_at' => '2026-11-01T00:00:00+00:00',
             'review_status' => 'draft',
             'lifecycle' => 'review',
             'queue_status' => 'none',
-        ];
-        self::assertTrue(ContentProjectInReviewReportingDefinition::matches($queued));
-        self::assertSame(
-            ContentProjectOpsStateClassifier::BUCKET_IN_REVIEW,
-            ContentProjectOpsStateClassifier::classify($queued)['summary_bucket'],
-        );
+        ], $overrides);
     }
 
-    public function test_queue_waiting_status_still_counts_as_edited_not_scheduled_bucket(): void
+    public function test_queue_membership_alone_is_not_edited(): void
     {
-        // Production bug: queue_status=waiting matched Scheduled before In Review → list KPI=2.
-        $queuedWaiting = [
-            'generation_status' => 'completed',
-            'is_content_manager_reviewed' => false,
+        $queued = self::generated([
             'in_publishing_queue' => true,
-            'publishing_queued_at' => '2026-11-01T00:00:00+00:00',
-            'review_status' => 'draft',
-            'lifecycle' => 'review',
+            'publishing_queued_at' => '2026-11-02T00:00:00+00:00',
+        ]);
+        self::assertFalse(ContentProjectInReviewReportingDefinition::matches($queued));
+        self::assertSame('needs_editing', ContentProjectOpsStateClassifier::classify($queued)['editorial_status']);
+    }
+
+    public function test_approved_queue_item_counts_as_edited_even_when_queue_waiting(): void
+    {
+        $queuedWaiting = self::generated([
+            'in_publishing_queue' => true,
+            'publishing_queued_at' => '2026-11-02T00:00:00+00:00',
             'queue_status' => 'waiting',
-        ];
+            'review_status' => 'approved',
+            'approval_at' => '2026-11-01T08:00:00+00:00',
+        ]);
         self::assertTrue(ContentProjectInReviewReportingDefinition::matches($queuedWaiting));
-        self::assertSame(
-            ContentProjectOpsStateClassifier::BUCKET_IN_REVIEW,
-            ContentProjectOpsStateClassifier::classify($queuedWaiting)['summary_bucket'],
-        );
-        self::assertNotSame(
-            ContentProjectOpsStateClassifier::BUCKET_SCHEDULED,
-            ContentProjectOpsStateClassifier::classify($queuedWaiting)['summary_bucket'],
-        );
+        self::assertSame(1, ContentProjectOpsStateClassifier::countSummary([$queuedWaiting])['waiting_review']);
     }
 
-    public function test_editorial_list_index_counts_queue_without_classifier(): void
+    public function test_cm_stamp_without_approval_is_not_edited(): void
     {
-        $src = (string) file_get_contents(
-            (string) (new ReflectionClass(\Omnichannel\Addons\ContentProjects\Support\ContentProject\ContentProjectEditorialListIndex::class))->getFileName(),
-        );
-        self::assertStringContainsString('Do NOT route queue rows through OpsStateClassifier', $src);
-        self::assertStringContainsString('if (! $inWorkingSet)', $src);
-        self::assertStringContainsString("\$counts[\$projectId]['review']++", $src);
-    }
-
-    public function test_stamped_without_queue_counts_as_edited(): void
-    {
-        $stamped = [
-            'generation_status' => 'completed',
+        self::assertFalse(ContentProjectInReviewReportingDefinition::matches(self::generated([
             'is_content_manager_reviewed' => true,
             'content_manager_reviewed_at' => '2026-11-01T00:00:00+00:00',
-            'in_publishing_queue' => false,
-            'review_status' => 'draft',
-            'lifecycle' => 'review',
-            'queue_status' => 'none',
+        ])));
+    }
+
+    public function test_repeated_approval_counts_one_item(): void
+    {
+        // Approval history size is not an input; newest approval evidence only.
+        $row = self::generated(['review_status' => 'approved', 'approval_at' => '2026-11-05T00:00:00+00:00']);
+        $counts = ContentProjectOpsStateClassifier::countSummary([$row]);
+        self::assertSame(1, $counts['waiting_review']);
+        self::assertSame(0, $counts['recently_completed']);
+        self::assertSame(0, $counts['normal']);
+    }
+
+    public function test_counters_are_disjoint_and_sum_to_scope(): void
+    {
+        $rows = [
+            ['task_status' => 'pending', 'type' => 'create', 'article_id' => 0],
+            self::generated(),
+            self::generated(['task_status' => 'failed', 'execution_status' => 'failed', 'generation_completed_at' => null]),
+            self::generated(['review_status' => 'approved', 'approval_at' => '2026-11-03T00:00:00+00:00']),
+            self::generated(['in_publishing_queue' => true, 'publishing_queued_at' => '2026-11-02T00:00:00+00:00']),
         ];
-        self::assertTrue(ContentProjectInReviewReportingDefinition::matches($stamped));
+        $counts = ContentProjectOpsStateClassifier::countSummary($rows);
+        self::assertSame(2, $counts['normal']);
+        self::assertSame(2, $counts['recently_completed']);
+        self::assertSame(1, $counts['waiting_review']);
+        self::assertSame(count($rows), $counts['normal'] + $counts['recently_completed'] + $counts['waiting_review']);
+        foreach (['normal', 'needs_review', 'in_review'] as $filter) {
+            $matched = array_filter($rows, static fn (array $r): bool => ContentProjectOpsStateClassifier::matchesSummaryFilter($r, $filter));
+            $key = ['normal' => 'normal', 'needs_review' => 'recently_completed', 'in_review' => 'waiting_review'][$filter];
+            self::assertCount($counts[$key], $matched, 'filter == counter for '.$filter);
+        }
     }
 
-    public function test_neither_stamp_nor_queue_is_not_edited(): void
-    {
-        self::assertFalse(ContentProjectInReviewReportingDefinition::matches([
-            'generation_status' => 'completed',
-            'is_content_manager_reviewed' => false,
-            'in_publishing_queue' => false,
-            'publishing_queued_at' => null,
-            'review_status' => 'draft',
-            'lifecycle' => 'review',
-            'queue_status' => 'none',
-        ]));
-    }
-
-    public function test_union_math_for_project_2509_shape(): void
-    {
-        // 27 queue + 0 stamped working-set + 3 unedited working-set → edited=27
-        $editedWorking = 0;
-        $queue = 27;
-        self::assertSame(27, $editedWorking + $queue);
-
-        // stamped in working set + same item cannot also be in queue (disjoint)
-        self::assertSame(1, 1 + 0);
-        // stamped working-set only
-        self::assertSame(1, 1 + 0);
-    }
-
-    public function test_detail_read_model_adds_queue_into_waiting_review(): void
+    public function test_detail_read_model_counts_editorial_over_working_set_and_queue(): void
     {
         $src = (string) file_get_contents(
             (string) (new ReflectionClass(ContentProjectItemOperationsReadModel::class))->getFileName(),
         );
-        self::assertStringContainsString("\$stats['waiting_review'] = \$editedWorkingSet + \$publishingQueueCount", $src);
-        self::assertStringContainsString('publishingQueueCount', $src);
-    }
-
-    public function test_stamped_and_queued_row_still_counts_once_in_classifier(): void
-    {
-        $row = [
-            'generation_status' => 'completed',
-            'is_content_manager_reviewed' => true,
-            'content_manager_reviewed_at' => '2026-11-01T00:00:00+00:00',
-            'in_publishing_queue' => true,
-            'publishing_queued_at' => '2026-11-02T00:00:00+00:00',
-            'review_status' => 'draft',
-            'lifecycle' => 'review',
-            'queue_status' => 'none',
-        ];
-        $counts = ContentProjectOpsStateClassifier::countSummary([$row]);
-        self::assertSame(1, $counts['waiting_review']);
+        self::assertStringContainsString('ContentProjectEditorialEvidenceLoader::forTaskIds', $src);
+        self::assertStringContainsString('readOnlyPublishingQueueRow', $src);
+        self::assertStringNotContainsString('$editedWorkingSet + $publishingQueueCount', $src);
     }
 }

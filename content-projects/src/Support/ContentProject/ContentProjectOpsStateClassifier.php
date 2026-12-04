@@ -16,6 +16,10 @@ use Omnichannel\Addons\ContentProjects\Models\SeoProjectTask;
  *
  * Summary cards (UX): Draft, Pending, Needs Review, In Review, Scheduled, Published, Failed.
  * Approved kept as internal bucket only — not an active workflow card.
+ *
+ * Editorial counters (Normal / Cần biên tập / Đã biên tập) are NOT summary buckets: every
+ * item has exactly one editorial status from {@see ContentProjectEditorialStatus}, counted
+ * independently of the workflow bucket (a Failed or Published item still has one).
  */
 final class ContentProjectOpsStateClassifier
 {
@@ -91,10 +95,13 @@ final class ContentProjectOpsStateClassifier
      *     is_scheduled_canonical: bool,
      *     is_approved_canonical: bool,
      *     is_failed_ops: bool,
+     *     editorial_status: string,
      * }
      */
     public static function classify(array $row): array
     {
+        $editorial = ContentProjectEditorialStatus::resolve($row);
+        $row['editorial_status'] = $editorial;
         $published = ContentProjectPublishedDefinition::matches($row);
         $inPublishingQueue = ContentProjectInReviewReportingDefinition::inPublishingQueue($row);
         $scheduled = ContentProjectScheduledDefinition::matches($row);
@@ -146,6 +153,7 @@ final class ContentProjectOpsStateClassifier
             'is_scheduled_canonical' => $scheduled,
             'is_approved_canonical' => $approved,
             'is_failed_ops' => $failed,
+            'editorial_status' => $editorial,
         ];
     }
 
@@ -157,7 +165,7 @@ final class ContentProjectOpsStateClassifier
     {
         $counts = [
             'total_items' => count($rows),
-            'normal' => count($rows),
+            'normal' => 0,
             'draft' => 0,
             'pending' => 0,
             'recently_completed' => 0,
@@ -172,11 +180,16 @@ final class ContentProjectOpsStateClassifier
 
         foreach ($rows as $row) {
             $c = self::classify($row);
+            // Editorial counters: one status per item, disjoint, sum = count($rows).
+            match ($c['editorial_status']) {
+                ContentProjectEditorialStatus::EDITED => $counts['waiting_review']++,
+                ContentProjectEditorialStatus::NEEDS_EDITING => $counts['recently_completed']++,
+                default => $counts['normal']++,
+            };
             match ($c['summary_bucket']) {
                 self::BUCKET_DRAFT => $counts['draft']++,
                 self::BUCKET_PENDING => $counts['pending']++,
-                self::BUCKET_NEEDS_REVIEW => $counts['recently_completed']++,
-                self::BUCKET_IN_REVIEW => $counts['waiting_review']++,
+                self::BUCKET_NEEDS_REVIEW, self::BUCKET_IN_REVIEW => null,
                 self::BUCKET_APPROVED => $counts['approved']++,
                 self::BUCKET_SCHEDULED => $counts['waiting_publish']++,
                 self::BUCKET_PUBLISHED => $counts['published']++,
@@ -200,18 +213,20 @@ final class ContentProjectOpsStateClassifier
     public static function matchesSummaryFilter(array $row, string $cardOrFilter): bool
     {
         $card = strtolower(trim($cardOrFilter));
-        // Normal = whole Content Project working set (not lifecycle, not never-generated only).
-        // 'draft' kept as legacy alias — same match-all semantics as Normal.
-        if ($card === '' || $card === 'all' || $card === 'total' || $card === 'normal' || $card === 'draft') {
+        if ($card === '' || $card === 'all' || $card === 'total') {
             return true;
+        }
+
+        // Editorial cards (Normal / Cần biên tập / Đã biên tập) — same resolver as the counters.
+        $editorial = ContentProjectEditorialStatus::statusForFilterKey($card);
+        if ($editorial !== null) {
+            return ContentProjectEditorialStatus::resolve($row) === $editorial;
         }
 
         $c = self::classify($row);
 
         return match ($card) {
             'pending', ContentProjectPendingOpsDefinition::FILTER => $c['is_pending_ops'],
-            'recently_completed', 'needs_review', ContentProjectRecentlyCompletedDefinition::FILTER => $c['is_needs_review'],
-            'review', 'in_review', ContentProjectInReviewReportingDefinition::FILTER => $c['is_in_review_reporting'],
             'approved', ContentProjectApprovedDefinition::FILTER => $c['is_approved_canonical'],
             'scheduled', 'waiting_publish', ContentProjectScheduledDefinition::FILTER => $c['is_scheduled_canonical'],
             'published', ContentProjectPublishedDefinition::FILTER => $c['is_published_canonical'],

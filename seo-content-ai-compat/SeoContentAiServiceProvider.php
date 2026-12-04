@@ -514,6 +514,7 @@ class SeoContentAiServiceProvider extends ServiceProvider implements DeclaresDat
                 \Omnichannel\Addons\Commerce\Console\ReportIsReviewedCutoverCommand::class,
                 \Omnichannel\Addons\ContentProjects\Console\ReportSeoProjectTaskStatusCommand::class,
                 \Omnichannel\Addons\ContentProjects\Console\RepairArchivedArticleActiveTasksCommand::class,
+                \Omnichannel\Addons\ContentProjects\Console\ReportContentProjectEditorialStatusCommand::class,
                 \Omnichannel\Addons\ContentProjects\Console\AssignWorkflowExecutionRolesCommand::class,
                 \Omnichannel\Addons\ContentProjects\Console\WorkflowDoctorCommand::class,
                 \Omnichannel\Addons\AiPrompt\Console\InstallDefaultImprovePromptCommand::class,

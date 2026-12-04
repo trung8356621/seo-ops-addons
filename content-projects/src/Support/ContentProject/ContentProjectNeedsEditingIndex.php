@@ -4,17 +4,14 @@ declare(strict_types=1);
 
 namespace Omnichannel\Addons\ContentProjects\Support\ContentProject;
 
-use Omnichannel\Addons\Content\Models\SeoArticle;
-use Omnichannel\Addons\ContentProjects\Models\SeoContentProjectItemGenerationReadState;
-use Omnichannel\Addons\ContentProjects\Models\SeoProjectRunItem;
 use Omnichannel\Addons\ContentProjects\Models\SeoProjectTask;
-use Omnichannel\Addons\WordPress\Models\WordpressArticleLink;
 
 /**
  * Batch projection of the Content Project "Cần biên tập" card.
  *
- * Listing counts and Agent outstanding both call this. The match itself stays
- * {@see ContentProjectRecentlyCompletedDefinition::matches()}.
+ * Agent outstanding work calls this. Status comes from
+ * {@see ContentProjectEditorialEvidenceLoader} + {@see ContentProjectEditorialStatus},
+ * the same pair Project listing and Project detail use.
  */
 final class ContentProjectNeedsEditingIndex
 {
@@ -32,6 +29,9 @@ final class ContentProjectNeedsEditingIndex
         ?string $publishQueueStatus = null,
         ?string $publishPublishedAt = null,
         ?string $publishingQueuedAt = null,
+        int $articleId = 0,
+        ?string $approvalAt = null,
+        ?string $taskCreatedAt = null,
     ): array {
         $presented = ContentProjectItemOpsEvidencePresenter::present(
             $taskStatus,
@@ -62,6 +62,11 @@ final class ContentProjectNeedsEditingIndex
             'publish_published_at' => $publishPublishedAt,
             'publishing_queued_at' => $publishingQueuedAt,
             'has_published_revision' => false,
+            // Editorial resolver inputs (ContentProjectEditorialStatus).
+            'task_status' => $taskStatus,
+            'article_id' => $articleId,
+            'approval_at' => $approvalAt,
+            'task_created_at' => $taskCreatedAt,
         ];
     }
 
@@ -82,6 +87,9 @@ final class ContentProjectNeedsEditingIndex
     }
 
     /**
+     * Tasks whose editorial status is "Cần biên tập" ({@see ContentProjectEditorialStatus}),
+     * resolved through the same loader as Project listing and Project detail.
+     *
      * @param  list<SeoProjectTask>  $tasks
      * @param  list<int>  $projectIds
      * @return list<int>
@@ -102,77 +110,11 @@ final class ContentProjectNeedsEditingIndex
             return [];
         }
 
-        $taskIds = array_keys($candidates);
-        $articleIds = [];
-        foreach ($candidates as $task) {
-            $articleId = (int) ($task->article_id ?? 0);
-            if ($articleId > 0) {
-                $articleIds[$articleId] = $articleId;
-            }
-        }
-
-        $reviewByArticle = [];
-        if ($articleIds !== []) {
-            foreach (SeoArticle::query()->whereIn('id', array_values($articleIds))->get(['id', 'review_status']) as $article) {
-                $reviewByArticle[(int) $article->id] = (string) ($article->review_status ?? '');
-            }
-        }
-        $observedByArticle = [];
-        if ($articleIds !== []) {
-            foreach (WordpressArticleLink::query()->whereIn('article_id', array_values($articleIds))->get(['article_id', 'observed_post_status']) as $link) {
-                $observedByArticle[(int) $link->article_id] = (string) ($link->observed_post_status ?? '');
-            }
-        }
-        $viewedByTask = [];
-        if ($viewerId > 0) {
-            foreach (SeoContentProjectItemGenerationReadState::query()
-                ->where('user_id', $viewerId)
-                ->whereIn('project_item_id', $taskIds)
-                ->get(['project_item_id', 'viewed_generation_completed_at']) as $state) {
-                $viewed = $state->viewed_generation_completed_at;
-                $viewedByTask[(int) $state->project_item_id] = $viewed instanceof \DateTimeInterface
-                    ? $viewed->format('Y-m-d H:i:s')
-                    : null;
-            }
-        }
-
-        $items = [];
-        foreach (SeoProjectRunItem::query()
-            ->whereIn('task_id', $taskIds)
-            ->orderByDesc('id')
-            ->get(['id', 'task_id', 'run_id', 'status', 'finished_at', 'started_at']) as $item) {
-            $finished = $item->finished_at;
-            $items[] = [
-                'id' => (int) $item->id,
-                'task_id' => (int) $item->task_id,
-                'run_id' => (int) $item->run_id,
-                'status' => (string) $item->status,
-                'finished_at' => $finished instanceof \DateTimeInterface ? $finished->format('Y-m-d H:i:s') : null,
-                'started_at' => $item->started_at instanceof \DateTimeInterface ? $item->started_at->format('Y-m-d H:i:s') : null,
-                'lazy_bulk' => false,
-            ];
-        }
-        $latest = ContentProjectRunItemEvidenceIndex::partition($items, null, null)['latest_execution_by_task'];
-
+        $evidence = ContentProjectEditorialEvidenceLoader::forTaskIds(array_keys($candidates));
         $ids = [];
-        foreach ($candidates as $taskId => $task) {
-            $articleId = (int) ($task->article_id ?? 0);
-            $reviewed = $task->content_manager_reviewed_at;
-            $published = $task->publish_published_at;
-            $queued = $task->publishing_queued_at;
-            $row = self::evidenceRow(
-                (string) $task->status,
-                $latest[$taskId] ?? null,
-                $reviewed instanceof \DateTimeInterface ? $reviewed->format('Y-m-d H:i:s') : null,
-                $reviewByArticle[$articleId] ?? null,
-                $observedByArticle[$articleId] ?? null,
-                $viewedByTask[$taskId] ?? null,
-                (string) ($task->publish_queue_status ?? 'none'),
-                $published instanceof \DateTimeInterface ? $published->format('Y-m-d H:i:s') : null,
-                $queued instanceof \DateTimeInterface ? $queued->format('Y-m-d H:i:s') : null,
-            );
-            $row['task_status'] = (string) $task->status;
-            if (self::isOutstanding($row)) {
+        foreach (array_keys($candidates) as $taskId) {
+            $row = $evidence[$taskId] ?? null;
+            if (is_array($row) && self::isOutstanding($row)) {
                 $ids[] = $taskId;
             }
         }

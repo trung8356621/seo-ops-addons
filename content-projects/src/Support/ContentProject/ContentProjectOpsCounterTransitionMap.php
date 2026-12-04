@@ -60,6 +60,27 @@ final class ContentProjectOpsCounterTransitionMap
      */
     public static function deltas(string $action): array
     {
+        // Editorial counters (Cần biên tập / Đã biên tập) follow ContentProjectEditorialStatus:
+        // only an approval moves an item Cần biên tập → Đã biên tập. Viewing, Content Manager
+        // Save and scheduling never change them; canonical server summary always wins.
+        $deltas = array_diff_key(self::bucketDeltas($action), ['needs_review' => true, 'review' => true]);
+        if (in_array($action, [
+            self::ACTION_APPROVE,
+            self::ACTION_APPROVE_FROM_NEEDS_REVIEW,
+            self::ACTION_APPROVE_SELF_EDIT,
+        ], true)) {
+            $deltas['needs_review'] = -1;
+            $deltas['review'] = 1;
+        }
+
+        return $deltas;
+    }
+
+    /**
+     * @return array<string, int>
+     */
+    private static function bucketDeltas(string $action): array
+    {
         return match ($action) {
             self::ACTION_MARK_VIEWED => ContentProjectOpsStateClassifier::deltaBetween(
                 ContentProjectOpsStateClassifier::BUCKET_NEEDS_REVIEW,
