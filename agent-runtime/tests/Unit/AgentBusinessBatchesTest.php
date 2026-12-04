@@ -123,6 +123,8 @@ final class AgentBusinessBatchesTest extends TestCase
         $ok = $handler->presentOrphans(['available' => true, 'source' => 'link_maps', 'total_internal_links' => 120, 'eligible_articles' => 80, 'articles_without_internal_links' => 7, 'articles_single_internal_link' => 9], [['title' => 'X', 'ref' => 'article:3']]);
         self::assertSame(BusinessAnswer::OK, $ok->sources[0]['status']);
         self::assertStringContainsString('7/80', $ok->message);
+        $caveat = $handler->presentOrphans(['available' => true, 'source' => 'link_maps', 'total_internal_links' => 120, 'eligible_articles' => 80, 'articles_without_internal_links' => 7], [], 33);
+        self::assertStringContainsString('33 internal link chưa xác định', json_encode($caveat->blocks, JSON_UNESCAPED_UNICODE));
     }
 
     #[Test]

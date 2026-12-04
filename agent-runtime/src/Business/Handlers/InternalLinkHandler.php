@@ -10,6 +10,9 @@ use Omnichannel\Addons\AgentRuntime\Business\BusinessCapabilityRequest;
 use Omnichannel\Addons\AgentRuntime\Response\AgentResponse;
 use Omnichannel\Addons\Content\Models\SeoArticle;
 use Omnichannel\Addons\Content\Services\ArticleInboundLinkGraphService;
+use Omnichannel\Addons\SearchFoundation\Models\SeoLinkMap;
+use Omnichannel\Addons\Seo\Enums\SeoLinkMapStatus;
+use Omnichannel\Addons\Seo\Enums\SeoLinkMapType;
 use Omnichannel\Addons\ContentProjects\Services\ContentProject\Operations\ContentProjectSiteHealthService;
 use Omnichannel\Addons\Seo\Services\SiteContext\Aggregators\SiteInternalLinkingAggregator;
 use Omnichannel\Addons\Seo\Services\SiteContext\Support\EligibleContentScope;
@@ -41,14 +44,29 @@ final class InternalLinkHandler
             }
         }
 
-        return $this->presentOrphans($aggregate, $orphans);
+        $unresolved = ($aggregate['source'] ?? '') === 'link_maps' ? $this->unresolvedInternalLinks($request->siteId) : 0;
+
+        return $this->presentOrphans($aggregate, $orphans, $unresolved);
+    }
+
+    /** Internal links whose target article is not resolved; they cannot count as inbound links. */
+    private function unresolvedInternalLinks(int $siteId): int
+    {
+        return (int) SeoLinkMap::query()
+            ->where('link_type', SeoLinkMapType::Internal)
+            ->where('status', '!=', SeoLinkMapStatus::Ignored)
+            ->whereNull('target_article_id')
+            ->whereHas('sourceArticle', static function ($query) use ($siteId): void {
+                $query->where('site_id', $siteId)->where('status', '!=', 'trash')->whereNull('deleted_at');
+            })
+            ->count();
     }
 
     /**
      * @param  array<string, mixed>  $aggregate  SiteInternalLinkingAggregator::aggregate()
      * @param  list<array{title: string, ref: string}>  $orphans
      */
-    public function presentOrphans(array $aggregate, array $orphans): AgentResponse
+    public function presentOrphans(array $aggregate, array $orphans, int $unresolved = 0): AgentResponse
     {
         $key = 'biz.link.orphans';
         $service = 'SiteInternalLinkingAggregator + ArticleInboundLinkGraphService::orphanTargetIdSet';
@@ -75,6 +93,10 @@ final class InternalLinkHandler
                 $without, (int) ($aggregate['eligible_articles'] ?? 0), (int) ($aggregate['articles_single_internal_link'] ?? 0), (int) $total));
         if ($orphans !== []) {
             $answer->table('Bài chưa có internal link trỏ tới', ['title' => 'Bài viết', 'ref' => 'Mã'], $orphans, $without);
+        }
+
+        if ($unresolved > 0) {
+            $answer->note(sprintf('%d internal link chưa xác định được bài đích nên không được tính là link trỏ tới; số bài "chưa có link trỏ tới" có thể cao hơn thực tế cho tới khi link map được đối chiếu đủ.', $unresolved));
         }
 
         return $answer->note('Dựa trên link map đã đồng bộ (không gồm link bị bỏ qua). Agent không tự chèn link.')->toResponse();

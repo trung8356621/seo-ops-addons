@@ -82,6 +82,7 @@ final class AgentBusinessCapabilityTurnTest extends TestCase
             if ($scope->isAssigned()) {
                 // Dispatched, then refused by the server-side site guard.
                 self::assertSame('scope_required', $result->response?->sources[0]['status'] ?? null);
+                self::assertStringContainsString('Content Project được giao', (string) $result->response?->message);
             } else {
                 // The coordinator refuses global scope before routing.
                 self::assertNotContains('registered:biz.keyword.clusters', (array) ($result->executionTrace['tools'] ?? []));

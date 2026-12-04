@@ -101,6 +101,10 @@ final class BusinessCapabilityRegistry
     public static function handle(BusinessCapability $capability, array $payload, Container $app): AgentResponse
     {
         $scope = $payload['scope'] ?? null;
+        if ($scope instanceof AgentProjectScope && $scope->isAssigned()) {
+            return BusinessAnswer::notice($capability->key, BusinessAnswer::SCOPE_REQUIRED,
+                'Tài khoản này làm việc theo Content Project được giao, nên không xem được báo cáo cấp website này.');
+        }
         if (! $scope instanceof AgentProjectScope || ! $scope->isSite() || $scope->siteId === null) {
             return BusinessAnswer::notice($capability->key, BusinessAnswer::SCOPE_REQUIRED,
                 'Chức năng này phân tích dữ liệu của một website. Hãy chọn website trước khi hỏi.');
