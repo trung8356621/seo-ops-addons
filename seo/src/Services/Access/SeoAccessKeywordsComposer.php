@@ -13,6 +13,7 @@ use Omnichannel\Addons\SearchIntelligence\Services\Topic\TopicLinkedArticleCount
 use Omnichannel\Addons\Seo\Services\Context\Support\KeywordRelationshipSectionFilter;
 use Omnichannel\Addons\Seo\Services\KeywordLandscape\KeywordLandscapeGateway;
 use Omnichannel\Addons\Seo\Services\KeywordRelationship\KeywordRelationshipGateway;
+use Omnichannel\Addons\Seo\Support\ArticlePublicationStatus;
 
 /**
  * Keywords resource for SEO Access — landscape (GET), topic detail, relationship (POST read).
@@ -34,6 +35,28 @@ class SeoAccessKeywordsComposer
     /** @var list<string> */
     public const SORT_ALLOWLIST = ['mcp', 'name', 'article_count', 'dna_count'];
 
+    public const MENTION_MIN_WORDS = 2;
+
+    public const MENTION_MAX_WORDS = 8;
+
+    public const MENTION_MAX_RESULTS = 5;
+
+    /** Token-coverage candidates (lexical, never reported as matches). */
+    public const TOKEN_MIN_WORDS = 3;
+
+    public const TOKEN_MAX_BIGRAMS = 60;
+
+    public const TOKEN_MAX_ROWS = 500;
+
+    /** Meaning of landscape/topic count fields (V2.5); values are unchanged for existing consumers. */
+    public const FIELD_DEFINITIONS = [
+        'dna_count' => 'Topic DNA terms shown by the Keyword Landscape (MCP-excluded keywords removed). Same value as topic_dna_terms_count.',
+        'article_count' => 'Articles linked to the topic through stored focus bindings, any publication status.',
+        'has_focus_article' => 'At least one stored focus binding, any publication status (a draft counts). Use has_published_focus_article for published coverage.',
+        'has_published_focus_article' => 'At least one focus article whose canonical status is published (topic detail only).',
+        'relationship_dna_facets_total' => 'Relationship evidence dna.total counts rows of seo_topic_keyword_dna (facets per keyword); it is a different set from topic DNA terms.',
+    ];
+
     public function __construct(
         private readonly KeywordLandscapeGateway $landscape,
         private readonly KeywordRelationshipGateway $relationship,
@@ -51,6 +74,10 @@ class SeoAccessKeywordsComposer
         }
         $perPage = min($perPage, self::MAX_PER_PAGE);
         $inventory = $this->inventory ?? app(KeywordUiInventoryQuery::class);
+        $mentionedIn = trim((string) ($query['mentioned_in'] ?? ''));
+        if ($mentionedIn !== '') {
+            return $this->mentions($siteId, $inventory, $mentionedIn);
+        }
         $queryBuilder = $inventory->baseQuery($siteId);
         $phrase = trim((string) ($query['phrase'] ?? ''));
         $keywordRef = trim((string) ($query['keyword_ref'] ?? ''));
@@ -123,6 +150,142 @@ class SeoAccessKeywordsComposer
                 'total' => $keywords->total(),
                 'total_pages' => $keywords->lastPage(),
             ],
+        ];
+    }
+
+    /**
+     * Managed keywords whose exact phrase occurs in a user message (bounded n-gram lookup on the unique phrase).
+     * Overlapping matches keep the longest phrase. No fuzzy or semantic matching.
+     *
+     * @return array<string, mixed>
+     */
+    /**
+     * Lexical candidates, not matches: managed keywords of at least three words whose every word occurs in the message
+     * and that share one adjacent word pair with it. One bounded query; callers must label these as candidates.
+     *
+     * @param list<string> $words lower-cased message words
+     * @param list<int> $exclude keyword ids already matched verbatim
+     * @return array<string, mixed>
+     */
+    private function tokenCoveredKeywords(int $siteId, KeywordUiInventoryQuery $inventory, array $words, array $exclude): array
+    {
+        $bigrams = [];
+        for ($i = 0; $i + 1 < count($words); $i++) {
+            if (mb_strlen($words[$i]) > 1 && mb_strlen($words[$i + 1]) > 1) {
+                $bigrams[$words[$i].' '.$words[$i + 1]] = true;
+            }
+        }
+        $bigrams = array_slice(array_keys($bigrams), 0, self::TOKEN_MAX_BIGRAMS);
+        if ($bigrams === []) {
+            return ['status' => 'not_found', 'match' => 'all_keyword_words_in_message', 'scanned' => 0, 'scan_truncated' => false, 'items' => []];
+        }
+        $vocabulary = array_flip($words);
+        $rows = $inventory->baseQuery($siteId)
+            ->where(static function ($query) use ($bigrams): void {
+                foreach ($bigrams as $bigram) {
+                    $query->orWhereRaw("LOWER(phrase) LIKE ? ESCAPE '!'", ['%'.strtr($bigram, ['!' => '!!', '%' => '!%', '_' => '!_']).'%']);
+                }
+            })
+            ->whereNotIn('id', $exclude === [] ? [0] : $exclude)
+            ->orderBy('id')->limit(self::TOKEN_MAX_ROWS)->get(['id', 'phrase']);
+        $candidates = [];
+        $seen = [];
+        $collapsed = 0;
+        foreach ($rows as $keyword) {
+            $tokens = preg_split('/[^\p{L}\p{N}]+/u', mb_strtolower((string) $keyword->phrase), -1, PREG_SPLIT_NO_EMPTY) ?: [];
+            $tokens = array_values(array_unique($tokens));
+            if (count($tokens) < self::TOKEN_MIN_WORDS) {
+                continue;
+            }
+            foreach ($tokens as $token) {
+                if (! isset($vocabulary[$token])) {
+                    continue 2;
+                }
+            }
+            $normalized = implode(' ', $tokens);
+            if (isset($seen[$normalized])) {
+                $collapsed++; // same words, different case/punctuation: keep the lowest id (rows are ordered by id)
+                continue;
+            }
+            $seen[$normalized] = true;
+            $candidates[] = ['id' => (int) $keyword->id, 'phrase' => (string) $keyword->phrase, 'word_count' => count($tokens)];
+        }
+        usort($candidates, static fn (array $a, array $b): int => [$b['word_count'], $a['id']] <=> [$a['word_count'], $b['id']]);
+
+        return [
+            'status' => $candidates === [] ? 'not_found' : 'candidates',
+            'match' => 'all_keyword_words_in_message',
+            'scanned' => $rows->count(),
+            'scan_truncated' => $rows->count() >= self::TOKEN_MAX_ROWS,
+            'duplicates_collapsed' => $collapsed,
+            'items' => array_map(static fn (array $c): array => [
+                'keyword_ref' => 'keyword:'.$c['id'],
+                'phrase' => $c['phrase'],
+                'word_count' => $c['word_count'],
+                'match' => 'all_keyword_words_in_message',
+            ], array_slice($candidates, 0, self::MENTION_MAX_RESULTS)),
+        ];
+    }
+
+    private function mentions(int $siteId, KeywordUiInventoryQuery $inventory, string $text): array
+    {
+        $words = preg_split('/[^\p{L}\p{N}]+/u', mb_strtolower(mb_substr($text, 0, 600)), -1, PREG_SPLIT_NO_EMPTY) ?: [];
+        $grams = [];
+        $count = count($words);
+        for ($i = 0; $i < $count; $i++) {
+            for ($len = self::MENTION_MIN_WORDS; $len <= self::MENTION_MAX_WORDS && $i + $len <= $count; $len++) {
+                $gram = implode(' ', array_slice($words, $i, $len));
+                $grams[$gram] ??= [$i, $len];
+            }
+        }
+        $grams = array_slice($grams, 0, 400, true);
+        $matches = [];
+        if ($grams !== []) {
+            foreach ($inventory->baseQuery($siteId)->whereIn('phrase', array_map('strval', array_keys($grams)))
+                ->orderBy('id')->limit(100)->get(['id', 'phrase']) as $keyword) {
+                $key = mb_strtolower(trim((string) $keyword->phrase));
+                if (! isset($grams[$key])) {
+                    continue; // collation-equal but not the literal phrase (e.g. accents) — not a mention
+                }
+                [$position, $length] = $grams[$key];
+                $matches[] = ['id' => (int) $keyword->id, 'phrase' => (string) $keyword->phrase, 'position' => $position, 'word_count' => $length];
+            }
+        }
+        usort($matches, static fn (array $a, array $b): int => [$b['word_count'], $a['position'], $a['id']] <=> [$a['word_count'], $b['position'], $b['id']]);
+        $selected = [];
+        $taken = [];
+        foreach ($matches as $match) {
+            $span = range($match['position'], $match['position'] + $match['word_count'] - 1);
+            if (array_intersect($span, $taken) !== []) {
+                continue;
+            }
+            $taken = [...$taken, ...$span];
+            $selected[] = $match;
+            if (count($selected) >= self::MENTION_MAX_RESULTS) {
+                break;
+            }
+        }
+
+        return [
+            'schema' => self::SCHEMA_INVENTORY,
+            'site_ref' => 'site:'.$siteId,
+            'generated_at' => now()->toIso8601String(),
+            'items' => [],
+            'mentions' => [
+                'status' => $selected === [] ? 'not_found' : 'found',
+                'search_mode' => 'exact_phrase_in_message',
+                'candidate_ngrams' => count($grams),
+                'matched' => count($matches),
+                'items' => array_map(static fn (array $m): array => [
+                    'keyword_ref' => 'keyword:'.$m['id'],
+                    'phrase' => $m['phrase'],
+                    'word_count' => $m['word_count'],
+                    'position' => $m['position'],
+                ], $selected),
+                'rule' => 'longest_non_overlapping_exact_phrases_min_'.self::MENTION_MIN_WORDS.'_words',
+                'token_candidates' => $this->tokenCoveredKeywords($siteId, $inventory, $words, array_column($selected, 'id')),
+            ],
+            'pagination' => ['page' => 1, 'per_page' => self::MENTION_MAX_RESULTS, 'total' => count($selected), 'total_pages' => 1],
         ];
     }
 
@@ -220,6 +383,7 @@ class SeoAccessKeywordsComposer
                 'coverage_counts' => $coverageCounts,
             ],
             'topics' => $rows,
+            'field_definitions' => self::FIELD_DEFINITIONS,
             ...($name === null ? [] : ['lookup' => ['status' => match ($total) {
                 0 => 'not_found',
                 1 => 'found',
@@ -264,6 +428,22 @@ class SeoAccessKeywordsComposer
             $topic->dna,
         ));
         $row['focus_articles'] = $this->loadFocusArticles($siteId, $topicId);
+        $states = ['total' => count($row['focus_articles']), 'published' => 0, 'draft' => 0, 'other' => 0, 'unknown' => 0];
+        foreach ($row['focus_articles'] as $focus) {
+            $canonical = (string) ($focus['status'] ?? 'unknown');
+            $bucket = match ($canonical) {
+                ArticlePublicationStatus::PUBLISHED => 'published',
+                'draft' => 'draft',
+                'unknown' => 'unknown',
+                default => 'other',
+            };
+            $states[$bucket]++;
+        }
+        $row['focus_article_states'] = $states;
+        $row['has_published_focus_article'] = $states['published'] > 0;
+        $row['has_draft_focus_article'] = $states['draft'] > 0;
+        $row['topic_dna_terms_count'] = $row['dna_count'];
+        $row['field_definitions'] = self::FIELD_DEFINITIONS;
 
         return [
             'schema' => self::SCHEMA_TOPIC,
@@ -462,8 +642,9 @@ class SeoAccessKeywordsComposer
                 'title' => (string) ($article->title ?? ''),
                 'slug' => $slug !== '' ? $slug : null,
                 'status' => trim((string) ($article->status ?? '')) !== ''
-                    ? (string) $article->status
-                    : null,
+                    ? ArticlePublicationStatus::canonical((string) $article->status)
+                    : 'unknown',
+                'stored_status' => trim((string) ($article->status ?? '')) !== '' ? (string) $article->status : null,
                 'focus_keyword' => $focusKeyword !== '' ? $focusKeyword : null,
             ];
         }

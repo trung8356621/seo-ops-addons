@@ -24,11 +24,37 @@ final readonly class QueryUnderstanding
         public array $parameters,
         public array $resolvedContext,
         public array $limitations = [],
+        public array $resolutionTrace = [],
     ) {}
+
+    /**
+     * @param array<string, mixed> $trace
+     * @param array<string, scalar|null> $parameters
+     */
+    public function withResolution(array $trace, array $parameters): self
+    {
+        return new self(
+            $this->intent,
+            $this->requiresRetrieval,
+            $this->requiresAnalysis,
+            $this->scope,
+            $this->depth,
+            $this->dataRequirements,
+            $this->entities,
+            $parameters,
+            $this->resolvedContext,
+            $this->limitations,
+            $trace,
+        );
+    }
 
     /** @return array<string, mixed> */
     public function toArray(): array
     {
-        return get_object_vars($this);
+        $out = get_object_vars($this);
+        unset($out['resolutionTrace']);
+        $out['resolution_trace'] = $this->resolutionTrace === [] ? null : $this->resolutionTrace;
+
+        return $out;
     }
 }

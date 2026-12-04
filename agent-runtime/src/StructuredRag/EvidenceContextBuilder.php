@@ -41,7 +41,8 @@ final class EvidenceContextBuilder
                 break;
             }
 
-            [$data, $sourceIncluded, $sourceOmitted] = $this->boundValue($source->data);
+            [$compact, $deduplicated] = $this->deduplicate($source->data);
+            [$data, $sourceIncluded, $sourceOmitted] = $this->boundValue($compact);
             $entities = $this->entityCounts($source->data, $data);
             if (is_array($data) && ($sourceIncluded > 0 || $sourceOmitted > 0 || $this->sourceTotal($source->data) !== null)) {
                 $data['_context_meta'] = [
@@ -62,10 +63,11 @@ final class EvidenceContextBuilder
                     'records_omitted' => $sourceOmitted,
                     'selection_reason' => 'source_order_with_nested_list_budget',
                     'next_page' => $this->nextPage($source->data),
-                ];
+                ] + ($deduplicated === [] ? [] : ['deduplicated' => $deduplicated]);
                 if ($sourceOmitted > 0) {
                     $limitations[] = 'records_truncated:'.$source->name;
                 }
+                $data = $this->deliveredPagination($data, $entities);
             }
 
             $candidate = new RetrievalSource($source->name, $source->status, $source->request, is_array($data) ? $data : [], $source->reason);
@@ -91,6 +93,83 @@ final class EvidenceContextBuilder
             $included,
             $omitted,
         );
+    }
+
+    /**
+     * Upstream pagination describes what SEO Access returned. When this budget delivers fewer records, the page
+     * metadata is rewritten to what is actually delivered and offset continuation starts right after the last
+     * delivered record, so no record is skipped between pages.
+     *
+     * @param array<string, mixed> $data
+     * @param array{retrieved: int, included: int, omitted: int} $entities
+     * @return array<string, mixed>
+     */
+    /**
+     * V2.5.1 (R4-03): lossless, rule-based removal of repeated fields; every removal is listed with its rebuild rule.
+     * - reason_labels when each label is present as reason_details[].label in the same record;
+     * - per-edge provenance when every edge carries the same object (kept once as relationships.edge_provenance).
+     *
+     * @param array<string, mixed> $data
+     * @return array{0: array<string, mixed>, 1: array<string, string>}
+     */
+    private function deduplicate(array $data): array
+    {
+        $rules = [];
+        foreach (['items', 'articles'] as $list) {
+            if (! is_array($data[$list] ?? null) || ! array_is_list($data[$list])) {
+                continue;
+            }
+            foreach ($data[$list] as $index => $record) {
+                if (! is_array($record) || ! is_array($record['reason_labels'] ?? null) || ! is_array($record['reason_details'] ?? null)) {
+                    continue;
+                }
+                $detailLabels = array_map(static fn (mixed $d): mixed => is_array($d) ? ($d['label'] ?? null) : null, $record['reason_details']);
+                if (array_diff($record['reason_labels'], $detailLabels) === []) {
+                    unset($data[$list][$index]['reason_labels']);
+                    $rules[$list.'[].reason_labels'] = 'equals reason_details[].label';
+                }
+            }
+        }
+        $edges = $data['relationships']['edges'] ?? null;
+        if (is_array($edges) && count($edges) > 1 && array_is_list($edges)) {
+            $provenance = array_values(array_unique(array_map(static fn (mixed $e): string => is_array($e) && is_array($e['provenance'] ?? null) ? json_encode($e['provenance']) : '', $edges)));
+            if (count($provenance) === 1 && $provenance[0] !== '') {
+                $data['relationships']['edge_provenance'] = $edges[0]['provenance'];
+                foreach (array_keys($edges) as $index) {
+                    unset($data['relationships']['edges'][$index]['provenance']);
+                }
+                $rules['relationships.edges[].provenance'] = 'equals relationships.edge_provenance';
+            }
+        }
+
+        return [$data, $rules];
+    }
+
+    private function deliveredPagination(array $data, array $entities): array
+    {
+        if (! is_array($data['pagination'] ?? null)) {
+            return $data;
+        }
+        $pagination = $data['pagination'];
+        $pagination['retrieved_count'] = $entities['retrieved'];
+        $pagination['delivered_count'] = $entities['included'];
+        if ($entities['omitted'] > 0) {
+            if (array_key_exists('returned', $pagination)) {
+                $pagination['returned'] = $entities['included'];
+            }
+            if (array_key_exists('offset', $pagination)) {
+                $pagination['next_offset'] = (int) $pagination['offset'] + $entities['included'];
+                $pagination['has_more'] = true;
+            } else {
+                $pagination['page_partially_delivered'] = true;
+            }
+            if (array_key_exists('complete', $pagination)) {
+                $pagination['complete'] = false;
+            }
+        }
+        $data['pagination'] = $pagination;
+
+        return $data;
     }
 
     /** @return array{retrieved: int, included: int, omitted: int} */

@@ -60,21 +60,59 @@ final class QueryUnderstandingService
 
         $isDatasetRequest = preg_match('/(?:liệt kê|xuất|danh sách).{0,30}\d{1,4}/iu', $text) === 1;
         $query = $this->quotedEntity($message);
+        $explicitType = $query !== null ? $this->explicitEntityType($message, $query) : null;
         if ($query === null && ! $isDatasetRequest && preg_match('/(?:của bài|chi tiết bài)\s+/iu', $message) === 1) {
             $query = $this->namedEntity($message, 'article');
+            $explicitType = $query !== null ? 'article' : null;
         }
+        $trace = null;
         if ($query !== null && $entities === []) {
-            $parameters['entity_type'] = $topicIntent ? 'topic' : ($keywordIntent ? 'keyword' : 'article');
+            // V2.5: an explicit type in the current message wins; otherwise the type is unknown and resolved by a
+            // bounded lookup across keyword, topic and article sources (never defaulted from intent words).
             $parameters['entity_query'] = $query;
+            if ($explicitType !== null) {
+                $parameters['entity_type'] = $explicitType;
+                $parameters['entity_type_source'] = 'explicit';
+            } else {
+                $parameters['entity_discovery'] = true;
+                $parameters['entity_type_source'] = 'unknown';
+            }
             if (preg_match('/(?:chứa|contains)/iu', $text) === 1) {
                 $parameters['search_mode'] = preg_match('/(?:chính xác|exact)/iu', $text) === 1 ? 'exact_and_contains' : 'contains';
             }
+            $trace = [
+                'explicit_type' => $explicitType,
+                'inferred_type' => $explicitType === null ? 'unknown' : null,
+                'entity_query' => $query,
+                'status' => 'pending_lookup',
+            ];
+        } elseif ($entities !== []) {
+            $trace = [
+                'explicit_type' => $parameters['entity_type'] ?? null,
+                'inferred_type' => null,
+                'search_mode' => 'typed_reference',
+                'lookup_sources' => [],
+                // V2.5.1 (R4-04): a typed reference is only a claim until its lookup answers; the pipeline sets the final status.
+                'status' => 'pending_lookup',
+                'selected' => ['ref' => $entities[count($entities) - 1], 'reason' => $currentEntity ? 'typed_reference_in_message' : 'typed_reference_from_history'],
+            ];
         }
 
         if (preg_match('/(?:tối đa|top|lấy|liệt kê|xuất)\s*(\d{1,4})|\b(\d{1,4})\s+(?:dòng|bài|rows?)\b/iu', $text, $match) === 1) {
             $parameters['limit_max'] = max(1, min(250, (int) ($match[1] !== '' ? $match[1] : $match[2])));
         }
-        if (preg_match('/(?:đã xuất bản|published)/iu', $effective) === 1) $parameters['status'] = 'published';
+        [$publication, $publicationSource] = $this->publicationFilter($text);
+        if ($publication === null && $usesHistory) {
+            [$publication] = $this->publicationFilter($contextText);
+            $publicationSource = $publication !== null ? 'history' : null;
+        }
+        if ($publication === 'all') {
+            $parameters['status_scope'] = 'all';
+            $parameters['status_source'] = $publicationSource;
+        } elseif ($publication !== null) {
+            $parameters['status'] = $publication;
+            $parameters['status_source'] = $publicationSource;
+        }
         if (preg_match('/(?:chỉ cần|mỗi bài chỉ cần).{0,60}(?:tiêu đề|title).{0,40}(?:url|mã bài|article id)/iu', $effective) === 1) $parameters['projection'] = 'article_identity';
         if (in_array('articles', $requirements, true)
             && (($parameters['limit_max'] ?? 0) > 50 || preg_match('/\bjsonl\b/iu', $text) === 1)) {
@@ -83,14 +121,31 @@ final class QueryUnderstandingService
 
         $decisionLanguage = preg_match('/(?:nên|ưu tiên|so sánh|vì sao|nguyên nhân|cải thiện|tối ưu|phân tích|đề xuất|cơ hội|chiến lược|mạnh nhất|chọn|quyết định|còn thiếu)/iu', $effective) === 1;
         $requiresAnalysis = ! $isGeneralKnowledge && $decisionLanguage;
+        if (($parameters['entity_discovery'] ?? false) === true && ! $isGeneralKnowledge) {
+            // A quoted span of unknown type is a lookup in itself: it needs the bounded discovery sources.
+            $requirements = array_values(array_unique([...$requirements, 'keyword_inventory', 'topic_coverage', 'articles']));
+        }
         $requiresRetrieval = ! $isGeneralKnowledge && $requirements !== [];
         if ($gscExcluded && array_diff($requirements, ['site_knowledge']) === []) {
             $requirements = [];
             $requiresRetrieval = false;
         }
 
-        $scope = $parameters['article_ref'] ?? $parameters['topic_ref'] ?? $parameters['keyword_ref'] ?? ($parameters['entity_type'] ?? null) ?? ($siteObject ? 'site' : 'module');
-        $entityAware = isset($parameters['entity_type']);
+        // Relationship questions about an unquoted business subject: look for managed keywords mentioned verbatim.
+        if (! isset($parameters['entity_query']) && $entities === [] && ! $isGeneralKnowledge
+            && ($topicIntent || $keywordIntent)
+            && preg_match('/(?:ghép|nối|phục vụ|gắn với|liên kết với|thuộc cụm|đặt hàng|báo giá|nhu cầu)/iu', $text) === 1) {
+            $parameters['entity_mention_discovery'] = true;
+            // V2.5.1 (R4-01): joining the subject to pages/articles needs the article source as well.
+            if (! in_array('articles', $requirements, true)
+                && preg_match('/(?<!\p{L})(?:bài|trang|pages?|articles?)(?!\p{L})/iu', $text) === 1) {
+                $requirements[] = 'articles';
+            }
+        }
+
+        $scope = $parameters['article_ref'] ?? $parameters['topic_ref'] ?? $parameters['keyword_ref'] ?? ($parameters['entity_type'] ?? null)
+            ?? (($parameters['entity_discovery'] ?? false) ? 'entity' : null) ?? ($siteObject ? 'site' : 'module');
+        $entityAware = isset($parameters['entity_type']) || ($parameters['entity_discovery'] ?? false) === true;
         $relationshipRequired = $entityAware && ($topicIntent || $keywordIntent) && ($articleIntent || preg_match('/(?:gắn|liên kết|thuộc)/iu', $effective) === 1);
         $depth = ($requiresAnalysis || $entityAware || count($requirements) > 1) ? 'evidence' : 'summary';
         $limitations = $gscExcluded ? ['gsc_excluded'] : [];
@@ -112,7 +167,49 @@ final class QueryUnderstandingService
                 'direct_response_eligible' => ! $requiresAnalysis && ! $relationshipRequired && ! $entityAware && ! ($parameters['dataset_export'] ?? false),
             ],
             $limitations,
+            $trace ?? [],
         );
+    }
+
+    /**
+     * Explicit entity type for a quoted span: a type word right before the span, or the named source
+     * ("kho từ khóa") in the current message. Returns null when the message does not say.
+     */
+    private function explicitEntityType(string $message, string $span): ?string
+    {
+        $lower = mb_strtolower($message);
+        $position = mb_strpos($lower, mb_strtolower($span));
+        $before = $position === false ? '' : mb_substr($lower, max(0, $position - 32), min(32, $position));
+        $before = rtrim($before, " \t“\"'(");
+        if (preg_match('/(?:từ khóa|từ khoá|keyword|cụm từ khóa|cụm keyword)$/u', $before) === 1) return 'keyword';
+        if (preg_match('/(?:chủ đề|topic|cụm chủ đề)$/u', $before) === 1) return 'topic';
+        if (preg_match('/(?:bài viết|bài|article|trang)$/u', $before) === 1) return 'article';
+        if (preg_match('/(?:kho (?:từ khóa|từ khoá|keyword)|keyword inventory)/u', $lower) === 1) return 'keyword';
+
+        return null;
+    }
+
+    /**
+     * Explicit publication filter in one text: published, draft, all statuses, or none.
+     *
+     * @return array{0: string|null, 1: string|null}
+     */
+    private function publicationFilter(string $text): array
+    {
+        if (preg_match('/(?:(?:mọi|tất cả|toàn bộ|bất kỳ) trạng thái|kể cả (?:bài )?nháp|bao gồm (?:cả )?(?:bài )?nháp|cả (?:bài )?nháp lẫn|all statuses|any status)/iu', $text) === 1) {
+            return ['all', 'explicit'];
+        }
+        if (preg_match('/(?:bỏ|loại|trừ|không tính|không lấy|ngoại trừ)[^.;?!]{0,40}(?:nháp|draft)/iu', $text) === 1) {
+            return ['published', 'explicit_excludes_drafts'];
+        }
+        if (preg_match('/(?:bài nháp|bản nháp|\bnháp\b|\bdrafts?\b|chưa xuất bản|chưa đăng)/iu', $text) === 1) {
+            return ['draft', 'explicit'];
+        }
+        if (preg_match('/(?:đã xuất bản|đã đăng|xuất bản|\bpublished\b|đang public)/iu', $text) === 1) {
+            return ['published', 'explicit'];
+        }
+
+        return [null, null];
     }
 
     /** @param list<string> $requirements */

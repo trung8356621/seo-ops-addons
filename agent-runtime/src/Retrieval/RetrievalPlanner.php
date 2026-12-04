@@ -55,13 +55,26 @@ final class RetrievalPlanner
             }
             if (($decision->parameters['entity_type'] ?? null) === 'topic' && is_string($decision->parameters['entity_query'] ?? null)) {
                 $query['name'] = mb_substr(trim($decision->parameters['entity_query']), 0, 160);
+            } elseif ($topicRef === null) {
+                // List paging: the requested size and page reach SEO Access so the context budget is not the pager.
+                if (isset($decision->parameters['limit_max']) && ($decision->parameters['limit_explicit'] ?? false) === true) {
+                    $query['per_page'] = (string) max(1, min(100, (int) $decision->parameters['limit_max']));
+                }
+                if (isset($decision->parameters['page']) && (int) $decision->parameters['page'] > 1) {
+                    $query['page'] = (string) (int) $decision->parameters['page'];
+                }
             }
         }
         if ($resource === 'keyword_inventory') {
             if (isset($decision->parameters['limit_max'])) {
                 $query['per_page'] = (string) max(1, min(100, (int) $decision->parameters['limit_max']));
             }
-            if (is_string($decision->parameters['keyword_ref'] ?? null)) {
+            if (isset($decision->parameters['page']) && (int) $decision->parameters['page'] > 1) {
+                $query['page'] = (string) (int) $decision->parameters['page'];
+            }
+            if (is_string($decision->parameters['mentioned_in'] ?? null) && trim($decision->parameters['mentioned_in']) !== '') {
+                $query['mentioned_in'] = mb_substr(trim($decision->parameters['mentioned_in']), 0, 600);
+            } elseif (is_string($decision->parameters['keyword_ref'] ?? null)) {
                 $query['keyword_ref'] = $decision->parameters['keyword_ref'];
             } elseif (($decision->parameters['entity_type'] ?? null) === 'keyword' && is_string($decision->parameters['entity_query'] ?? null)) {
                 $query['phrase'] = mb_substr(trim($decision->parameters['entity_query']), 0, 160);
@@ -81,6 +94,9 @@ final class RetrievalPlanner
             }
             if (isset($decision->parameters['limit_max'])) {
                 $query['limit'] = (string) $decision->parameters['limit_max'];
+            }
+            if (isset($decision->parameters['offset']) && (int) $decision->parameters['offset'] > 0) {
+                $query['offset'] = (string) (int) $decision->parameters['offset'];
             }
             foreach (['status', 'projection'] as $key) {
                 if (is_string($decision->parameters[$key] ?? null) && $decision->parameters[$key] !== '') {

@@ -23,4 +23,18 @@ final class RetrievalExecutor
 
         return $this->seoAccess->execute($plan);
     }
+
+    /**
+     * Explicit, bounded steps (entity lookup, dependent relationship steps). One access mint per call.
+     *
+     * @param list<RetrievalStep> $steps
+     */
+    public function executeSteps(AgentProjectScope $scope, array $steps): RetrievalBundle
+    {
+        if ($scope->isGlobal()) {
+            return RetrievalBundle::unsupportedGlobal($scope);
+        }
+
+        return $this->seoAccess->execute(new RetrievalPlan($scope, array_values($steps)));
+    }
 }

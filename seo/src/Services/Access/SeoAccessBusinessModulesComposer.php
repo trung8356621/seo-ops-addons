@@ -10,6 +10,7 @@ use Omnichannel\Addons\ContentProjects\Services\ContentProject\Agent\ContentProj
 use Omnichannel\Addons\SearchFoundation\Models\SeoLinkMap;
 use Omnichannel\Addons\Seo\Enums\SeoLinkMapType;
 use Omnichannel\Addons\Seo\Services\SeoAudit\Agent\SeoAuditAgentReadService;
+use Omnichannel\Addons\Seo\Support\ArticlePublicationStatus;
 
 /** Compact, site-scoped read projections for Agent business modules. */
 final class SeoAccessBusinessModulesComposer
@@ -38,17 +39,33 @@ final class SeoAccessBusinessModulesComposer
                 scopes: ['seo:read'],
             );
             $highest = $task === 'high_score';
-            $result = $this->audit->rankedPublishedPosts($context, $limit, $highest);
+            $offset = max(0, (int) ($filters['offset'] ?? 0));
+            $result = $this->audit->rankedPublishedPosts($context, $limit, $highest, $offset);
+            $page = $result['page'] ?? ['offset' => $offset, 'returned' => count($result['items']), 'next_offset' => null, 'has_more' => false];
 
             return [
-                'schema' => 'seo.access.articles.audit-ranked.v1',
+                'schema' => 'seo.access.articles.audit-ranked.v2',
                 'site_ref' => 'site:'.$siteId,
+                'task' => $task,
                 'items' => $result['items'],
                 'total' => $result['total'],
                 'audit_counts' => array_intersect_key($result, array_flip(['audited_count', 'unaudited_count', 'eligible_count'])),
+                'universe' => $result['universe'] ?? null,
                 'relationships' => $this->articleRelationships($siteId, $result['items']),
-                'pagination' => ['requested' => $limit, 'returned' => count($result['items']), 'total' => $result['total']],
-                'selection' => ['reason' => 'published_posts_with_stored_score', 'order' => $highest ? 'ranking_score_desc' : 'ranking_score_asc'],
+                'pagination' => [
+                    'requested' => $limit,
+                    'offset' => (int) $page['offset'],
+                    'returned' => count($result['items']),
+                    'total' => $result['total'],
+                    'next_offset' => $page['next_offset'],
+                    'has_more' => (bool) $page['has_more'],
+                    'page_max' => SeoAuditAgentReadService::RANKING_PAGE_MAX,
+                ],
+                'selection' => [
+                    'reason' => 'eligible_audit_universe',
+                    'order' => $highest ? 'ranking_score_desc' : 'ranking_score_asc',
+                    'tie_breaker' => 'article_id_asc',
+                ],
             ];
         }
 
@@ -87,36 +104,44 @@ final class SeoAccessBusinessModulesComposer
             ->where('status', '!=', 'trash');
         $status = trim((string) ($filters['status'] ?? ''));
         if ($status !== '') {
-            in_array($status, SeoArticle::PUBLISHED_STATUSES, true)
-                ? $query->whereIn('status', SeoArticle::PUBLISHED_STATUSES)
-                : $query->where('status', $status);
+            $query->whereIn('status', ArticlePublicationStatus::storedValuesFor($status));
         }
         $search = trim((string) ($filters['search'] ?? ''));
+        $exactTitleMatches = null;
         if ($search !== '') {
             $query->where('title', 'like', '%'.addcslashes($search, '%_\\').'%');
+            $exactTitleMatches = (clone $query)->where('title', $search)->count();
         }
+        $offset = max(0, (int) ($filters['offset'] ?? 0));
         $total = (clone $query)->count();
+        if ($search !== '') {
+            // Exact title first, then a stable order so candidate lists are deterministic.
+            $query->orderByRaw('CASE WHEN title = ? THEN 0 ELSE 1 END', [$search]);
+        }
         $rows = $query
             ->with('seoProfile:article_id,seo_score,focus_keyword,internal_link_count,external_link_count')
             ->orderBy('updated_at')
+            ->orderBy('id')
+            ->offset($offset)
             ->limit($limit)
             ->get(['id', 'site_id', 'title', 'slug', 'status', 'created_at', 'updated_at'])
-            ->map(static function (SeoArticle $article) use ($filters): array {
-                if (($filters['projection'] ?? null) === 'article_identity') {
-                    return [
-                        'article_ref' => 'article:'.$article->id,
-                        'title' => (string) $article->title,
-                        'slug' => $article->slug,
-                        'status' => (string) $article->status,
-                    ];
-                }
-                $profile = $article->seoProfile;
-
-                return [
+            ->map(static function (SeoArticle $article) use ($filters, $search): array {
+                $identity = [
                     'article_ref' => 'article:'.$article->id,
                     'title' => (string) $article->title,
                     'slug' => $article->slug,
-                    'status' => (string) $article->status,
+                    'status' => ArticlePublicationStatus::canonical((string) $article->status),
+                    'stored_status' => (string) $article->status,
+                ];
+                if ($search !== '') {
+                    $identity['title_match'] = mb_strtolower(trim((string) $article->title)) === mb_strtolower($search) ? 'exact' : 'contains';
+                }
+                if (($filters['projection'] ?? null) === 'article_identity') {
+                    return $identity;
+                }
+                $profile = $article->seoProfile;
+
+                return $identity + [
                     'focus_keyword' => $profile?->focus_keyword,
                     'seo_score' => $profile?->seo_score !== null ? (float) $profile->seo_score : null,
                     'internal_link_count' => $profile?->internal_link_count !== null ? (int) $profile->internal_link_count : null,
@@ -125,6 +150,7 @@ final class SeoAccessBusinessModulesComposer
                     'updated_at' => $article->updated_at?->toIso8601String(),
                 ];
             })->all();
+        $nextOffset = $offset + count($rows) < $total ? $offset + count($rows) : null;
 
         return [
             'schema' => 'seo.access.articles.v2',
@@ -133,14 +159,20 @@ final class SeoAccessBusinessModulesComposer
             ...($task === 'relationship_context' ? ['relationships' => $this->articleRelationships($siteId, $rows)] : []),
             'pagination' => [
                 'requested' => $limit,
+                'offset' => $offset,
                 'returned' => count($rows),
                 'total' => $total,
-                'complete' => count($rows) >= $total,
+                'next_offset' => $nextOffset,
+                'has_more' => $nextOffset !== null,
+                'complete' => $offset === 0 && count($rows) >= $total,
             ],
             'selection' => [
-                'status' => $status !== '' ? $status : 'not_trash',
+                'status' => $status !== '' ? ArticlePublicationStatus::canonical($status) : 'not_trash',
+                'stored_statuses' => $status !== '' ? ArticlePublicationStatus::storedValuesFor($status) : null,
                 'projection' => (string) ($filters['projection'] ?? 'full'),
                 'search' => $search !== '' ? $search : null,
+                'title_match' => $search !== '' ? ['exact' => $exactTitleMatches, 'contains' => $total] : null,
+                'order' => $search !== '' ? ['exact_title_first', 'updated_at_asc', 'article_id_asc'] : ['updated_at_asc', 'article_id_asc'],
                 'reason' => $search !== '' ? 'title_match' : 'oldest_updated_first',
             ],
         ];
@@ -213,7 +245,8 @@ final class SeoAccessBusinessModulesComposer
                 'article_ref' => 'article:'.$article->id,
                 'title' => (string) $article->title,
                 'slug' => $article->slug,
-                'status' => (string) $article->status,
+                'status' => ArticlePublicationStatus::canonical((string) $article->status),
+                'stored_status' => (string) $article->status,
                 'focus_keyword' => $profile?->focus_keyword,
                 'seo_score' => $profile?->seo_score !== null ? (float) $profile->seo_score : null,
                 'reason_labels' => [],
