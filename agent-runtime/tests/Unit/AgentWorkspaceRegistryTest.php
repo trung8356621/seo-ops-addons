@@ -6,6 +6,7 @@ namespace Omnichannel\Addons\AgentRuntime\Tests\Unit;
 
 use Omnichannel\Addons\AgentRuntime\Access\AgentWorkHistoryService;
 use Omnichannel\Addons\AgentRuntime\Access\AgentWorkStatsService;
+use Omnichannel\Addons\AgentRuntime\Business\BusinessCapabilityRegistry;
 use Omnichannel\Addons\AgentRuntime\Catalog\AgentCapabilityCatalog;
 use Omnichannel\Addons\AgentRuntime\Integration\SeoOpsAgentIntegration;
 use Omnichannel\Addons\AgentRuntime\Routing\LocalAgentToolRouter;
@@ -31,6 +32,7 @@ final class AgentWorkspaceRegistryTest extends TestCase
         AgentWorkStatsService::registerCapability();
         AgentWorkHistoryService::registerCapability();
         SeoOpsAgentIntegration::registerCapabilities();
+        BusinessCapabilityRegistry::registerCatalog();
     }
 
     private function registry(): AgentDefinitionRegistry
@@ -77,7 +79,7 @@ final class AgentWorkspaceRegistryTest extends TestCase
         $known = $this->knownRoutablePrompts();
         $router = (new ReflectionClass(LocalAgentToolRouter::class))->newInstanceWithoutConstructor();
         $deterministic = static function (string $prompt) use ($router): ?string {
-            foreach (['workStatsRoute', 'workHistoryRoute'] as $method) {
+            foreach (['workStatsRoute', 'workHistoryRoute', 'businessCapabilityRoute'] as $method) {
                 $reflection = new \ReflectionMethod(LocalAgentToolRouter::class, $method);
                 $route = $reflection->invoke($router, $prompt);
                 if ($route !== null) {

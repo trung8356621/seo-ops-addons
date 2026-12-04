@@ -47,6 +47,7 @@ use Omnichannel\Addons\AgentRuntime\Access\AgentWorkStatsReader;
 use Omnichannel\Addons\AgentRuntime\Access\AgentWorkStatsService;
 use Omnichannel\Addons\AgentRuntime\Access\EloquentAgentWorkHistoryReader;
 use Omnichannel\Addons\AgentRuntime\Access\EloquentAgentWorkStatsReader;
+use Omnichannel\Addons\AgentRuntime\Business\BusinessCapabilityRegistry;
 use Omnichannel\Addons\AgentRuntime\Integration\AgentOperationHandlerRegistry;
 use Omnichannel\Addons\AgentRuntime\Response\AgentResponse;
 use Omnichannel\Addons\AgentRuntime\Integration\SeoOpsAgentIntegration;
@@ -109,6 +110,9 @@ final class AgentRuntimeServiceProvider extends ServiceProvider
         $this->app->singleton(AgentWorkStatsService::class);
         $this->app->singleton(AgentWorkHistoryReader::class, EloquentAgentWorkHistoryReader::class);
         $this->app->singleton(AgentWorkHistoryService::class);
+        $this->app->afterResolving(AgentOperationHandlerRegistry::class, static function (AgentOperationHandlerRegistry $registry, $app): void {
+            BusinessCapabilityRegistry::registerHandlers($registry, $app);
+        });
         $this->app->afterResolving(AgentOperationHandlerRegistry::class, static function (AgentOperationHandlerRegistry $registry, $app): void {
             AgentWorkStatsService::registerCapability();
             AgentWorkHistoryService::registerCapability();

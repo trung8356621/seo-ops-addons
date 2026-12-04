@@ -101,15 +101,15 @@
         {
             "id": "seo_audit_analyst",
             "version": 1,
-            "catalog_ids": ["OP01", "OP04"],
+            "catalog_ids": ["OP01", "OP04", "OP05", "OP07"],
             "name": "SEO Audit Analyst",
             "name_vi": "Phân tích SEO Audit",
             "category": "onpage",
             "icon": "ScanSearch",
             "type": "analysis",
-            "description": "Tìm bài điểm SEO thấp, bài thiếu focus keyword và phân tích vấn đề SEO của một bài cụ thể.",
+            "description": "Tìm bài điểm SEO thấp/cao, bài thiếu focus keyword, vấn đề metadata và phân tích vấn đề SEO của một bài cụ thể.",
             "capabilities": ["seo_audit.worst_articles", "articles.inventory"],
-            "optional_capabilities": [],
+            "optional_capabilities": ["biz.onpage.high_score", "biz.onpage.metadata"],
             "required_context": ["site"],
             "permissions": ["seo_panel"],
             "execution_policy": "read_only",
@@ -118,7 +118,9 @@
                 { "id": "low_score_50", "label": "50 bài SEO Score thấp nhất", "prompt": "Liệt kê 50 bài có SEO Score thấp nhất." },
                 { "id": "low_score", "label": "Bài điểm SEO thấp", "prompt": "Những bài nào có điểm SEO thấp?" },
                 { "id": "missing_focus", "label": "Bài thiếu Focus Keyword", "prompt": "Bài nào chưa có Focus Keyword?" },
-                { "id": "single_article", "label": "Vấn đề SEO của một bài", "prompt": "Bài viết này có những vấn đề SEO gì?" }
+                { "id": "single_article", "label": "Vấn đề SEO của một bài", "prompt": "Bài viết này có những vấn đề SEO gì?" },
+                { "id": "high_score", "label": "Bài điểm SEO cao nhất", "prompt": "Bài viết có điểm SEO cao nhất" },
+                { "id": "metadata", "label": "Bài thiếu SEO title / meta", "prompt": "Kiểm tra metadata: bài thiếu SEO title hoặc meta description" }
             ],
             "workflows": [
                 { "id": "articles_optimal", "label": "Danh sách bài & điểm SEO", "path": "/seo/articles/optimal", "description": "Bộ lọc audit có sẵn." },
@@ -126,21 +128,21 @@
             ],
             "limitations": [
                 "Ranking chỉ gồm bài đã chấm điểm và có focus keyword; trang, đối tượng WP được bảo vệ và bài chưa chấm điểm bị loại khỏi universe.",
-                "Tìm tài sản điểm cao (OP05) hiện chỉ có qua External Agent (task high_score), chưa có trong Agent nội bộ."
+                "Metadata (OP07) lấy từ SEO findings đã lưu; số liệu có thể cũ hơn bài viết hiện tại."
             ]
         },
         {
             "id": "keyword_analyst",
             "version": 1,
-            "catalog_ids": ["KW09", "KW06", "KW05", "KW03"],
+            "catalog_ids": ["KW09", "KW06", "KW05", "KW03", "KW11"],
             "name": "Keyword Analyst",
             "name_vi": "Phân tích từ khóa",
             "category": "keyword",
             "icon": "Tags",
             "type": "analysis",
-            "description": "Đọc kho từ khóa đang quản lý, độ phủ từ khóa theo bài viết và lọc từ khóa theo nhóm chủ đề.",
+            "description": "Đọc kho từ khóa đang quản lý, độ phủ từ khóa theo bài viết, lọc theo nhóm chủ đề, chất lượng keyword, nhóm keyword và từ vựng ngữ nghĩa.",
             "capabilities": ["keywords.inventory", "keywords.landscape"],
-            "optional_capabilities": ["keywords.relationship"],
+            "optional_capabilities": ["keywords.relationship", "biz.keyword.quality", "biz.keyword.clusters", "biz.keyword.vocabulary"],
             "required_context": ["site"],
             "permissions": ["seo_panel"],
             "execution_policy": "read_only",
@@ -148,7 +150,10 @@
             "tasks": [
                 { "id": "tracked", "label": "Từ khóa đang theo dõi", "prompt": "Site hiện có những từ khóa nào trong hệ thống?" },
                 { "id": "uncovered", "label": "Từ khóa chưa được bài viết phủ", "prompt": "Từ khóa nào chưa được bài viết trên site phủ?" },
-                { "id": "topic_filter", "label": "Từ khóa theo Topic Group", "prompt": "Keyword nào đang nằm trong topic group này?" }
+                { "id": "topic_filter", "label": "Từ khóa theo Topic Group", "prompt": "Keyword nào đang nằm trong topic group này?" },
+                { "id": "keyword_quality", "label": "Chất lượng keyword", "prompt": "Đánh giá chất lượng keyword của website" },
+                { "id": "keyword_clusters", "label": "Nhóm keyword", "prompt": "Tóm tắt các nhóm keyword hiện có" },
+                { "id": "semantic_vocabulary", "label": "Từ vựng ngữ nghĩa", "prompt": "Từ vựng ngữ nghĩa cho \"\"" }
             ],
             "workflows": [
                 { "id": "keywords", "label": "Quản lý từ khóa", "path": "/seo/keywords", "description": "Kho từ khóa, review chất lượng." },
@@ -162,7 +167,7 @@
         {
             "id": "content_strategist",
             "version": 1,
-            "catalog_ids": ["CP01", "CP04", "KW13"],
+            "catalog_ids": ["CP01", "CP04", "KW13", "CP02"],
             "name": "Content Strategist",
             "name_vi": "Chiến lược nội dung & Content Gap",
             "category": "content_planning",
@@ -170,7 +175,7 @@
             "type": "analysis",
             "description": "Xác định chủ đề có độ phủ yếu, từ khóa chưa có bài và hướng bổ sung nội dung dựa trên Topic/Topic DNA đã lưu.",
             "capabilities": ["keywords.landscape"],
-            "optional_capabilities": ["keywords.inventory", "keywords.relationship", "articles.inventory"],
+            "optional_capabilities": ["keywords.inventory", "keywords.relationship", "articles.inventory", "biz.topic.map", "biz.topic.gaps"],
             "required_context": ["site"],
             "permissions": ["seo_panel"],
             "execution_policy": "read_only",
@@ -178,7 +183,9 @@
             "tasks": [
                 { "id": "weak_topics", "label": "Chủ đề có độ phủ thấp", "prompt": "Những chủ đề nào có mức độ bao phủ SEO thấp?" },
                 { "id": "low_coverage", "label": "Topic coverage thấp", "prompt": "Topic SEO nào đang có coverage thấp?" },
-                { "id": "uncovered_keywords", "label": "Từ khóa chưa có bài", "prompt": "Từ khóa nào chưa được bài viết trên site phủ?" }
+                { "id": "uncovered_keywords", "label": "Từ khóa chưa có bài", "prompt": "Từ khóa nào chưa được bài viết trên site phủ?" },
+                { "id": "topical_map", "label": "Topical Map", "prompt": "Tóm tắt Topical Map của website" },
+                { "id": "topic_gaps", "label": "Topic chưa có bài", "prompt": "Topic nào chưa có bài viết?" }
             ],
             "workflows": [
                 { "id": "clusters", "label": "Topic & Topic DNA", "path": "/seo/keywords/clusters", "description": "Danh sách topic, DNA và coverage." },
@@ -192,7 +199,7 @@
         {
             "id": "internal_link_analyst",
             "version": 1,
-            "catalog_ids": ["IL01", "IL04"],
+            "catalog_ids": ["IL01", "IL04", "IL03", "IL10"],
             "name": "Internal Link Analyst",
             "name_vi": "Phân tích liên kết nội bộ",
             "category": "internal_link",
@@ -200,14 +207,16 @@
             "type": "analysis",
             "description": "Đọc kho liên kết nội bộ, mở các công cụ anchor text, semantic tag và Link Assistant trong trình soạn thảo.",
             "capabilities": ["links.internal"],
-            "optional_capabilities": ["articles.inventory"],
+            "optional_capabilities": ["articles.inventory", "biz.link.orphans", "biz.link.broken"],
             "required_context": ["site"],
             "permissions": ["seo_panel"],
             "execution_policy": "read_only",
             "output_contract": "Danh sách liên kết nội bộ (nguồn → đích, anchor) theo dữ liệu link map đã đồng bộ.",
             "tasks": [
                 { "id": "inventory", "label": "Liên kết nội bộ hiện có", "prompt": "Liệt kê internal link hiện có." },
-                { "id": "link_store", "label": "Kho liên kết nội bộ", "prompt": "Kho liên kết nội bộ của website." }
+                { "id": "link_store", "label": "Kho liên kết nội bộ", "prompt": "Kho liên kết nội bộ của website." },
+                { "id": "orphans", "label": "Trang mồ côi", "prompt": "Tìm trang mồ côi chưa có internal link trỏ tới" },
+                { "id": "broken", "label": "Link hỏng", "prompt": "Kiểm tra link hỏng theo lần Link Health gần nhất" }
             ],
             "workflows": [
                 { "id": "anchor_audit", "label": "Anchor Text Audit", "path": "/seo/keywords/anchor-audit", "description": "Workspace kiểm tra anchor text có sẵn." },
@@ -413,20 +422,23 @@
             "name_vi": "Giám sát vận hành & automation",
             "category": "operations",
             "icon": "Activity",
-            "type": "shortcut",
-            "description": "Mở Operation Center (lỗi, báo cáo ngày, site health) để xem trạng thái do scheduler hiện có ghi lại.",
+            "type": "monitoring",
+            "description": "Đọc sức khỏe dữ liệu, trạng thái đồng bộ WordPress của website đang chọn và mở Operation Center (lỗi, báo cáo ngày, site health).",
             "capabilities": [],
-            "optional_capabilities": [],
+            "optional_capabilities": ["biz.ops.data_quality", "biz.ops.wp_sync"],
             "required_context": [],
             "permissions": ["content_operations"],
-            "execution_policy": "workflow_handoff",
-            "output_contract": "Dashboard vận hành hiện có; cảnh báo qua Operational Notifications.",
-            "tasks": [],
+            "execution_policy": "read_only",
+            "output_contract": "Bảng kiểm tra site health / đồng bộ theo bằng chứng đã lưu; dashboard vận hành hiện có.",
+            "tasks": [
+                { "id": "data_quality", "label": "Chất lượng dữ liệu website", "prompt": "Kiểm tra chất lượng dữ liệu của website" },
+                { "id": "wp_sync", "label": "Trạng thái đồng bộ WordPress", "prompt": "Trạng thái đồng bộ WordPress của website" }
+            ],
             "workflows": [
                 { "id": "operations_center", "label": "Operation Center", "path": "/seo/content-operations", "description": "Error center, daily report, site health." }
             ],
             "limitations": [
-                "Shortcut; Workspace không tạo hay bật lịch chạy mới."
+                "Chỉ đọc bằng chứng đã lưu cho website đang chọn; cần chọn website trước khi hỏi. Workspace không tạo hay bật lịch chạy mới."
             ]
         },
         {

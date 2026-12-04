@@ -1,0 +1,162 @@
+<?php
+
+declare(strict_types=1);
+
+namespace Omnichannel\Addons\AgentRuntime\Business;
+
+use Illuminate\Contracts\Container\Container;
+use Illuminate\Support\Facades\Log;
+use Omnichannel\Addons\AgentRuntime\Catalog\AgentCapabilityCatalog;
+use Omnichannel\Addons\AgentRuntime\Domain\AgentProjectScope;
+use Omnichannel\Addons\AgentRuntime\Integration\AgentOperationHandlerRegistry;
+use Omnichannel\Addons\AgentRuntime\Response\AgentResponse;
+use Throwable;
+
+/**
+ * Agent Workspace Wave 2 registry: deterministic phrases -> read-only business capabilities.
+ *
+ * Capabilities are runtime-registered (internal Agent only). They are not SEO Access
+ * resources, so External MCP permissions do not change.
+ */
+final class BusinessCapabilityRegistry
+{
+    private const ROLE_RANK = ['content_manager' => 1, 'planner' => 2, 'manager' => 3];
+
+    /** @var array<string, BusinessCapability>|null */
+    private static ?array $definitions = null;
+
+    /** @return array<string, BusinessCapability> */
+    public static function definitions(): array
+    {
+        if (self::$definitions !== null) {
+            return self::$definitions;
+        }
+        $all = [];
+        foreach (self::groups() as $group) {
+            foreach ($group::capabilities() as $capability) {
+                $all[$capability->key] = $capability;
+            }
+        }
+
+        return self::$definitions = $all;
+    }
+
+    /** @return list<class-string> */
+    public static function groups(): array
+    {
+        return [
+            Groups\KeywordSemanticCapabilities::class,
+            Groups\ContentTopicCapabilities::class,
+            Groups\OnPageCapabilities::class,
+            Groups\InternalLinkCapabilities::class,
+            Groups\OperationsCapabilities::class,
+        ];
+    }
+
+    public static function match(string $message): ?BusinessCapability
+    {
+        $text = mb_strtolower(trim($message));
+        if ($text === '') {
+            return null;
+        }
+        foreach (self::definitions() as $capability) {
+            if ($capability->matches($text)) {
+                return $capability;
+            }
+        }
+
+        return null;
+    }
+
+    public static function registerCatalog(?BusinessCapability $only = null): void
+    {
+        foreach ($only !== null ? [$only] : self::definitions() as $capability) {
+            if (AgentCapabilityCatalog::known($capability->key)) {
+                continue;
+            }
+            AgentCapabilityCatalog::register($capability->key, [
+                'label' => $capability->label,
+                'description' => $capability->description,
+                'jev_selectable' => false,
+                'execution_mode' => 'internal',
+                'requires_confirmation' => false,
+                'status' => 'available',
+                'modules' => [$capability->module],
+            ]);
+        }
+    }
+
+    public static function registerHandlers(AgentOperationHandlerRegistry $registry, Container $app): void
+    {
+        self::registerCatalog();
+        foreach (self::definitions() as $capability) {
+            if ($registry->canDispatch($capability->key)) {
+                continue;
+            }
+            $registry->register($capability->key, static fn (array $payload): AgentResponse => self::handle($capability, $payload, $app));
+        }
+    }
+
+    /** @param array<string, mixed> $payload */
+    public static function handle(BusinessCapability $capability, array $payload, Container $app): AgentResponse
+    {
+        $scope = $payload['scope'] ?? null;
+        if (! $scope instanceof AgentProjectScope || ! $scope->isSite() || $scope->siteId === null) {
+            return BusinessAnswer::notice($capability->key, BusinessAnswer::SCOPE_REQUIRED,
+                'Chức năng này phân tích dữ liệu của một website. Hãy chọn website trước khi hỏi.');
+        }
+        $userId = (int) ($payload['user_id'] ?? 0);
+        $context = $app->make(BusinessCapabilityAccess::class)->contextFor($userId);
+        if (! in_array($scope->siteId, array_map('intval', $context->siteIds), true)) {
+            return BusinessAnswer::notice($capability->key, BusinessAnswer::FORBIDDEN,
+                'Tài khoản này không có quyền xem dữ liệu của website đã chọn.');
+        }
+        if ((self::ROLE_RANK[$context->role] ?? 0) < (self::ROLE_RANK[$capability->minRole] ?? 3)) {
+            return BusinessAnswer::notice($capability->key, BusinessAnswer::FORBIDDEN,
+                'Vai trò hiện tại không được xem báo cáo này.');
+        }
+
+        $request = new BusinessCapabilityRequest(
+            $userId,
+            $scope->siteId,
+            $context->role,
+            (string) ($payload['message'] ?? ''),
+            is_array($payload['parameters'] ?? null) ? $payload['parameters'] : [],
+        );
+        try {
+            [$class, $method] = $capability->handler;
+            $response = $app->make($class)->{$method}($request);
+        } catch (Throwable $exception) {
+            Log::warning('agent_business_capability_failed', [
+                'capability' => $capability->key,
+                'site_id' => $scope->siteId,
+                'error' => $exception::class,
+            ]);
+
+            return BusinessAnswer::notice($capability->key, BusinessAnswer::UNAVAILABLE,
+                'Không đọc được dữ liệu cho yêu cầu này lúc này. Chưa có kết luận nào được đưa ra.');
+        }
+
+        return $response instanceof AgentResponse ? $response : BusinessAnswer::notice(
+            $capability->key, BusinessAnswer::UNAVAILABLE, 'Không đọc được dữ liệu cho yêu cầu này lúc này.');
+    }
+
+    /** @internal tests only */
+    public static function flush(): void
+    {
+        self::$definitions = null;
+    }
+
+    /**
+     * @internal tests only
+     *
+     * @param  list<BusinessCapability>  $capabilities
+     */
+    public static function swap(array $capabilities): void
+    {
+        self::$definitions = [];
+        foreach ($capabilities as $capability) {
+            self::$definitions[$capability->key] = $capability;
+        }
+    }
+}

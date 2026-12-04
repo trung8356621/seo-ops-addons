@@ -1,0 +1,175 @@
+<?php
+
+declare(strict_types=1);
+
+namespace Omnichannel\Addons\AgentRuntime\Tests\Unit;
+
+use Omnichannel\Addons\AgentRuntime\Access\AgentActorAccessContext;
+use Omnichannel\Addons\AgentRuntime\Business\BusinessAnswer;
+use Omnichannel\Addons\AgentRuntime\Business\BusinessCapability;
+use Omnichannel\Addons\AgentRuntime\Business\BusinessCapabilityAccess;
+use Omnichannel\Addons\AgentRuntime\Business\BusinessCapabilityRegistry;
+use Omnichannel\Addons\AgentRuntime\Business\BusinessCapabilityRequest;
+use Omnichannel\Addons\AgentRuntime\Catalog\AgentCapabilityCatalog;
+use Omnichannel\Addons\AgentRuntime\Domain\AgentProjectScope;
+use Omnichannel\Addons\AgentRuntime\Integration\AgentOperationHandlerRegistry;
+use Omnichannel\Addons\AgentRuntime\Response\AgentResponse;
+use Omnichannel\Addons\AgentRuntime\Routing\LocalAgentToolRouter;
+use Omnichannel\Addons\AgentRuntime\Routing\SemanticRoutingConfig;
+use Omnichannel\Addons\AgentRuntime\Routing\WeightedRouteEvaluator;
+use PHPUnit\Framework\Attributes\Test;
+use RuntimeException;
+use Tests\TestCase;
+
+final class AgentBusinessCapabilityFrameworkTest extends TestCase
+{
+    protected function tearDown(): void
+    {
+        BusinessCapabilityRegistry::flush();
+        parent::tearDown();
+    }
+
+    #[Test]
+    public function site_scope_access_and_role_are_enforced_server_side(): void
+    {
+        BusinessCapabilityRegistry::swap([$this->capability('manager')]);
+        $this->bindContext(new AgentActorAccessContext(7, 'manager', [], [5], true, true));
+        $capability = BusinessCapabilityRegistry::definitions()['test.cap'];
+
+        $global = BusinessCapabilityRegistry::handle($capability, ['user_id' => 7, 'scope' => AgentProjectScope::global(), 'message' => 'x'], $this->app);
+        self::assertSame(BusinessAnswer::SCOPE_REQUIRED, $global->sources[0]['status']);
+
+        $assigned = BusinessCapabilityRegistry::handle($capability, ['user_id' => 7, 'scope' => AgentProjectScope::assigned(), 'message' => 'x'], $this->app);
+        self::assertSame(BusinessAnswer::SCOPE_REQUIRED, $assigned->sources[0]['status']);
+
+        $foreign = BusinessCapabilityRegistry::handle($capability, ['user_id' => 7, 'scope' => AgentProjectScope::site(3), 'message' => 'x'], $this->app);
+        self::assertSame(BusinessAnswer::FORBIDDEN, $foreign->sources[0]['status']);
+        self::assertSame(0, FakeBusinessHandler::$calls);
+
+        $ok = BusinessCapabilityRegistry::handle($capability, ['user_id' => 7, 'scope' => AgentProjectScope::site(5), 'message' => 'x'], $this->app);
+        self::assertSame('ok', $ok->sources[0]['status']);
+        self::assertSame(5, FakeBusinessHandler::$lastSite);
+
+        $this->bindContext(new AgentActorAccessContext(8, 'content_manager', [], [5], false, false));
+        $low = BusinessCapabilityRegistry::handle($capability, ['user_id' => 8, 'scope' => AgentProjectScope::site(5), 'message' => 'x'], $this->app);
+        self::assertSame(BusinessAnswer::FORBIDDEN, $low->sources[0]['status']);
+    }
+
+    #[Test]
+    public function service_failure_is_reported_without_a_finding_or_exception_detail(): void
+    {
+        BusinessCapabilityRegistry::swap([new BusinessCapability('test.fail', 'F', 'F', 'seo', '/^never$/u', ['XX01'], [FakeBusinessHandler::class, 'fail'])]);
+        $this->bindContext(new AgentActorAccessContext(7, 'manager', [], [5], true, true));
+        $response = BusinessCapabilityRegistry::handle(BusinessCapabilityRegistry::definitions()['test.fail'], ['user_id' => 7, 'scope' => AgentProjectScope::site(5)], $this->app);
+        self::assertSame(BusinessAnswer::UNAVAILABLE, $response->sources[0]['status']);
+        self::assertStringNotContainsString('secret', json_encode($response->toArray(), JSON_UNESCAPED_UNICODE));
+    }
+
+    #[Test]
+    public function router_resolves_a_registered_phrase_and_handlers_dispatch(): void
+    {
+        BusinessCapabilityRegistry::swap([$this->capability('content_manager')]);
+        $this->bindContext(new AgentActorAccessContext(7, 'manager', [], [5], true, true));
+        $evaluator = $this->createMock(WeightedRouteEvaluator::class);
+        $evaluator->expects($this->never())->method('evaluate');
+        $route = (new LocalAgentToolRouter($evaluator, new SemanticRoutingConfig()))->route('Kiểm tra năng lực thử nghiệm wave hai');
+        self::assertSame('test.cap', $route->capability);
+        self::assertSame('deterministic', $route->evidenceKind);
+        self::assertTrue(AgentCapabilityCatalog::isRuntimeRegistered('test.cap'));
+
+        $registry = new AgentOperationHandlerRegistry();
+        BusinessCapabilityRegistry::registerHandlers($registry, $this->app);
+        self::assertTrue($registry->canDispatch('test.cap'));
+        $response = $registry->dispatch('test.cap', ['user_id' => 7, 'scope' => AgentProjectScope::site(5), 'message' => 'x']);
+        self::assertInstanceOf(AgentResponse::class, $response);
+    }
+
+    #[Test]
+    public function answer_rows_are_bounded_and_scalar(): void
+    {
+        $rows = array_map(static fn (int $i): array => ['a' => $i, 'b' => ['x' => $i], 'secret' => 'no'], range(1, 40));
+        $response = BusinessAnswer::make('k', BusinessAnswer::OK, 'T', 'svc')->table('t', ['a' => 'A', 'b' => 'B'], $rows)->toResponse();
+        $table = $response->blocks[1];
+        self::assertCount(BusinessAnswer::MAX_ROWS, $table['rows']);
+        self::assertArrayNotHasKey('secret', $table['rows'][0]);
+        self::assertIsString($table['rows'][0]['b']);
+        self::assertStringContainsString('25/40', $response->blocks[2]['text']);
+    }
+
+    #[Test]
+    public function wave2_phrases_do_not_capture_existing_routing_utterances(): void
+    {
+        BusinessCapabilityRegistry::flush();
+        $texts = [];
+        foreach (['routing.json', 'cases.json'] as $file) {
+            $document = json_decode((string) file_get_contents(dirname(__DIR__, 2).'/resources/agent/seo-ops/'.$file), true);
+            array_walk_recursive($document, static function (mixed $value) use (&$texts): void {
+                if (is_string($value) && str_contains($value, ' ') && mb_strlen($value) >= 8) {
+                    $texts[] = $value;
+                }
+            });
+        }
+        self::assertGreaterThan(100, count($texts));
+        $captured = [];
+        foreach ($texts as $text) {
+            $match = BusinessCapabilityRegistry::match($text);
+            if ($match !== null) {
+                $captured[] = $match->key.' <= '.$text;
+            }
+        }
+        self::assertSame([], $captured);
+    }
+
+    #[Test]
+    public function every_registered_capability_is_well_formed(): void
+    {
+        BusinessCapabilityRegistry::flush();
+        foreach (BusinessCapabilityRegistry::definitions() as $key => $capability) {
+            self::assertMatchesRegularExpression('/^biz\.[a-z_]+\.[a-z_]+$/', $key);
+            self::assertNotSame([], $capability->catalogIds, $key);
+            self::assertTrue(method_exists($capability->handler[0], $capability->handler[1]), $key);
+            self::assertContains($capability->minRole, ['content_manager', 'planner', 'manager'], $key);
+            self::assertFalse(AgentCapabilityCatalog::known($key) && ! AgentCapabilityCatalog::isRuntimeRegistered($key), $key.' collides with a built-in capability');
+        }
+    }
+
+    private function capability(string $minRole): BusinessCapability
+    {
+        FakeBusinessHandler::$calls = 0;
+
+        return new BusinessCapability('test.cap', 'Test', 'Test', 'seo', '/năng lực thử nghiệm wave hai/u', ['XX01'], [FakeBusinessHandler::class, 'answer'], $minRole);
+    }
+
+    private function bindContext(AgentActorAccessContext $context): void
+    {
+        $this->app->instance(BusinessCapabilityAccess::class, new class($context) extends BusinessCapabilityAccess
+        {
+            public function __construct(private readonly AgentActorAccessContext $context) {}
+
+            public function contextFor(int $userId): AgentActorAccessContext
+            {
+                return $this->context;
+            }
+        });
+    }
+}
+
+final class FakeBusinessHandler
+{
+    public static int $calls = 0;
+
+    public static ?int $lastSite = null;
+
+    public function answer(BusinessCapabilityRequest $request): AgentResponse
+    {
+        self::$calls++;
+        self::$lastSite = $request->siteId;
+
+        return BusinessAnswer::make('test.cap', BusinessAnswer::OK, 'ok', 'fake')->toResponse();
+    }
+
+    public function fail(BusinessCapabilityRequest $request): AgentResponse
+    {
+        throw new RuntimeException('secret detail');
+    }
+}

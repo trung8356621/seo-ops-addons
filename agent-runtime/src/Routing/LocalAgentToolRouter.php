@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Omnichannel\Addons\AgentRuntime\Routing;
 
+use Omnichannel\Addons\AgentRuntime\Business\BusinessCapabilityRegistry;
 use Omnichannel\Addons\AgentRuntime\Access\AgentWorkHistoryService;
 use Omnichannel\Addons\AgentRuntime\Access\AgentWorkStatsService;
 use Omnichannel\Addons\AgentRuntime\Catalog\AgentCapabilityCatalog;
@@ -30,6 +31,11 @@ final class LocalAgentToolRouter
         $work = $this->workStatsRoute($message);
         if ($work instanceof LocalToolRoute) {
             return $work;
+        }
+
+        $business = $this->businessCapabilityRoute($message);
+        if ($business instanceof LocalToolRoute) {
+            return $business;
         }
 
         $document = $this->config->document();
@@ -130,6 +136,34 @@ final class LocalAgentToolRouter
             false,
             [],
             ['operation' => 'work.stats'],
+        );
+    }
+
+    /**
+     * Agent Workspace Wave 2: deterministic phrases for read-only business capabilities.
+     */
+    private function businessCapabilityRoute(string $message): ?LocalToolRoute
+    {
+        $capability = BusinessCapabilityRegistry::match($message);
+        if ($capability === null) {
+            return null;
+        }
+
+        BusinessCapabilityRegistry::registerCatalog($capability);
+
+        return new LocalToolRoute(
+            'confident',
+            $capability->key,
+            1.0,
+            true,
+            [],
+            'deterministic',
+            'READ',
+            $capability->module,
+            null,
+            false,
+            [],
+            ['operation' => $capability->key, 'catalog_ids' => $capability->catalogIds],
         );
     }
 
