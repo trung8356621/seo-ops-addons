@@ -299,8 +299,7 @@
             "tasks": [],
             "workflows": [
                 { "id": "new_content", "label": "New Content Planner", "path": "/seo/content-projects/new-content", "description": "Lập kế hoạch bài mới từ từ khóa/chủ đề." },
-                { "id": "create_project", "label": "Tạo Content Project", "path": "/seo/content-projects/create", "description": "Tạo dự án và chạy viết bài (có thể phát sinh chi phí AI theo cấu hình routing)." },
-                { "id": "ai_history", "label": "Lịch sử AI của Draft", "path": "/seo/content-projects/ai-history", "description": "Xem kết quả sinh nội dung." }
+                { "id": "create_project", "label": "Tạo Content Project", "path": "/seo/content-projects/create", "description": "Tạo dự án và chạy viết bài (có thể phát sinh chi phí AI theo cấu hình routing)." }
             ],
             "limitations": [
                 "Workspace không tự chạy job sinh nội dung; mọi lần chạy đều do người dùng khởi động trong Content Project và theo routing policy (có thể tính phí)."
@@ -415,7 +414,7 @@
             "category": "operations",
             "icon": "Activity",
             "type": "shortcut",
-            "description": "Mở Operation Center (lỗi, báo cáo ngày, site health) và Automation Operations để xem trạng thái do scheduler hiện có ghi lại.",
+            "description": "Mở Operation Center (lỗi, báo cáo ngày, site health) để xem trạng thái do scheduler hiện có ghi lại.",
             "capabilities": [],
             "optional_capabilities": [],
             "required_context": [],
@@ -424,8 +423,7 @@
             "output_contract": "Dashboard vận hành hiện có; cảnh báo qua Operational Notifications.",
             "tasks": [],
             "workflows": [
-                { "id": "operations_center", "label": "Operation Center", "path": "/seo/content-operations", "description": "Error center, daily report, site health." },
-                { "id": "automation_ops", "label": "Automation Operations", "path": "/seo/automation/operations", "description": "Lượt chạy automation." }
+                { "id": "operations_center", "label": "Operation Center", "path": "/seo/content-operations", "description": "Error center, daily report, site health." }
             ],
             "limitations": [
                 "Shortcut; Workspace không tạo hay bật lịch chạy mới."
