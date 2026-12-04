@@ -21,6 +21,9 @@ enum AiRoutingPolicy: string
 
     public static function tryFromMixed(mixed $value): ?self
     {
+        if ($value instanceof self) {
+            return $value;
+        }
         $normalized = strtolower(trim((string) $value));
         if ($normalized === '') {
             return null;
