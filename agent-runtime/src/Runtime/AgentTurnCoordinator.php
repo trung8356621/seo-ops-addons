@@ -570,6 +570,74 @@ class AgentTurnCoordinator
         return new AgentTurnResult($response, $prepared['routing'], $prepared['answer'], false);
     }
 
+    /**
+     * R-1 Unified Semantic Skill Routing: the Internal Agent's own routing and context preparation for a
+     * site turn, stopped before any model. Same order as send(): one local route (the Structured RAG gate
+     * reuses it), then Structured RAG when the site runs it and the turn is eligible, otherwise the V1
+     * route path with that same route (no second routing). Guarantees for callers outside the Internal
+     * Agent (External MCP / native providers):
+     * - never calls the Decision or Answer model (no local route = `router_unavailable`, no model fallback);
+     * - never executes a tool that needs user confirmation (returns `confirmation_required` instead);
+     * - only read-only registered handlers run, with the caller's own permission checks.
+     *
+     * @param  list<array{role: string, content: string}>  $history
+     * @return array{status: string, route: ?LocalToolRoute, prepared: array<string, mixed>|null, structured_rag: array<string, mixed>|null, mode: string}
+     */
+    public function prepareWithoutModel(int $userId, AgentProjectScope $scope, string $message, array $history = []): array
+    {
+        $message = trim($message);
+        if ($message === '') {
+            throw new InvalidArgumentException('Message is required.');
+        }
+        if (! $scope->isSite()) {
+            return ['status' => 'scope_not_site', 'route' => null, 'prepared' => null, 'structured_rag' => null, 'mode' => 'off'];
+        }
+
+        $mode = $this->structuredRag?->mode($scope) ?? 'off';
+        $structuredPrepared = null;
+        $structuredTrace = null;
+        if ($mode === 'on') {
+            $gate = $this->structuredRagGate($scope, $message);
+            $route = $gate['resolved'] ? $gate['route'] : null;
+            if ($gate['eligible'] && $route instanceof LocalToolRoute) {
+                $attempt = $this->structuredRag->prepareTurn($scope, $message, $history, $this->buildRoutingInput($scope, $message, $history));
+                $structuredPrepared = $attempt['prepared'];
+                $structuredTrace = $attempt['trace'];
+                if ($structuredPrepared !== null && $this->isImprovementComposite(null, $message, $structuredPrepared['bundle'] ?? null)) {
+                    $structuredPrepared = null;
+                    $structuredTrace = ['mode' => 'on', 'engine' => 'v1', 'fallback_reason' => 'improvement_composite_v1'];
+                }
+            } else {
+                $structuredTrace = ['mode' => 'on', 'engine' => 'v1', 'fallback_reason' => $gate['reason']];
+            }
+        } else {
+            try {
+                $route = $this->resolveLocalRoute($message);
+            } catch (Throwable) {
+                $route = null;
+            }
+        }
+
+        if (! $route instanceof LocalToolRoute) {
+            return ['status' => 'router_unavailable', 'route' => null, 'prepared' => null, 'structured_rag' => $structuredTrace, 'mode' => $mode];
+        }
+        if ($structuredPrepared !== null) {
+            return ['status' => 'prepared', 'route' => $route, 'prepared' => $structuredPrepared, 'structured_rag' => $structuredTrace, 'mode' => $mode];
+        }
+        foreach (array_filter([$route->capability, ...$route->secondaryCapabilities], 'is_string') as $capability) {
+            if (AgentCapabilityCatalog::requiresConfirmation($capability)) {
+                return ['status' => 'confirmation_required', 'route' => $route, 'prepared' => null, 'structured_rag' => $structuredTrace, 'mode' => $mode];
+            }
+        }
+
+        $prepared = $this->prepare($userId, $scope, $message, $history, false, ['route' => $route]);
+        if ($prepared['confirmationProposal'] instanceof AgentToolConfirmationProposal || ($prepared['gscContinuation'] ?? null) !== null) {
+            return ['status' => 'confirmation_required', 'route' => $route, 'prepared' => null, 'structured_rag' => $structuredTrace, 'mode' => $mode];
+        }
+
+        return ['status' => 'prepared', 'route' => $route, 'prepared' => $prepared, 'structured_rag' => $structuredTrace, 'mode' => $mode];
+    }
+
     public function buildRoutingInput(AgentProjectScope $scope, string $message, array $history): PreparedModelInput
     {
         $message = trim($message);
