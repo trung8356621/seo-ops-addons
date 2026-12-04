@@ -8,7 +8,6 @@ use Filament\Forms;
 use Filament\Forms\Components\Actions\Action as FormInputAction;
 use Filament\Forms\Get;
 use Illuminate\Support\HtmlString;
-use Illuminate\Support\Js;
 use Omnichannel\Addons\SearchIntelligence\Services\GoogleSearchConsoleOAuthService;
 
 final class ApiConnectionFormSchema
@@ -285,12 +284,11 @@ final class ApiConnectionFormSchema
                             FormInputAction::make('copy_gsc_oauth_callback_url')
                                 ->label(__('seo-content-ai::filament.api_connections.gsc_oauth_callback_copy'))
                                 ->icon('heroicon-o-clipboard-document')
-                                ->alpineClickHandler(function (): string {
-                                    $url = Js::from(app(GoogleSearchConsoleOAuthService::class)->redirectUri());
-                                    $message = Js::from(__('seo-content-ai::filament.api_connections.gsc_oauth_callback_copied'));
-
-                                    return "(async () => { await navigator.clipboard.writeText({$url}); \$tooltip({$message}, { timeout: 1500 }); })()";
-                                })
+                                ->alpineClickHandler(fn (): string => ClipboardCopyHandler::make(
+                                    app(GoogleSearchConsoleOAuthService::class)->redirectUri(),
+                                    __('seo-content-ai::filament.api_connections.gsc_oauth_callback_copied'),
+                                    __('seo-content-ai::filament.api_connections.copy_failed'),
+                                ))
                         )
                         ->visible(fn (Get $get): bool => $get('provider') === ApiConnectionProviders::GOOGLE_SEARCH_CONSOLE),
                     Forms\Components\Placeholder::make('gsc_create_connect_hint')
@@ -437,12 +435,11 @@ final class ApiConnectionFormSchema
                             FormInputAction::make('copy_external_agent_mcp_url')
                                 ->label(__('seo-content-ai::filament.api_connections.copy'))
                                 ->icon('heroicon-o-clipboard-document')
-                                ->alpineClickHandler(function (): string {
-                                    $url = Js::from(app(\App\Api\ExternalAgent\ExternalAgentConnectionManager::class)->mcpServerUrl());
-                                    $message = Js::from(__('seo-content-ai::filament.api_connections.copied'));
-
-                                    return "(async () => { await navigator.clipboard.writeText({$url}); \$tooltip({$message}, { timeout: 1500 }); })()";
-                                })
+                                ->alpineClickHandler(fn (): string => ClipboardCopyHandler::make(
+                                    app(\App\Api\ExternalAgent\ExternalAgentConnectionManager::class)->mcpServerUrl(),
+                                    __('seo-content-ai::filament.api_connections.copied'),
+                                    __('seo-content-ai::filament.api_connections.copy_failed'),
+                                ))
                         ),
                     Forms\Components\Select::make('external_agent_site_id')
                         ->label(__('seo-content-ai::filament.api_connections.external_agent_site_scope'))

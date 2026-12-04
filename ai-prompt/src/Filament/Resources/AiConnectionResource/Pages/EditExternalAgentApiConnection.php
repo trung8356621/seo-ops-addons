@@ -18,8 +18,8 @@ use Filament\Notifications\Notification;
 use Filament\Resources\Pages\Page as ResourcePage;
 use Illuminate\Http\Request as HttpRequest;
 use Illuminate\Support\HtmlString;
-use Illuminate\Support\Js;
 use Omnichannel\Addons\AiPrompt\Filament\Resources\AiConnectionResource;
+use Omnichannel\Addons\AiPrompt\Support\ClipboardCopyHandler;
 use Omnichannel\Addons\Seo\Filament\Concerns\HidesFilamentPageHeader;
 use Omnichannel\Addons\Seo\Support\SeoAccessControl;
 use Symfony\Component\HttpFoundation\StreamedResponse;
@@ -96,10 +96,11 @@ class EditExternalAgentApiConnection extends ResourcePage implements HasForms
                                     ->label(__('seo-content-ai::filament.api_connections.copy'))
                                     ->icon('heroicon-o-clipboard-document')
                                     ->alpineClickHandler(function (): string {
-                                        $key = Js::from((string) $this->revealedApiKey);
-                                        $message = Js::from(__('seo-content-ai::filament.api_connections.copied'));
-
-                                        return "(async () => { await navigator.clipboard.writeText({$key}); \$tooltip({$message}, { timeout: 1500 }); })()";
+                                        return ClipboardCopyHandler::make(
+                                            (string) $this->revealedApiKey,
+                                            __('seo-content-ai::filament.api_connections.copied'),
+                                            __('seo-content-ai::filament.api_connections.copy_failed'),
+                                        );
                                     })
                             ),
                     ]),
@@ -113,12 +114,11 @@ class EditExternalAgentApiConnection extends ResourcePage implements HasForms
                                 FormInputAction::make('copy_mcp_url')
                                     ->label(__('seo-content-ai::filament.api_connections.copy'))
                                     ->icon('heroicon-o-clipboard-document')
-                                    ->alpineClickHandler(function () use ($mcpUrl): string {
-                                        $url = Js::from($mcpUrl);
-                                        $message = Js::from(__('seo-content-ai::filament.api_connections.copied'));
-
-                                        return "(async () => { await navigator.clipboard.writeText({$url}); \$tooltip({$message}, { timeout: 1500 }); })()";
-                                    })
+                                    ->alpineClickHandler(fn (): string => ClipboardCopyHandler::make(
+                                        $mcpUrl,
+                                        __('seo-content-ai::filament.api_connections.copied'),
+                                        __('seo-content-ai::filament.api_connections.copy_failed'),
+                                    ))
                             ),
                         Forms\Components\TextInput::make('agent_context_url')
                             ->label(__('seo-content-ai::filament.api_connections.external_agent_context_url'))
@@ -129,12 +129,11 @@ class EditExternalAgentApiConnection extends ResourcePage implements HasForms
                                 FormInputAction::make('copy_agent_context_url')
                                     ->label(__('seo-content-ai::filament.api_connections.copy'))
                                     ->icon('heroicon-o-clipboard-document')
-                                    ->alpineClickHandler(function () use ($contextUrl): string {
-                                        $url = Js::from($contextUrl);
-                                        $message = Js::from(__('seo-content-ai::filament.api_connections.copied'));
-
-                                        return "(async () => { await navigator.clipboard.writeText({$url}); \$tooltip({$message}, { timeout: 1500 }); })()";
-                                    })
+                                    ->alpineClickHandler(fn (): string => ClipboardCopyHandler::make(
+                                        $contextUrl,
+                                        __('seo-content-ai::filament.api_connections.copied'),
+                                        __('seo-content-ai::filament.api_connections.copy_failed'),
+                                    ))
                             ),
                         Forms\Components\Placeholder::make('key_status_summary')
                             ->label(__('seo-content-ai::filament.api_connections.external_agent_key_status'))
