@@ -1,0 +1,737 @@
+{
+  "schema": "seo-ops.agent.tool-cards.v1",
+  "revision": 4,
+  "policy": {
+    "min_score": 0.55,
+    "clarify_margin": 0.0,
+    "standalone_score": 0.72,
+    "execution_min_score": 0.55,
+    "folded_card_copies": true,
+    "standalone_score_with_marker": 0.82,
+    "reject_margin": 0.04,
+    "execution_margin": 0.02
+  },
+  "lexicon": {
+    "kw": "từ khóa",
+    "kws": "từ khóa",
+    "tukhoa": "từ khóa",
+    "cp": "content project",
+    "cps": "content project",
+    "il": "internal link",
+    "gsc": "search console",
+    "wp": "wordpress",
+    "desc": "description",
+    "ds": "danh sách",
+    "bv": "bài viết",
+    "sl": "số lượng",
+    "bn": "bao nhiêu",
+    "ko": "không",
+    "k": "không",
+    "khg": "không",
+    "hok": "không",
+    "dc": "được",
+    "đc": "được",
+    "j": "gì",
+    "r": "rồi",
+    "v": "vậy",
+    "nx": "nữa",
+    "ntn": "như thế nào",
+    "avg": "average",
+    "seo-score": "seo score"
+  },
+  "context": {
+    "followup_markers": [
+      "còn",
+      "thêm",
+      "nữa",
+      "tiếp",
+      "tiếp theo",
+      "trang sau",
+      "đó",
+      "ấy",
+      "so với",
+      "lần đó",
+      "cái đó",
+      "bài đầu",
+      "đầu tiên",
+      "thứ hai",
+      "thứ ba",
+      "chỉ lấy",
+      "chỉ những",
+      "lọc",
+      "trong số",
+      "trong đó",
+      "that",
+      "those",
+      "these",
+      "them",
+      "more",
+      "next",
+      "previous",
+      "only",
+      "same",
+      "first one",
+      "second one",
+      "third",
+      "compared",
+      "what about",
+      "and the"
+    ],
+    "max_history_messages": 6,
+    "switch_markers": [
+      "giờ",
+      "bây giờ",
+      "chuyển sang",
+      "quay lại",
+      "quay về",
+      "còn về",
+      "sang phần",
+      "now",
+      "switch to",
+      "back to",
+      "moving on",
+      "instead",
+      "let s look at"
+    ]
+  },
+  "execution": {
+    "verbs": [
+      "đăng",
+      "publish",
+      "xóa",
+      "xoá",
+      "delete",
+      "remove",
+      "tạo",
+      "create",
+      "gắn",
+      "chèn",
+      "thêm link",
+      "add",
+      "sửa",
+      "fix",
+      "edit",
+      "cập nhật",
+      "update",
+      "đổi",
+      "change",
+      "đưa",
+      "chuyển",
+      "put",
+      "move",
+      "đẩy",
+      "push",
+      "lên lịch",
+      "schedule",
+      "gộp",
+      "merge",
+      "đặt",
+      "set",
+      "rewrite",
+      "viết lại",
+      "xuất bản",
+      "đưa lên"
+    ],
+    "question_markers": [
+      "?",
+      "nào",
+      "bao nhiêu",
+      "có không",
+      "chưa",
+      "gì",
+      "sao",
+      "thế nào",
+      "như thế nào",
+      "ở đâu",
+      "khi nào",
+      "which",
+      "what",
+      "how many",
+      "how",
+      "is there",
+      "are there",
+      "does",
+      "do we",
+      "should",
+      "can you show",
+      "list",
+      "show"
+    ]
+  },
+  "tools": {
+    "keywords.inventory": {
+      "skill": "keyword-intelligence",
+      "module": "keywords",
+      "family": "READ",
+      "capability": "keywords.inventory",
+      "operation": "keywords.inventory",
+      "cards_vi": [
+        "kho từ khóa website đang quản lý",
+        "danh sách từ khóa đang được theo dõi",
+        "website đang theo dõi bao nhiêu từ khóa",
+        "từ khóa này có trong kho không",
+        "liệt kê keyword đã thêm vào hệ thống",
+        "tra cứu một từ khóa trong danh sách keyword",
+        "các keyword website đang có",
+        "từ khóa đang được theo dõi trên site"
+      ],
+      "cards_en": [
+        "list the keywords the site tracks",
+        "how many keywords are we managing",
+        "is this keyword already in the keyword inventory",
+        "show the tracked keyword list",
+        "keywords we are tracking"
+      ]
+    },
+    "keywords.landscape": {
+      "skill": "keyword-intelligence",
+      "module": "keywords",
+      "family": "READ",
+      "capability": "keywords.landscape",
+      "operation": "keywords.landscape",
+      "cards_vi": [
+        "danh sách topic của website và mức độ bao phủ",
+        "topic nào đang yếu hoặc mạnh về coverage",
+        "thống kê topic theo Strong Medium Weak",
+        "độ phủ chủ đề của site",
+        "từ khóa nào chưa được bài viết bao phủ",
+        "chủ đề có coverage thấp"
+      ],
+      "cards_en": [
+        "topic coverage strength strong medium weak",
+        "which topics have weak coverage",
+        "list the site topics with coverage",
+        "keywords not covered by any article"
+      ]
+    },
+    "keywords.relationship": {
+      "skill": "keyword-intelligence",
+      "module": "keywords",
+      "family": "READ",
+      "capability": "keywords.relationship",
+      "operation": "keywords.relationship",
+      "cards_vi": [
+        "từ khóa này thuộc topic nào",
+        "những từ khóa nằm trong một topic",
+        "quan hệ giữa topic và từ khóa",
+        "nhóm chủ đề đó gồm những keyword nào",
+        "keyword được gán vào chủ đề nào"
+      ],
+      "cards_en": [
+        "which topic does this keyword belong to",
+        "keywords inside a topic group",
+        "topic and keyword relationships",
+        "what keywords are in that topic"
+      ]
+    },
+    "keywords.topic_suggestions": {
+      "skill": "keyword-intelligence",
+      "module": "keywords",
+      "family": "IMPROVE",
+      "capability": "content.topic_suggestions",
+      "operation": "keywords.topic_suggestions",
+      "cards_vi": [
+        "đề xuất ý tưởng bài viết mới cho topic yếu",
+        "gợi ý nội dung cần bổ sung để tăng độ phủ chủ đề",
+        "nên viết bài mới gì cho các chủ đề còn thiếu",
+        "lên ý tưởng bài cho từng topic coverage thấp"
+      ],
+      "cards_en": [
+        "suggest new article ideas for weak topics",
+        "what new content should we write to improve topic coverage",
+        "content ideas for topics with low coverage"
+      ]
+    },
+    "biz.keyword.quality": {
+      "skill": "keyword-intelligence",
+      "module": "keywords",
+      "family": "READ",
+      "capability": "biz.keyword.quality",
+      "operation": null,
+      "cards_vi": [
+        "chất lượng bộ từ khóa",
+        "từ khóa bị gắn cờ kém chất lượng",
+        "từ khóa trùng lặp hoặc lỗi trong kho",
+        "kết quả quét keyword quality theo mã lỗi",
+        "keyword nào có vấn đề chất lượng"
+      ],
+      "cards_en": [
+        "keyword quality scan results",
+        "flagged low quality keywords",
+        "duplicate or problematic keywords in the inventory",
+        "keyword issues by flag code"
+      ]
+    },
+    "biz.keyword.clusters": {
+      "skill": "keyword-intelligence",
+      "module": "keywords",
+      "family": "READ",
+      "capability": "biz.keyword.clusters",
+      "operation": null,
+      "cards_vi": [
+        "các nhóm từ khóa đã lưu",
+        "cụm keyword và số thành viên mỗi nhóm",
+        "từ khóa chưa thuộc nhóm nào",
+        "nhóm keyword lớn nhất",
+        "gom nhóm từ khóa hiện có"
+      ],
+      "cards_en": [
+        "saved keyword groups",
+        "keyword clusters and their sizes",
+        "keywords not assigned to any group",
+        "which keyword group is the biggest"
+      ]
+    },
+    "biz.keyword.vocabulary": {
+      "skill": "keyword-intelligence",
+      "module": "keywords",
+      "family": "READ",
+      "capability": "biz.keyword.vocabulary",
+      "operation": null,
+      "cards_vi": [
+        "từ vựng ngữ nghĩa liên quan cho một focus keyword",
+        "các từ liên quan về nghĩa với từ khóa chính",
+        "semantic vocabulary để viết bài cho keyword",
+        "từ đồng nghĩa và thuật ngữ gần nghĩa của từ khóa"
+      ],
+      "cards_en": [
+        "semantically related terms for a focus keyword",
+        "related vocabulary for this keyword",
+        "semantic vocabulary for writing about a keyword"
+      ]
+    },
+    "biz.topic.gaps": {
+      "skill": "keyword-intelligence",
+      "module": "topics",
+      "family": "READ",
+      "capability": "biz.topic.gaps",
+      "operation": null,
+      "cards_vi": [
+        "topic nào chưa có bài viết",
+        "chủ đề còn trống chưa viết bài nào",
+        "khoảng trống nội dung theo topical map",
+        "những chủ đề chưa được phủ bởi bài nào"
+      ],
+      "cards_en": [
+        "topics with no articles yet",
+        "content gaps in the topical map",
+        "which topics have nothing written"
+      ]
+    },
+    "biz.topic.map": {
+      "skill": "keyword-intelligence",
+      "module": "topics",
+      "family": "READ",
+      "capability": "biz.topic.map",
+      "operation": null,
+      "cards_vi": [
+        "tổng quan topical map của website",
+        "bản đồ chủ đề kèm số từ khóa và số bài",
+        "mỗi topic có bao nhiêu bài và bao nhiêu keyword",
+        "sơ đồ chủ đề nội dung của site"
+      ],
+      "cards_en": [
+        "topical map overview",
+        "topics with keyword and article counts",
+        "how many articles each topic has"
+      ]
+    },
+    "articles.inventory": {
+      "skill": "content-inventory",
+      "module": "articles",
+      "family": "READ",
+      "capability": "articles.inventory",
+      "operation": "articles.inventory",
+      "cards_vi": [
+        "danh sách bài viết trên website",
+        "kho bài viết hiện có",
+        "bài mới đăng gần đây",
+        "tìm bài viết theo chủ đề trong kho nội dung",
+        "site có bao nhiêu bài viết",
+        "các bài đang ở trạng thái nháp hoặc đã xuất bản"
+      ],
+      "cards_en": [
+        "list the articles on the site",
+        "find articles about a subject in the content library",
+        "most recent posts",
+        "how many articles does the site have"
+      ]
+    },
+    "seo_audit.worst_articles": {
+      "skill": "seo-audit",
+      "module": "seo_audit",
+      "family": "READ",
+      "capability": "seo_audit.worst_articles",
+      "operation": "seo_audit.worst_articles",
+      "cards_vi": [
+        "bài có điểm SEO thấp nhất",
+        "những bài chất lượng SEO kém cần xử lý trước",
+        "danh sách bài SEO score thấp",
+        "bài nào điểm seo tệ nhất",
+        "các bài cần tối ưu lại vì điểm thấp"
+      ],
+      "cards_en": [
+        "articles with the lowest SEO score",
+        "worst SEO articles to fix first",
+        "low SEO score article list"
+      ]
+    },
+    "seo_audit.site_improve_composite": {
+      "skill": "seo-audit",
+      "module": "seo_audit",
+      "family": "IMPROVE",
+      "capability": "seo_audit.worst_articles",
+      "operation": "seo_audit.site_improve_composite",
+      "cards_vi": [
+        "chiến lược cải thiện SEO toàn website",
+        "nên ưu tiên tối ưu SEO site theo hướng nào",
+        "kế hoạch nâng SEO tổng thể",
+        "phân tích vì sao SEO của site yếu và nên làm gì"
+      ],
+      "cards_en": [
+        "site-wide SEO improvement priorities",
+        "overall SEO strategy for the whole website",
+        "where should we focus to improve SEO across the site"
+      ]
+    },
+    "articles.improve": {
+      "skill": "seo-audit",
+      "module": "articles",
+      "family": "IMPROVE",
+      "capability": "seo_audit.improve",
+      "operation": "articles.improve",
+      "cards_vi": [
+        "cách cải thiện SEO cho một bài viết cụ thể",
+        "bài này cần sửa gì để tốt hơn về SEO",
+        "phân tích điểm yếu SEO của bài viết",
+        "bài viết đã đủ chuẩn SEO để đăng chưa",
+        "bài viết này cần cải thiện SEO ở điểm nào"
+      ],
+      "cards_en": [
+        "how to improve the SEO of this specific article",
+        "what should be fixed in this article",
+        "is this article SEO-ready to publish"
+      ]
+    },
+    "seo_audit.focus_keyword_guidance": {
+      "skill": "seo-audit",
+      "module": "seo_audit",
+      "family": "GUIDANCE",
+      "capability": null,
+      "operation": "seo_audit.focus_keyword_guidance",
+      "cards_vi": [
+        "bài viết chưa có focus keyword",
+        "bài thiếu từ khóa chính",
+        "những bài chưa đặt focus keyword",
+        "bài nào chưa tối ưu từ khóa chính",
+        "kiểm tra focus keyword của các bài"
+      ],
+      "cards_en": [
+        "articles missing a focus keyword",
+        "posts without a focus keyword set",
+        "which posts are not optimized for their focus keyword"
+      ]
+    },
+    "seo_audit.draft_action": {
+      "skill": "seo-audit",
+      "module": "seo_audit",
+      "family": "EXECUTE",
+      "capability": null,
+      "operation": "seo_audit.draft_action",
+      "cards_vi": [
+        "đưa các bài đã chọn vào draft để viết lại",
+        "chuyển bài sang bản nháp để tối ưu",
+        "tạo draft cho các bài điểm thấp"
+      ],
+      "cards_en": [
+        "put these articles into draft for rewriting",
+        "move selected posts to draft"
+      ]
+    },
+    "seo_audit.publish": {
+      "skill": "seo-audit",
+      "module": "seo_audit",
+      "family": "EXECUTE",
+      "capability": "seo_audit.publish",
+      "operation": "seo_audit.publish",
+      "cards_vi": [
+        "đăng bài lên wordpress",
+        "xuất bản bài viết ngay",
+        "publish bài này lên site"
+      ],
+      "cards_en": [
+        "publish this article to wordpress",
+        "publish the post now"
+      ]
+    },
+    "biz.onpage.high_score": {
+      "skill": "seo-audit",
+      "module": "seo_audit",
+      "family": "READ",
+      "capability": "biz.onpage.high_score",
+      "operation": null,
+      "cards_vi": [
+        "bài có điểm SEO cao nhất",
+        "những bài SEO tốt nhất trên site",
+        "top bài seo score cao"
+      ],
+      "cards_en": [
+        "articles with the highest SEO score",
+        "best scoring SEO articles"
+      ]
+    },
+    "biz.onpage.metadata": {
+      "skill": "seo-audit",
+      "module": "seo_audit",
+      "family": "READ",
+      "capability": "biz.onpage.metadata",
+      "operation": null,
+      "cards_vi": [
+        "bài thiếu meta description",
+        "bài thiếu SEO title",
+        "kiểm tra metadata của các bài",
+        "bài bị noindex ngoài ý muốn"
+      ],
+      "cards_en": [
+        "articles missing meta description",
+        "missing SEO title",
+        "metadata audit noindex issues"
+      ]
+    },
+    "gsc.performance": {
+      "skill": "search-performance",
+      "module": "gsc",
+      "family": "READ",
+      "capability": "gsc.performance",
+      "operation": "gsc.performance",
+      "cards_vi": [
+        "hiệu suất search console của site",
+        "lượt click và lượt hiển thị từ google",
+        "ctr và vị trí trung bình",
+        "query nào mang nhiều click",
+        "so sánh traffic google tháng này với tháng trước",
+        "truy vấn có impression cao nhưng ít click"
+      ],
+      "cards_en": [
+        "search console performance",
+        "google clicks impressions ctr position",
+        "top queries by clicks",
+        "compare search traffic with last month"
+      ]
+    },
+    "gsc.cross_read": {
+      "skill": "search-performance",
+      "module": "gsc",
+      "family": "READ",
+      "capability": "gsc.performance",
+      "operation": "gsc.cross_read",
+      "cards_vi": [
+        "bài có nhiều lượt hiển thị nhưng điểm seo thấp",
+        "đối chiếu search console với chất lượng seo của bài",
+        "query impression cao khớp với từ khóa đang theo dõi"
+      ],
+      "cards_en": [
+        "pages with high impressions but low SEO score",
+        "cross-check search console data with SEO quality",
+        "high impression queries matching tracked keywords"
+      ]
+    },
+    "content_projects.read": {
+      "skill": "content-projects",
+      "module": "content_projects",
+      "family": "READ",
+      "capability": "content_projects.read",
+      "operation": "content_projects.read",
+      "cards_vi": [
+        "các content project đang mở",
+        "tiến độ dự án nội dung",
+        "kế hoạch nội dung tháng này gồm những bài nào",
+        "dự án nội dung còn bao nhiêu bài chưa xử lý",
+        "trạng thái các task trong project"
+      ],
+      "cards_en": [
+        "open content projects",
+        "progress of the content project",
+        "articles planned in this month's content project"
+      ]
+    },
+    "links.internal": {
+      "skill": "internal-linking",
+      "module": "links",
+      "family": "READ",
+      "capability": "links.internal",
+      "operation": "links.internal",
+      "cards_vi": [
+        "danh sách liên kết nội bộ",
+        "internal link trỏ tới một bài viết",
+        "bài này đang link nội bộ sang đâu",
+        "số lượng internal link của site"
+      ],
+      "cards_en": [
+        "internal links inventory",
+        "internal links pointing to an article",
+        "outgoing internal links from this post"
+      ]
+    },
+    "links.external": {
+      "skill": "internal-linking",
+      "module": "links",
+      "family": "READ",
+      "capability": "links.external",
+      "operation": "links.external",
+      "cards_vi": [
+        "liên kết ra ngoài website",
+        "external link trong các bài viết",
+        "link outbound sang site khác"
+      ],
+      "cards_en": [
+        "external outbound links",
+        "links to other websites"
+      ]
+    },
+    "biz.link.orphans": {
+      "skill": "internal-linking",
+      "module": "internal_links",
+      "family": "READ",
+      "capability": "biz.link.orphans",
+      "operation": null,
+      "cards_vi": [
+        "trang mồ côi không có internal link trỏ vào",
+        "bài viết chưa được link nội bộ từ bài nào",
+        "orphan page của site",
+        "bài mồ côi",
+        "trang không có liên kết trỏ đến"
+      ],
+      "cards_en": [
+        "orphan pages with no inbound internal links",
+        "articles nobody links to internally",
+        "orphan articles"
+      ]
+    },
+    "biz.link.broken": {
+      "skill": "internal-linking",
+      "module": "internal_links",
+      "family": "READ",
+      "capability": "biz.link.broken",
+      "operation": null,
+      "cards_vi": [
+        "link hỏng trên website",
+        "kết quả quét link health gần nhất",
+        "liên kết chết cần sửa"
+      ],
+      "cards_en": [
+        "broken links",
+        "latest link health scan",
+        "dead links to fix"
+      ]
+    },
+    "biz.ops.data_quality": {
+      "skill": "operations",
+      "module": "operations",
+      "family": "READ",
+      "capability": "biz.ops.data_quality",
+      "operation": null,
+      "cards_vi": [
+        "sức khỏe dữ liệu và kết nối website",
+        "kết nối wordpress có ổn không",
+        "dữ liệu site có lỗi hay thiếu gì không",
+        "token và snapshot của site"
+      ],
+      "cards_en": [
+        "site data quality and connection health",
+        "is the wordpress connection healthy",
+        "data gaps or errors for the site"
+      ]
+    },
+    "biz.ops.wp_sync": {
+      "skill": "operations",
+      "module": "operations",
+      "family": "READ",
+      "capability": "biz.ops.wp_sync",
+      "operation": null,
+      "cards_vi": [
+        "trạng thái đồng bộ wordpress",
+        "lần sync gần nhất chạy khi nào",
+        "hàng đợi đăng bài còn bao nhiêu bài"
+      ],
+      "cards_en": [
+        "wordpress sync status",
+        "when did the last sync run",
+        "publish queue counts"
+      ]
+    },
+    "work.stats": {
+      "skill": "work-history",
+      "module": "work",
+      "family": "READ",
+      "capability": "work.stats",
+      "operation": null,
+      "cards_vi": [
+        "tôi còn bao nhiêu bài chưa hoàn thành tháng này",
+        "khối lượng công việc của tôi",
+        "ai trong team hoàn thành nhiều bài nhất",
+        "điểm seo trung bình của từng thành viên",
+        "tôi còn nợ mấy bài"
+      ],
+      "cards_en": [
+        "how many articles do I still owe this month",
+        "my workload this month",
+        "team members ranked by completed articles",
+        "average SEO score per team member"
+      ]
+    },
+    "work.history": {
+      "skill": "work-history",
+      "module": "work",
+      "family": "READ",
+      "capability": "work.history",
+      "operation": null,
+      "cards_vi": [
+        "lịch sử công việc của tôi",
+        "các task tôi đã làm trước đây",
+        "những bài tôi từng được giao"
+      ],
+      "cards_en": [
+        "my work history",
+        "tasks I worked on before"
+      ]
+    },
+    "oos.general": {
+      "skill": "out_of_scope",
+      "module": null,
+      "family": "READ",
+      "capability": null,
+      "operation": null,
+      "reject": true,
+      "note": "Reject class: requests outside the SEO-OPS site tools (general knowledge, translation, chit-chat, unrelated actions). Top-1 here means no tool.",
+      "cards_vi": [
+        "backlink là gì",
+        "giải thích thuật ngữ meta description",
+        "định nghĩa từ khóa đuôi dài là gì",
+        "hướng dẫn học SEO cho người mới",
+        "dịch đoạn văn này sang tiếng Anh",
+        "thời tiết ngày mai thế nào",
+        "kể một câu chuyện cười",
+        "viết code python đọc file csv",
+        "đặt vé máy bay đi Đà Nẵng",
+        "lên lịch cuộc họp với khách hàng",
+        "chạy quảng cáo Facebook giúp tôi",
+        "tỷ giá đô la hôm nay",
+        "giá vàng hôm nay",
+        "tin tức bóng đá mới nhất"
+      ],
+      "cards_en": [
+        "what is a backlink",
+        "explain what a meta description is in general",
+        "translate this sentence into French",
+        "what's the weather tomorrow",
+        "tell me a joke",
+        "write a python script",
+        "book a flight",
+        "schedule a meeting with the client",
+        "buy facebook ads for me",
+        "latest football news"
+      ]
+    }
+  }
+}

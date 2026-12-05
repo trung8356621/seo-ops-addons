@@ -1465,6 +1465,7 @@ return [
         'external_agent_test_ok' => 'MCP endpoint xác thực thành công và phản hồi hợp lệ (quyền: :scopes).',
         'copy' => 'Sao chép',
         'copied' => 'Đã sao chép',
+        'copy_failed' => 'Không sao chép tự động được. Hãy chọn giá trị và sao chép thủ công (Ctrl+C).',
         'provider_gemini' => 'Google Gemini',
         'provider_claude' => 'Anthropic Claude',
         'provider_deepseek' => 'DeepSeek',

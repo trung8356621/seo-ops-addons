@@ -47,6 +47,7 @@ use Omnichannel\Addons\AgentRuntime\Access\AgentWorkStatsReader;
 use Omnichannel\Addons\AgentRuntime\Access\AgentWorkStatsService;
 use Omnichannel\Addons\AgentRuntime\Access\EloquentAgentWorkHistoryReader;
 use Omnichannel\Addons\AgentRuntime\Access\EloquentAgentWorkStatsReader;
+use Omnichannel\Addons\AgentRuntime\Business\BusinessCapabilityRegistry;
 use Omnichannel\Addons\AgentRuntime\Integration\AgentOperationHandlerRegistry;
 use Omnichannel\Addons\AgentRuntime\Response\AgentResponse;
 use Omnichannel\Addons\AgentRuntime\Integration\SeoOpsAgentIntegration;
@@ -61,6 +62,7 @@ final class AgentRuntimeServiceProvider extends ServiceProvider
     {
         SeoOpsAgentIntegration::registerCapabilities();
         $this->mergeConfigFrom(dirname(__DIR__).'/config/agent-runtime.php', 'agent-runtime');
+        $this->mergeConfigFrom(dirname(__DIR__).'/config/agent-runtime-structured-rag.php', 'agent-runtime-structured-rag');
         $this->app->singleton(SiteDirectory::class, EloquentSiteDirectory::class);
         $this->app->singleton(SeoAccessCredential::class, ConfigSeoAccessCredential::class);
         $this->app->singleton(SeoAccessTransport::class, LaravelSeoAccessTransport::class);
@@ -109,6 +111,9 @@ final class AgentRuntimeServiceProvider extends ServiceProvider
         $this->app->singleton(AgentWorkHistoryReader::class, EloquentAgentWorkHistoryReader::class);
         $this->app->singleton(AgentWorkHistoryService::class);
         $this->app->afterResolving(AgentOperationHandlerRegistry::class, static function (AgentOperationHandlerRegistry $registry, $app): void {
+            BusinessCapabilityRegistry::registerHandlers($registry, $app);
+        });
+        $this->app->afterResolving(AgentOperationHandlerRegistry::class, static function (AgentOperationHandlerRegistry $registry, $app): void {
             AgentWorkStatsService::registerCapability();
             AgentWorkHistoryService::registerCapability();
             if (! $registry->canDispatch('work.history')) {
@@ -128,7 +133,17 @@ final class AgentRuntimeServiceProvider extends ServiceProvider
             });
         });
         $this->app->singleton(SemanticRoutingConfig::class, static fn ($app): SemanticRoutingConfig => new SemanticRoutingConfig(null, $app->make(AgentIntegrationRegistry::class)));
-        $this->app->singleton(LocalAgentToolRouter::class);
+        $this->app->singleton(LocalAgentToolRouter::class, static fn ($app): LocalAgentToolRouter => new LocalAgentToolRouter(
+            $app->make(WeightedRouteEvaluator::class),
+            $app->make(SemanticRoutingConfig::class),
+            new \Omnichannel\Addons\AgentRuntime\Routing\CatalogToolRouteAuthority(),
+            \Omnichannel\Addons\AgentRuntime\Routing\SkillRetrievalRuntime::build(
+                $app->make(WeightedRouteEvaluator::class),
+                (array) config('agent-runtime.skill_retrieval', []),
+            ),
+        ));
+        // Structural read-only boundary: natural-language turns dispatch only catalog-declared read capabilities.
+        $this->app->singleton(\Omnichannel\Addons\AgentRuntime\Catalog\Skill\ReadOnlyExecutionBoundary::class, static fn (): \Omnichannel\Addons\AgentRuntime\Catalog\Skill\ReadOnlyExecutionBoundary => \Omnichannel\Addons\AgentRuntime\Routing\SkillRetrievalRuntime::readOnlyBoundary());
         $this->app->singleton(StructuredRetrievalPlanner::class, static fn (): StructuredRetrievalPlanner => new StructuredRetrievalPlanner(
             maxCapabilities: max(1, (int) config('agent-runtime.structured_rag.max_capabilities', 5)),
         ));
@@ -142,6 +157,10 @@ final class AgentRuntimeServiceProvider extends ServiceProvider
             maxRows: max(1, (int) config('agent-runtime.structured_rag.dataset_max_rows', 250)),
             maxBytes: max(1024, (int) config('agent-runtime.structured_rag.dataset_max_bytes', 5242880)),
         ));
+        // Internal Agent on Structured RAG V2.5.1: mode is read from config on every turn (default off).
+        $this->app->bind(\Omnichannel\Addons\AgentRuntime\Runtime\StructuredRagTurnAdapter::class, static fn ($app): \Omnichannel\Addons\AgentRuntime\Runtime\StructuredRagTurnAdapter => new \Omnichannel\Addons\AgentRuntime\Runtime\StructuredRagTurnAdapter(
+            $app->make(\Omnichannel\Addons\AgentRuntime\StructuredRag\StructuredRagPipeline::class),
+        ));
         $this->app->singleton(AnswerModelGateway::class, static function ($app): AnswerModelGateway {
             $max = (int) config('agent-runtime.answer_max_output_tokens', 2048);
 
@@ -153,6 +172,13 @@ final class AgentRuntimeServiceProvider extends ServiceProvider
         if (interface_exists(\App\Api\ExternalAgent\Contracts\ExternalAgentSeoAnalysisProvider::class)) {
             $this->app->bind(
                 \App\Api\ExternalAgent\Contracts\ExternalAgentSeoAnalysisProvider::class,
+                \Omnichannel\Addons\AgentRuntime\ExternalAgent\ExternalAgentSeoAnalysisService::class,
+            );
+        }
+        if (interface_exists(\App\Api\ExternalAgent\Contracts\ExternalAgentIntentRouteProvider::class)) {
+            // R-1: seo.intent_route (Routing -> Implicit Skill -> Context, no model) on the same service.
+            $this->app->bind(
+                \App\Api\ExternalAgent\Contracts\ExternalAgentIntentRouteProvider::class,
                 \Omnichannel\Addons\AgentRuntime\ExternalAgent\ExternalAgentSeoAnalysisService::class,
             );
         }

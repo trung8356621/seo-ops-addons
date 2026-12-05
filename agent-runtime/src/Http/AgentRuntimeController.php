@@ -625,6 +625,14 @@ final class AgentRuntimeController
             if ($thread->status === 'archived') {
                 return new JsonResponse(['message' => 'Archived thread cannot receive new messages.'], 422);
             }
+            // CORE-F1: a thread stays in the scope it was created for (same rule as the QA API).
+            // The requested scope has already passed the site-access check above.
+            if ((string) $thread->scope_type !== $scope->type || (string) $thread->scope_ref !== ($scope->siteRef ?? 'global')) {
+                return new JsonResponse([
+                    'message' => 'Thread scope does not match requested website scope.',
+                    'error_code' => 'thread_scope_mismatch',
+                ], 422);
+            }
         } else {
             $title = $this->makeThreadTitle($message);
             $thread = $threads->createThread(
@@ -1877,7 +1885,7 @@ final class AgentRuntimeController
 
             return $action;
         }, $response->actions);
-        $stamped = new AgentResponse($response->message, $response->blocks, $actions, $response->sources);
+        $stamped = new AgentResponse($response->message, $response->blocks, $actions, $response->sources, $response->data);
         $assistant = $persistence->rememberContinuation($run, $stamped, (array) $result->gscContinuation);
         $threads->touchLastMessage($thread);
         $data = $stamped->toArray();

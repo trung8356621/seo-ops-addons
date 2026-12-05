@@ -1585,7 +1585,7 @@ export function AgentWidget({
             revealCompletedReview(data);
             setProcessingStatus(null);
         } catch (caught) {
-            if (caught.status === 404) {
+            if (caught.status === 404 || caught.payload?.error_code === 'thread_scope_mismatch') {
                 const recovered = recoverMissingThread({ pendingText: userMessageText });
                 clearStoredThreadUlid(threadStoreKey, currentScopeRef, hostContext.principalId);
                 setActiveThreadUlid(recovered.activeThreadUlid);

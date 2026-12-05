@@ -79,3 +79,19 @@ test('host context keeps a valid agent hint only', () => {
     assert.equal('agent' in normalizeHostContext({ appKey: 'seo-ops' }), false);
     assert.equal(normalizeAgentHint('seo_assistant'), null);
 });
+
+test('workspace threads are stored per principal, agent and website, never shared with the drawer', async () => {
+    const { threadStorageKey } = await import('../widget/agentThreadState.js');
+    const widget = readFileSync(new URL('../widget/AgentWidget.jsx', import.meta.url), 'utf8');
+    assert.match(widget, /const threadStoreKey = agentPreset\?\.id \? `\$\{hostContext\.appKey\}:workspace:\$\{agentPreset\.id\}` : hostContext\.appKey;/);
+    const key = (agent, scope, principal = '7') => threadStorageKey(agent ? `seo-ops:workspace:${agent}` : 'seo-ops', scope, principal);
+    const keys = new Set([
+        key('seo_audit_analyst', 'site:5'),
+        key('seo_audit_analyst', 'site:6'),
+        key('keyword_analyst', 'site:5'),
+        key(null, 'site:5'),
+        key('seo_audit_analyst', 'site:5', '8'),
+    ]);
+    assert.equal(keys.size, 5);
+    assert.equal(key('seo_audit_analyst', 'site:5', ''), null);
+});

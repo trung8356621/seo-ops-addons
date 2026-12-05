@@ -6,6 +6,7 @@ namespace Omnichannel\Addons\AgentRuntime\Workspace;
 
 use Omnichannel\Addons\AgentRuntime\Access\AgentWorkHistoryService;
 use Omnichannel\Addons\AgentRuntime\Access\AgentWorkStatsService;
+use Omnichannel\Addons\AgentRuntime\Business\BusinessCapabilityRegistry;
 use Omnichannel\Addons\AgentRuntime\Catalog\AgentCapabilityCatalog;
 use Omnichannel\Addons\Seo\Support\SeoAccessControl;
 
@@ -58,6 +59,7 @@ final class AgentWorkspaceFactory
     {
         AgentWorkStatsService::registerCapability();
         AgentWorkHistoryService::registerCapability();
+        BusinessCapabilityRegistry::registerCatalog();
     }
 
     public static function allows(string $permission): bool

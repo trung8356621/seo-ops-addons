@@ -1466,6 +1466,7 @@ return [
         'external_agent_test_ok' => 'MCP endpoint authenticated and responded cleanly (scopes: :scopes).',
         'copy' => 'Copy',
         'copied' => 'Copied',
+        'copy_failed' => 'Could not copy automatically. Select the value and copy it manually (Ctrl+C).',
         'provider_gemini' => 'Google Gemini',
         'provider_claude' => 'Anthropic Claude',
         'provider_deepseek' => 'DeepSeek',

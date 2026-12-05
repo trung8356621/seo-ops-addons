@@ -1,0 +1,17 @@
+{
+  "schema": "agent.skill-catalog.manifest.v1",
+  "product_id": "seo-ops",
+  "version": 1,
+  "files": {
+    "skills": "skills.json",
+    "capabilities": "capabilities.json",
+    "data_types": "data-types.json",
+    "write_operations": "write-operations.json",
+    "retrieval_policy": "retrieval-policy.json",
+    "routing_groups": "routing-groups.json"
+  },
+  "generates": {
+    "tool_cards": "../tool-cards.json",
+    "routing": "../routing.json"
+  }
+}

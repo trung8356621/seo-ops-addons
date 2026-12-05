@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Omnichannel\Addons\AgentRuntime\Routing;
 
+use Omnichannel\Addons\AgentRuntime\Business\BusinessCapabilityRegistry;
 use Omnichannel\Addons\AgentRuntime\Access\AgentWorkHistoryService;
 use Omnichannel\Addons\AgentRuntime\Access\AgentWorkStatsService;
 use Omnichannel\Addons\AgentRuntime\Catalog\AgentCapabilityCatalog;
@@ -18,7 +19,109 @@ final class LocalAgentToolRouter
         private readonly WeightedRouteEvaluator $evaluator,
         private readonly SemanticRoutingConfig $config = new SemanticRoutingConfig(),
         private readonly CatalogToolRouteAuthority $authority = new CatalogToolRouteAuthority(),
+        private readonly ?SkillRetrievalV1 $skillRetrieval = null,
     ) {}
+
+    /**
+     * Skill Retrieval V1 entry point (engine "tool_card_v1"): history-aware, tool-card based.
+     * Without a SkillRetrievalV1 engine this is exactly route() (engine "hybrid", the baseline).
+     * The user's original message is never rewritten for the handler / Native Agent.
+     *
+     * @param  list<array{role: string, content: string}>  $history
+     */
+    public function routeTurn(string $message, array $history = []): LocalToolRoute
+    {
+        if (! $this->skillRetrieval instanceof SkillRetrievalV1) {
+            return $this->route($message);
+        }
+        $decision = $this->skillRetrieval->decide($message, $history, fn (string $m): ?LocalToolRoute => $this->deterministicRouteV1($m));
+
+        return $this->fromSkillDecision($decision);
+    }
+
+    /**
+     * V1 deterministic layer: the precise Wave 1/2 regexes, matched on diacritic-folded text too,
+     * with the two over-broad work.stats phrases ("chưa xong", "nhiều bài nhất") requiring a person subject.
+     */
+    public function deterministicRouteV1(string $message): ?LocalToolRoute
+    {
+        $folded = InputNormalizer::fold($message);
+        if (preg_match('/lich su cong viec|work history|lich su (?:lam viec|task)/u', $folded) === 1) {
+            AgentWorkHistoryService::registerCapability();
+
+            return $this->workRoute('work.history');
+        }
+        $stats = '/thang nay (?:toi|minh|em) can lam|\b(?:toi|minh|em) con bao nhieu (?:bai|task|viec|cong viec)|\b(?:toi|minh|em) con no\b|\bno may bai'
+            .'|\b(?:toi|minh|em|team|ai|thanh vien|nhan vien)\b.{0,40}\b(?:chua hoan thanh|chua xong)'
+            .'|seo score trung binh|ai dang co seo score|ai co nang suat|nang suat thap nhat|xep hang.{0,80}(?:seo|team|thanh vien)'
+            .'|seo score.{0,80}(?:team|thanh vien)|\bai\b.{0,40}(?:hoan thanh nhieu bai|nhieu bai nhat)'
+            .'|my (?:pending|unfinished|open) (?:tasks|articles|work)|team (?:productivity|seo score)|who (?:has|completed|finished) the most/u';
+        if (preg_match($stats, $folded) === 1) {
+            AgentWorkStatsService::registerCapability();
+
+            return $this->workRoute('work.stats');
+        }
+
+        return $this->businessCapabilityRoute($message);
+    }
+
+    /** @param array<string, mixed> $decision */
+    private function fromSkillDecision(array $decision): LocalToolRoute
+    {
+        $kind = (string) $decision['kind'];
+        $diagnostics = ['engine' => 'tool_card_v1', 'decision' => $kind, 'context' => $decision['context'] ?? null,
+            'candidates' => array_slice((array) ($decision['candidates'] ?? []), 0, 4), 'retrieval_query' => $decision['query'] ?? null,
+            'standalone' => $decision['standalone'] ?? null, 'secondary' => $decision['secondary'] ?? []];
+        if ($kind === 'deterministic' && ($decision['route'] ?? null) instanceof LocalToolRoute) {
+            $r = $decision['route'];
+
+            return new LocalToolRoute($r->outcome, $r->capability, $r->score, $r->catalogAuthorized, $r->matches, $r->evidenceKind, $r->intentFamily,
+                $r->module, $r->guidance, $r->answerModelRequired, $r->secondaryCapabilities,
+                [...$r->diagnostics, 'engine' => 'tool_card_v1', 'decision' => $kind, 'context' => $decision['context'] ?? null, 'secondary' => $decision['secondary'] ?? []]);
+        }
+        if ($kind === 'execution_unsupported') {
+            return new LocalToolRoute('unsupported', null, null, false, [], 'tool_card_v1', 'EXECUTE', $decision['module'] ?? null, null, false, [], $diagnostics);
+        }
+        if (in_array($kind, ['none', 'ambiguous'], true)) {
+            return new LocalToolRoute($kind, null, null, false, [], 'tool_card_v1', null, null, null, false, [], $diagnostics);
+        }
+        $key = (string) ($decision['tool'] ?? '');
+        $card = $this->skillRetrieval?->catalog()->tool($key);
+        $score = isset($decision['score']) ? (float) $decision['score'] : null;
+        $matches = array_map(static fn (array $c): array => ['ref' => (string) $c['tool'], 'score' => (float) $c['score']], array_slice((array) ($decision['candidates'] ?? []), 0, 4));
+        if ($card === null || $kind === 'simulated' || ($card['simulated'] ?? false) === true) {
+            // Master Catalog items that are not implemented are candidates only: never executable.
+            return new LocalToolRoute('unsupported', null, $score, false, $matches, 'tool_card_v1', null, null, null, false, [], [...$diagnostics, 'simulated' => $key]);
+        }
+        $operationRef = is_string($card['operation'] ?? null) ? $card['operation'] : null;
+        $operation = $operationRef !== null ? $this->config->operation($operationRef) : null;
+        if ($operation !== null) {
+            $candidates = [['ref' => $operationRef, 'semantic_relevance' => $score ?? 0.0, 'weight' => 100.0, 'score' => $score ?? 0.0, 'group_id' => 'tc:'.$key, 'example' => '']];
+
+            return $this->fromOperation((string) ($card['module'] ?? ''), $operationRef, $operation, new WeightedEvaluation('confident', $operationRef, $candidates),
+                [...$diagnostics, 'operation' => $operationRef, 'family' => $operation['family'] ?? null]);
+        }
+        if (str_starts_with($key, 'work.')) {
+            $key === 'work.history' ? AgentWorkHistoryService::registerCapability() : AgentWorkStatsService::registerCapability();
+
+            return $this->workRoute($key, 'tool_card_v1', $score, $diagnostics);
+        }
+        $business = BusinessCapabilityRegistry::definitions()[$key] ?? null;
+        if ($business !== null) {
+            BusinessCapabilityRegistry::registerCatalog($business);
+
+            return new LocalToolRoute('confident', $business->key, $score, true, $matches, 'tool_card_v1', 'READ', $business->module, null, false, [],
+                [...$diagnostics, 'operation' => $business->key, 'catalog_ids' => $business->catalogIds]);
+        }
+
+        return new LocalToolRoute('unsupported', $key, $score, false, $matches, 'tool_card_v1', (string) ($card['family'] ?? ''), (string) ($card['module'] ?? ''), null, false, [], $diagnostics);
+    }
+
+    /** @param array<string, mixed> $diagnostics */
+    private function workRoute(string $key, string $evidence = 'deterministic', ?float $score = 1.0, array $diagnostics = []): LocalToolRoute
+    {
+        return new LocalToolRoute('confident', $key, $score, true, [], $evidence, 'READ', 'content_projects', null, false, [], [...$diagnostics, 'operation' => $key]);
+    }
 
     public function route(string $message): LocalToolRoute
     {
@@ -30,6 +133,11 @@ final class LocalAgentToolRouter
         $work = $this->workStatsRoute($message);
         if ($work instanceof LocalToolRoute) {
             return $work;
+        }
+
+        $business = $this->businessCapabilityRoute($message);
+        if ($business instanceof LocalToolRoute) {
+            return $business;
         }
 
         $document = $this->config->document();
@@ -130,6 +238,34 @@ final class LocalAgentToolRouter
             false,
             [],
             ['operation' => 'work.stats'],
+        );
+    }
+
+    /**
+     * Agent Workspace Wave 2: deterministic phrases for read-only business capabilities.
+     */
+    private function businessCapabilityRoute(string $message): ?LocalToolRoute
+    {
+        $capability = BusinessCapabilityRegistry::match($message);
+        if ($capability === null) {
+            return null;
+        }
+
+        BusinessCapabilityRegistry::registerCatalog($capability);
+
+        return new LocalToolRoute(
+            'confident',
+            $capability->key,
+            1.0,
+            true,
+            [],
+            'deterministic',
+            'READ',
+            $capability->module,
+            null,
+            false,
+            [],
+            ['operation' => $capability->key, 'catalog_ids' => $capability->catalogIds],
         );
     }
 

@@ -328,7 +328,9 @@ final class LocalAgentToolRouterTest extends TestCase
 
         self::assertNull($result->confirmationProposal);
         self::assertSame('local_tool_router_unsupported', $result->failureCode);
-        self::assertSame('Agent đã hiểu yêu cầu nhưng chức năng này hiện chưa được hỗ trợ.', $result->response?->message);
+        // (D-39 / D-41: an unsupported change route also carries the Read Mode notice)
+        self::assertStringStartsWith(\Omnichannel\Addons\AgentRuntime\Runtime\AgentTurnCoordinator::READ_MODE_NOTICE_VI, (string) $result->response?->message);
+        self::assertStringEndsWith('Agent đã hiểu yêu cầu nhưng chức năng này hiện chưa được hỗ trợ.', (string) $result->response?->message);
         self::assertSame([], $transport->methods);
     }
 

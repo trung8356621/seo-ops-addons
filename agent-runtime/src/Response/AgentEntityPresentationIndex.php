@@ -52,6 +52,7 @@ final class AgentEntityPresentationIndex
             $blocks,
             $response->actions,
             $response->sources,
+            $response->data,
         );
     }
 

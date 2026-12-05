@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Omnichannel\Addons\AgentRuntime\Runtime;
 
+use Omnichannel\Addons\AgentRuntime\Catalog\Skill\ReadOnlyExecutionBoundary;
 use InvalidArgumentException;
 use Omnichannel\Addons\AgentRuntime\Answer\AnswerModelGateway;
 use Omnichannel\Addons\AgentRuntime\Decision\DecisionModelGateway;
@@ -133,7 +134,12 @@ class AgentTurnCoordinator
         private readonly ?GscContextSource $gscContext = null,
         private readonly ?AgentOperationHandlerRegistry $operationHandlers = null,
         private readonly TopicSuggestionsResponseParser $topicSuggestionsParser = new TopicSuggestionsResponseParser(),
+        private readonly ?StructuredRagTurnAdapter $structuredRag = null,
+        private readonly ?ReadOnlyExecutionBoundary $readOnlyBoundary = null,
     ) {}
+
+    /** Local route chosen by the latest prepare() of this turn; read by the Read Mode safety net only. */
+    private ?LocalToolRoute $lastLocalRoute = null;
 
     /**
      * @param  list<array{role: string, content: string}>  $history
@@ -148,10 +154,125 @@ class AgentTurnCoordinator
         ?string $tier = null,
         ?string $runUlid = null,
     ): AgentTurnResult {
+        $this->lastLocalRoute = null;
+        // Structured RAG V2.5.1 for the Internal Agent (off by default). "off" never touches the adapter.
+        $mode = $this->structuredRag?->mode($scope) ?? 'off';
+        if ($mode === 'off') {
+            return $this->withReadModeNotice($this->sendTurn($userId, $scope, $message, $history, $diagnostics, $routingPolicy, $tier, $runUlid), $message);
+        }
+
+        $gate = $this->structuredRagGate($scope, $message, $history);
+        $routeOverride = $gate['resolved'] ? ['route' => $gate['route']] : null;
+        $structuredPrepared = null;
+        $structuredTrace = null;
+        if ($mode === 'on') {
+            if ($gate['eligible']) {
+                $attempt = $this->structuredRag->prepareTurn($scope, $message, $history, $this->buildRoutingInput($scope, $message, $history));
+                $structuredPrepared = $attempt['prepared'];
+                $structuredTrace = $attempt['trace'];
+                if ($structuredPrepared !== null && $this->isImprovementComposite(null, $message, $structuredPrepared['bundle'] ?? null)) {
+                    // The composite site-improvement flow has its own prompt and parser on V1.
+                    $structuredPrepared = null;
+                    $structuredTrace = ['mode' => 'on', 'engine' => 'v1', 'fallback_reason' => 'improvement_composite_v1'];
+                }
+            } else {
+                $structuredTrace = ['mode' => 'on', 'engine' => 'v1', 'fallback_reason' => $gate['reason']];
+            }
+        }
+
+        $result = $this->sendTurn($userId, $scope, $message, $history, $diagnostics, $routingPolicy, $tier, $runUlid, $structuredPrepared, $routeOverride);
+
+        if ($mode === 'on' && $structuredPrepared === null && is_array($result->executionTrace)) {
+            $result->executionTrace['structured_rag'] = $structuredTrace;
+        }
+        if ($mode === 'shadow' && $this->structuredRag->shadowSampled()) {
+            // After V1 answered: the pipeline only retrieves (no model call, no tool, no mutation).
+            $shadow = $this->structuredRag->shadow($scope, $message, $history, $gate, $this->shadowV1Facts($result));
+            if (is_array($result->executionTrace)) {
+                $result->executionTrace['structured_rag_shadow'] = $shadow;
+            }
+        }
+
+        return $this->withReadModeNotice($result, $message);
+    }
+
+    /**
+     * Which turns Structured RAG may take. V1 keeps drafts and Content Project intake, the composite
+     * site-improvement flow, local guidance, GSC, confirmation tools and registered operations.
+     *
+     * @param  list<array{role: string, content: string}>  $history
+     * @return array{eligible: bool, reason: string, resolved: bool, route: ?LocalToolRoute}
+     */
+    private function structuredRagGate(AgentProjectScope $scope, string $message, array $history = []): array
+    {
+        $deny = static fn (string $reason, bool $resolved = false, ?LocalToolRoute $route = null): array => ['eligible' => false, 'reason' => $reason, 'resolved' => $resolved, 'route' => $route];
+        if (! $scope->isSite()) {
+            return $deny('scope_not_site');
+        }
+        if ($this->factual->isExplicitDraftRequest($message)) {
+            return $deny('draft_request_v1');
+        }
+        try {
+            $route = $this->resolveLocalRoute($message, $history);
+        } catch (Throwable) {
+            return $deny('local_route_error');
+        }
+        if ($route instanceof LocalToolRoute) {
+            if (is_string($route->guidance) && $route->guidance !== '') {
+                return $deny('local_guidance_v1', true, $route);
+            }
+            if ($this->isImprovementComposite($route)) {
+                return $deny('improvement_composite_v1', true, $route);
+            }
+            $capability = (string) ($route->capability ?? '');
+            if ($capability !== '' && (
+                in_array($capability, StructuredRagTurnAdapter::V1_ONLY_CAPABILITIES, true)
+                || AgentCapabilityCatalog::requiresConfirmation($capability)
+                || AgentCapabilityCatalog::isRuntimeRegistered($capability)
+                || $this->operationHandlers?->canDispatch($capability) === true
+            )) {
+                return $deny('v1_only_capability:'.$capability, true, $route);
+            }
+        }
+
+        return ['eligible' => true, 'reason' => 'eligible', 'resolved' => true, 'route' => $route];
+    }
+
+    /** @return array<string, mixed> */
+    private function shadowV1Facts(AgentTurnResult $result): array
+    {
+        $trace = is_array($result->executionTrace) ? $result->executionTrace : [];
+
+        return [
+            'router' => $trace['router'] ?? null,
+            'tools' => array_values(array_filter((array) ($trace['tools'] ?? []), 'is_string')),
+            'answer_model_called' => $result->answerModelCalled,
+            'failure_code' => $result->failureCode,
+            'confirmation' => $result->confirmationProposal !== null,
+        ];
+    }
+
+    /**
+     * @param  list<array{role: string, content: string}>  $history
+     * @param  array<string, mixed>|null  $structuredPrepared  prepared turn from StructuredRagTurnAdapter (mode on)
+     * @param  array{route: ?LocalToolRoute}|null  $routeOverride  local route already resolved by the gate
+     */
+    private function sendTurn(
+        int $userId,
+        AgentProjectScope $scope,
+        string $message,
+        array $history,
+        bool $diagnostics,
+        ?AiRoutingPolicy $routingPolicy,
+        ?string $tier,
+        ?string $runUlid,
+        ?array $structuredPrepared = null,
+        ?array $routeOverride = null,
+    ): AgentTurnResult {
         $effectiveRunUlid = ($runUlid !== null && trim($runUlid) !== '') ? trim($runUlid) : (string) Str::ulid();
         $tracker = new AgentRunExecutionTracker($effectiveRunUlid, $userId, $tier, $routingPolicy?->value);
 
-        $prepared = $this->prepare($userId, $scope, $message, $history, $diagnostics);
+        $prepared = $structuredPrepared ?? $this->prepare($userId, $scope, $message, $history, $diagnostics, $routeOverride);
         $modelDiagnostics = null;
         if ($diagnostics) {
             $modelDiagnostics = [];
@@ -454,6 +575,215 @@ class AgentTurnCoordinator
             : $this->safeResponse('Model input is ready. Copy does not call the model.', $prepared['bundle']);
 
         return new AgentTurnResult($response, $prepared['routing'], $prepared['answer'], false);
+    }
+
+    /**
+     * R-1 Unified Semantic Skill Routing: the Internal Agent's own routing and context preparation for a
+     * site turn, stopped before any model. Same order as send(): one local route (the Structured RAG gate
+     * reuses it), then Structured RAG when the site runs it and the turn is eligible, otherwise the V1
+     * route path with that same route (no second routing). Guarantees for callers outside the Internal
+     * Agent (External MCP / native providers):
+     * - never calls the Decision or Answer model (no local route = `router_unavailable`, no model fallback);
+     * - never executes a tool that needs user confirmation (returns `confirmation_required` instead);
+     * - only read-only registered handlers run, with the caller's own permission checks.
+     *
+     * @param  list<array{role: string, content: string}>  $history
+     * `read_mode` is set when the question asks for a change (Read Mode, D-39), on every prepared path
+     * (Structured RAG or V1, with or without a direct response), so MCP / Native clients always get the notice.
+     *
+     * @return array{status: string, route: ?LocalToolRoute, prepared: array<string, mixed>|null, structured_rag: array<string, mixed>|null, mode: string, read_mode?: array{change_requested: bool, changes_applied: bool, notice: string}|null}
+     */
+    public function prepareWithoutModel(int $userId, AgentProjectScope $scope, string $message, array $history = []): array
+    {
+        $message = trim($message);
+        if ($message === '') {
+            throw new InvalidArgumentException('Message is required.');
+        }
+        if (! $scope->isSite()) {
+            return ['status' => 'scope_not_site', 'route' => null, 'prepared' => null, 'structured_rag' => null, 'mode' => 'off'];
+        }
+
+        $mode = $this->structuredRag?->mode($scope) ?? 'off';
+        $structuredPrepared = null;
+        $structuredTrace = null;
+        if ($mode === 'on') {
+            $gate = $this->structuredRagGate($scope, $message, $history);
+            $route = $gate['resolved'] ? $gate['route'] : null;
+            if ($gate['eligible'] && $route instanceof LocalToolRoute) {
+                $attempt = $this->structuredRag->prepareTurn($scope, $message, $history, $this->buildRoutingInput($scope, $message, $history));
+                $structuredPrepared = $attempt['prepared'];
+                $structuredTrace = $attempt['trace'];
+                if ($structuredPrepared !== null && $this->isImprovementComposite(null, $message, $structuredPrepared['bundle'] ?? null)) {
+                    $structuredPrepared = null;
+                    $structuredTrace = ['mode' => 'on', 'engine' => 'v1', 'fallback_reason' => 'improvement_composite_v1'];
+                }
+            } else {
+                $structuredTrace = ['mode' => 'on', 'engine' => 'v1', 'fallback_reason' => $gate['reason']];
+            }
+        } else {
+            try {
+                $route = $this->resolveLocalRoute($message, $history);
+            } catch (Throwable) {
+                $route = null;
+            }
+        }
+
+        if (! $route instanceof LocalToolRoute) {
+            return ['status' => 'router_unavailable', 'route' => null, 'prepared' => null, 'structured_rag' => $structuredTrace, 'mode' => $mode];
+        }
+        if ($structuredPrepared !== null) {
+            return $this->withReadModeForPrepared(['status' => 'prepared', 'route' => $route, 'prepared' => $structuredPrepared, 'structured_rag' => $structuredTrace, 'mode' => $mode], $message);
+        }
+        foreach (array_filter([$route->capability, ...$route->secondaryCapabilities], 'is_string') as $capability) {
+            if (AgentCapabilityCatalog::requiresConfirmation($capability)) {
+                return ['status' => 'confirmation_required', 'route' => $route, 'prepared' => null, 'structured_rag' => $structuredTrace, 'mode' => $mode];
+            }
+        }
+
+        $prepared = $this->prepare($userId, $scope, $message, $history, false, ['route' => $route]);
+        if ($prepared['confirmationProposal'] instanceof AgentToolConfirmationProposal || ($prepared['gscContinuation'] ?? null) !== null) {
+            return ['status' => 'confirmation_required', 'route' => $route, 'prepared' => null, 'structured_rag' => $structuredTrace, 'mode' => $mode];
+        }
+
+        return $this->withReadModeForPrepared(['status' => 'prepared', 'route' => $route, 'prepared' => $prepared, 'structured_rag' => $structuredTrace, 'mode' => $mode], $message);
+    }
+
+    /**
+     * Read Mode for routing-only preparation: notice on the direct response when there is one, and a
+     * `read_mode` signal for evidence-only context (Structured RAG / V1 bundle without a response).
+     *
+     * @param  array<string, mixed>  $result
+     * @return array<string, mixed>
+     */
+    private function withReadModeForPrepared(array $result, string $message): array
+    {
+        $result['read_mode'] = null;
+        $prepared = $result['prepared'];
+        $route = ($result['route'] ?? null) instanceof LocalToolRoute ? $result['route'] : null;
+        if (! is_array($prepared) || ($prepared['failureCode'] ?? null) === 'read_only_boundary'
+            || ! ($this->isChangeRequest($message) || $this->routedToChange($route, is_string($prepared['failureCode'] ?? null) ? $prepared['failureCode'] : null))) {
+            return $result;
+        }
+        if (($prepared['response'] ?? null) instanceof AgentResponse) {
+            $prepared['response'] = $this->readModeResponse($prepared['response'], $message);
+        }
+        $prepared['executionTrace'] = [...(is_array($prepared['executionTrace'] ?? null) ? $prepared['executionTrace'] : []), 'read_mode' => ['change_requested' => true, 'changes_applied' => false]];
+        $result['prepared'] = $prepared;
+        $result['read_mode'] = ['change_requested' => true, 'changes_applied' => false, 'notice' => $this->readModeNotice($message)];
+
+        return $result;
+    }
+
+    private static ?\Omnichannel\Addons\AgentRuntime\Routing\ExecutionIntentDetector $changeIntent = null;
+
+    /** A request to change data (existing V1.3 execution detector, no new tuning). */
+    private function isChangeRequest(string $message): bool
+    {
+        self::$changeIntent ??= \Omnichannel\Addons\AgentRuntime\Routing\ExecutionIntentDetector::fromCatalog(
+            \Omnichannel\Addons\AgentRuntime\Routing\ToolCardCatalog::load(\Omnichannel\Addons\AgentRuntime\Routing\SkillRetrievalRuntime::resourceRoot().'/tool-cards-rev5.json'),
+        );
+
+        // Union of the V1.1 head-verb test and the V1.3 test: V1.3 reads "khỏi" (from) as a negation and would miss
+        // "Xóa các link hỏng khỏi bài viết". Over-stating "no changes applied" on a read is harmless; missing it is not.
+        return self::$changeIntent->isExecutionV13($message) || self::$changeIntent->isExecution($message);
+    }
+
+    /**
+     * Structural Read Mode safety net next to the frozen V1.4 phrase detector (which is not re-tuned): the
+     * router itself chose a change: a resolved EXECUTE route, a resolved route to a capability the read-only
+     * boundary classifies as write, or an IMPROVE route the read runtime cannot serve as a read (unsupported /
+     * undeclared). A confident route to an unavailable tool is a router miss and never counts.
+     * Read routes such as articles.improve (declared read) never trigger it.
+     */
+    private function routedToChange(?LocalToolRoute $route, ?string $failureCode = null): bool
+    {
+        if (! $route instanceof LocalToolRoute) {
+            return false;
+        }
+        $routerUnsupported = $route->outcome === 'unsupported';
+        if (! $routerUnsupported && $failureCode === 'local_tool_router_unsupported') {
+            // Confident route to a tool that is not available: a router miss, possibly on a read question.
+            return false;
+        }
+        $family = strtoupper((string) $route->intentFamily);
+        if ($routerUnsupported) {
+            // The router understood a change it cannot serve (e.g. E2E-W05 "Apply the SEO fixes … save it as a draft").
+            // A router miss on a read question also lands here: the notice is then over-stated, which D-39 accepts.
+            return in_array($family, ['IMPROVE', 'EXECUTE'], true);
+        }
+        if ($family === 'EXECUTE') {
+            return true;
+        }
+        $capabilities = array_values(array_filter([$route->capability, ...$route->secondaryCapabilities], 'is_string'));
+        $undeclared = false;
+        foreach ($capabilities as $capability) {
+            $decision = $this->readOnlyBoundary()->decision($capability);
+            if (! $routerUnsupported
+                && in_array($decision, [ReadOnlyExecutionBoundary::WRITE_ACCESS, ReadOnlyExecutionBoundary::WRITE_OPERATION, ReadOnlyExecutionBoundary::WRITE_SKILL], true)) {
+                return true;
+            }
+            $undeclared = $undeclared || $decision === ReadOnlyExecutionBoundary::UNDECLARED;
+        }
+
+        return $family === 'IMPROVE' && ($routerUnsupported || $capabilities === [] || $undeclared);
+    }
+
+    /**
+     * Read Mode: a change request may be answered with the relevant data and recommendations, but the answer
+     * always states that nothing was changed. Typed payloads carry the same fact for MCP / Native clients.
+     */
+    private function withReadModeNotice(AgentTurnResult $result, string $message): AgentTurnResult
+    {
+        if (! $result->response instanceof AgentResponse || $result->confirmationProposal !== null
+            || $result->failureCode === 'read_only_boundary'
+            || ! ($this->isChangeRequest($message) || $this->routedToChange($this->lastLocalRoute, $result->failureCode))) {
+            return $result;
+        }
+        $result->response = $this->readModeResponse($result->response, $message);
+        $result->executionTrace = [...($result->executionTrace ?? []), 'read_mode' => ['change_requested' => true, 'changes_applied' => false]];
+
+        return $result;
+    }
+
+    public const READ_MODE_NOTICE_VI = 'Chế độ đọc: chưa có thay đổi nào được áp dụng. Agent chỉ phân tích dữ liệu và đề xuất; bạn tự thực hiện thay đổi trong SEO-OPS.';
+
+    public const READ_MODE_NOTICE_EN = 'Read Mode: no changes have been applied. The Agent only analyses data and recommends actions; make the change yourself in SEO-OPS.';
+
+    private function readModeNotice(string $message): string
+    {
+        $folded = \Omnichannel\Addons\AgentRuntime\Routing\InputNormalizer::fold($message);
+        $vi = preg_match('/[àáạảãâầấậẩẫăằắặẳẵèéẹẻẽêềếệểễìíịỉĩòóọỏõôồốộổỗơờớợởỡùúụủũưừứựửữỳýỵỷỹđ]/iu', $message) === 1
+            || preg_match('/\b(?:bai|giup|minh|cho|xoa|sua|dang|luu|nha|roi|cua|cac|luon|lai)\b/u', $folded) === 1;
+
+        return $vi ? self::READ_MODE_NOTICE_VI : self::READ_MODE_NOTICE_EN;
+    }
+
+    private function readModeResponse(AgentResponse $response, string $message): AgentResponse
+    {
+        $notice = $this->readModeNotice($message);
+        $data = $response->data;
+        if ($data !== []) {
+            $data['read_mode'] = ['change_requested' => true, 'changes_applied' => false];
+        }
+
+        return new AgentResponse(
+            $notice."\n\n".$response->message,
+            [['type' => 'warning', 'text' => $notice], ...$response->blocks],
+            $response->actions,
+            $response->sources,
+            $data,
+        );
+    }
+
+    private function readOnlyBoundary(): ReadOnlyExecutionBoundary
+    {
+        if ($this->readOnlyBoundary instanceof ReadOnlyExecutionBoundary) {
+            return $this->readOnlyBoundary;
+        }
+
+        return app()->bound(ReadOnlyExecutionBoundary::class)
+            ? app(ReadOnlyExecutionBoundary::class)
+            : \Omnichannel\Addons\AgentRuntime\Routing\SkillRetrievalRuntime::readOnlyBoundary();
     }
 
     public function buildRoutingInput(AgentProjectScope $scope, string $message, array $history): PreparedModelInput
@@ -789,7 +1119,7 @@ class AgentTurnCoordinator
      * @param  list<array{role: string, content: string}>  $history
      * @return array{routing: PreparedModelInput, answer: PreparedModelInput|null, bundle: RetrievalBundle|null, response: AgentResponse|null, confirmationProposal: AgentToolConfirmationProposal|null, failureCode: string|null, decisionDiagnostics?: array|null}
      */
-    private function prepare(int $userId, AgentProjectScope $scope, string $message, array $history, bool $diagnostics = false): array
+    private function prepare(int $userId, AgentProjectScope $scope, string $message, array $history, bool $diagnostics = false, ?array $routeOverride = null): array
     {
         $routingInput = $this->buildRoutingInput($scope, $message, $history);
         if ($scope->isGlobal()) {
@@ -810,7 +1140,8 @@ class AgentTurnCoordinator
             ];
         }
 
-        $localRoute = $this->resolveLocalRoute($message);
+        $localRoute = $routeOverride !== null ? $routeOverride['route'] : $this->resolveLocalRoute($message, $history);
+        $this->lastLocalRoute = $localRoute instanceof LocalToolRoute ? $localRoute : null;
         if ($localRoute instanceof LocalToolRoute) {
             return $this->finishFromLocalRoute($userId, $scope, $message, $history, $routingInput, $localRoute, $diagnostics);
         }
@@ -926,11 +1257,12 @@ class AgentTurnCoordinator
         ];
     }
 
-    private function resolveLocalRoute(string $message): ?LocalToolRoute
+    /** @param list<array{role: string, content: string}> $history */
+    private function resolveLocalRoute(string $message, array $history = []): ?LocalToolRoute
     {
         $router = $this->localToolRouter;
         if ($router instanceof LocalAgentToolRouter) {
-            return $router->route($message);
+            return $router->routeTurn($message, $history);
         }
 
         if (config('agent-runtime.local_tool_router.enabled') !== true) {
@@ -941,7 +1273,7 @@ class AgentTurnCoordinator
         }
         $resolved = app()->make(LocalAgentToolRouter::class);
 
-        return $resolved instanceof LocalAgentToolRouter ? $resolved->route($message) : null;
+        return $resolved instanceof LocalAgentToolRouter ? $resolved->routeTurn($message, $history) : null;
     }
 
     /**
@@ -1076,6 +1408,31 @@ class AgentTurnCoordinator
                 ),
                 'confirmationProposal' => null,
                 'failureCode' => 'local_tool_router_unsupported',
+                'decisionDiagnostics' => $diagnostics ? $trace : null,
+                'executionTrace' => $trace,
+                'gscContinuation' => null,
+            ];
+        }
+
+        if ($this->operationHandlers?->canDispatch((string) $route->capability) === true
+            && ! $this->readOnlyBoundary()->allowsNaturalLanguageDispatch((string) $route->capability)) {
+            // Structural read-only boundary: independent of routing accuracy and of which handlers are registered.
+            $bundle = new RetrievalBundle($scope, [], ['read_only_boundary']);
+            $trace['read_only_boundary'] = $this->readOnlyBoundary()->decision((string) $route->capability);
+
+            return [
+                'routing' => $routingInput,
+                'answer' => $this->inputs->buildAnswerInput($scope, $message, $history, $bundle, 'text', $extracted['language']),
+                'bundle' => $bundle,
+                'response' => $this->safeResponse(
+                    $extracted['language'] === 'vi'
+                        ? 'Agent chỉ đọc và phân tích dữ liệu. Chưa có thay đổi nào được áp dụng; thao tác thay đổi dữ liệu không được thực hiện từ câu hỏi.'
+                        : 'The Agent only reads and analyses data. No changes have been applied; changes are never made from a question.',
+                    $bundle,
+                    'read_only_boundary',
+                ),
+                'confirmationProposal' => null,
+                'failureCode' => 'read_only_boundary',
                 'decisionDiagnostics' => $diagnostics ? $trace : null,
                 'executionTrace' => $trace,
                 'gscContinuation' => null,

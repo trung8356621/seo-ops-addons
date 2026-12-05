@@ -33,11 +33,9 @@ final class AgentActorAccessResolver
             );
         }
 
-        try {
-            $siteIds = SeoAccessControl::accessibleSiteIds();
-        } catch (Throwable) {
-            $siteIds = [];
-        }
+        // The given user, not the signed-in one: External Agent / MCP turns run with no web session and use the
+        // connection's account owner (B-35). On the web the given user is the signed-in user, so nothing changes.
+        $siteIds = $this->siteIdsFor($user);
 
         return new AgentActorAccessContext(
             $userId,
