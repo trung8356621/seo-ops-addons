@@ -32,8 +32,6 @@ final class BusinessAnswer
     /** @var list<string> */
     private array $lines = [];
 
-    /** @var list<array<string, mixed>> */
-    private array $tables = [];
 
     /** @var list<string> */
     private array $notes = [];
@@ -82,37 +80,7 @@ final class BusinessAnswer
     }
 
     /**
-     * @param  array<string, string>  $columns  key => label
-     * @param  list<array<string, mixed>>  $rows
-     */
-    public function table(string $title, array $columns, array $rows, ?int $total = null, int $maxRows = self::MAX_ROWS): self
-    {
-        $total ??= count($rows);
-        $shown = array_slice(array_values($rows), 0, max(1, $maxRows));
-        $keys = array_keys($columns);
-        $clean = [];
-        foreach ($shown as $row) {
-            $item = [];
-            foreach ($keys as $key) {
-                $value = $row[$key] ?? null;
-                $item[$key] = is_scalar($value) || $value === null ? $value : json_encode($value, JSON_UNESCAPED_UNICODE);
-            }
-            $clean[] = $item;
-        }
-        $cols = [];
-        foreach ($columns as $key => $label) {
-            $cols[] = ['key' => (string) $key, 'label' => $label];
-        }
-        $this->tables[] = ['type' => 'table', 'title' => $title, 'columns' => $cols, 'rows' => $clean];
-        if ($total > count($clean)) {
-            $this->notes[] = sprintf('Hiển thị %d/%d dòng (giới hạn đầu ra).', count($clean), $total);
-        }
-
-        return $this;
-    }
-
-    /**
-     * Typed dataset alongside the Markdown presentation. Items keep raw values (not labels) and typed refs.
+     * Typed dataset. Items keep raw values (not labels) and typed refs; `pagination` says how complete it is.
      *
      * @param  list<array<string, mixed>>  $items
      */
@@ -128,6 +96,7 @@ final class BusinessAnswer
             'items' => $shown,
             'total' => $total,
             'truncated' => $total > count($shown),
+            'pagination' => self::pagination(count($shown), $total, $maxRows, 0),
         ];
 
         return $this;
@@ -155,28 +124,48 @@ final class BusinessAnswer
         if ($this->summary !== []) {
             $data['summary'] = $this->summary;
         }
+        if ($this->title !== '') {
+            $data['title'] = $this->title;
+        }
+        if ($this->lines !== []) {
+            $data['explanations'] = $this->lines;
+        }
+        if ($this->notes !== []) {
+            $data['notes'] = $this->notes;
+        }
 
         return $data;
     }
 
+    /**
+     * Structured data only (Routing -> Skill -> Data). The client Output Layer or native provider writes the
+     * answer; the message stays empty and there are no Markdown blocks.
+     */
     public function toResponse(): AgentResponse
     {
-        $parts = [];
-        if ($this->title !== '') {
-            $parts[] = '**'.$this->title.'**';
-        }
-        array_push($parts, ...$this->lines);
-        $text = implode("\n\n", $parts);
-        $blocks = [['type' => 'markdown', 'text' => $text]];
-        array_push($blocks, ...$this->tables);
-        if ($this->notes !== []) {
-            $blocks[] = ['type' => 'markdown', 'text' => implode("\n", array_map(static fn (string $n): string => '- '.$n, $this->notes))];
-        }
-
-        return new AgentResponse($text, $blocks, [], [[
+        return new AgentResponse('', [], [], [[
             'name' => $this->capability,
             'status' => $this->state,
             'request' => $this->service,
         ]], $this->data());
+    }
+
+    /**
+     * Explicit completeness of one page of records.
+     *
+     * @return array{limit: int, offset: int, returned: int, total: int, complete: bool, next_offset: ?int}
+     */
+    public static function pagination(int $returned, int $total, int $limit, int $offset): array
+    {
+        $complete = $offset + $returned >= $total;
+
+        return [
+            'limit' => $limit,
+            'offset' => $offset,
+            'returned' => $returned,
+            'total' => $total,
+            'complete' => $complete,
+            'next_offset' => $complete ? null : $offset + $returned,
+        ];
     }
 }

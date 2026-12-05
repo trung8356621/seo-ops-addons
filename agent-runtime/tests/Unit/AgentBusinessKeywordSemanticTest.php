@@ -43,7 +43,7 @@ final class AgentBusinessKeywordSemanticTest extends TestCase
 
         $notScanned = $handler->presentKeywordQuality(['total' => 120, 'scanned' => 0, 'tags' => []]);
         self::assertSame(BusinessAnswer::NOT_SYNCED, $notScanned->sources[0]['status']);
-        self::assertStringContainsString('không phải là 0 vấn đề', $notScanned->message);
+        self::assertStringContainsString('không phải là 0 vấn đề', json_encode($notScanned->data, JSON_UNESCAPED_UNICODE));
 
         $clean = $handler->presentKeywordQuality(['total' => 10, 'scanned' => 10, 'unique_tagged' => 0, 'tags' => [['code' => 'CTA_ANCHOR', 'label' => 'CTA', 'count' => 0]]]);
         self::assertSame(BusinessAnswer::EMPTY, $clean->sources[0]['status']);
@@ -58,8 +58,7 @@ final class AgentBusinessKeywordSemanticTest extends TestCase
         ]);
         self::assertSame(BusinessAnswer::OK, $partial->sources[0]['status']);
         self::assertSame('KeywordQualityService::summary', $partial->sources[0]['request']);
-        $table = $partial->blocks[1];
-        self::assertSame('DUPLICATE_VARIANT', $table['rows'][0]['code']);
+        self::assertSame('DUPLICATE_VARIANT', $partial->data['datasets'][0]['items'][0]['code']);
         $json = json_encode($partial->toArray(), JSON_UNESCAPED_UNICODE);
         self::assertStringContainsString('40 keyword chưa được quét', $json);
         self::assertStringNotContainsString('SQLSTATE', $json);
@@ -72,7 +71,7 @@ final class AgentBusinessKeywordSemanticTest extends TestCase
         $handler = new KeywordSemanticHandler();
         $none = $handler->presentKeywordClusters(0, 40, []);
         self::assertSame(BusinessAnswer::NOT_SYNCED, $none->sources[0]['status']);
-        self::assertStringContainsString('40 keyword', $none->message);
+        self::assertStringContainsString('40 keyword', json_encode($none->data, JSON_UNESCAPED_UNICODE));
 
         $groups = [];
         for ($i = 1; $i <= 30; $i++) {
@@ -81,10 +80,34 @@ final class AgentBusinessKeywordSemanticTest extends TestCase
         }
         $ok = $handler->presentKeywordClusters(64, 5, $groups);
         self::assertSame(BusinessAnswer::OK, $ok->sources[0]['status']);
-        self::assertCount(BusinessAnswer::MAX_ROWS, $ok->blocks[1]['rows']);
-        self::assertSame('m1, m2, m3, m4, m5', $ok->blocks[1]['rows'][0]['sample']);
-        self::assertSame('thủ công', $ok->blocks[1]['rows'][0]['source']);
-        self::assertStringContainsString('25/64', json_encode($ok->blocks, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES));
+        $groups = $ok->data['datasets'][0];
+        self::assertCount(BusinessAnswer::MAX_ROWS, $groups['items']);
+        self::assertSame(['m1', 'm2', 'm3', 'm4', 'm5'], $groups['items'][0]['sample_phrases']);
+        self::assertTrue($groups['items'][0]['is_manual']);
+        self::assertSame(64, $groups['pagination']['total']);
+        self::assertSame(25, $groups['pagination']['returned']);
+        self::assertFalse($groups['pagination']['complete']);
+    }
+
+    #[Test]
+    public function unassigned_keyword_questions_route_to_keyword_data_not_topic_gaps(): void
+    {
+        foreach (['Tìm các từ khóa chưa được gán chủ đề.', 'Keyword nào chưa thuộc nhóm?', 'list unassigned keywords'] as $message) {
+            self::assertSame('biz.keyword.clusters', BusinessCapabilityRegistry::match($message)?->key, $message);
+        }
+        self::assertSame('topic', KeywordSemanticHandler::asksForUnassigned('Tìm các từ khóa chưa được gán chủ đề.'));
+        self::assertSame('group', KeywordSemanticHandler::asksForUnassigned('Keyword nào chưa thuộc nhóm?'));
+        self::assertNull(KeywordSemanticHandler::asksForUnassigned('Liệt kê 10 nhóm từ khóa hiện có.'));
+
+        $page = array_map(static fn (int $i): array => ['keyword_id' => $i, 'phrase' => 'kw '.$i], range(1, BusinessAnswer::MAX_ROWS));
+        $response = (new KeywordSemanticHandler())->presentUnassignedKeywords('topic', 176, $page);
+        $dataset = $response->data['datasets'][0];
+        self::assertSame('keyword', $dataset['type']);
+        self::assertSame(['ref' => 'keyword:1', 'phrase' => 'kw 1'], $dataset['items'][0]);
+        self::assertSame(176, $dataset['pagination']['total']);
+        self::assertFalse($dataset['pagination']['complete']);
+        self::assertSame(176, $response->data['summary']['keywords_without_topic']);
+        self::assertSame(BusinessAnswer::EMPTY, (new KeywordSemanticHandler())->presentUnassignedKeywords('group', 0, [])->data['state']);
     }
 
     #[Test]
@@ -100,8 +123,8 @@ final class AgentBusinessKeywordSemanticTest extends TestCase
         self::assertSame(BusinessAnswer::EMPTY, $empty->sources[0]['status']);
         self::assertStringContainsString('không có nghĩa', json_encode($empty->toArray(), JSON_UNESCAPED_UNICODE));
         $ok = $handler->presentSemanticVocabulary('balo', [['keyword_id' => 1, 'phrase' => 'balo chống nước', 'score' => 0.8123, 'heading' => 'Semantic keywords']]);
-        self::assertSame('0.81', $ok->blocks[1]['rows'][0]['score']);
-        self::assertArrayNotHasKey('keyword_id', $ok->blocks[1]['rows'][0]);
+        self::assertSame(0.8123, $ok->data['datasets'][0]['items'][0]['score']);
+        self::assertArrayNotHasKey('keyword_id', $ok->data['datasets'][0]['items'][0]);
     }
 
     #[Test]

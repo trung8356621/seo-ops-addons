@@ -98,7 +98,6 @@ final class DatasetPackageWriter
             'sha256' => hash_file('sha256', $target),
             'created_at' => $createdAt->toIso8601String(),
             'expires_at' => $createdAt->copy()->addSeconds($this->ttlSeconds)->toIso8601String(),
-            'download_url' => url('/api/agent-qa/v1/datasets/'.$id),
         ];
         file_put_contents($directory.DIRECTORY_SEPARATOR.$id.'.manifest.json', json_encode($manifest, JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE), LOCK_EX);
 

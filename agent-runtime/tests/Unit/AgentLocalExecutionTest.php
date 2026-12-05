@@ -4,15 +4,11 @@ declare(strict_types=1);
 
 namespace Omnichannel\Addons\AgentRuntime\Tests\Unit;
 
-use Omnichannel\Addons\AgentRuntime\Answer\AnswerModelGateway;
-use Omnichannel\Addons\AgentRuntime\Decision\AiSettingsDecisionModelGateway;
-use Omnichannel\Addons\AgentRuntime\Decision\DecisionModelGateway;
 use Omnichannel\Addons\AgentRuntime\Decision\RetrievalDecisionParser;
 use Omnichannel\Addons\AgentRuntime\Domain\AgentProjectScope;
 use Omnichannel\Addons\AgentRuntime\Model\AgentModelInputBuilder;
 use Omnichannel\Addons\AiPrompt\Models\SeoPrompt;
 use Omnichannel\Addons\Seo\Contracts\ResolvesSettingsPromptHook;
-use Omnichannel\Addons\AgentRuntime\Response\AgentResponseParser;
 use Omnichannel\Addons\AgentRuntime\Runtime\AgentConfirmedToolExecutor;
 use Omnichannel\Addons\Seo\Services\SeoAudit\Agent\SeoAuditAgentReadService;
 use Omnichannel\Addons\AgentRuntime\Retrieval\RetrievalBundle;
@@ -40,18 +36,13 @@ final class AgentLocalExecutionTest extends TestCase
     #[Test]
     public function case_a_worst_articles_extracts_limits_and_period_without_a_model(): void
     {
-        $decisions = $this->createMock(DecisionModelGateway::class);
-        $decisions->expects($this->never())->method('decide');
-        $answers = $this->createMock(AnswerModelGateway::class);
-        $answers->expects($this->never())->method('complete');
-        $coordinator = $this->coordinator($decisions, $answers, $this->script('seo_audit', 'seo_audit.worst_articles'));
+        $coordinator = $this->coordinator($this->script('seo_audit', 'seo_audit.worst_articles'));
 
-        $result = $coordinator->send(
+        $result = $coordinator->prepareTurn(
             1,
             AgentProjectScope::site(4),
             'tháng 9 này cần sửa những bài nào? gợi ý 30-50 bài',
-            [],
-        );
+            []);
 
         self::assertNull($result->confirmationProposal);
         self::assertNotNull($result->response);
@@ -61,98 +52,16 @@ final class AgentLocalExecutionTest extends TestCase
         self::assertCount(50, $result->response->blocks[0]['rows']);
         self::assertFalse($result->answerModelCalled);
         self::assertSame(0, $result->executionTrace['external_model_calls']);
-
-        $bundle = new RetrievalBundle(AgentProjectScope::site(4), [
-            new RetrievalSource('articles', 'ok', 'SeoAuditAgentReadService::listArticles?low_score=true&limit=50', [
-                'items' => [
-                    ['article_ref' => 'article:7', 'title' => 'Balo học sinh', 'seo_score' => 21],
-                ],
-                'total' => 1,
-            ]),
-        ]);
-        $answered = $coordinator->answerConfirmed(
-            1,
-            AgentProjectScope::site(4),
-            'tháng 9 này cần sửa những bài nào? gợi ý 30-50 bài',
-            [],
-            $bundle,
-            'table',
-            'vi',
-        );
-
-        self::assertFalse($answered->answerModelCalled);
-        self::assertSame(0, $answered->executionTrace['external_model_calls']);
-        self::assertSame('table', $answered->response->blocks[0]['type']);
-        self::assertSame('article:7', $answered->response->blocks[0]['rows'][0]['article_ref']);
-        self::assertSame(21, $answered->response->blocks[0]['rows'][0]['seo_score']);
-    }
-
-    #[Test]
-    public function case_b_cross_source_analysis_uses_one_answer_model_and_no_decision_model(): void
-    {
-        $decisions = $this->createMock(DecisionModelGateway::class);
-        $decisions->expects($this->never())->method('decide');
-        $answers = $this->createMock(AnswerModelGateway::class);
-        $answers->expects($this->once())->method('complete')->willReturn(json_encode([
-            'message' => 'Hai tập dữ liệu chưa đủ để kết luận nguyên nhân.',
-            'blocks' => [['type' => 'markdown', 'text' => 'Hai tập dữ liệu chưa đủ để kết luận nguyên nhân.']],
-            'actions' => [],
-        ], JSON_THROW_ON_ERROR));
-        $coordinator = $this->coordinator($decisions, $answers, $this->script('seo_audit', 'seo_audit.worst_articles'));
-        $bundle = new RetrievalBundle(AgentProjectScope::site(4), [
-            new RetrievalSource('articles', 'ok', 'articles', ['items' => [['article_ref' => 'article:1', 'seo_score' => 20]]]),
-            new RetrievalSource('keywords', 'ok', 'keywords', ['items' => [['keyword' => 'balo', 'clicks' => 3]]]),
-        ]);
-
-        $result = $coordinator->answerConfirmed(
-            1,
-            AgentProjectScope::site(4),
-            'Hãy phân tích vì sao bài và từ khóa khác nhau',
-            [],
-            $bundle,
-            'report',
-            'vi',
-        );
-
-        self::assertTrue($result->answerModelCalled);
-        self::assertSame(1, $result->executionTrace['external_model_calls']);
-        self::assertStringContainsString('unresolved_requirements', $result->answerInput->exportText());
-    }
-
-    #[Test]
-    public function case_c_user_selected_models_stay_available_without_a_mandatory_decision_call(): void
-    {
-        self::assertTrue(class_exists(AiSettingsDecisionModelGateway::class));
-        $decisions = $this->createMock(DecisionModelGateway::class);
-        $decisions->expects($this->never())->method('decide');
-        $answers = $this->createMock(AnswerModelGateway::class);
-        $answers->expects($this->once())->method('complete')->willReturn(json_encode([
-            'message' => 'Synthesized from retrieved facts.',
-            'blocks' => [['type' => 'markdown', 'text' => 'Synthesized from retrieved facts.']],
-            'actions' => [],
-        ], JSON_THROW_ON_ERROR));
-        $coordinator = $this->coordinator($decisions, $answers, $this->script('articles', 'articles.inventory'));
-
-        $result = $coordinator->send(1, AgentProjectScope::site(4), 'article inventory please explain the gap', []);
-
-        self::assertTrue($result->answerModelCalled);
-        self::assertSame(1, $result->executionTrace['external_model_calls']);
-        $progress = $coordinator->startIntercepted(AgentProjectScope::site(4), 'article inventory please explain the gap', []);
-        self::assertSame('answer', $progress->modelCall?->key);
     }
 
     #[Test]
     public function case_d_out_of_scope_is_explained_internally(): void
     {
-        $decisions = $this->createMock(DecisionModelGateway::class);
-        $decisions->expects($this->never())->method('decide');
-        $answers = $this->createMock(AnswerModelGateway::class);
-        $answers->expects($this->never())->method('complete');
-        $coordinator = $this->coordinator($decisions, $answers, new CyclingWeightedEvaluator([
+        $coordinator = $this->coordinator(new CyclingWeightedEvaluator([
             new WeightedEvaluation('none', null, []),
         ]));
 
-        $result = $coordinator->send(1, AgentProjectScope::site(4), 'thời tiết hôm nay thế nào', []);
+        $result = $coordinator->prepareTurn(1, AgentProjectScope::site(4), 'thời tiết hôm nay thế nào', []);
 
         self::assertSame('out_of_scope', $result->failureCode);
         self::assertFalse($result->answerModelCalled);
@@ -181,19 +90,15 @@ final class AgentLocalExecutionTest extends TestCase
     #[Test]
     public function ambiguous_site_question_asks_using_existing_candidates_without_a_model_or_mutation(): void
     {
-        $decisions = $this->createMock(DecisionModelGateway::class);
-        $decisions->expects($this->never())->method('decide');
-        $answers = $this->createMock(AnswerModelGateway::class);
-        $answers->expects($this->never())->method('complete');
         $transport = new LocalExecutionTransport();
-        $coordinator = $this->coordinator($decisions, $answers, new CyclingWeightedEvaluator([
+        $coordinator = $this->coordinator(new CyclingWeightedEvaluator([
             new WeightedEvaluation('none', null, [
                 ['ref' => 'seo_audit', 'semantic_relevance' => 0.2, 'weight' => 1, 'score' => 0.2, 'group_id' => 'audit', 'example' => 'SEO Audit'],
                 ['ref' => 'gsc', 'semantic_relevance' => 0.18, 'weight' => 1, 'score' => 0.18, 'group_id' => 'gsc', 'example' => 'Google Search Console'],
             ]),
         ]), $transport);
 
-        $result = $coordinator->send(1, AgentProjectScope::site(4), 'Site tôi đang thế nào?', []);
+        $result = $coordinator->prepareTurn(1, AgentProjectScope::site(4), 'Site tôi đang thế nào?', []);
 
         self::assertSame('uncertain_interpretation', $result->failureCode);
         self::assertTrue($result->executionTrace['uncertain_interpretation']);
@@ -210,14 +115,10 @@ final class AgentLocalExecutionTest extends TestCase
     #[Test]
     public function case_e_ambiguous_counts_ask_instead_of_inventing_parameters(): void
     {
-        $decisions = $this->createMock(DecisionModelGateway::class);
-        $decisions->expects($this->never())->method('decide');
-        $answers = $this->createMock(AnswerModelGateway::class);
-        $answers->expects($this->never())->method('complete');
         $transport = new LocalExecutionTransport();
-        $coordinator = $this->coordinator($decisions, $answers, $this->script('seo_audit', 'seo_audit.worst_articles'), $transport);
+        $coordinator = $this->coordinator($this->script('seo_audit', 'seo_audit.worst_articles'), $transport);
 
-        $result = $coordinator->send(1, AgentProjectScope::site(4), 'cần sửa những bài nào, 30 hoặc 50 bài', []);
+        $result = $coordinator->prepareTurn(1, AgentProjectScope::site(4), 'cần sửa những bài nào, 30 hoặc 50 bài', []);
 
         self::assertSame('parameters_unresolved', $result->failureCode);
         self::assertNull($result->confirmationProposal);
@@ -228,14 +129,10 @@ final class AgentLocalExecutionTest extends TestCase
     #[Test]
     public function case_f_unavailable_capability_does_not_execute(): void
     {
-        $decisions = $this->createMock(DecisionModelGateway::class);
-        $decisions->expects($this->never())->method('decide');
-        $answers = $this->createMock(AnswerModelGateway::class);
-        $answers->expects($this->never())->method('complete');
         $transport = new LocalExecutionTransport();
-        $coordinator = $this->coordinator($decisions, $answers, $this->script('seo_audit', 'seo_audit.publish'), $transport);
+        $coordinator = $this->coordinator($this->script('seo_audit', 'seo_audit.publish'), $transport);
 
-        $result = $coordinator->send(1, AgentProjectScope::site(4), 'hãy làm điều không có ví dụ tường minh', []);
+        $result = $coordinator->prepareTurn(1, AgentProjectScope::site(4), 'hãy làm điều không có ví dụ tường minh', []);
 
         self::assertSame('local_tool_router_unsupported', $result->failureCode);
         // (D-39 / D-41: an unsupported change route also carries the Read Mode notice)
@@ -249,21 +146,15 @@ final class AgentLocalExecutionTest extends TestCase
     #[Test]
     public function declared_operations_separate_execution_from_authorization(): void
     {
-        $decisions = $this->createMock(DecisionModelGateway::class);
-        $decisions->expects($this->never())->method('decide');
-        $answers = $this->createMock(AnswerModelGateway::class);
-        $answers->expects($this->never())->method('complete');
         $handlers = new AgentOperationHandlerRegistry();
         $transport = new LocalExecutionTransport();
         $coordinator = $this->coordinator(
-            $decisions,
-            $answers,
-            $this->script('keywords', 'keywords.topic_suggestions'),
+                        $this->script('keywords', 'keywords.topic_suggestions'),
             $transport,
             handlers: $handlers,
         );
 
-        $result = $coordinator->send(1, AgentProjectScope::site(4), 'Đề xuất bài viết cho chủ đề yếu', []);
+        $result = $coordinator->prepareTurn(1, AgentProjectScope::site(4), 'Đề xuất bài viết cho chủ đề yếu', []);
 
         self::assertTrue(AgentCapabilityCatalog::known('content.topic_suggestions'));
         self::assertFalse(AgentCapabilityCatalog::isAvailable('content.topic_suggestions'));
@@ -312,14 +203,12 @@ final class AgentLocalExecutionTest extends TestCase
                 'policy' => [],
             ]);
             $coordinator = $this->coordinator(
-                $this->createMock(DecisionModelGateway::class),
-                $this->createMock(AnswerModelGateway::class),
                 $this->script('demo', 'demo.read'),
                 routing: $routing,
                 handlers: $handlers,
             );
 
-            $result = $coordinator->send(7, AgentProjectScope::site(4), 'demo status', []);
+            $result = $coordinator->prepareTurn(7, AgentProjectScope::site(4), 'demo status', []);
 
             self::assertSame('demo-ok:demo status', $result->response?->message);
             self::assertSame(['registered:demo.status'], $result->executionTrace['tools']);
@@ -363,14 +252,12 @@ final class AgentLocalExecutionTest extends TestCase
                 'policy' => [],
             ]);
             $coordinator = $this->coordinator(
-                $this->createMock(DecisionModelGateway::class),
-                $this->createMock(AnswerModelGateway::class),
                 new HybridReviewEvaluator(),
                 routing: $routing,
                 handlers: $handlers,
             );
 
-            $review = $coordinator->send(1, AgentProjectScope::site(4), 'demo', [])->executionTrace['routing_review'];
+            $review = $coordinator->prepareTurn(1, AgentProjectScope::site(4), 'demo', [])->executionTrace['routing_review'];
 
             self::assertSame('operation:demo.read|group:selected', $review['selected_candidate_id']);
             self::assertSame(
@@ -407,8 +294,6 @@ final class AgentLocalExecutionTest extends TestCase
     }
 
     private function coordinator(
-        DecisionModelGateway $decisions,
-        AnswerModelGateway $answers,
         WeightedRouteEvaluator $evaluator,
         ?LocalExecutionTransport $transport = null,
         ?SemanticRoutingConfig $routing = null,
@@ -454,11 +339,8 @@ final class AgentLocalExecutionTest extends TestCase
                     return $prompt;
                 }
             }),
-            $decisions,
             new RetrievalDecisionParser(),
             $retrieval,
-            $answers,
-            new AgentResponseParser(),
             localToolRouter: new LocalAgentToolRouter($evaluator, $routing ?? new SemanticRoutingConfig()),
             confirmedTools: new AgentConfirmedToolExecutor($retrieval, $audit),
             operationHandlers: $handlers,

@@ -18,7 +18,6 @@ use Omnichannel\Addons\AgentRuntime\Model\AgentModelInputBuilder;
 use Omnichannel\Addons\AgentRuntime\Persistence\Models\AgentMessage;
 use Omnichannel\Addons\AgentRuntime\Response\AgentPublicPayloadSanitizer;
 use Omnichannel\Addons\AgentRuntime\Response\AgentResponse;
-use Omnichannel\Addons\AgentRuntime\Response\AgentResponseParser;
 use Omnichannel\Addons\AgentRuntime\Retrieval\RetrievalExecutor;
 use Omnichannel\Addons\AgentRuntime\Retrieval\RetrievalPlanner;
 use Omnichannel\Addons\AgentRuntime\Retrieval\SeoAccessCredential;
@@ -70,32 +69,6 @@ final class AgentTypedPayloadPropagationTest extends TestCase
     {
         BusinessCapabilityRegistry::flush();
         parent::tearDown();
-    }
-
-    #[Test]
-    public function typed_data_survives_coordinator_controller_and_persistence(): void
-    {
-        foreach (['hybrid', 'tool_card_v1'] as $engine) {
-            $result = $this->coordinator($engine, 'biz.ops.wp_sync')->send(1, AgentProjectScope::site(5), self::QUESTION, [], true);
-            self::assertSame(['registered:biz.ops.wp_sync'], $result->executionTrace['tools'] ?? null, $engine);
-            $data = $result->response?->data ?? [];
-            $this->assertEnvelope($data, $engine);
-
-            // Controller hop: every send/QA path returns $result->response->toArray() (AgentRuntimeController:1333).
-            $json = json_decode((string) json_encode(['data' => $result->response->toArray()]), true);
-            // toArray() already redacts credential-bearing SEO Access URLs; nothing else in the envelope changes.
-            self::assertSame((new AgentPublicPayloadSanitizer())->sanitize($data), $json['data']['data'], $engine);
-            self::assertSame('https://seo-ops.test', $json['data']['data']['datasets'][0]['items'][0]['log_url'], $engine);
-
-            // Persistence hop: AgentTurnPersistence::completeRun stores toArray() as response_payload;
-            // threads are read back through AgentMessage::toArray (public sanitizer).
-            $message = new AgentMessage(['role' => 'assistant', 'content' => $result->response->message, 'response_payload' => $result->response->toArray()]);
-            $stored = $message->toArray()['response_payload']['data'];
-            self::assertSame($data['schema'], $stored['schema'], $engine);
-            self::assertSame($data['datasets'][0]['items'][0]['ref'], $stored['datasets'][0]['items'][0]['ref'], $engine);
-            self::assertStringNotContainsString('/api/v1/access/', (string) json_encode($stored), $engine);
-            self::assertSame(count($data['datasets'][0]['items']), count($stored['datasets'][0]['items']), $engine);
-        }
     }
 
     #[Test]
@@ -212,11 +185,8 @@ final class AgentTypedPayloadPropagationTest extends TestCase
 
         return new AgentTurnCoordinator(
             new AgentModelInputBuilder(promptBindings: new AdapterTestPromptResolver()),
-            new AdapterTestDecisionGateway(self::NO_RETRIEVAL_DECISION),
             new RetrievalDecisionParser(),
             $executor,
-            new AdapterTestAnswerGateway(),
-            new AgentResponseParser(),
             localToolRouter: new LocalAgentToolRouter($evaluator, new SemanticRoutingConfig(), new CatalogToolRouteAuthority(),
                 SkillRetrievalRuntime::build($evaluator, ['engine' => $engine, 'profile' => 'v1.4', 'catalog' => 'real'])),
             operationHandlers: $handlers,

@@ -377,6 +377,34 @@ final class KeywordGroupReadModel
     }
 
     /**
+     * One bounded page of keywords that belong to no Keyword Group, in a stable order (phrase, id).
+     *
+     * @return list<array{keyword_id: int, phrase: string}>
+     */
+    public function unassignedPage(int $siteId, int $limit = 25, int $offset = 0): array
+    {
+        if ($siteId <= 0 || ! KeywordGroupSchema::tablesReady()) {
+            return [];
+        }
+        $rows = $this->unassignedBaseQuery($siteId, null)
+            ->orderBy('phrase')
+            ->orderBy('id')
+            ->offset(max(0, $offset))
+            ->limit(max(1, min(100, $limit)))
+            ->get(['id', 'phrase']);
+
+        $out = [];
+        foreach ($rows as $row) {
+            $phrase = trim((string) $row->phrase);
+            if ((int) $row->id > 0 && $phrase !== '') {
+                $out[] = ['keyword_id' => (int) $row->id, 'phrase' => $phrase];
+            }
+        }
+
+        return $out;
+    }
+
+    /**
      * @param  list<string>|null  $languageVariants
      * @return list<array{keyword_id: int, phrase: string}>
      */

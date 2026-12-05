@@ -11,10 +11,6 @@ return [
     */
     'need_threshold' => (float) env('AGENT_RUNTIME_NEED_THRESHOLD', 0.5),
 
-    'answer_max_output_tokens' => (int) env('AGENT_RUNTIME_ANSWER_MAX_OUTPUT', 2048),
-
-    'decision_max_output_tokens' => (int) env('AGENT_RUNTIME_DECISION_MAX_OUTPUT', 800),
-
     /*
     | Server-only permanent Service API bearer (svc_live_…).
     | Raw keys are not stored in service_api_credentials (hash only), so the
@@ -28,27 +24,6 @@ return [
     | the executor may call. Empty means the current application URL.
     */
     'seo_access_base_url' => env('AGENT_RUNTIME_SEO_ACCESS_BASE_URL'),
-
-    /*
-    | Internal standalone host / development harness navigation in Filament panels.
-    | Default is false to hide the harness from user-facing sidebar navigation.
-    */
-    'standalone_harness_navigation' => (bool) env('AGENT_RUNTIME_STANDALONE_HARNESS_NAVIGATION', false),
-
-    /*
-    | Internal standalone host direct route access (/seo/agent-runtime).
-    | Default is false so normal end-users cannot directly access the harness.
-    | When true (or for owner/admin accounts), direct access is permitted.
-    */
-    'standalone_harness_enabled' => (bool) env('AGENT_RUNTIME_STANDALONE_HARNESS_ENABLED', false),
-
-    /*
-    | Agent Workspace (/seo/agent-workspace): card library of business Agents
-    | on top of this runtime. Off by default; no production cutover implied.
-    */
-    'workspace' => [
-        'enabled' => (bool) env('AGENT_WORKSPACE_ENABLED', false),
-    ],
 
     /*
     | Local semantic tool router.
@@ -76,13 +51,6 @@ return [
         'qa_testing_skills' => (bool) env('AGENT_SKILL_QA_TESTING_SKILLS', false),
     ],
 
-    'feedback' => [
-        'url' => env('SEMANTIC_URL', 'http://127.0.0.1:8088'),
-        'internal_token' => env('SEMANTIC_INTERNAL_API_TOKEN', ''),
-        'installation_id' => env('AGENT_RUNTIME_INSTALLATION_ID', hash('sha256', (string) env('APP_URL', 'local'))),
-        'timeout' => (int) env('AGENT_RUNTIME_FEEDBACK_TIMEOUT', 10),
-    ],
-
     'structured_rag' => [
         'max_capabilities' => (int) env('AGENT_RAG_MAX_CAPABILITIES', 5),
         'max_sources' => (int) env('AGENT_RAG_MAX_SOURCES', 5),
@@ -93,17 +61,4 @@ return [
         'dataset_max_bytes' => (int) env('AGENT_RAG_DATASET_MAX_BYTES', 5242880),
     ],
 
-    /*
-    | Temporary external QA API (/api/agent-qa/v1/*).
-    | Disabled by default. Authenticated via static Bearer API key from .env.
-    */
-    'qa_api' => [
-        'enabled' => (bool) env('AGENT_QA_API_ENABLED', false),
-        'key' => env('AGENT_QA_API_KEY'),
-        'user_id' => env('AGENT_QA_USER_ID') !== null && env('AGENT_QA_USER_ID') !== ''
-            ? (int) env('AGENT_QA_USER_ID')
-            : null,
-        'allowed_site_ids' => env('AGENT_QA_ALLOWED_SITE_IDS'),
-        'rate_limit_per_minute' => (int) env('AGENT_QA_RATE_LIMIT_PER_MINUTE', 30),
-    ],
 ];

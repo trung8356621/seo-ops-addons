@@ -114,9 +114,6 @@ final class InternalLinkHandler
             'title' => (string) ($o['title'] ?? ''),
             'confirmed' => $reliable,
         ], $orphans), $without);
-        if ($orphans !== []) {
-            $answer->table($reliable ? 'Bài chưa có internal link trỏ tới' : 'Ứng viên (chưa xác nhận)', ['title' => 'Bài viết', 'ref' => 'Mã'], $orphans, $without);
-        }
         if ($unresolved > 0) {
             $answer->note(sprintf('%d internal link chưa xác định được bài đích nên không được tính là link trỏ tới; số bài "chưa có link trỏ tới" có thể cao hơn thực tế cho tới khi link map được đối chiếu đủ.', $unresolved));
         }

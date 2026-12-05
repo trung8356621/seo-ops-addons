@@ -6,21 +6,12 @@ namespace Omnichannel\Addons\AgentRuntime\Runtime;
 
 use Omnichannel\Addons\AgentRuntime\Catalog\Skill\ReadOnlyExecutionBoundary;
 use InvalidArgumentException;
-use Omnichannel\Addons\AgentRuntime\Answer\AnswerModelGateway;
-use Omnichannel\Addons\AgentRuntime\Decision\DecisionModelGateway;
-use Omnichannel\Addons\AgentRuntime\Decision\DecisionRequest;
 use Omnichannel\Addons\AgentRuntime\Decision\RetrievalDecisionParser;
-use Omnichannel\Addons\AgentRuntime\Decision\RoutingDecisionRejected;
 use Omnichannel\Addons\AgentRuntime\Domain\AgentProjectScope;
 use Omnichannel\Addons\AgentRuntime\Model\AgentModelInputBuilder;
 use Omnichannel\Addons\AgentRuntime\Model\PreparedModelInput;
-use Omnichannel\Addons\AgentRuntime\Model\SecretRedactor;
 use Omnichannel\Addons\AgentRuntime\Response\AgentResponse;
-use Omnichannel\Addons\AgentRuntime\Response\AgentResponseParser;
-use Omnichannel\Addons\AgentRuntime\Response\AgentResponseRejected;
-use Omnichannel\Addons\AgentRuntime\Response\EvidenceNumberIndex;
 use Omnichannel\Addons\AgentRuntime\Response\FactualAgentResponseComposer;
-use Omnichannel\Addons\AgentRuntime\Response\TopicSuggestionsResponseParser;
 use Omnichannel\Addons\AgentRuntime\Retrieval\RetrievalBundle;
 use Omnichannel\Addons\AgentRuntime\Retrieval\RetrievalExecutor;
 use Omnichannel\Addons\AgentRuntime\Retrieval\RetrievalSource;
@@ -28,14 +19,11 @@ use Omnichannel\Addons\AgentRuntime\Retrieval\TopicGroupArticleSource;
 use Omnichannel\Addons\Seo\Services\GscContext\GscContextSource;
 use Omnichannel\Addons\Seo\Services\SeoAudit\Agent\SeoAuditAgentReadService;
 use Omnichannel\Addons\AgentRuntime\Catalog\AgentCapabilityCatalog;
-use Omnichannel\Addons\AgentRuntime\Model\AssumedModelResolver;
 use Omnichannel\Addons\AgentRuntime\Routing\DeterministicToolParameters;
 use Omnichannel\Addons\AgentRuntime\Routing\LocalAgentToolRouter;
 use Omnichannel\Addons\AgentRuntime\Routing\LocalToolRoute;
 use Omnichannel\Addons\AgentRuntime\Routing\UncertainScopeInterpretation;
 use Omnichannel\Addons\AgentRuntime\Integration\AgentOperationHandlerRegistry;
-use Omnichannel\Addons\AiPrompt\Support\AiRoutingPolicy;
-use Illuminate\Support\Str;
 use Throwable;
 
 final class AgentTurnResult
@@ -79,40 +67,6 @@ final class AgentTurnResult
     }
 }
 
-final readonly class InterceptedModelCall
-{
-    /** @param array<string, mixed> $state */
-    public function __construct(
-        public string $key,
-        public PreparedModelInput $input,
-        public array $state,
-    ) {}
-}
-
-final readonly class AgentTurnProgress
-{
-    private function __construct(
-        public ?AgentTurnResult $result,
-        public ?InterceptedModelCall $modelCall,
-        public ?AgentToolConfirmationProposal $confirmationProposal,
-    ) {}
-
-    public static function paused(InterceptedModelCall $call): self
-    {
-        return new self(null, $call, null);
-    }
-
-    public static function completed(AgentTurnResult $result): self
-    {
-        return new self($result, null, null);
-    }
-
-    public static function confirmationRequired(AgentToolConfirmationProposal $proposal): self
-    {
-        return new self(null, null, $proposal);
-    }
-}
-
 /**
  * Routing then retrieval then answer. Copy uses the same PreparedModelInput
  * objects and does not call the answer model.
@@ -121,19 +75,14 @@ class AgentTurnCoordinator
 {
     public function __construct(
         private readonly AgentModelInputBuilder $inputs,
-        private readonly DecisionModelGateway $decisions,
         private readonly RetrievalDecisionParser $decisionParser,
         private readonly RetrievalExecutor $retrieval,
-        private readonly AnswerModelGateway $answers,
-        private readonly AgentResponseParser $responses,
-        private readonly ContentProjectDraftIntakeTool $draftIntake = new ContentProjectDraftIntakeTool(),
         private readonly ?LocalAgentToolRouter $localToolRouter = null,
         private readonly DeterministicToolParameters $parameters = new DeterministicToolParameters(),
         private readonly FactualAgentResponseComposer $factual = new FactualAgentResponseComposer(),
         private readonly ?AgentConfirmedToolExecutor $confirmedTools = null,
         private readonly ?GscContextSource $gscContext = null,
         private readonly ?AgentOperationHandlerRegistry $operationHandlers = null,
-        private readonly TopicSuggestionsResponseParser $topicSuggestionsParser = new TopicSuggestionsResponseParser(),
         private readonly ?StructuredRagTurnAdapter $structuredRag = null,
         private readonly ?ReadOnlyExecutionBoundary $readOnlyBoundary = null,
     ) {}
@@ -142,55 +91,38 @@ class AgentTurnCoordinator
     private ?LocalToolRoute $lastLocalRoute = null;
 
     /**
+     * One deterministic turn: Routing -> Skill -> Data. No decision model, no answer model, no persistence.
+     * The response carries structured data (typed payload / sources) for the client Output Layer and native
+     * provider, which do the reasoning and presentation. Used by tests and internal callers; MCP uses
+     * prepareWithoutModel().
+     *
      * @param  list<array{role: string, content: string}>  $history
      */
-    public function send(
-        int $userId,
-        AgentProjectScope $scope,
-        string $message,
-        array $history,
-        bool $diagnostics = false,
-        ?AiRoutingPolicy $routingPolicy = null,
-        ?string $tier = null,
-        ?string $runUlid = null,
-    ): AgentTurnResult {
+    public function prepareTurn(int $userId, AgentProjectScope $scope, string $message, array $history = [], bool $diagnostics = false): AgentTurnResult
+    {
         $this->lastLocalRoute = null;
-        // Structured RAG V2.5.1 for the Internal Agent (off by default). "off" never touches the adapter.
         $mode = $this->structuredRag?->mode($scope) ?? 'off';
-        if ($mode === 'off') {
-            return $this->withReadModeNotice($this->sendTurn($userId, $scope, $message, $history, $diagnostics, $routingPolicy, $tier, $runUlid), $message);
+        if ($mode !== 'on') {
+            return $this->withReadModeNotice($this->deterministicTurn($userId, $scope, $message, $history, $diagnostics), $message);
         }
 
         $gate = $this->structuredRagGate($scope, $message, $history);
         $routeOverride = $gate['resolved'] ? ['route' => $gate['route']] : null;
         $structuredPrepared = null;
-        $structuredTrace = null;
-        if ($mode === 'on') {
-            if ($gate['eligible']) {
-                $attempt = $this->structuredRag->prepareTurn($scope, $message, $history, $this->buildRoutingInput($scope, $message, $history));
-                $structuredPrepared = $attempt['prepared'];
-                $structuredTrace = $attempt['trace'];
-                if ($structuredPrepared !== null && $this->isImprovementComposite(null, $message, $structuredPrepared['bundle'] ?? null)) {
-                    // The composite site-improvement flow has its own prompt and parser on V1.
-                    $structuredPrepared = null;
-                    $structuredTrace = ['mode' => 'on', 'engine' => 'v1', 'fallback_reason' => 'improvement_composite_v1'];
-                }
-            } else {
-                $structuredTrace = ['mode' => 'on', 'engine' => 'v1', 'fallback_reason' => $gate['reason']];
+        $structuredTrace = ['mode' => 'on', 'engine' => 'v1', 'fallback_reason' => $gate['reason']];
+        if ($gate['eligible']) {
+            $attempt = $this->structuredRag->prepareTurn($scope, $message, $history, $this->buildRoutingInput($scope, $message, $history));
+            $structuredPrepared = $attempt['prepared'];
+            $structuredTrace = $attempt['trace'];
+            if ($structuredPrepared !== null && $this->isImprovementComposite(null, $message, $structuredPrepared['bundle'] ?? null)) {
+                $structuredPrepared = null;
+                $structuredTrace = ['mode' => 'on', 'engine' => 'v1', 'fallback_reason' => 'improvement_composite_v1'];
             }
         }
 
-        $result = $this->sendTurn($userId, $scope, $message, $history, $diagnostics, $routingPolicy, $tier, $runUlid, $structuredPrepared, $routeOverride);
-
-        if ($mode === 'on' && $structuredPrepared === null && is_array($result->executionTrace)) {
+        $result = $this->deterministicTurn($userId, $scope, $message, $history, $diagnostics, $structuredPrepared, $routeOverride);
+        if ($structuredPrepared === null && is_array($result->executionTrace)) {
             $result->executionTrace['structured_rag'] = $structuredTrace;
-        }
-        if ($mode === 'shadow' && $this->structuredRag->shadowSampled()) {
-            // After V1 answered: the pipeline only retrieves (no model call, no tool, no mutation).
-            $shadow = $this->structuredRag->shadow($scope, $message, $history, $gate, $this->shadowV1Facts($result));
-            if (is_array($result->executionTrace)) {
-                $result->executionTrace['structured_rag_shadow'] = $shadow;
-            }
         }
 
         return $this->withReadModeNotice($result, $message);
@@ -238,39 +170,20 @@ class AgentTurnCoordinator
         return ['eligible' => true, 'reason' => 'eligible', 'resolved' => true, 'route' => $route];
     }
 
-    /** @return array<string, mixed> */
-    private function shadowV1Facts(AgentTurnResult $result): array
-    {
-        $trace = is_array($result->executionTrace) ? $result->executionTrace : [];
-
-        return [
-            'router' => $trace['router'] ?? null,
-            'tools' => array_values(array_filter((array) ($trace['tools'] ?? []), 'is_string')),
-            'answer_model_called' => $result->answerModelCalled,
-            'failure_code' => $result->failureCode,
-            'confirmation' => $result->confirmationProposal !== null,
-        ];
-    }
-
     /**
      * @param  list<array{role: string, content: string}>  $history
      * @param  array<string, mixed>|null  $structuredPrepared  prepared turn from StructuredRagTurnAdapter (mode on)
      * @param  array{route: ?LocalToolRoute}|null  $routeOverride  local route already resolved by the gate
      */
-    private function sendTurn(
+    private function deterministicTurn(
         int $userId,
         AgentProjectScope $scope,
         string $message,
         array $history,
-        bool $diagnostics,
-        ?AiRoutingPolicy $routingPolicy,
-        ?string $tier,
-        ?string $runUlid,
+        bool $diagnostics = false,
         ?array $structuredPrepared = null,
         ?array $routeOverride = null,
     ): AgentTurnResult {
-        $effectiveRunUlid = ($runUlid !== null && trim($runUlid) !== '') ? trim($runUlid) : (string) Str::ulid();
-        $tracker = new AgentRunExecutionTracker($effectiveRunUlid, $userId, $tier, $routingPolicy?->value);
 
         $prepared = $structuredPrepared ?? $this->prepare($userId, $scope, $message, $history, $diagnostics, $routeOverride);
         $modelDiagnostics = null;
@@ -289,14 +202,7 @@ class AgentTurnCoordinator
                 $trace['external_model'] = null;
                 $trace['external_model_calls'] = 0;
                 $trace['internal_only'] = true;
-                if ($tier !== null) {
-                    $trace['tier'] = $tier;
-                }
-                if ($routingPolicy !== null) {
-                    $trace['routing_policy'] = $routingPolicy->value;
-                }
             }
-            $tracker->markInternalOnly();
 
             return new AgentTurnResult(
                 $prepared['response'],
@@ -312,7 +218,6 @@ class AgentTurnCoordinator
         }
 
         if ($prepared['confirmationProposal'] instanceof AgentToolConfirmationProposal) {
-            $tracker->markPaused();
 
             return new AgentTurnResult(
                 null,
@@ -324,257 +229,25 @@ class AgentTurnCoordinator
             );
         }
 
-        $assumedModel = $this->assumedAnswerLabel($userId, $routingPolicy);
+        // Evidence without a deterministic response: return the data itself. The client presents it or a
+        // native provider reasons over it; the server writes no answer text.
         $trace = $prepared['executionTrace'] ?? [];
         if (is_array($trace)) {
-            $trace['synthesis'] = true;
-            $trace['assumed_model'] = $assumedModel;
-            if ($tier !== null) {
-                $trace['tier'] = $tier;
-            }
-            if ($routingPolicy !== null) {
-                $trace['routing_policy'] = $routingPolicy->value;
-            }
+            $trace['synthesis'] = false;
+            $trace['external_model_calls'] = 0;
+            $trace['internal_only'] = true;
         }
-
-        $isComposite = $this->isImprovementComposite(null, $message, $prepared['bundle'], $trace);
-        if ($isComposite && is_array($trace)) {
-            $trace['prompt_hook'] = 'agent.topic_suggestions.generate@0.1.0';
-            $trace['operation'] = 'seo_audit.site_improve_composite';
-        }
-
-        $answerOptions = [
-            'execution_tracker' => $tracker,
-            'correlation_id' => $effectiveRunUlid,
-        ];
-        if ($routingPolicy !== null) {
-            $answerOptions['routing_policy'] = $routingPolicy;
-        }
-        if ($tier !== null) {
-            $answerOptions['tier'] = $tier;
-        }
-
-        $answerError = null;
-        try {
-            $raw = $this->answers->complete($userId, $prepared['answer'], $answerOptions);
-            if ($isComposite) {
-                $response = $this->composeCompositeImprovementResponse($raw, $prepared['bundle'], $message, (string) ($prepared['responseLanguage'] ?? $this->legacyResponseLanguage()));
-                $answerDiagnostics = null;
-            } else {
-                $recovered = $this->recoverParsedAnswer($raw, $prepared['bundle'], $message, (string) ($prepared['responseLanguage'] ?? $this->legacyResponseLanguage()), $diagnostics);
-                $response = $recovered['response'];
-                $answerDiagnostics = $recovered['diagnostics'];
-                if (is_array($trace) && $recovered['diagnostics'] !== null) {
-                    $trace['answer_status'] = 'rejected';
-                }
-            }
-        } catch (AgentResponseRejected $e) {
-            $answerError = $e->getMessage();
-            if ($isComposite) {
-                $response = $this->composeCompositeImprovementResponse('', $prepared['bundle'], $message, (string) ($prepared['responseLanguage'] ?? $this->legacyResponseLanguage()));
-            } else {
-                $response = $this->recoverParsedAnswer('', $prepared['bundle'], $message, (string) ($prepared['responseLanguage'] ?? $this->legacyResponseLanguage()), $diagnostics)['response'];
-            }
-            $answerDiagnostics = $diagnostics ? $this->answerDiagnostics($raw ?? '', $e) : null;
-            if (is_array($trace)) {
-                $trace['answer_status'] = 'rejected';
-            }
-        } catch (Throwable $e) {
-            $answerError = $e->getMessage();
-            if ($isComposite) {
-                $response = $this->composeCompositeImprovementResponse('', $prepared['bundle'], $message, (string) ($prepared['responseLanguage'] ?? $this->legacyResponseLanguage()));
-                $answerDiagnostics = $diagnostics ? [
-                    'status' => 'failed',
-                    'failure_code' => 'answer_failed',
-                    'error' => $e->getMessage(),
-                ] : null;
-            } else {
-                $response = $this->safeResponse(
-                    'The answer could not be verified against the retrieved evidence, so measured values were omitted.',
-                    $prepared['bundle'],
-                );
-                $answerDiagnostics = $diagnostics ? [
-                    'status' => 'failed',
-                    'failure_code' => 'answer_failed',
-                    'error' => $e->getMessage(),
-                ] : null;
-            }
-        }
-
-        $tracker->markCompleted($answerError);
-
-        $winningModel = $tracker->getSuccessfulModel();
-        $attempts = $tracker->getAttempts();
-        $usageSummary = $tracker->getUsageSummary();
-        $costSummary = $tracker->getCostSummary();
-        $attemptedModels = $tracker->getAttemptedModels();
-
-        // If mock answer gateway was used in tests without provider attempts, preserve compatibility
-        $effectiveModel = $winningModel ?? ($answerError === null && count($attempts) === 0 ? $assumedModel : null);
-
-        if (is_array($trace)) {
-            $trace['external_model'] = $effectiveModel;
-            $trace['successful_model'] = $winningModel;
-            $trace['successful_provider'] = $tracker->getSuccessfulProvider();
-            $trace['successful_cost_class'] = $tracker->getSuccessfulCostClass();
-            $trace['external_model_calls'] = max(count($attempts), 1);
-            $trace['internal_only'] = false;
-            $trace['attempts'] = $attempts;
-            $trace['attempted_models'] = $attemptedModels;
-            $trace['usage'] = $usageSummary;
-            $trace['cost'] = $costSummary;
-        }
-
-        if ($diagnostics && $answerDiagnostics !== null) {
-            $modelDiagnostics['answer'] = $answerDiagnostics;
-        }
+        $bundle = $prepared['bundle'] ?? null;
+        $sources = $bundle instanceof RetrievalBundle ? array_map(static fn ($source) => $source->toArray(), $bundle->sources) : [];
 
         return new AgentTurnResult(
-            $response,
+            new AgentResponse('', [], [], $sources),
             $prepared['routing'],
             $prepared['answer'],
-            true,
-            $this->failureCodeFromBundle($prepared['bundle']),
-            $answerDiagnostics ?? null,
-            $modelDiagnostics !== null && count($modelDiagnostics) > 0 ? $modelDiagnostics : null,
+            false,
+            $prepared['failureCode'] ?? null,
             executionTrace: $trace,
         );
-    }
-
-    /**
-     * Starts the production pipeline with model completion intercepted.
-     * The caller persists the returned state on the normal run.
-     *
-     * @param list<array{role: string, content: string}> $history
-     */
-    public function startIntercepted(AgentProjectScope $scope, string $message, array $history): AgentTurnProgress
-    {
-        if ($this->localToolRouter instanceof LocalAgentToolRouter) {
-            return $this->progressFromPrepared($this->prepare(0, $scope, $message, $history));
-        }
-
-        $routingInput = $this->buildRoutingInput($scope, $message, $history);
-        if ($scope->isGlobal()) {
-            $bundle = RetrievalBundle::unsupportedGlobal($scope);
-            $answer = $this->inputs->buildAnswerInput($scope, $message, $history, $bundle, 'text');
-
-            return AgentTurnProgress::completed(new AgentTurnResult(
-                $this->safeResponse(
-                    'All Sites is selected, but a global SEO Access API is not available. Ask again inside a site project.',
-                    $bundle,
-                    'global_access_unsupported',
-                ),
-                $routingInput,
-                $answer,
-                false,
-                'global_access_unsupported',
-            ));
-        }
-
-        return AgentTurnProgress::paused(new InterceptedModelCall('decision', $routingInput, [
-            'routing_input' => ['stage' => $routingInput->stage, 'messages' => $routingInput->messages],
-        ]));
-    }
-
-    /** @param array<string, mixed> $state */
-    public function resumeIntercepted(
-        AgentProjectScope $scope,
-        string $message,
-        array $history,
-        string $callKey,
-        string $rawCompletion,
-        array $state,
-        int $userId = 0,
-    ): AgentTurnProgress {
-        $routingData = (array) ($state['routing_input'] ?? []);
-        $routingInput = new PreparedModelInput(
-            (string) ($routingData['stage'] ?? 'decision'),
-            (array) ($routingData['messages'] ?? []),
-        );
-
-        if ($callKey === 'decision') {
-            $processed = $this->processDecisionAndRetrieve($scope, $message, $history, $rawCompletion, $userId);
-            if ($processed['error'] !== null || $processed['decision'] === null) {
-                throw new RoutingDecisionRejected(
-                    $processed['error'] ?? 'The routing model did not return a usable decision.',
-                );
-            }
-
-            if ($processed['response'] instanceof AgentResponse) {
-                return AgentTurnProgress::completed(new AgentTurnResult(
-                    $processed['response'],
-                    $routingInput,
-                    $processed['answerInput'],
-                    false,
-                    gscContinuation: is_array($processed['gscContinuation'] ?? null) ? $processed['gscContinuation'] : null,
-                ));
-            }
-
-            if ($processed['confirmationProposal'] instanceof AgentToolConfirmationProposal) {
-                return AgentTurnProgress::confirmationRequired($processed['confirmationProposal']);
-            }
-
-            return AgentTurnProgress::paused(new InterceptedModelCall('answer', $processed['answerInput'], [
-                'routing_input' => $state['routing_input'],
-                'bundle' => $processed['bundle']->toArray(),
-                'selected_response_template' => $processed['decision']->responseTemplate,
-                'selected_response_language' => $processed['decision']->responseLanguage,
-                'execution' => $this->executionFromBundle($processed['bundle'], $processed['decision']->capabilities),
-            ]));
-        }
-
-        if ($callKey !== 'answer' || ! isset($state['bundle']) || ! is_array($state['bundle'])) {
-            throw new InvalidArgumentException('The paused model call is invalid.');
-        }
-
-        $bundle = RetrievalBundle::fromArray($state['bundle']);
-        $selectedResponseTemplate = (string) ($state['selected_response_template'] ?? '');
-        $selectedResponseLanguage = (string) ($state['selected_response_language'] ?? $this->legacyResponseLanguage());
-
-        $isComposite = $this->isImprovementComposite(null, $message, $bundle, $state);
-        if ($isComposite) {
-            $answerInput = $this->inputs->buildTopicSuggestionsInput($scope, $bundle, $selectedResponseLanguage);
-            $allowedTopicRefs = $this->inputs->extractAllowedTopicRefs($bundle);
-            $this->topicSuggestionsParser->parse($rawCompletion, $allowedTopicRefs);
-            $response = $this->composeCompositeImprovementResponse($rawCompletion, $bundle, $message, $selectedResponseLanguage);
-        } else {
-            $answerInput = $this->inputs->buildAnswerInput($scope, $message, $history, $bundle, $selectedResponseTemplate, $selectedResponseLanguage);
-            $response = $this->responses->parse($rawCompletion, $bundle);
-            if ($this->responses->lastRejections() !== []) {
-                throw new AgentResponseRejected($this->responses->lastRejections()[0]);
-            }
-        }
-
-        return AgentTurnProgress::completed(new AgentTurnResult(
-            $response,
-            $routingInput,
-            $answerInput,
-            true,
-            $this->failureCodeFromBundle($bundle),
-            executionTrace: is_array($state['execution'] ?? null) ? $state['execution'] : null,
-        ));
-    }
-
-    /**
-     * @param  list<array{role: string, content: string}>  $history
-     */
-    public function copy(int $userId, AgentProjectScope $scope, string $message, array $history): AgentTurnResult
-    {
-        $prepared = $this->prepare($userId, $scope, $message, $history);
-        if ($prepared['confirmationProposal'] instanceof AgentToolConfirmationProposal) {
-            return new AgentTurnResult(
-                null,
-                $prepared['routing'],
-                null,
-                false,
-                confirmationProposal: $prepared['confirmationProposal'],
-            );
-        }
-        $response = $prepared['response'] instanceof AgentResponse
-            ? $prepared['response']
-            : $this->safeResponse('Model input is ready. Copy does not call the model.', $prepared['bundle']);
-
-        return new AgentTurnResult($response, $prepared['routing'], $prepared['answer'], false);
     }
 
     /**
@@ -844,53 +517,6 @@ class AgentTurnCoordinator
         return false;
     }
 
-    public function composeCompositeImprovementResponse(
-        string $rawCompletion,
-        RetrievalBundle $bundle,
-        string $message,
-        string $language,
-    ): AgentResponse {
-        $auditSummary = $this->factual->auditImprovementSummary($bundle, $language);
-        $sectionABlocks = $auditSummary instanceof AgentResponse ? $auditSummary->blocks : [];
-
-        if ($sectionABlocks === []) {
-            $missingAuditNotice = $language === 'vi'
-                ? 'Không có sẵn dữ liệu kiểm toán SEO để hiển thị danh sách bài viết cần cải thiện.'
-                : 'SEO audit data is unavailable to display articles needing improvement.';
-            $sectionABlocks = [
-                ['type' => 'warning', 'text' => $missingAuditNotice],
-            ];
-        }
-
-        $allowedTopicRefs = $this->inputs->extractAllowedTopicRefs($bundle);
-        $sectionBBlocks = [];
-
-        try {
-            $parsedSuggestions = $this->topicSuggestionsParser->parse($rawCompletion, $allowedTopicRefs);
-            $sectionBBlocks = $this->factual->composeTopicSuggestionsBlocks($parsedSuggestions['suggestions'], $bundle, $language);
-        } catch (Throwable $e) {
-            $failNotice = $language === 'vi'
-                ? 'Không thể tạo đề xuất bài viết mới từ mô hình AI ('.$e->getMessage().').'
-                : 'Could not generate new article suggestions from AI model ('.$e->getMessage().').';
-            $sectionBBlocks = [
-                ['type' => 'warning', 'text' => $failNotice],
-            ];
-        }
-
-        $combinedBlocks = array_merge($sectionABlocks, $sectionBBlocks);
-
-        $summaryMessage = $language === 'vi'
-            ? 'Đề xuất cải thiện SEO tổng thể gồm các bài viết cần tối ưu lại và gợi ý nội dung mới theo Topic.'
-            : 'Overall SEO improvement proposal including articles needing optimization and new topic content suggestions.';
-
-        return new AgentResponse(
-            $summaryMessage,
-            $combinedBlocks,
-            [],
-            array_map(static fn (RetrievalSource $source): array => $source->toArray(), $bundle->sources),
-        );
-    }
-
     /**
      * @param  list<array{role: string, content: string}>  $history
      * @return array{bundle: RetrievalBundle|null, answerInput: PreparedModelInput|null, decision: \Omnichannel\Addons\AgentRuntime\Decision\RetrievalDecision|null, response: AgentResponse|null, confirmationProposal: AgentToolConfirmationProposal|null, error: string|null}
@@ -997,119 +623,6 @@ class AgentTurnCoordinator
         ];
     }
 
-    public function parseAnswerResult(string $rawAnswerText, RetrievalBundle $bundle): AgentResponse
-    {
-        return $this->responses->parse($rawAnswerText, $bundle);
-    }
-
-    /** @param list<array{role: string, content: string}> $history */
-    public function answerConfirmed(
-        int $userId,
-        AgentProjectScope $scope,
-        string $message,
-        array $history,
-        RetrievalBundle $bundle,
-        string $responseTemplate,
-        string $responseLanguage,
-        ?AiRoutingPolicy $routingPolicy = null,
-        ?string $tier = null,
-        ?string $runUlid = null,
-    ): AgentTurnResult {
-        $effectiveRunUlid = ($runUlid !== null && trim($runUlid) !== '') ? trim($runUlid) : (string) Str::ulid();
-        $tracker = new AgentRunExecutionTracker($effectiveRunUlid, $userId, $tier, $routingPolicy?->value);
-
-        $routingInput = $this->buildRoutingInput($scope, $message, $history);
-        $factual = $this->factual->compose($bundle, $message, $responseLanguage);
-        $unresolved = $this->factual->unresolvedRequirements($bundle, $message);
-        $answerInput = $this->inputs->buildAnswerInput($scope, $message, $history, $bundle, $responseTemplate, $responseLanguage, $unresolved);
-        if ($factual instanceof AgentResponse) {
-            $tracker->markInternalOnly();
-
-            return new AgentTurnResult(
-                $factual,
-                $routingInput,
-                $answerInput,
-                false,
-                $this->failureCodeFromBundle($bundle),
-                executionTrace: [
-                    'router' => 'local',
-                    'synthesis' => false,
-                    'external_model' => null,
-                    'external_model_calls' => 0,
-                    'internal_only' => true,
-                    'tools' => array_map(static fn (RetrievalSource $source): string => $source->name, $bundle->sources),
-                    'tier' => $tier,
-                    'routing_policy' => $routingPolicy?->value,
-                ],
-            );
-        }
-
-        $assumedModel = $this->assumedAnswerLabel($userId, $routingPolicy);
-
-        $answerOptions = [
-            'execution_tracker' => $tracker,
-            'correlation_id' => $effectiveRunUlid,
-        ];
-        if ($routingPolicy !== null) {
-            $answerOptions['routing_policy'] = $routingPolicy;
-        }
-        if ($tier !== null) {
-            $answerOptions['tier'] = $tier;
-        }
-
-        $answerError = null;
-        try {
-            $raw = $this->answers->complete($userId, $answerInput, $answerOptions);
-            $response = $this->recoverParsedAnswer($raw, $bundle, $message, $responseLanguage, false)['response'];
-        } catch (Throwable $e) {
-            $answerError = $e->getMessage();
-            $response = $this->verifiedFallback($bundle, $message, $responseLanguage);
-        }
-
-        $tracker->markCompleted($answerError);
-
-        $winningModel = $tracker->getSuccessfulModel();
-        $attempts = $tracker->getAttempts();
-        $usageSummary = $tracker->getUsageSummary();
-        $costSummary = $tracker->getCostSummary();
-        $attemptedModels = $tracker->getAttemptedModels();
-
-        $effectiveModel = $winningModel ?? ($answerError === null && count($attempts) === 0 ? $assumedModel : null);
-
-        $confirmedTrace = [
-            'router' => 'local',
-            'synthesis' => true,
-            'assumed_model' => $assumedModel,
-            'external_model' => $effectiveModel,
-            'successful_model' => $winningModel,
-            'successful_provider' => $tracker->getSuccessfulProvider(),
-            'successful_cost_class' => $tracker->getSuccessfulCostClass(),
-            'external_model_calls' => max(count($attempts), 1),
-            'internal_only' => false,
-            'unresolved' => $unresolved,
-            'tools' => array_map(static fn (RetrievalSource $source): string => $source->name, $bundle->sources),
-            'attempts' => $attempts,
-            'attempted_models' => $attemptedModels,
-            'usage' => $usageSummary,
-            'cost' => $costSummary,
-        ];
-        if ($tier !== null) {
-            $confirmedTrace['tier'] = $tier;
-        }
-        if ($routingPolicy !== null) {
-            $confirmedTrace['routing_policy'] = $routingPolicy->value;
-        }
-
-        return new AgentTurnResult(
-            $response,
-            $routingInput,
-            $answerInput,
-            true,
-            $this->failureCodeFromBundle($bundle),
-            executionTrace: $confirmedTrace,
-        );
-    }
-
     public function composeFactual(RetrievalBundle $bundle, string $message, string $language): ?AgentResponse
     {
         return $this->factual->compose($bundle, $message, $language);
@@ -1146,112 +659,15 @@ class AgentTurnCoordinator
             return $this->finishFromLocalRoute($userId, $scope, $message, $history, $routingInput, $localRoute, $diagnostics);
         }
 
-        $decisionResult = $this->decisions->decide(new DecisionRequest($userId, $routingInput));
-        if (! $decisionResult->ok) {
-            $bundle = new RetrievalBundle($scope, [], [$decisionResult->failureCode ?? 'decision_unavailable']);
-            $decisionDiagnostics = $diagnostics ? [
-                'status' => 'failed',
-                'failure_code' => $decisionResult->failureCode ?? 'decision_unavailable',
-                'error' => $this->decisionFailureMessage($decisionResult->failureCode),
-                'raw_completion' => (new SecretRedactor())->redact($decisionResult->rawText ?? ''),
-            ] : null;
-
-            return [
-                'routing' => $routingInput,
-                'answer' => $this->inputs->buildAnswerInput($scope, $message, $history, $bundle, 'text'),
-                'bundle' => $bundle,
-                'response' => $this->safeResponse(
-                    $this->decisionFailureMessage($decisionResult->failureCode),
-                    $bundle,
-                    $decisionResult->failureCode ?? 'decision_unavailable',
-                ),
-                'failureCode' => $decisionResult->failureCode ?? 'decision_unavailable',
-                'decisionDiagnostics' => $decisionDiagnostics,
-                'confirmationProposal' => null,
-            ];
-        }
-
-        $processed = $this->processDecisionAndRetrieve($scope, $message, $history, $decisionResult->rawText, $userId);
-        if ($processed['error'] !== null || $processed['decision'] === null) {
-            $decisionDiagnostics = $diagnostics ? [
-                'status' => 'rejected',
-                'failure_code' => 'routing_decision_invalid',
-                'parser_error' => $processed['error'] ?? 'The routing model did not return a usable decision, so no SEO data was fetched.',
-                'raw_completion' => (new SecretRedactor())->redact($decisionResult->rawText ?? ''),
-            ] : null;
-
-            return [
-                'routing' => $routingInput,
-                'answer' => $processed['answerInput'],
-                'bundle' => $processed['bundle'],
-                'response' => $this->safeResponse(
-                    'The routing model did not return a usable decision, so no SEO data was fetched.',
-                    $processed['bundle'],
-                    'routing_decision_invalid',
-                ),
-                'failureCode' => 'routing_decision_invalid',
-                'decisionDiagnostics' => $decisionDiagnostics,
-                'confirmationProposal' => null,
-            ];
-        }
-
-        if ($processed['confirmationProposal'] instanceof AgentToolConfirmationProposal) {
-            return [
-                'routing' => $routingInput,
-                'answer' => null,
-                'bundle' => null,
-                'response' => null,
-                'confirmationProposal' => $processed['confirmationProposal'],
-                'failureCode' => null,
-                'decisionDiagnostics' => null,
-                'gscContinuation' => null,
-            ];
-        }
-
-        if (($processed['gscGate'] ?? false) === true) {
-            return [
-                'routing' => $routingInput,
-                'answer' => null,
-                'bundle' => $processed['bundle'],
-                'response' => $processed['response'],
-                'failureCode' => null,
-                'decisionDiagnostics' => null,
-                'confirmationProposal' => null,
-                'gscContinuation' => is_array($processed['gscContinuation'] ?? null) ? $processed['gscContinuation'] : null,
-                'executionTrace' => [
-                    'capabilities' => $processed['decision']?->capabilities ?? [],
-                    'tools' => $processed['bundle'] instanceof RetrievalBundle
-                        ? array_map(static fn (RetrievalSource $source): string => $source->name, $processed['bundle']->sources)
-                        : [],
-                    'synthesis' => false,
-                    'external_model' => null,
-                    'external_model_calls' => 0,
-                ],
-            ];
-        }
-
-        if ($processed['response'] instanceof AgentResponse) {
-            return [
-                'routing' => $routingInput,
-                'answer' => $processed['answerInput'],
-                'bundle' => $processed['bundle'],
-                'response' => $processed['response'],
-                'failureCode' => null,
-                'decisionDiagnostics' => null,
-                'confirmationProposal' => null,
-            ];
-        }
-
-        if (! $this->draftIntake->isConnected()) {
-            // Write stays unwired. The answer instructions already forbid inventing the call.
-        }
+        // No local route: the server does not ask a decision model (retired). The client asks the user to rephrase.
+        $bundle = new RetrievalBundle($scope, [], ['router_unavailable']);
 
         return [
             'routing' => $routingInput,
-            'answer' => $processed['answerInput'],
-            'bundle' => $processed['bundle'],
-            'response' => null,
-            'failureCode' => $this->failureCodeFromBundle($processed['bundle']),
+            'answer' => null,
+            'bundle' => $bundle,
+            'response' => $this->safeResponse('No matching SEO-OPS data route for this request.', $bundle, 'router_unavailable'),
+            'failureCode' => 'router_unavailable',
             'decisionDiagnostics' => null,
             'confirmationProposal' => null,
         ];
@@ -1644,171 +1060,6 @@ class AgentTurnCoordinator
     }
 
     /**
-     * @param  array<string, int|string>  $parameters
-     * @param  list<string>  $tools
-     * @return array<string, mixed>
-     */
-    public function recoverRejectedAnswer(string $raw, RetrievalBundle $bundle, string $message, string $language): AgentResponse
-    {
-        return $this->recoverParsedAnswer($raw, $bundle, $message, $language, false)['response'];
-    }
-
-    public function verifiedFallback(RetrievalBundle $bundle, string $message, string $language): AgentResponse
-    {
-        $facts = $this->factual->verifiedFacts($bundle, $language, $message);
-        $isImprovement = $this->factual->isImprovementAnalysis($message);
-        $analysis = $this->factual->unresolvedRequirements($bundle, $message) !== [] || $isImprovement;
-        if ($facts instanceof AgentResponse) {
-            $notice = $isImprovement
-                ? ($language === 'vi'
-                    ? 'Đề xuất cải thiện của mô hình không được xác minh. Dưới đây chỉ là tóm tắt dữ liệu kiểm toán SEO đã truy xuất.'
-                    : 'The model improvement recommendations could not be verified. Only a summary of retrieved SEO audit data is shown.')
-                : ($analysis
-                    ? ($language === 'vi'
-                        ? 'Phân tích của mô hình không được xác minh. Bên dưới chỉ là dữ liệu đã truy xuất.'
-                        : 'The model analysis could not be verified. Only retrieved facts are shown.')
-                    : ($language === 'vi'
-                        ? 'Đã dùng dữ liệu đã truy xuất. Kết quả mô hình không được chấp nhận.'
-                        : 'The answer could not be verified against the retrieved evidence, so measured values were omitted.'));
-            $blocks = array_merge(
-                [['type' => 'warning', 'text' => $notice]],
-                $facts->blocks,
-            );
-
-            return new AgentResponse($notice, $blocks, $facts->actions, $facts->sources);
-        }
-
-        $notice = $language === 'vi'
-            ? 'Không có dữ liệu đã xác minh để trả lời, và kết quả mô hình không dùng được.'
-            : 'The answer could not be verified against the retrieved evidence, so measured values were omitted.';
-
-        return $this->safeResponse($notice, $bundle, 'answer_unverified');
-    }
-
-    /**
-     * @return array{response: AgentResponse, diagnostics: ?array}
-     */
-    private function recoverParsedAnswer(string $raw, RetrievalBundle $bundle, string $message, string $language, bool $diagnostics): array
-    {
-        try {
-            $parsed = $this->responses->parse($raw, $bundle);
-        } catch (AgentResponseRejected $error) {
-            return [
-                'response' => $this->verifiedFallback($bundle, $message, $language),
-                'diagnostics' => $diagnostics ? $this->answerDiagnostics($raw, $error) : null,
-            ];
-        }
-
-        $rejections = $this->responses->lastRejections();
-        if ($rejections === []) {
-            return ['response' => $this->enrichCompositeResponse($parsed, $bundle, $message, $language), 'diagnostics' => null];
-        }
-
-        $evidence = EvidenceNumberIndex::fromBundle($bundle);
-        $kept = [];
-        foreach ($parsed->blocks as $block) {
-            $type = (string) ($block['type'] ?? '');
-            if (! in_array($type, ['markdown', 'warning'], true)) {
-                continue;
-            }
-            if ($this->textHasUnsupportedNumber((string) ($block['text'] ?? ''), $evidence)) {
-                continue;
-            }
-            $kept[] = $block;
-        }
-        $facts = $this->factual->verifiedFacts($bundle, $language, $message);
-        $notice = $this->factual->isImprovementAnalysis($message)
-            ? ($language === 'vi'
-                ? 'Đề xuất cải thiện của mô hình không được xác minh. Dưới đây chỉ là tóm tắt dữ liệu kiểm toán SEO đã truy xuất.'
-                : 'The model improvement recommendations could not be verified. Only a summary of retrieved SEO audit data is shown.')
-            : ($language === 'vi'
-                ? 'Câu trả lời không thể xác minh với dữ liệu đã truy xuất, nên các giá trị đo lường đã bị lược bỏ.'
-                : 'The answer could not be verified against the retrieved evidence, so measured values were omitted.');
-        $blocks = array_merge([['type' => 'warning', 'text' => $notice]], $kept);
-        if ($facts instanceof AgentResponse) {
-            foreach ($facts->blocks as $block) {
-                if (($block['type'] ?? '') === 'table') {
-                    $blocks[] = $block;
-                }
-            }
-        }
-        $messageText = $notice;
-        if (! $this->textHasUnsupportedNumber($parsed->message, $evidence) && $kept !== []) {
-            $messageText = $parsed->message;
-        }
-
-        return [
-            'response' => new AgentResponse($messageText, $blocks, [], $parsed->sources),
-            'diagnostics' => $diagnostics ? [
-                'status' => 'rejected',
-                'parser_error' => $rejections[0],
-                'rejections' => $rejections,
-                'raw_completion' => (new SecretRedactor())->redact($raw),
-            ] : null,
-        ];
-    }
-
-    private function enrichCompositeResponse(AgentResponse $parsed, RetrievalBundle $bundle, string $message, string $language): AgentResponse
-    {
-        if (! $this->factual->isImprovementAnalysis($message) || $this->factual->isExplicitDraftRequest($message)) {
-            return $parsed;
-        }
-
-        $auditSummary = $this->factual->auditImprovementSummary($bundle, $language);
-        if ($auditSummary === null) {
-            return $parsed;
-        }
-
-        // Section A: Articles needing improvement (from deterministic audit summary)
-        $sectionABlocks = $auditSummary->blocks;
-
-        // Section B: Suggestions / Ideation from Answer Model
-        $sectionBHeader = $language === 'vi'
-            ? '### B. Bài viết mới nên bổ sung'
-            : '### B. Recommended New Content';
-
-        $sectionBBlocks = [];
-        $hasSectionBHeader = false;
-        foreach ($parsed->blocks as $block) {
-            $text = (string) ($block['text'] ?? '');
-            if (str_contains($text, '### B.') || str_contains($text, '## B.')) {
-                $hasSectionBHeader = true;
-                break;
-            }
-        }
-        if (! $hasSectionBHeader) {
-            $sectionBBlocks[] = ['type' => 'markdown', 'text' => $sectionBHeader];
-        }
-        foreach ($parsed->blocks as $block) {
-            $sectionBBlocks[] = $block;
-        }
-
-        $combinedBlocks = array_merge($sectionABlocks, $sectionBBlocks);
-
-        return new AgentResponse(
-            $parsed->message,
-            $combinedBlocks,
-            $parsed->actions,
-            $parsed->sources,
-        );
-    }
-
-    private function textHasUnsupportedNumber(string $text, EvidenceNumberIndex $evidence): bool
-    {
-        if (preg_match_all('/(?<![\w.])\d+(?:\.\d+)?(?![\w.])/', $text, $matches) < 1) {
-            return false;
-        }
-        foreach ($matches[0] as $raw) {
-            $value = str_contains($raw, '.') ? (float) $raw : (int) $raw;
-            if (! $evidence->contains($value)) {
-                return true;
-            }
-        }
-
-        return false;
-    }
-
-    /**
      * @param  list<string>  $capabilities
      * @return array<string, mixed>
      */
@@ -2056,58 +1307,6 @@ class AgentTurnCoordinator
         return null;
     }
 
-    /**
-     * @param  array<string, mixed>  $prepared
-     */
-    private function progressFromPrepared(array $prepared): AgentTurnProgress
-    {
-        if ($prepared['confirmationProposal'] instanceof AgentToolConfirmationProposal) {
-            return AgentTurnProgress::confirmationRequired($prepared['confirmationProposal']);
-        }
-
-        $trace = $prepared['executionTrace'] ?? null;
-        if ($prepared['response'] instanceof AgentResponse) {
-            return AgentTurnProgress::completed(new AgentTurnResult(
-                $prepared['response'],
-                $prepared['routing'],
-                $prepared['answer'],
-                false,
-                $prepared['failureCode'] ?? null,
-                executionTrace: is_array($trace) ? $trace : null,
-            ));
-        }
-
-        $answer = $prepared['answer'];
-        $bundle = $prepared['bundle'];
-        if (! $answer instanceof PreparedModelInput || ! $bundle instanceof RetrievalBundle) {
-            throw new InvalidArgumentException('Local routing did not produce an answer or a result.');
-        }
-
-        return AgentTurnProgress::paused(new InterceptedModelCall('answer', $answer, [
-            'routing_input' => ['stage' => $prepared['routing']->stage, 'messages' => $prepared['routing']->messages],
-            'bundle' => $bundle->toArray(),
-            'selected_response_template' => (string) ($prepared['responseTemplate'] ?? 'text'),
-            'selected_response_language' => (string) ($prepared['responseLanguage'] ?? 'en'),
-            'execution' => $trace,
-            'operation' => is_array($trace) ? ($trace['operation'] ?? null) : null,
-            'is_composite_improvement' => is_array($trace) && (($trace['operation'] ?? null) === 'seo_audit.site_improve_composite'),
-        ]));
-    }
-
-    private function assumedAnswerLabel(int $userId, ?AiRoutingPolicy $routingPolicy = null): ?string
-    {
-        if ($userId <= 0 || ! function_exists('app') || ! app()->bound(AssumedModelResolver::class)) {
-            return null;
-        }
-        $resolver = app()->make(AssumedModelResolver::class);
-        if (! $resolver instanceof AssumedModelResolver) {
-            return null;
-        }
-        $model = $resolver->resolveAnswerModel($userId, $routingPolicy);
-
-        return $model->model ?? $model->displayName;
-    }
-
     private function failureCodeFromBundle(RetrievalBundle $bundle): ?string
     {
         foreach ($bundle->sources as $source) {
@@ -2123,25 +1322,6 @@ class AgentTurnCoordinator
         }
 
         return null;
-    }
-
-    /** @return array{status: string, parser_error: string, raw_completion: string} */
-    private function answerDiagnostics(string $raw, AgentResponseRejected $error): array
-    {
-        return [
-            'status' => 'rejected',
-            'parser_error' => $error->getMessage(),
-            'raw_completion' => (new SecretRedactor())->redact($raw),
-        ];
-    }
-
-    private function decisionFailureMessage(?string $code): string
-    {
-        if ($code === 'decision_models_not_configured') {
-            return 'No Decision Model is enabled in AI Settings, so this turn did not fetch SEO data.';
-        }
-
-        return 'The Decision Model did not complete, so this turn did not fetch SEO data.';
     }
 
     private function safeResponse(string $message, RetrievalBundle $bundle, ?string $warning = null): AgentResponse

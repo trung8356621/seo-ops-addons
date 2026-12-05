@@ -94,11 +94,6 @@ final class ContentTopicHandler
                 'topics_without_articles' => $uncovered,
             ])
             ->dataset($gapsOnly ? 'topic_gap_finding' : 'topic', $gapsOnly ? 'finding' : 'entity', $items);
-        if ($rows !== []) {
-            $answer->table($gapsOnly ? 'Topic chưa có bài (nhiều keyword trước)' : 'Topic', [
-                'name' => 'Topic', 'keywords' => 'Keyword', 'articles' => 'Bài viết', 'coverage' => 'Độ phủ', 'status' => 'Trạng thái', 'tags' => 'Tag',
-            ], $rows);
-        }
         if ($topicCount > $shownTopics) {
             $answer->note(sprintf('Topical Map chỉ đọc %d/%d Topic đầu (giới hạn của read model); số Topic chưa có bài tính trên phần đã đọc.', $shownTopics, $topicCount));
         }

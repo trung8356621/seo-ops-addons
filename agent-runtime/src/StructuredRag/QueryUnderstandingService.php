@@ -34,7 +34,7 @@ final class QueryUnderstandingService
         if ($articleQuality && preg_match('/(?:mạnh nhất|điểm (?:seo )?cao nhất|highest.?scor)/iu', $text) === 1) {
             $parameters['highest_score'] = true;
         }
-        if ($keywordIntent && preg_match('/(?:đang theo dõi|kho|danh sách|liệt kê|có mặt|keyword:)/iu', $effective) === 1) $requirements[] = 'keyword_inventory';
+        if ($keywordIntent && preg_match('/(?:đang theo dõi|đang quản lý|kho|danh sách|liệt kê|có mặt|bao nhiêu|tổng số|số lượng|how many|keyword:)/iu', $effective) === 1) $requirements[] = 'keyword_inventory';
         if ($keywordIntent && ! in_array('keyword_inventory', $requirements, true)) $requirements[] = 'keyword_landscape';
         if ($topicIntent) $requirements[] = 'topic_coverage';
         $this->addWhen($requirements, 'internal_links', '/(?:internal link|liên kết nội bộ)/iu', $effective);

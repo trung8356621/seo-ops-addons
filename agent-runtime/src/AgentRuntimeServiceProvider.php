@@ -7,10 +7,6 @@ namespace Omnichannel\Addons\AgentRuntime;
 use App\Core\Capability\CapabilityRegistry;
 use App\Core\Settings\SettingsSectionRegistry;
 use Illuminate\Support\ServiceProvider;
-use Omnichannel\Addons\AgentRuntime\Answer\AiSettingsAnswerModelGateway;
-use Omnichannel\Addons\AgentRuntime\Answer\AnswerModelGateway;
-use Omnichannel\Addons\AgentRuntime\Decision\AiSettingsDecisionModelGateway;
-use Omnichannel\Addons\AgentRuntime\Decision\DecisionModelGateway;
 use Omnichannel\Addons\AgentRuntime\Routing\LocalAgentToolRouter;
 use Omnichannel\Addons\AgentRuntime\Settings\SemanticRoutingSettingsSectionContributor;
 use Omnichannel\Addons\AgentRuntime\Routing\SemanticToolIntentMatcher;
@@ -19,8 +15,6 @@ use Omnichannel\Addons\AgentRuntime\Routing\ToolIntentMatcher;
 use Omnichannel\Addons\AgentRuntime\Routing\WeightedRouteEvaluator;
 use Omnichannel\Addons\AgentRuntime\Routing\SemanticRoutingConfig;
 use Omnichannel\Addons\AgentRuntime\Integration\AgentIntegrationRegistry;
-use Omnichannel\Addons\AgentRuntime\Projects\EloquentSiteDirectory;
-use Omnichannel\Addons\AgentRuntime\Projects\SiteDirectory;
 use Omnichannel\Addons\AgentRuntime\Retrieval\ConfigSeoAccessCredential;
 use Omnichannel\Addons\AgentRuntime\Retrieval\LaravelSeoAccessTransport;
 use Omnichannel\Addons\AgentRuntime\Retrieval\RetrievalExecutor;
@@ -29,16 +23,6 @@ use Omnichannel\Addons\AgentRuntime\Retrieval\SeoAccessCredential;
 use Omnichannel\Addons\AgentRuntime\Retrieval\SeoAccessExecutor;
 use Omnichannel\Addons\AgentRuntime\Retrieval\SeoAccessTransport;
 use Omnichannel\Addons\AgentRuntime\Retrieval\SeoAccessUrlPolicy;
-use Omnichannel\Addons\AiPrompt\Contracts\AnswerTextCompletion;
-use Omnichannel\Addons\AiPrompt\Contracts\DecisionModelCompletion;
-use Omnichannel\Addons\AiPrompt\Contracts\DecisionModelSource;
-use Filament\Facades\Filament;
-use Filament\Support\Facades\FilamentView;
-use Filament\View\PanelsRenderHook;
-use Illuminate\Cache\RateLimiting\Limit;
-use Illuminate\Http\Request;
-use Illuminate\Support\Facades\RateLimiter;
-use Illuminate\Support\HtmlString;
 use Omnichannel\Addons\AgentRuntime\Console\RunRoutingCasesCommand;
 use Omnichannel\Addons\AgentRuntime\Access\AgentActorAccessResolver;
 use Omnichannel\Addons\AgentRuntime\Access\AgentWorkHistoryReader;
@@ -63,7 +47,6 @@ final class AgentRuntimeServiceProvider extends ServiceProvider
         SeoOpsAgentIntegration::registerCapabilities();
         $this->mergeConfigFrom(dirname(__DIR__).'/config/agent-runtime.php', 'agent-runtime');
         $this->mergeConfigFrom(dirname(__DIR__).'/config/agent-runtime-structured-rag.php', 'agent-runtime-structured-rag');
-        $this->app->singleton(SiteDirectory::class, EloquentSiteDirectory::class);
         $this->app->singleton(SeoAccessCredential::class, ConfigSeoAccessCredential::class);
         $this->app->singleton(SeoAccessTransport::class, LaravelSeoAccessTransport::class);
         $this->app->singleton(SeoAccessUrlPolicy::class);
@@ -91,16 +74,6 @@ final class AgentRuntimeServiceProvider extends ServiceProvider
             );
         });
         $this->app->singleton(RetrievalExecutor::class);
-        $this->app->singleton(\Omnichannel\Addons\AgentRuntime\Model\AssumedModelResolver::class, \Omnichannel\Addons\AgentRuntime\Model\AiSettingsAssumedModelResolver::class);
-        $this->app->singleton(DecisionModelGateway::class, static function ($app): DecisionModelGateway {
-            $max = (int) config('agent-runtime.decision_max_output_tokens', 800);
-
-            return new AiSettingsDecisionModelGateway(
-                $app->make(DecisionModelSource::class),
-                $app->make(DecisionModelCompletion::class),
-                $max > 0 ? $max : 800,
-            );
-        });
         $this->app->singleton(ToolIntentMatcher::class, SemanticToolIntentMatcher::class);
         $this->app->singleton(WeightedRouteEvaluator::class, SemanticWeightedClient::class);
         $this->app->singleton(AgentIntegrationRegistry::class, static fn (): AgentIntegrationRegistry => SemanticRoutingConfig::builtInRegistry());
@@ -161,14 +134,6 @@ final class AgentRuntimeServiceProvider extends ServiceProvider
         $this->app->bind(\Omnichannel\Addons\AgentRuntime\Runtime\StructuredRagTurnAdapter::class, static fn ($app): \Omnichannel\Addons\AgentRuntime\Runtime\StructuredRagTurnAdapter => new \Omnichannel\Addons\AgentRuntime\Runtime\StructuredRagTurnAdapter(
             $app->make(\Omnichannel\Addons\AgentRuntime\StructuredRag\StructuredRagPipeline::class),
         ));
-        $this->app->singleton(AnswerModelGateway::class, static function ($app): AnswerModelGateway {
-            $max = (int) config('agent-runtime.answer_max_output_tokens', 2048);
-
-            return new AiSettingsAnswerModelGateway(
-                $app->make(AnswerTextCompletion::class),
-                $max > 0 ? $max : 2048,
-            );
-        });
         if (interface_exists(\App\Api\ExternalAgent\Contracts\ExternalAgentSeoAnalysisProvider::class)) {
             $this->app->bind(
                 \App\Api\ExternalAgent\Contracts\ExternalAgentSeoAnalysisProvider::class,
@@ -190,27 +155,10 @@ final class AgentRuntimeServiceProvider extends ServiceProvider
     {
         $this->loadViewsFrom(dirname(__DIR__).'/resources/views', 'agent-runtime');
         $this->loadMigrationsFrom(dirname(__DIR__).'/database/migrations');
-        $this->registerQaRateLimiter();
-        if (! $this->app->routesAreCached()) {
-            $this->loadRoutesFrom(dirname(__DIR__).'/routes/web.php');
-            $this->loadRoutesFrom(dirname(__DIR__).'/routes/api-qa.php');
-        }
-        $this->registerGlobalHeaderLauncherHook();
-        $this->registerGlobalDrawerHook();
         $this->registerSettingsSection();
         if ($this->app->runningInConsole()) {
             $this->commands([RunRoutingCasesCommand::class]);
         }
-    }
-
-    private function registerQaRateLimiter(): void
-    {
-        RateLimiter::for('agent-qa', static function (Request $request): Limit {
-            $perMinute = max(1, (int) config('agent-runtime.qa_api.rate_limit_per_minute', 30));
-            $tokenHash = hash('sha256', (string) $request->bearerToken());
-
-            return Limit::perMinute($perMinute)->by('agent-qa:'.$tokenHash.':'.$request->ip());
-        });
     }
 
     private function registerSettingsSection(): void
@@ -225,66 +173,6 @@ final class AgentRuntimeServiceProvider extends ServiceProvider
         }
 
         $settings->register($this->app->make(SemanticRoutingSettingsSectionContributor::class));
-    }
-
-    private function registerGlobalHeaderLauncherHook(): void
-    {
-        if (! class_exists(FilamentView::class) || ! class_exists(PanelsRenderHook::class)) {
-            return;
-        }
-
-        FilamentView::registerRenderHook(
-            PanelsRenderHook::USER_MENU_BEFORE,
-            static function (): HtmlString {
-                if (! auth()->check()) {
-                    return new HtmlString('');
-                }
-
-                try {
-                    $panelId = Filament::getCurrentPanel()?->getId();
-                } catch (\Throwable) {
-                    return new HtmlString('');
-                }
-
-                if (! is_string($panelId) || ! in_array($panelId, ['admin', 'seo', 'seo-main', 'seeding'], true)) {
-                    return new HtmlString('');
-                }
-
-                return new HtmlString(
-                    view('agent-runtime::filament.hooks.agent-launcher')->render()
-                );
-            },
-        );
-    }
-
-    private function registerGlobalDrawerHook(): void
-    {
-        if (! class_exists(FilamentView::class) || ! class_exists(PanelsRenderHook::class)) {
-            return;
-        }
-
-        FilamentView::registerRenderHook(
-            PanelsRenderHook::BODY_END,
-            static function (): HtmlString {
-                if (! auth()->check()) {
-                    return new HtmlString('');
-                }
-
-                try {
-                    $panelId = Filament::getCurrentPanel()?->getId();
-                } catch (\Throwable) {
-                    return new HtmlString('');
-                }
-
-                if (! is_string($panelId) || ! in_array($panelId, ['admin', 'seo', 'seo-main', 'seeding'], true)) {
-                    return new HtmlString('');
-                }
-
-                return new HtmlString(
-                    view('agent-runtime::filament.hooks.agent-drawer')->render()
-                );
-            },
-        );
     }
 
     private function registerCapabilities(): void

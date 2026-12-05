@@ -144,6 +144,7 @@ class SeoAccessKeywordsComposer
             'schema' => self::SCHEMA_INVENTORY,
             'site_ref' => 'site:'.$siteId,
             'generated_at' => now()->toIso8601String(),
+            'summary' => ['keyword_total' => $keywords->total()],
             'items' => $items,
             ...($lookup === null || $mode === 'contains' ? [] : ['lookup' => $lookup]),
             ...($candidates === null ? [] : ['contains_candidates' => $candidates]),

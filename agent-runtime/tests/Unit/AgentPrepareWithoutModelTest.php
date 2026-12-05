@@ -4,15 +4,10 @@ declare(strict_types=1);
 
 namespace Omnichannel\Addons\AgentRuntime\Tests\Unit;
 
-use Omnichannel\Addons\AgentRuntime\Answer\AnswerModelGateway;
-use Omnichannel\Addons\AgentRuntime\Decision\DecisionModelGateway;
-use Omnichannel\Addons\AgentRuntime\Decision\DecisionRequest;
-use Omnichannel\Addons\AgentRuntime\Decision\DecisionResult;
 use Omnichannel\Addons\AgentRuntime\Decision\RetrievalDecisionParser;
 use Omnichannel\Addons\AgentRuntime\Domain\AgentProjectScope;
 use Omnichannel\Addons\AgentRuntime\Model\AgentModelInputBuilder;
 use Omnichannel\Addons\AgentRuntime\Model\PreparedModelInput;
-use Omnichannel\Addons\AgentRuntime\Response\AgentResponseParser;
 use Omnichannel\Addons\AgentRuntime\Retrieval\RetrievalExecutor;
 use Omnichannel\Addons\AgentRuntime\Retrieval\RetrievalPlanner;
 use Omnichannel\Addons\AgentRuntime\Retrieval\SeoAccessCredential;
@@ -138,7 +133,6 @@ final class AgentPrepareWithoutModelTest extends TestCase
 
         return [new AgentTurnCoordinator(
             new AgentModelInputBuilder(promptBindings: new PrepareTestPromptResolver()),
-            $models,
             new RetrievalDecisionParser(),
             new RetrievalExecutor(new RetrievalPlanner(), new SeoAccessExecutor(
                 $transport,
@@ -148,8 +142,6 @@ final class AgentPrepareWithoutModelTest extends TestCase
                 new SeoAccessUrlPolicy(),
                 'https://seo-ops.test',
             )),
-            $models,
-            new AgentResponseParser(),
             localToolRouter: $router,
         ), $models, $transport];
     }
@@ -168,7 +160,7 @@ final class PrepareTestEvaluator implements WeightedRouteEvaluator
     }
 }
 
-final class PrepareTestModels implements DecisionModelGateway, AnswerModelGateway
+final class PrepareTestModels
 {
     public int $calls = 0;
 

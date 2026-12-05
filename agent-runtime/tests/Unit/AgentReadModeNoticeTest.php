@@ -15,7 +15,6 @@ use Omnichannel\Addons\AgentRuntime\Domain\AgentProjectScope;
 use Omnichannel\Addons\AgentRuntime\Integration\AgentOperationHandlerRegistry;
 use Omnichannel\Addons\AgentRuntime\Model\AgentModelInputBuilder;
 use Omnichannel\Addons\AgentRuntime\Response\AgentResponse;
-use Omnichannel\Addons\AgentRuntime\Response\AgentResponseParser;
 use Omnichannel\Addons\AgentRuntime\Retrieval\RetrievalExecutor;
 use Omnichannel\Addons\AgentRuntime\Retrieval\RetrievalPlanner;
 use Omnichannel\Addons\AgentRuntime\Retrieval\SeoAccessCredential;
@@ -75,7 +74,7 @@ final class AgentReadModeNoticeTest extends TestCase
         foreach ([[self::CHANGE_VI, AgentTurnCoordinator::READ_MODE_NOTICE_VI], [self::CHANGE_EN, AgentTurnCoordinator::READ_MODE_NOTICE_EN]] as [$question, $notice]) {
             foreach (['hybrid', 'tool_card_v1'] as $engine) {
                 $label = "{$engine}: {$question}";
-                $result = $this->coordinator($engine, $question)->send(1, AgentProjectScope::site(5), $question, [], true);
+                $result = $this->coordinator($engine, $question)->prepareTurn(1, AgentProjectScope::site(5), $question, [], true);
                 $response = $result->response;
                 self::assertNotNull($response, $label);
                 self::assertStringStartsWith($notice, $response->message, $label);
@@ -99,7 +98,7 @@ final class AgentReadModeNoticeTest extends TestCase
     public function a_read_question_gets_no_read_mode_notice(): void
     {
         foreach (['hybrid', 'tool_card_v1'] as $engine) {
-            $result = $this->coordinator($engine, self::READ_VI)->send(1, AgentProjectScope::site(5), self::READ_VI, [], true);
+            $result = $this->coordinator($engine, self::READ_VI)->prepareTurn(1, AgentProjectScope::site(5), self::READ_VI, [], true);
             self::assertStringNotContainsString('Chế độ đọc', (string) $result->response?->message, $engine);
             self::assertArrayNotHasKey('read_mode', $result->executionTrace ?? [], $engine);
             self::assertArrayNotHasKey('read_mode', $result->response?->data ?? [], $engine);
@@ -129,7 +128,7 @@ final class AgentReadModeNoticeTest extends TestCase
     public function the_boundary_refusal_states_it_without_a_second_notice(): void
     {
         $capability = new BusinessCapability('seo_audit.publish', 'Mock', 'Mock', 'operations', '/^dang bai thu nghiem len wordpress$/u', ['XX99'], [BrokenLinkReadHandler::class, 'answer'], 'content_manager');
-        $result = $this->coordinator('hybrid', '', $capability)->send(1, AgentProjectScope::site(5), 'dang bai thu nghiem len wordpress', [], true);
+        $result = $this->coordinator('hybrid', '', $capability)->prepareTurn(1, AgentProjectScope::site(5), 'dang bai thu nghiem len wordpress', [], true);
         self::assertSame(0, BrokenLinkReadHandler::$calls);
         $message = (string) $result->response?->message;
         self::assertMatchesRegularExpression('/Chưa có thay đổi nào được áp dụng|No changes have been applied/u', $message);
@@ -163,11 +162,8 @@ final class AgentReadModeNoticeTest extends TestCase
 
         return new AgentTurnCoordinator(
             new AgentModelInputBuilder(promptBindings: new AdapterTestPromptResolver()),
-            new AdapterTestDecisionGateway(self::NO_RETRIEVAL_DECISION),
             new RetrievalDecisionParser(),
             $executor,
-            new AdapterTestAnswerGateway(),
-            new AgentResponseParser(),
             localToolRouter: new LocalAgentToolRouter($evaluator, new SemanticRoutingConfig(), new CatalogToolRouteAuthority(),
                 SkillRetrievalRuntime::build($evaluator, ['engine' => $engine, 'profile' => 'v1.4', 'catalog' => 'real'])),
             operationHandlers: $handlers,

@@ -27,7 +27,8 @@
       ],
       "read_capabilities": [
         "keywords.inventory",
-        "biz.keyword.vocabulary"
+        "biz.keyword.vocabulary",
+        "biz.keyword.clusters"
       ],
       "write_operations": [
         "keyword.assign_topic",

@@ -110,8 +110,8 @@ final class AgentBusinessTypedPayloadTest extends TestCase
                     self::assertSame([], array_values($unknown), $capability.' emits fields outside '.$dataset['type']);
                 }
             }
-            // Markdown presentation is still the first block; the payload never replaces it.
-            self::assertSame('markdown', $response->blocks[0]['type'], $capability);
+            // Structured data only: the client writes the presentation.
+            self::assertSame([], $response->blocks, $capability);
             self::assertArrayHasKey('data', $response->toArray(), $capability);
         }
     }
@@ -136,16 +136,6 @@ final class AgentBusinessTypedPayloadTest extends TestCase
         self::assertNull($a['biz.onpage.metadata']->data['datasets'][0]['items'][1]['severity']); // no "—" placeholder in data
         self::assertContains(['check' => 'wp_reachable', 'value' => true], $a['biz.ops.data_quality']->data['datasets'][0]['items']);
         self::assertSame(3, $a['biz.ops.wp_sync']->data['datasets'][0]['items'][0]['waiting_articles']);
-    }
-
-    #[Test]
-    public function the_markdown_presentation_is_unchanged(): void
-    {
-        $a = $this->answers();
-        self::assertSame('8.0%', $a['biz.keyword.quality']->blocks[1]['rows'][0]['percent']);
-        self::assertSame('—', $a['biz.onpage.metadata']->blocks[1]['rows'][1]['severity']);
-        self::assertSame('Có', $a['biz.ops.data_quality']->blocks[1]['rows'][3]['value']);
-        self::assertStringContainsString('Topical Map có 2 Topic', $a['biz.topic.map']->message);
     }
 
     #[Test]

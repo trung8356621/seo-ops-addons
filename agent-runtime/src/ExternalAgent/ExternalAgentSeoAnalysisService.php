@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Omnichannel\Addons\AgentRuntime\ExternalAgent;
 
+use Omnichannel\Addons\AgentRuntime\Business\BusinessCapabilityRegistry;
 use App\Api\ExternalAgent\Contracts\ExternalAgentIntentRouteProvider;
 use App\Api\ExternalAgent\Contracts\ExternalAgentSeoAnalysisProvider;
 use App\Api\ExternalAgent\ExternalAgentContext;
@@ -118,6 +119,7 @@ final class ExternalAgentSeoAnalysisService implements ExternalAgentSeoAnalysisP
             'skill' => ImplicitSkillMap::forRoute($route),
             'context' => $contextOut['context'],
             'provider_policy' => $contextOut['policy'],
+            'presentation' => $this->presentation($route, $contextOut, $question),
             // Read Mode (D-39): set for change requests on every prepared path, also when the context is evidence only.
             'read_mode' => $readMode,
             'execution_trace' => [
@@ -136,6 +138,36 @@ final class ExternalAgentSeoAnalysisService implements ExternalAgentSeoAnalysisP
     }
 
     /** @return array<string, mixed> */
+    /**
+     * How the client should present this turn. "render": a plain read whose data answers the question; the
+     * client Output Layer shows it without any model. "reason": the question asks for assessment, analysis,
+     * comparison or advice, combines several capabilities, or is not a read; a native provider reasons over the
+     * data. Routing-only answers (clarification, guidance, out of scope) are "router".
+     *
+     * @param  array<string, mixed>  $contextOut
+     * @return array{mode: string, reason: string}
+     */
+    private function presentation(?LocalToolRoute $route, array $contextOut, string $question): array
+    {
+        if ($contextOut['policy'] !== 'provider_with_context') {
+            return ['mode' => 'router', 'reason' => 'routing_only'];
+        }
+        $family = strtoupper((string) ($route?->intentFamily ?? ''));
+        if ($family !== '' && $family !== 'READ') {
+            return ['mode' => 'reason', 'reason' => 'family_'.strtolower($family)];
+        }
+        if ($route !== null && array_values(array_filter($route->secondaryCapabilities, 'is_string')) !== []) {
+            return ['mode' => 'reason', 'reason' => 'multi_source'];
+        }
+        $text = mb_strtolower($question);
+        if (BusinessCapabilityRegistry::isAnalytical($text)
+            || preg_match('/(?<!\p{L})(?:đánh giá|nhận xét|tổng quan|tình hình|chất lượng|hiệu quả|evaluate|assess|review|overview)(?!\p{L})/u', $text) === 1) {
+            return ['mode' => 'reason', 'reason' => 'analysis_requested'];
+        }
+
+        return ['mode' => 'render', 'reason' => 'plain_read'];
+    }
+
     private function routingSummary(?LocalToolRoute $route, string $status, string $mode): array
     {
         if (! $route instanceof LocalToolRoute) {
@@ -220,7 +252,12 @@ final class ExternalAgentSeoAnalysisService implements ExternalAgentSeoAnalysisP
 
         $out = ['status' => $response !== null ? 'direct_response' : ($hasSources ? 'evidence' : 'no_evidence'), 'language' => $language];
         if ($response !== null) {
-            $out['direct_response'] = $response->toArray();
+            // Data, not an answer: the typed payload and raw sources. The client Output Layer or the native
+            // provider writes the reply; backend prose and Markdown blocks are not forwarded.
+            $out['direct_response'] = array_filter([
+                'data' => $response->data !== [] ? $response->data : null,
+                'sources' => $response->sources !== [] ? $response->sources : null,
+            ], static fn ($v): bool => $v !== null);
         }
         if ($bundle !== null) {
             $built = $this->context->build($bundle);

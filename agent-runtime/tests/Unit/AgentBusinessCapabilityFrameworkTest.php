@@ -88,12 +88,14 @@ final class AgentBusinessCapabilityFrameworkTest extends TestCase
     public function answer_rows_are_bounded_and_scalar(): void
     {
         $rows = array_map(static fn (int $i): array => ['a' => $i, 'b' => ['x' => $i], 'secret' => 'no'], range(1, 40));
-        $response = BusinessAnswer::make('k', BusinessAnswer::OK, 'T', 'svc')->table('t', ['a' => 'A', 'b' => 'B'], $rows)->toResponse();
-        $table = $response->blocks[1];
-        self::assertCount(BusinessAnswer::MAX_ROWS, $table['rows']);
-        self::assertArrayNotHasKey('secret', $table['rows'][0]);
-        self::assertIsString($table['rows'][0]['b']);
-        self::assertStringContainsString('25/40', $response->blocks[2]['text']);
+        $response = BusinessAnswer::make('k', BusinessAnswer::OK, 'T', 'svc')->dataset('keyword', 'entity', $rows)->toResponse();
+        $dataset = $response->data['datasets'][0];
+        self::assertSame('', $response->message);
+        self::assertSame([], $response->blocks);
+        self::assertCount(BusinessAnswer::MAX_ROWS, $dataset['items']);
+        self::assertSame(40, $dataset['total']);
+        self::assertTrue($dataset['truncated']);
+        self::assertSame(['limit' => BusinessAnswer::MAX_ROWS, 'offset' => 0, 'returned' => BusinessAnswer::MAX_ROWS, 'total' => 40, 'complete' => false, 'next_offset' => BusinessAnswer::MAX_ROWS], $dataset['pagination']);
     }
 
     #[Test]

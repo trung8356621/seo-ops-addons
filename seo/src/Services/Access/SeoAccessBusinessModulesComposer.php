@@ -114,6 +114,13 @@ final class SeoAccessBusinessModulesComposer
         }
         $offset = max(0, (int) ($filters['offset'] ?? 0));
         $total = (clone $query)->count();
+        // Aggregated in the database (no rows loaded): totals per canonical publication status.
+        $statusCounts = [];
+        foreach ((clone $query)->reorder()->selectRaw('status, COUNT(*) AS aggregate')->groupBy('status')->pluck('aggregate', 'status') as $stored => $count) {
+            $canonical = ArticlePublicationStatus::canonical((string) $stored);
+            $statusCounts[$canonical] = ($statusCounts[$canonical] ?? 0) + (int) $count;
+        }
+        arsort($statusCounts);
         if ($search !== '') {
             // Exact title first, then a stable order so candidate lists are deterministic.
             $query->orderByRaw('CASE WHEN title = ? THEN 0 ELSE 1 END', [$search]);
@@ -155,6 +162,7 @@ final class SeoAccessBusinessModulesComposer
         return [
             'schema' => 'seo.access.articles.v2',
             'site_ref' => 'site:'.$siteId,
+            'summary' => ['total' => $total, 'status_counts' => $statusCounts],
             'articles' => $rows,
             ...($task === 'relationship_context' ? ['relationships' => $this->articleRelationships($siteId, $rows)] : []),
             'pagination' => [
@@ -312,6 +320,16 @@ final class SeoAccessBusinessModulesComposer
             }
         }
 
-        return ['schema' => 'seo.access.content-projects.v1', 'site_ref' => 'site:'.$siteId, 'projects' => $projects];
+        return [
+            'schema' => 'seo.access.content-projects.v1',
+            'site_ref' => 'site:'.$siteId,
+            // Explicit count and selection so an empty list is a finding ("none in this scope"), not a gap.
+            'summary' => [
+                'total' => count($projects),
+                'period' => is_string($period) && $period !== '' ? $period : null,
+                'item_total' => array_sum(array_map(static fn (array $p): int => count($p['items'] ?? []), $projects)),
+            ],
+            'projects' => $projects,
+        ];
     }
 }

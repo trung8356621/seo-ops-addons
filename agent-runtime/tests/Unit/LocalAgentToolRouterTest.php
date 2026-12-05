@@ -4,14 +4,11 @@ declare(strict_types=1);
 
 namespace Omnichannel\Addons\AgentRuntime\Tests\Unit;
 
-use Omnichannel\Addons\AgentRuntime\Answer\AnswerModelGateway;
-use Omnichannel\Addons\AgentRuntime\Decision\DecisionModelGateway;
 use Omnichannel\Addons\AgentRuntime\Decision\RetrievalDecisionParser;
 use Omnichannel\Addons\AgentRuntime\Domain\AgentProjectScope;
 use Omnichannel\Addons\AgentRuntime\Model\AgentModelInputBuilder;
 use Omnichannel\Addons\AiPrompt\Models\SeoPrompt;
 use Omnichannel\Addons\Seo\Contracts\ResolvesSettingsPromptHook;
-use Omnichannel\Addons\AgentRuntime\Response\AgentResponseParser;
 use Omnichannel\Addons\AgentRuntime\Runtime\AgentConfirmedToolExecutor;
 use Omnichannel\Addons\Seo\Services\SeoAudit\Agent\SeoAuditAgentReadService;
 use Omnichannel\Addons\AgentRuntime\Retrieval\RetrievalExecutor;
@@ -213,10 +210,6 @@ final class LocalAgentToolRouterTest extends TestCase
     public function enabled_local_router_does_not_call_the_decision_model(): void
     {
         config(['agent-runtime.local_tool_router.enabled' => true]);
-        $decisions = $this->createMock(DecisionModelGateway::class);
-        $decisions->expects($this->never())->method('decide');
-        $answers = $this->createMock(AnswerModelGateway::class);
-        $answers->expects($this->never())->method('complete');
 
         $audit = $this->createMock(SeoAuditAgentReadService::class);
         $audit->method('listArticles')->willReturn(['items' => [], 'total' => 0, 'post_type' => null]);
@@ -249,16 +242,13 @@ final class LocalAgentToolRouterTest extends TestCase
                     return $prompt;
                 }
             }),
-            $decisions,
             new RetrievalDecisionParser(),
             $retrieval,
-            $answers,
-            new AgentResponseParser(),
             localToolRouter: $this->router([jev('confident', 'seo_audit'), jev('confident', 'seo_audit.worst_articles')]),
             confirmedTools: new AgentConfirmedToolExecutor($retrieval, $audit),
         );
 
-        $result = $coordinator->send(1, AgentProjectScope::site(4), 'tìm bài SEO kém', []);
+        $result = $coordinator->prepareTurn(1, AgentProjectScope::site(4), 'tìm bài SEO kém', []);
 
         self::assertNull($result->confirmationProposal);
         self::assertSame('seo_audit.worst_articles', $result->executionTrace['capabilities'][0] ?? null);
@@ -273,16 +263,12 @@ final class LocalAgentToolRouterTest extends TestCase
             ['status' => 'confident', 'winner' => 'articles.inventory'],
         ]);
         $transport = new RecordingSeoTransport();
-        $decisions = $this->createMock(DecisionModelGateway::class);
-        $decisions->expects($this->never())->method('decide');
-        $answers = $this->createMock(AnswerModelGateway::class);
-        $answers->expects($this->once())->method('complete')->willReturn('not-a-contract');
 
-        $result = $this->coordinator($decisions, $answers, $transport, new SemanticWeightedClient())
-            ->send(1, AgentProjectScope::site(4), 'Hiện trên site đang có những trang nội dung nào?', []);
+        $result = $this->coordinator($transport, new SemanticWeightedClient())
+            ->prepareTurn(1, AgentProjectScope::site(4), 'Hiện trên site đang có những trang nội dung nào?', []);
 
         self::assertNull($result->confirmationProposal);
-        self::assertTrue($result->answerModelCalled);
+        self::assertFalse($result->answerModelCalled);
         self::assertNotEmpty($transport->methods);
         self::assertContains('POST', $transport->methods);
         Http::assertSent(fn ($request): bool => str_contains($request->url(), '/v1/tool-intents/hybrid-match'));
@@ -295,13 +281,9 @@ final class LocalAgentToolRouterTest extends TestCase
             ['status' => 'ambiguous', 'winner' => null],
         ]);
         $transport = new RecordingSeoTransport();
-        $decisions = $this->createMock(DecisionModelGateway::class);
-        $decisions->expects($this->never())->method('decide');
-        $answers = $this->createMock(AnswerModelGateway::class);
-        $answers->expects($this->never())->method('complete');
 
-        $result = $this->coordinator($decisions, $answers, $transport, new SemanticWeightedClient())
-            ->send(1, AgentProjectScope::site(4), 'Hiện trên site đang có những trang nội dung nào?', []);
+        $result = $this->coordinator($transport, new SemanticWeightedClient())
+            ->prepareTurn(1, AgentProjectScope::site(4), 'Hiện trên site đang có những trang nội dung nào?', []);
 
         self::assertNull($result->confirmationProposal);
         self::assertSame('local_tool_router_ambiguous', $result->failureCode);
@@ -316,15 +298,11 @@ final class LocalAgentToolRouterTest extends TestCase
             ['status' => 'confident', 'winner' => 'seo_audit.publish'],
         ]);
         $transport = new RecordingSeoTransport();
-        $decisions = $this->createMock(DecisionModelGateway::class);
-        $decisions->expects($this->never())->method('decide');
 
         $result = $this->coordinator(
-            $decisions,
-            $this->createMock(AnswerModelGateway::class),
             $transport,
             new SemanticWeightedClient(),
-        )->send(1, AgentProjectScope::site(4), 'Hiện trên site đang có những trang nội dung nào?', []);
+        )->prepareTurn(1, AgentProjectScope::site(4), 'Hiện trên site đang có những trang nội dung nào?', []);
 
         self::assertNull($result->confirmationProposal);
         self::assertSame('local_tool_router_unsupported', $result->failureCode);
@@ -368,8 +346,6 @@ final class LocalAgentToolRouterTest extends TestCase
     }
 
     private function coordinator(
-        DecisionModelGateway $decisions,
-        AnswerModelGateway $answers,
         RecordingSeoTransport $transport,
         WeightedRouteEvaluator $evaluator,
     ): AgentTurnCoordinator {
@@ -383,7 +359,6 @@ final class LocalAgentToolRouterTest extends TestCase
                     return $prompt;
                 }
             }),
-            $decisions,
             new RetrievalDecisionParser(),
             new RetrievalExecutor(
                 new RetrievalPlanner(),
@@ -399,8 +374,6 @@ final class LocalAgentToolRouterTest extends TestCase
                     'https://app.example.test',
                 ),
             ),
-            $answers,
-            new AgentResponseParser(),
             localToolRouter: $evaluator instanceof LocalAgentToolRouter ? $evaluator : new LocalAgentToolRouter($evaluator),
         );
     }

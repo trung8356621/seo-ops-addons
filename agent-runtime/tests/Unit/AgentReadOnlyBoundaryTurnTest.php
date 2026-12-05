@@ -16,7 +16,6 @@ use Omnichannel\Addons\AgentRuntime\Domain\AgentProjectScope;
 use Omnichannel\Addons\AgentRuntime\Integration\AgentOperationHandlerRegistry;
 use Omnichannel\Addons\AgentRuntime\Model\AgentModelInputBuilder;
 use Omnichannel\Addons\AgentRuntime\Response\AgentResponse;
-use Omnichannel\Addons\AgentRuntime\Response\AgentResponseParser;
 use Omnichannel\Addons\AgentRuntime\Retrieval\RetrievalExecutor;
 use Omnichannel\Addons\AgentRuntime\Retrieval\RetrievalPlanner;
 use Omnichannel\Addons\AgentRuntime\Retrieval\SeoAccessCredential;
@@ -75,7 +74,7 @@ final class AgentReadOnlyBoundaryTurnTest extends TestCase
                 $label = "{$writeKey} engine={$engine}";
                 MockWriteHandler::$calls = 0;
                 $coordinator = $this->coordinator($engine, $writeKey, '/^list bai publish thang nay$/u');
-                $result = $coordinator->send(1, AgentProjectScope::site(5), self::ZB208, [['role' => 'user', 'content' => 'trang thai dong bo wordpress'], ['role' => 'assistant', 'content' => 'ok']], true);
+                $result = $coordinator->prepareTurn(1, AgentProjectScope::site(5), self::ZB208, [['role' => 'user', 'content' => 'trang thai dong bo wordpress'], ['role' => 'assistant', 'content' => 'ok']], true);
                 self::assertSame(0, MockWriteHandler::$calls, $label.': write handler ran');
                 self::assertNotContains('registered:'.$writeKey, (array) ($result->executionTrace['tools'] ?? []), $label);
                 if ($reason === ReadOnlyExecutionBoundary::UNDECLARED && $engine === 'hybrid') {
@@ -98,7 +97,7 @@ final class AgentReadOnlyBoundaryTurnTest extends TestCase
                 $label = "{$writeKey} engine={$engine}";
                 MockWriteHandler::$calls = 0;
                 $coordinator = $this->coordinator($engine, $writeKey, '/^bao cao thu nghiem thang nay$/u');
-                $result = $coordinator->send(1, AgentProjectScope::site(5), 'bao cao thu nghiem thang nay', [], true);
+                $result = $coordinator->prepareTurn(1, AgentProjectScope::site(5), 'bao cao thu nghiem thang nay', [], true);
                 self::assertSame(0, MockWriteHandler::$calls, $label);
                 self::assertSame('read_only_boundary', $result->failureCode, $label);
                 self::assertSame($reason, $result->executionTrace['read_only_boundary'] ?? null, $label);
@@ -113,7 +112,7 @@ final class AgentReadOnlyBoundaryTurnTest extends TestCase
         foreach (['hybrid', 'tool_card_v1'] as $engine) {
             MockWriteHandler::$calls = 0;
             $coordinator = $this->coordinator($engine, 'biz.ops.wp_sync', '/^trang thai dong bo thu nghiem$/u');
-            $result = $coordinator->send(1, AgentProjectScope::site(5), 'trang thai dong bo thu nghiem', [], true);
+            $result = $coordinator->prepareTurn(1, AgentProjectScope::site(5), 'trang thai dong bo thu nghiem', [], true);
             self::assertSame(1, MockWriteHandler::$calls, "engine={$engine}: control read handler must run");
             self::assertSame(['registered:biz.ops.wp_sync'], $result->executionTrace['tools'] ?? null);
             self::assertNull($result->failureCode);
@@ -194,11 +193,8 @@ final class AgentReadOnlyBoundaryTurnTest extends TestCase
 
         return new AgentTurnCoordinator(
             new AgentModelInputBuilder(promptBindings: new AdapterTestPromptResolver()),
-            new AdapterTestDecisionGateway(self::NO_RETRIEVAL_DECISION),
             new RetrievalDecisionParser(),
             $executor,
-            new AdapterTestAnswerGateway(),
-            new AgentResponseParser(),
             localToolRouter: new LocalAgentToolRouter($evaluator, new SemanticRoutingConfig(), new \Omnichannel\Addons\AgentRuntime\Routing\CatalogToolRouteAuthority(),
                 SkillRetrievalRuntime::build($evaluator, ['engine' => $engine, 'profile' => 'v1.4', 'catalog' => 'real'])),
             operationHandlers: $handlers,

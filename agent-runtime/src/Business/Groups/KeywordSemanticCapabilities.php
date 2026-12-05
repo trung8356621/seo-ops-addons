@@ -27,7 +27,7 @@ final class KeywordSemanticCapabilities
                 'Keyword clusters',
                 'Saved Keyword Groups: count, unassigned keywords, members per group.',
                 'keywords',
-                '/(?:nhóm|cụm|gom nhóm) (?:từ khóa|từ khoá|keyword)|keyword (?:cluster|group)s?\b|(?:từ khóa|keyword) chưa (?:thuộc|vào) nhóm/u',
+                '/(?:nhóm|cụm|gom nhóm) (?:từ khóa|từ khoá|keyword)|keyword (?:cluster|group)s?\b|(?:từ khóa|từ khoá|keyword)s?(?: nào)? (?:chưa|không) (?:được )?(?:gán|thuộc|vào|có|nằm trong)(?: vào)? (?:nhóm|chủ đề|topic)|unassigned keywords?/u',
                 ['KW03'],
                 [KeywordSemanticHandler::class, 'keywordClusters'],
             ),

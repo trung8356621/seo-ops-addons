@@ -11,7 +11,6 @@ use Omnichannel\Addons\AgentRuntime\Decision\RetrievalDecisionParser;
 use Omnichannel\Addons\AgentRuntime\Domain\AgentProjectScope;
 use Omnichannel\Addons\AgentRuntime\Integration\AgentOperationHandlerRegistry;
 use Omnichannel\Addons\AgentRuntime\Model\AgentModelInputBuilder;
-use Omnichannel\Addons\AgentRuntime\Response\AgentResponseParser;
 use Omnichannel\Addons\AgentRuntime\Retrieval\RetrievalExecutor;
 use Omnichannel\Addons\AgentRuntime\Retrieval\RetrievalPlanner;
 use Omnichannel\Addons\AgentRuntime\Retrieval\SeoAccessCredential;
@@ -61,7 +60,7 @@ final class AgentBusinessCapabilityTurnTest extends TestCase
             foreach ([5, 3] as $siteId) {
                 $transport = new AdapterTestTransport();
                 [$coordinator, $decisions, $answers] = $this->coordinator($mode, $transport);
-                $result = $coordinator->send(1, AgentProjectScope::site($siteId), 'Đánh giá chất lượng keyword của website', [], true);
+                $result = $coordinator->prepareTurn(1, AgentProjectScope::site($siteId), 'Đánh giá chất lượng keyword của website', [], true);
                 $label = "mode={$mode} site={$siteId}";
                 self::assertSame(['registered:biz.keyword.quality'], $result->executionTrace['tools'] ?? null, $label);
                 self::assertSame('biz.keyword.quality', $result->response?->sources[0]['name'] ?? null, $label);
@@ -78,11 +77,11 @@ final class AgentBusinessCapabilityTurnTest extends TestCase
     {
         foreach ([AgentProjectScope::global(), AgentProjectScope::assigned()] as $scope) {
             [$coordinator, $decisions, $answers] = $this->coordinator('on', $transport = new AdapterTestTransport());
-            $result = $coordinator->send(1, $scope, 'Tóm tắt các nhóm keyword hiện có', [], true);
+            $result = $coordinator->prepareTurn(1, $scope, 'Tóm tắt các nhóm keyword hiện có', [], true);
             if ($scope->isAssigned()) {
                 // Dispatched, then refused by the server-side site guard.
                 self::assertSame('scope_required', $result->response?->sources[0]['status'] ?? null);
-                self::assertStringContainsString('Content Project được giao', (string) $result->response?->message);
+                self::assertStringContainsString('Content Project được giao', json_encode($result->response?->data, JSON_UNESCAPED_UNICODE));
             } else {
                 // The coordinator refuses global scope before routing.
                 self::assertNotContains('registered:biz.keyword.clusters', (array) ($result->executionTrace['tools'] ?? []));
@@ -123,11 +122,8 @@ final class AgentBusinessCapabilityTurnTest extends TestCase
 
         return [new AgentTurnCoordinator(
             new AgentModelInputBuilder(promptBindings: new AdapterTestPromptResolver()),
-            $decisions,
             new RetrievalDecisionParser(),
             $executor,
-            $answers,
-            new AgentResponseParser(),
             localToolRouter: new LocalAgentToolRouter($evaluator, new SemanticRoutingConfig()),
             operationHandlers: $handlers,
             structuredRag: new StructuredRagTurnAdapter($pipeline, ['mode' => $mode]),

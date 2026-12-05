@@ -156,18 +156,56 @@ final class BusinessCapabilityRegistry
                 'Không đọc được dữ liệu cho yêu cầu này lúc này. Chưa có kết luận nào được đưa ra.');
         }
 
-        return $response instanceof AgentResponse ? self::stampData($response, $capability->key, $scope->siteId) : BusinessAnswer::notice(
+        $limit = self::requestedLimit(is_array($payload['parameters'] ?? null) ? $payload['parameters'] : [], (string) ($payload['message'] ?? ''));
+
+        return $response instanceof AgentResponse ? self::stampData($response, $capability->key, $scope->siteId, $limit) : BusinessAnswer::notice(
             $capability->key, BusinessAnswer::UNAVAILABLE, 'Không đọc được dữ liệu cho yêu cầu này lúc này.');
     }
 
+    /**
+     * Requested number of records: an explicit `limit` parameter, else a count in the question
+     * ("10 nhóm từ khóa", "top 5 bài", "list 20 articles"). Null when the question names no count.
+     *
+     * @param  array<string, mixed>  $parameters
+     */
+    public static function requestedLimit(array $parameters, string $message): ?int
+    {
+        $explicit = $parameters['limit'] ?? null;
+        if (is_numeric($explicit) && (int) $explicit > 0) {
+            return min(500, (int) $explicit);
+        }
+        $nouns = 'nhóm|bài|bài viết|từ khóa|từ khoá|keyword|keywords|chủ đề|topic|topics|trang|link|liên kết|mục|dòng|cụm|vấn đề|article|articles|page|pages|group|groups|item|items|row|rows|result|results|kết quả';
+        if (preg_match('/(?<![\p{L}\d])(?:top|liệt kê|list|show|hiển thị|cho xem|lấy|xem)\s+(\d{1,3})(?!\d)/iu', $message, $m)
+            || preg_match('/(?<!\d)(\d{1,3})\s+(?:'.$nouns.')(?!\p{L})/iu', $message, $m)) {
+            $n = (int) $m[1];
+
+            return $n > 0 ? min(500, $n) : null;
+        }
+
+        return null;
+    }
+
     /** Typed payload provenance is stamped here once, not in each handler: the site and the catalog skills served. */
-    private static function stampData(AgentResponse $response, string $capability, int $siteId): AgentResponse
+    private static function stampData(AgentResponse $response, string $capability, int $siteId, ?int $limit = null): AgentResponse
     {
         if ($response->data === []) {
             return $response;
         }
+        $data = $response->data;
+        if ($limit !== null && is_array($data['datasets'] ?? null)) {
+            // The user's requested count wins over the handler's output cap ("10 nhóm" returns 10, not 25).
+            foreach ($data['datasets'] as $i => $dataset) {
+                $items = is_array($dataset['items'] ?? null) ? array_values($dataset['items']) : [];
+                $total = (int) ($dataset['total'] ?? count($items));
+                $shown = array_slice($items, 0, $limit);
+                $data['datasets'][$i]['items'] = $shown;
+                $data['datasets'][$i]['truncated'] = $total > count($shown);
+                $data['datasets'][$i]['pagination'] = BusinessAnswer::pagination(count($shown), $total, $limit, 0);
+            }
+            $data['requested_limit'] = $limit;
+        }
 
-        return $response->withData(array_merge($response->data, [
+        return $response->withData(array_merge($data, [
             'site_ref' => 'site:'.$siteId,
             'skill_ids' => self::skillIdsFor($capability),
         ]));

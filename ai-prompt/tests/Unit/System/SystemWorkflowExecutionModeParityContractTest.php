@@ -57,17 +57,6 @@ final class SystemWorkflowExecutionModeParityContractTest extends TestCase
         self::assertStringNotContainsString("'execution' => 'deferred'", $src);
     }
 
-    public function test_agent_test_full_run_uses_system_workflow_client(): void
-    {
-        $src = (string) file_get_contents((new ReflectionClass(AgentTestExecutionService::class))->getFileName());
-        self::assertStringContainsString('SystemWorkflowClient', $src);
-        self::assertStringContainsString('WorkflowExecutionMode::FullRun', $src);
-        self::assertStringNotContainsString('use Omnichannel\\Addons\\AiPrompt\\Services\\TaskWorkflowTestRunner', $src);
-        self::assertStringContainsString("'source' => 'agent_test'", $src);
-        self::assertStringContainsString("'capability' => 'workflow.agent_test'", $src);
-        self::assertStringContainsString('$this->workflows->run', $src);
-    }
-
     public function test_production_callers_use_system_workflow_client(): void
     {
         $paths = [

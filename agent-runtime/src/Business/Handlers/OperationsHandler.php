@@ -66,7 +66,6 @@ final class OperationsHandler
             ->summary(['health' => $health['health'] ?? null])
             ->dataset('site_health_report', 'report', $raw, null, PHP_INT_MAX)
             ->line(isset($health['wp_reachable_reason']) ? (string) $health['wp_reachable_reason'] : '')
-            ->table('Kiểm tra', ['check' => 'Hạng mục', 'value' => 'Kết quả'], $rows)
             ->note('Tổng hợp từ bằng chứng đã lưu (handshake, heartbeat, sync run); Agent không gọi WordPress hay chạy đồng bộ.')
             ->toResponse();
     }
@@ -104,7 +103,6 @@ final class OperationsHandler
                 'publishing' => (int) ($health['publishing'] ?? 0),
                 'publish_failed' => (int) ($health['publish_failed'] ?? 0),
             ]])
-            ->table('Đồng bộ', ['item' => 'Hạng mục', 'value' => 'Giá trị'], $rows)
             ->note('Trạng thái cấp website; hàng đợi đồng bộ từng bài xem tại trang Bài viết → Hàng đợi. Agent không retry hay hủy đồng bộ.')
             ->toResponse();
     }

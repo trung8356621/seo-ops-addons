@@ -13,6 +13,9 @@ use Omnichannel\Addons\SearchIntelligence\Services\KeywordIntelligence\Vocabular
 use Omnichannel\Addons\SearchIntelligence\Services\KeywordIntelligence\VocabularySemanticRetrievalService;
 use Omnichannel\Addons\SearchIntelligence\Services\KeywordQuality\KeywordQualityService;
 use Omnichannel\Addons\SearchIntelligence\Support\KeywordGroupSchema;
+use Omnichannel\Addons\SearchIntelligence\Support\KeywordWorkspace\KeywordUiInventoryQuery;
+use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Schema;
 
 /**
  * Batch A (Keyword & Semantic). Each method delegates to the canonical service used by the
@@ -77,9 +80,6 @@ final class KeywordSemanticHandler
             ->dataset('keyword_quality_report', 'report', array_map(static fn (array $r): array => [
                 'code' => $r['code'], 'label' => $r['label'], 'count' => $r['count'], 'percent' => $r['percent_value'],
             ], $rows), null, PHP_INT_MAX);
-        if ($rows !== []) {
-            $answer->table('Cờ chất lượng', ['label' => 'Vấn đề', 'code' => 'Mã', 'count' => 'Số keyword', 'percent' => 'Tỷ lệ'], $rows);
-        }
         if ($scanned < $total) {
             $answer->note(sprintf('%d keyword chưa được quét — số liệu trên chưa phủ toàn bộ kho.', $total - $scanned));
         }
@@ -105,13 +105,74 @@ final class KeywordSemanticHandler
                 'Chức năng nhóm keyword chưa được cài trên hệ thống này.', 'KeywordGroupReadModel');
         }
         $model = app(KeywordGroupReadModel::class);
+        $asks = self::asksForUnassigned($request->message);
+        if ($asks === 'topic') {
+            return $this->keywordsWithoutTopic($request->siteId);
+        }
+        $unassigned = $model->unassignedCount($request->siteId);
+        if ($asks === 'group') {
+            return $this->presentUnassignedKeywords('group', $unassigned, $model->unassignedPage($request->siteId, BusinessAnswer::MAX_ROWS));
+        }
         $page = $model->paginateGroups($request->siteId, 1, 50);
 
         return $this->presentKeywordClusters(
             $model->groupCount($request->siteId),
-            $model->unassignedCount($request->siteId),
+            $unassigned,
             array_values($page->items()),
         );
+    }
+
+    /**
+     * "Từ khóa chưa được gán chủ đề" -> 'topic' (Topic membership); "chưa thuộc nhóm" / "unassigned keywords" -> 'group'
+     * (Keyword Group membership). Null when the question is not about unassigned keywords.
+     */
+    public static function asksForUnassigned(string $message): ?string
+    {
+        $text = mb_strtolower($message);
+        if (preg_match('/(?:từ khóa|từ khoá|keyword)s?(?: nào)? (?:chưa|không) (?:được )?(?:gán|thuộc|vào|có|nằm trong)(?: vào)? (nhóm|chủ đề|topic)/u', $text, $m) === 1) {
+            return $m[1] === 'nhóm' ? 'group' : 'topic';
+        }
+
+        return preg_match('/unassigned keywords?/u', $text) === 1 ? 'group' : null;
+    }
+
+    /** Site keywords with no Topic membership (seo_topic_keywords), one bounded page plus the exact total. */
+    private function keywordsWithoutTopic(int $siteId): AgentResponse
+    {
+        if (! Schema::hasTable('seo_topic_keywords')) {
+            return BusinessAnswer::notice('biz.keyword.clusters', BusinessAnswer::UNSUPPORTED,
+                'Topical Map chưa được cài trên hệ thống này.', 'seo_topic_keywords');
+        }
+        $assigned = DB::table('seo_topic_keywords')->where('site_id', $siteId)->select('keyword_id');
+        $base = fn () => app(KeywordUiInventoryQuery::class)->baseQuery($siteId, null)->whereNotIn('id', $assigned);
+        $total = (int) $base()->count();
+        $page = [];
+        foreach ($base()->orderBy('phrase')->orderBy('id')->limit(BusinessAnswer::MAX_ROWS)->get(['id', 'phrase']) as $row) {
+            $phrase = trim((string) $row->phrase);
+            if ((int) $row->id > 0 && $phrase !== '') {
+                $page[] = ['keyword_id' => (int) $row->id, 'phrase' => $phrase];
+            }
+        }
+
+        return $this->presentUnassignedKeywords('topic', $total, $page);
+    }
+
+    /** @param list<array{keyword_id: int, phrase: string}> $page */
+    public function presentUnassignedKeywords(string $by, int $total, array $page): AgentResponse
+    {
+        $topic = $by === 'topic';
+        $service = $topic ? 'KeywordUiInventoryQuery - seo_topic_keywords' : 'KeywordGroupReadModel::unassignedPage';
+        $answer = BusinessAnswer::make('biz.keyword.clusters', $total > 0 ? BusinessAnswer::OK : BusinessAnswer::EMPTY, $topic ? 'Keyword chưa thuộc chủ đề' : 'Keyword chưa thuộc nhóm', $service)
+            ->line($total > 0
+                ? sprintf($topic ? '%d keyword chưa được gán vào chủ đề (Topic) nào.' : '%d keyword chưa thuộc Keyword Group nào.', $total)
+                : ($topic ? 'Mọi keyword đã được gán vào một chủ đề.' : 'Mọi keyword đã thuộc ít nhất một Keyword Group.'))
+            ->summary([$topic ? 'keywords_without_topic' : 'unassigned_keywords' => $total])
+            ->dataset('keyword', 'entity', array_map(static fn (array $k): array => [
+                'ref' => 'keyword:'.$k['keyword_id'],
+                'phrase' => $k['phrase'],
+            ], $page), $total);
+
+        return $answer->note('Danh sách sắp theo từ khóa (A–Z). Agent không tự gán nhóm hay chủ đề.')->toResponse();
     }
 
     /** @param list<array<string, mixed>> $groups  KeywordGroupReadModel::paginateGroups() rows */
@@ -155,10 +216,6 @@ final class KeywordSemanticHandler
             ->line(sprintf('Website có %d nhóm keyword; %d keyword chưa thuộc nhóm nào.', $groupCount, $unassigned))
             ->summary(['group_count' => $groupCount, 'unassigned_keywords' => $unassigned])
             ->dataset('keyword_group', 'entity', $items, $groupCount)
-            ->table('Nhóm keyword (theo thứ tự tạo)', [
-                'name' => 'Nhóm', 'representative' => 'Keyword đại diện', 'members' => 'Số keyword',
-                'topics' => 'Topic liên kết', 'source' => 'Nguồn', 'sample' => 'Ví dụ keyword',
-            ], $rows, $groupCount)
             ->note('Nhóm là kết quả gom nhóm đã lưu; Agent không tạo, gộp hay tách nhóm.')
             ->toResponse();
     }
@@ -208,7 +265,6 @@ final class KeywordSemanticHandler
                 'heading' => (string) $h['heading'],
                 'score' => round((float) $h['score'], 4),
             ], $hits))
-            ->table('Từ vựng', ['phrase' => 'Từ vựng', 'heading' => 'Nhóm', 'score' => 'Độ gần'], $rows)
             ->note('Độ gần là điểm tương đồng ngữ nghĩa, không phải search volume hay thứ hạng.')
             ->toResponse();
     }

@@ -65,7 +65,6 @@ final class OnPageHandler
             ->summary(['audit_scope_total' => $scope, 'audited_total' => $audited, 'eligible_total' => $eligible, 'order' => 'seo_score_desc'])
             ->dataset('article', 'entity', $articles, $eligible)
             ->dataset('seo_audit_result', 'metric', $results, $eligible)
-            ->table('Bài điểm SEO cao nhất', ['rank' => '#', 'title' => 'Bài viết', 'focus_keyword' => 'Focus keyword', 'seo_score' => 'SEO score', 'ref' => 'Mã'], $rows, $eligible)
             ->note('Điểm là seo_score đã lưu của SEO Audit; không phải traffic hay thứ hạng Google.')
             ->toResponse();
     }
@@ -120,7 +119,6 @@ final class OnPageHandler
             ->line(sprintf('Theo lần đồng bộ SEO findings gần nhất (%s):', $lastSync))
             ->summary(['last_sync' => $lastSync, 'affected_total' => $total])
             ->dataset('metadata_finding', 'finding', $items)
-            ->table('Vấn đề metadata', ['issue' => 'Vấn đề', 'count' => 'Số bài', 'severity' => 'Mức độ'], $rows)
             ->note('Số liệu lấy từ SEO findings đã lưu, có thể cũ hơn dữ liệu bài viết hiện tại. Agent không sửa meta.')
             ->toResponse();
     }
