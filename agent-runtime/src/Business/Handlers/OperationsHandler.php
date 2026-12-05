@@ -55,7 +55,16 @@ final class OperationsHandler
         ];
         $state = in_array($health['health'] ?? null, ['unknown', 'never_checked'], true) ? BusinessAnswer::NOT_SYNCED : BusinessAnswer::OK;
 
+        $raw = [];
+        foreach (['health', 'wp_reachable', 'token_ok', 'snapshot_received', 'capabilities_loaded', 'last_heartbeat_at', 'heartbeat_status', 'last_sync', 'sync_status', 'link_health_last_finished_at', 'link_health_status'] as $check) {
+            $value = $health[$check] ?? null;
+            $raw[] = ['check' => $check, 'value' => is_scalar($value) || $value === null ? $value : json_encode($value, JSON_UNESCAPED_UNICODE)];
+        }
+        $raw[] = ['check' => 'capability_gaps', 'value' => $gaps];
+
         return BusinessAnswer::make($key, $state, 'Chất lượng dữ liệu website', $service)
+            ->summary(['health' => $health['health'] ?? null])
+            ->dataset('site_health_report', 'report', $raw, null, PHP_INT_MAX)
             ->line(isset($health['wp_reachable_reason']) ? (string) $health['wp_reachable_reason'] : '')
             ->table('Kiểm tra', ['check' => 'Hạng mục', 'value' => 'Kết quả'], $rows)
             ->note('Tổng hợp từ bằng chứng đã lưu (handshake, heartbeat, sync run); Agent không gọi WordPress hay chạy đồng bộ.')
@@ -85,6 +94,16 @@ final class OperationsHandler
         ];
 
         return BusinessAnswer::make($key, BusinessAnswer::OK, 'Đồng bộ WordPress', $service)
+            ->dataset('sync_run', 'report', [[
+                'sync_status' => $health['sync_status'] ?? null,
+                'started_at' => $health['sync_started_at'] ?? null,
+                'finished_at' => $health['sync_finished_at'] ?? null,
+                'heartbeat_status' => $health['heartbeat_status'] ?? null,
+                'last_heartbeat_at' => $health['last_heartbeat_at'] ?? null,
+                'waiting_articles' => (int) ($health['waiting_articles'] ?? 0),
+                'publishing' => (int) ($health['publishing'] ?? 0),
+                'publish_failed' => (int) ($health['publish_failed'] ?? 0),
+            ]])
             ->table('Đồng bộ', ['item' => 'Hạng mục', 'value' => 'Giá trị'], $rows)
             ->note('Trạng thái cấp website; hàng đợi đồng bộ từng bài xem tại trang Bài viết → Hàng đợi. Agent không retry hay hủy đồng bộ.')
             ->toResponse();

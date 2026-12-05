@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Omnichannel\Addons\AgentRuntime\ExternalAgent;
 
+use App\Api\ExternalAgent\Contracts\ExternalAgentIntentRouteProvider;
 use App\Api\ExternalAgent\Contracts\ExternalAgentSeoAnalysisProvider;
 use App\Api\ExternalAgent\ExternalAgentContext;
 use App\Core\Sites\SiteAccess;
@@ -15,7 +16,12 @@ use Omnichannel\Addons\AgentRuntime\Domain\AgentProjectScope;
 use Omnichannel\Addons\AgentRuntime\Response\AgentPublicPayloadSanitizer;
 use Omnichannel\Addons\AgentRuntime\Retrieval\RetrievalExecutor;
 use Omnichannel\Addons\AgentRuntime\Retrieval\RetrievalSource;
+use Omnichannel\Addons\AgentRuntime\Response\AgentResponse;
+use Omnichannel\Addons\AgentRuntime\Retrieval\RetrievalBundle;
 use Omnichannel\Addons\AgentRuntime\Routing\CatalogToolRouteAuthority;
+use Omnichannel\Addons\AgentRuntime\Routing\ImplicitSkillMap;
+use Omnichannel\Addons\AgentRuntime\Routing\LocalToolRoute;
+use Omnichannel\Addons\AgentRuntime\Runtime\AgentTurnCoordinator;
 use Omnichannel\Addons\AgentRuntime\StructuredRag\DatasetPackageWriter;
 use Omnichannel\Addons\AgentRuntime\StructuredRag\EvidenceContextBuilder;
 use Omnichannel\Addons\AgentRuntime\StructuredRag\StructuredRagPipeline;
@@ -26,7 +32,7 @@ use RuntimeException;
  * SEO Access resources (RetrievalExecutor), EvidenceContextBuilder budgets, StructuredRagPipeline and
  * DatasetPackageWriter. Read-only; never calls a Decision/Answer model; site scope = connection ∩ account.
  */
-final class ExternalAgentSeoAnalysisService implements ExternalAgentSeoAnalysisProvider
+final class ExternalAgentSeoAnalysisService implements ExternalAgentSeoAnalysisProvider, ExternalAgentIntentRouteProvider
 {
     /** resource => [capability, entity type for `query`] */
     private const RESOURCES = [
@@ -55,7 +61,178 @@ final class ExternalAgentSeoAnalysisService implements ExternalAgentSeoAnalysisP
         private readonly StructuredRagPipeline $pipeline,
         private readonly DatasetPackageWriter $datasets,
         private readonly CatalogToolRouteAuthority $authority = new CatalogToolRouteAuthority(),
+        private readonly ?AgentTurnCoordinator $coordinator = null,
     ) {}
+
+    /** Router outcomes the Internal Agent answers itself, without the Answer model. */
+    private const ROUTING_ONLY_FAILURES = ['uncertain_interpretation', 'out_of_scope', 'parameters_unresolved', 'global_access_unsupported'];
+
+    /**
+     * R-1 Unified Semantic Skill Routing: Routing -> Implicit Skill -> Context for one site turn, through the
+     * Internal Agent's own path (AgentTurnCoordinator::prepareWithoutModel). One routing pass, one context
+     * retrieval; never a model call, never a confirmation-gated tool. Permission = connection scope
+     * intersected with the account owner's site access; registered read-only handlers check the owner's role.
+     *
+     * provider_policy tells the client what may follow:
+     * - answer_from_routing: the router already answered (clarify, guidance, out of scope, unsupported,
+     *   confirmation on the web); no provider call is needed.
+     * - provider_with_context: the provider answers from `context` and should not fetch it again.
+     * - provider_without_context: the router was unavailable; the provider may use the MCP tools.
+     */
+    public function routeIntent(ExternalAgentContext $context, array $arguments): array
+    {
+        $started = hrtime(true);
+        $question = is_string($arguments['question'] ?? null) ? trim($arguments['question']) : '';
+        if ($question === '' || mb_strlen($question) > 2000) {
+            throw new InvalidArgumentException('question is required (max 2000 characters).');
+        }
+        $siteId = $this->resolveSite($context, $arguments['site_id'] ?? null);
+        $includeEvidence = ($arguments['include_evidence'] ?? true) !== false;
+        $language = preg_match('/[àáạảãâầấậẩẫăằắặẳẵèéẹẻẽêềếệểễìíịỉĩòóọỏõôồốộổỗơờớợởỡùúụủũưừứựửữỳýỵỷỹđ]/iu', $question) === 1 ? 'vi' : 'en';
+
+        $coordinator = $this->coordinator ?? app(AgentTurnCoordinator::class);
+        $result = $coordinator->prepareWithoutModel(
+            (int) ($context->accountOwnerId() ?? 0),
+            AgentProjectScope::site($siteId),
+            $question,
+            $this->history($arguments['history'] ?? null),
+        );
+        $route = $result['route'] instanceof LocalToolRoute ? $result['route'] : null;
+        $prepared = is_array($result['prepared']) ? $result['prepared'] : null;
+        $trace = is_array($prepared['executionTrace'] ?? null) ? $prepared['executionTrace'] : [];
+        if ($result['structured_rag'] !== null) {
+            $trace['structured_rag'] = $result['structured_rag'];
+        }
+
+        $contextOut = $this->routedContext($result['status'], $route, $prepared, $includeEvidence, $language);
+        $readMode = $this->readMode($result, $language);
+        if ($readMode !== null && is_string($contextOut['context']['message'] ?? null)
+            && ! str_starts_with($contextOut['context']['message'], $readMode['notice'])) {
+            // Guidance and web-confirmation texts are plain messages: they open with the notice too (D-39).
+            $contextOut['context']['message'] = $readMode['notice']."\n\n".$contextOut['context']['message'];
+        }
+
+        return $this->sanitize([
+            'site_ref' => 'site:'.$siteId,
+            'routing' => $this->routingSummary($route, $result['status'], $result['mode']),
+            'skill' => ImplicitSkillMap::forRoute($route),
+            'context' => $contextOut['context'],
+            'provider_policy' => $contextOut['policy'],
+            // Read Mode (D-39): set for change requests on every prepared path, also when the context is evidence only.
+            'read_mode' => $readMode,
+            'execution_trace' => [
+                'router' => $trace['router'] ?? ($route?->evidenceKind === 'deterministic' ? 'business_capability' : 'local'),
+                'tools' => array_values(array_filter((array) ($trace['tools'] ?? []), 'is_string')),
+                'structured_rag' => $trace['structured_rag'] ?? null,
+                'routing_passes' => 1,
+                'context_retrievals' => $contextOut['retrievals'],
+            ],
+            'model_execution' => ['decision_model_called' => false, 'answer_model_called' => false, 'status' => 'not_called_routing_only'],
+            'runtime_metrics' => [
+                'elapsed_ms' => (int) round((hrtime(true) - $started) / 1_000_000),
+                'php_peak_memory_bytes' => memory_get_peak_usage(true),
+            ],
+        ]);
+    }
+
+    /** @return array<string, mixed> */
+    private function routingSummary(?LocalToolRoute $route, string $status, string $mode): array
+    {
+        if (! $route instanceof LocalToolRoute) {
+            return ['status' => $status, 'outcome' => 'unavailable', 'structured_rag_mode' => $mode];
+        }
+
+        return [
+            'status' => $status,
+            'outcome' => $route->outcome,
+            'capability' => $route->capability,
+            'secondary_capabilities' => $route->secondaryCapabilities,
+            'module' => $route->module,
+            'operation' => is_string($route->diagnostics['operation'] ?? null) ? $route->diagnostics['operation'] : null,
+            'family' => $route->intentFamily,
+            'score' => $route->score,
+            'evidence_kind' => $route->evidenceKind,
+            'catalog_authorized' => $route->catalogAuthorized,
+            'candidates' => array_slice($route->matches, 0, 3),
+            'routing_version' => is_string($route->diagnostics['routing_version'] ?? null) ? $route->diagnostics['routing_version'] : null,
+            'structured_rag_mode' => $mode,
+        ];
+    }
+
+    /**
+     * @param  array<string, mixed>|null  $prepared
+     * @return array{context: array<string, mixed>, policy: string, retrievals: int}
+     */
+    /**
+     * Read Mode signal for the MCP output: the coordinator's (prepared paths), and for confirmation-gated
+     * routes, which are changes by definition and are never run from MCP.
+     *
+     * @param  array<string, mixed>  $result
+     * @return array{change_requested: true, changes_applied: false, notice: string}|null
+     */
+    private function readMode(array $result, string $language): ?array
+    {
+        if (is_array($result['read_mode'] ?? null) && is_string($result['read_mode']['notice'] ?? null)) {
+            return $result['read_mode'];
+        }
+        if (($result['status'] ?? null) !== 'confirmation_required') {
+            return null;
+        }
+
+        return [
+            'change_requested' => true,
+            'changes_applied' => false,
+            'notice' => $language === 'vi' ? AgentTurnCoordinator::READ_MODE_NOTICE_VI : AgentTurnCoordinator::READ_MODE_NOTICE_EN,
+        ];
+    }
+
+    private function routedContext(string $status, ?LocalToolRoute $route, ?array $prepared, bool $includeEvidence, string $language): array
+    {
+        $failure0 = is_string($prepared['failureCode'] ?? null) ? $prepared['failureCode'] : null;
+        if ($status === 'router_unavailable' || $status === 'scope_not_site' || $failure0 === 'local_tool_router_unavailable') {
+            return ['context' => ['status' => 'router_unavailable', 'language' => $language], 'policy' => 'provider_without_context', 'retrievals' => 0];
+        }
+        if ($status === 'confirmation_required') {
+            $text = $language === 'vi'
+                ? 'Yêu cầu này cần xác nhận trước khi chạy. Hãy thực hiện trong SEO-OPS Agent trên web; Desktop không chạy thao tác cần xác nhận.'
+                : 'This request needs confirmation before it runs. Use the SEO-OPS Agent on the web; the desktop does not run confirmation-gated actions.';
+
+            return ['context' => ['status' => 'web_confirmation_required', 'language' => $language, 'message' => $text], 'policy' => 'answer_from_routing', 'retrievals' => 0];
+        }
+
+        $response = ($prepared['response'] ?? null) instanceof AgentResponse ? $prepared['response'] : null;
+        $failure = is_string($prepared['failureCode'] ?? null) ? $prepared['failureCode'] : null;
+        $bundle = ($prepared['bundle'] ?? null) instanceof RetrievalBundle ? $prepared['bundle'] : null;
+        $hasSources = $bundle !== null && $bundle->sources !== [];
+
+        if ($route instanceof LocalToolRoute && is_string($route->guidance) && $route->guidance !== '') {
+            return ['context' => ['status' => 'guidance', 'language' => $language, 'message' => $route->guidance], 'policy' => 'answer_from_routing', 'retrievals' => 0];
+        }
+        if ($response !== null && $failure !== null && (! $hasSources || in_array($failure, self::ROUTING_ONLY_FAILURES, true) || str_starts_with($failure, 'local_tool_router_'))) {
+            $kind = match (true) {
+                $failure === 'uncertain_interpretation', $failure === 'local_tool_router_ambiguous', $failure === 'parameters_unresolved' => 'clarification',
+                $failure === 'out_of_scope', $failure === 'local_tool_router_none' => 'out_of_scope',
+                default => 'not_answerable',
+            };
+
+            return ['context' => ['status' => $kind, 'language' => $language, 'failure_code' => $failure, 'direct_response' => $response->toArray()], 'policy' => 'answer_from_routing', 'retrievals' => 0];
+        }
+
+        $out = ['status' => $response !== null ? 'direct_response' : ($hasSources ? 'evidence' : 'no_evidence'), 'language' => $language];
+        if ($response !== null) {
+            $out['direct_response'] = $response->toArray();
+        }
+        if ($bundle !== null) {
+            $built = $this->context->build($bundle);
+            if ($includeEvidence) {
+                $out['evidence'] = $built->bundle->toArray();
+            }
+            $out['limitations'] = $built->limitations;
+            $out['context_budget'] = $built->budget();
+        }
+
+        return ['context' => $out, 'policy' => 'provider_with_context', 'retrievals' => $hasSources ? 1 : 0];
+    }
 
     public function listSites(ExternalAgentContext $context): array
     {

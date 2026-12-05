@@ -1,0 +1,438 @@
+{
+  "schema": "agent.skill-catalog.data-types.v1",
+  "product_id": "seo-ops",
+  "version": 1,
+  "envelope_schema": "agent.typed-data.v1",
+  "kinds": [
+    "entity",
+    "report",
+    "metric",
+    "finding"
+  ],
+  "data_types": [
+    {
+      "id": "keyword",
+      "product_id": "seo-ops",
+      "kind": "entity",
+      "schema": "seo.type.keyword.v1",
+      "ref_pattern": "keyword:<id>",
+      "fields": [
+        "ref",
+        "phrase",
+        "type",
+        "source",
+        "review_status",
+        "heading",
+        "score"
+      ],
+      "read_capabilities": [
+        "keywords.inventory",
+        "biz.keyword.vocabulary"
+      ],
+      "write_operations": [
+        "keyword.assign_topic",
+        "keyword.set_review_status",
+        "keyword.merge_duplicate",
+        "keyword.remove"
+      ],
+      "reuses_schema": "seo.access.keywords (keyword_ref)"
+    },
+    {
+      "id": "topic",
+      "product_id": "seo-ops",
+      "kind": "entity",
+      "schema": "seo.type.topic.v1",
+      "ref_pattern": "topic:<id>",
+      "fields": [
+        "ref",
+        "name",
+        "keyword_count",
+        "article_count",
+        "coverage",
+        "status",
+        "tags"
+      ],
+      "read_capabilities": [
+        "keywords.landscape",
+        "biz.topic.map"
+      ],
+      "write_operations": [
+        "topic.create",
+        "topic.rename",
+        "topic.set_parent"
+      ],
+      "reuses_schema": "seo.access landscape (topic_ref)"
+    },
+    {
+      "id": "article",
+      "product_id": "seo-ops",
+      "kind": "entity",
+      "schema": "seo.type.article.v1",
+      "ref_pattern": "article:<id>",
+      "fields": [
+        "ref",
+        "title",
+        "slug",
+        "status",
+        "focus_keyword"
+      ],
+      "read_capabilities": [
+        "articles.inventory",
+        "seo_audit.worst_articles",
+        "biz.onpage.high_score"
+      ],
+      "write_operations": [
+        "article.set_status_draft",
+        "article.update_metadata",
+        "article.publish"
+      ],
+      "reuses_schema": "seo.access.articles.v2 (article_ref)"
+    },
+    {
+      "id": "keyword_group",
+      "product_id": "seo-ops",
+      "kind": "entity",
+      "schema": "seo.type.keyword_group.v1",
+      "ref_pattern": "keyword_group:<id>",
+      "fields": [
+        "ref",
+        "name",
+        "representative_phrase",
+        "member_count",
+        "topic_count",
+        "is_manual",
+        "sample_phrases"
+      ],
+      "read_capabilities": [
+        "biz.keyword.clusters"
+      ],
+      "write_operations": []
+    },
+    {
+      "id": "internal_link",
+      "product_id": "seo-ops",
+      "kind": "entity",
+      "schema": "seo.type.internal_link.v1",
+      "ref_pattern": "source_article_ref + target_article_ref",
+      "fields": [
+        "source_article_ref",
+        "target_article_ref",
+        "anchor_text",
+        "link_type",
+        "status",
+        "http_status"
+      ],
+      "read_capabilities": [
+        "links.internal"
+      ],
+      "write_operations": [
+        "internal_link.add",
+        "internal_link.update_anchor",
+        "internal_link.remove"
+      ],
+      "reuses_schema": "seo.access.internal-links.v1"
+    },
+    {
+      "id": "external_link",
+      "product_id": "seo-ops",
+      "kind": "entity",
+      "schema": "seo.type.external_link.v1",
+      "ref_pattern": "source_article_ref + destination",
+      "fields": [
+        "source_article_ref",
+        "destination",
+        "anchor_text",
+        "http_status"
+      ],
+      "read_capabilities": [
+        "links.external"
+      ],
+      "write_operations": [],
+      "reuses_schema": "seo.access.external-links.v1"
+    },
+    {
+      "id": "content_project",
+      "product_id": "seo-ops",
+      "kind": "entity",
+      "schema": "seo.type.content_project.v1",
+      "ref_pattern": "project_ref",
+      "fields": [
+        "project_ref",
+        "name",
+        "status"
+      ],
+      "read_capabilities": [
+        "content_projects.read"
+      ],
+      "write_operations": [
+        "content_project.create_from_plan",
+        "content_project.add_item"
+      ],
+      "reuses_schema": "seo.access.content-projects.v1"
+    },
+    {
+      "id": "content_project_item",
+      "product_id": "seo-ops",
+      "kind": "entity",
+      "schema": "seo.type.content_project_item.v1",
+      "ref_pattern": "project_ref + item",
+      "fields": [
+        "project_ref",
+        "item_ref",
+        "status"
+      ],
+      "read_capabilities": [
+        "content_projects.read"
+      ],
+      "write_operations": [],
+      "reuses_schema": "seo.access.content-projects.v1"
+    },
+    {
+      "id": "topic_coverage_report",
+      "product_id": "seo-ops",
+      "kind": "report",
+      "schema": "seo.type.topic_coverage_report.v1",
+      "ref_pattern": "site_ref",
+      "fields": [
+        "summary",
+        "total"
+      ],
+      "read_capabilities": [
+        "keywords.landscape"
+      ],
+      "write_operations": []
+    },
+    {
+      "id": "keyword_relationship",
+      "product_id": "seo-ops",
+      "kind": "report",
+      "schema": "seo.type.keyword_relationship.v1",
+      "ref_pattern": "keyword_ref",
+      "fields": [
+        "keyword",
+        "topics",
+        "focus_articles",
+        "dna"
+      ],
+      "read_capabilities": [
+        "keywords.relationship"
+      ],
+      "write_operations": []
+    },
+    {
+      "id": "seo_audit_result",
+      "product_id": "seo-ops",
+      "kind": "metric",
+      "schema": "seo.type.seo_audit_result.v1",
+      "ref_pattern": "subject_ref=article:<id>",
+      "fields": [
+        "subject_ref",
+        "seo_score",
+        "rank",
+        "reason_labels"
+      ],
+      "read_capabilities": [
+        "seo_audit.worst_articles",
+        "biz.onpage.high_score",
+        "gsc.cross_read"
+      ],
+      "write_operations": [],
+      "reuses_schema": "seo.access.articles.audit-ranked.v2"
+    },
+    {
+      "id": "performance_metric",
+      "product_id": "seo-ops",
+      "kind": "metric",
+      "schema": "seo.type.performance_metric.v1",
+      "ref_pattern": "page/query + period",
+      "fields": [
+        "clicks",
+        "impressions",
+        "ctr",
+        "position"
+      ],
+      "read_capabilities": [
+        "gsc.performance",
+        "gsc.cross_read"
+      ],
+      "write_operations": [],
+      "note": "ctr/position to verify"
+    },
+    {
+      "id": "seo_improvement_finding",
+      "product_id": "seo-ops",
+      "kind": "finding",
+      "schema": "seo.type.seo_improvement_finding.v1",
+      "ref_pattern": "subject_ref",
+      "fields": [
+        "subject_ref",
+        "reason",
+        "evidence"
+      ],
+      "read_capabilities": [
+        "seo_audit.site_improve_composite"
+      ],
+      "write_operations": []
+    },
+    {
+      "id": "keyword_quality_report",
+      "product_id": "seo-ops",
+      "kind": "report",
+      "schema": "seo.type.keyword_quality_report.v1",
+      "ref_pattern": "site_ref",
+      "fields": [
+        "code",
+        "label",
+        "count",
+        "percent"
+      ],
+      "read_capabilities": [
+        "biz.keyword.quality"
+      ],
+      "write_operations": []
+    },
+    {
+      "id": "topic_gap_finding",
+      "product_id": "seo-ops",
+      "kind": "finding",
+      "schema": "seo.type.topic_gap_finding.v1",
+      "ref_pattern": "subject_ref=topic:<id>",
+      "fields": [
+        "subject_ref",
+        "name",
+        "keyword_count",
+        "coverage",
+        "status"
+      ],
+      "read_capabilities": [
+        "biz.topic.gaps"
+      ],
+      "write_operations": []
+    },
+    {
+      "id": "metadata_finding",
+      "product_id": "seo-ops",
+      "kind": "finding",
+      "schema": "seo.type.metadata_finding.v1",
+      "ref_pattern": "site_ref",
+      "fields": [
+        "code",
+        "label",
+        "affected_articles",
+        "severity"
+      ],
+      "read_capabilities": [
+        "biz.onpage.metadata"
+      ],
+      "write_operations": []
+    },
+    {
+      "id": "orphan_page_finding",
+      "product_id": "seo-ops",
+      "kind": "finding",
+      "schema": "seo.type.orphan_page_finding.v1",
+      "ref_pattern": "subject_ref=article:<id>",
+      "fields": [
+        "subject_ref",
+        "title",
+        "confirmed"
+      ],
+      "read_capabilities": [
+        "biz.link.orphans"
+      ],
+      "write_operations": []
+    },
+    {
+      "id": "link_health_report",
+      "product_id": "seo-ops",
+      "kind": "report",
+      "schema": "seo.type.link_health_report.v1",
+      "ref_pattern": "site_ref",
+      "fields": [
+        "status",
+        "finished_at",
+        "broken_candidates"
+      ],
+      "read_capabilities": [
+        "biz.link.broken"
+      ],
+      "write_operations": []
+    },
+    {
+      "id": "site_health_report",
+      "product_id": "seo-ops",
+      "kind": "report",
+      "schema": "seo.type.site_health_report.v1",
+      "ref_pattern": "site_ref",
+      "fields": [
+        "check",
+        "value"
+      ],
+      "read_capabilities": [
+        "biz.ops.data_quality"
+      ],
+      "write_operations": []
+    },
+    {
+      "id": "sync_run",
+      "product_id": "seo-ops",
+      "kind": "report",
+      "schema": "seo.type.sync_run.v1",
+      "ref_pattern": "site_ref",
+      "fields": [
+        "sync_status",
+        "started_at",
+        "finished_at",
+        "heartbeat_status",
+        "last_heartbeat_at",
+        "waiting_articles",
+        "publishing",
+        "publish_failed"
+      ],
+      "read_capabilities": [
+        "biz.ops.wp_sync"
+      ],
+      "write_operations": []
+    },
+    {
+      "id": "site_fact",
+      "product_id": "seo-ops",
+      "kind": "report",
+      "schema": "seo.type.site_fact.v1",
+      "ref_pattern": "site_ref",
+      "fields": [
+        "fact"
+      ],
+      "read_capabilities": [
+        "site.knowledge"
+      ],
+      "write_operations": []
+    },
+    {
+      "id": "work_metric",
+      "product_id": "seo-ops",
+      "kind": "metric",
+      "schema": "seo.type.work_metric.v1",
+      "ref_pattern": "user",
+      "fields": [],
+      "read_capabilities": [
+        "work.stats"
+      ],
+      "write_operations": [],
+      "note": "fields to verify"
+    },
+    {
+      "id": "work_event",
+      "product_id": "seo-ops",
+      "kind": "report",
+      "schema": "seo.type.work_event.v1",
+      "ref_pattern": "user",
+      "fields": [],
+      "read_capabilities": [
+        "work.history"
+      ],
+      "write_operations": [],
+      "note": "fields to verify"
+    }
+  ]
+}

@@ -1,0 +1,1196 @@
+{
+  "schema": "agent.skill-catalog.capabilities.v1",
+  "product_id": "seo-ops",
+  "version": 1,
+  "tool_card_schema": "seo-ops.agent.tool-cards.v1",
+  "tool_card_revision": 4,
+  "capabilities": [
+    {
+      "id": "keywords.inventory",
+      "product_id": "seo-ops",
+      "implicit_skill": "keyword-intelligence",
+      "module": "keywords",
+      "family": "READ",
+      "access_mode": "read",
+      "skill_ids": [
+        "KW05",
+        "KW06"
+      ],
+      "output_types": [
+        "keyword"
+      ],
+      "card": {
+        "module": "keywords",
+        "family": "READ",
+        "capability": "keywords.inventory",
+        "operation": "keywords.inventory"
+      },
+      "examples": {
+        "vi": [
+          "kho từ khóa website đang quản lý",
+          "danh sách từ khóa đang được theo dõi",
+          "website đang theo dõi bao nhiêu từ khóa",
+          "từ khóa này có trong kho không",
+          "liệt kê keyword đã thêm vào hệ thống",
+          "tra cứu một từ khóa trong danh sách keyword",
+          "các keyword website đang có",
+          "từ khóa đang được theo dõi trên site"
+        ],
+        "en": [
+          "list the keywords the site tracks",
+          "how many keywords are we managing",
+          "is this keyword already in the keyword inventory",
+          "show the tracked keyword list",
+          "keywords we are tracking"
+        ]
+      },
+      "routing_operation": {
+        "family": "READ",
+        "capability": "keywords.inventory",
+        "guidance": null,
+        "answer_model": false,
+        "secondary": [],
+        "entity": "keyword",
+        "label": {
+          "vi": "danh sách từ khóa",
+          "en": "keyword list"
+        }
+      }
+    },
+    {
+      "id": "keywords.landscape",
+      "product_id": "seo-ops",
+      "implicit_skill": "keyword-intelligence",
+      "module": "keywords",
+      "family": "READ",
+      "access_mode": "read",
+      "skill_ids": [
+        "CP01",
+        "CP02",
+        "CP04",
+        "KW13"
+      ],
+      "output_types": [
+        "topic",
+        "topic_coverage_report"
+      ],
+      "card": {
+        "module": "keywords",
+        "family": "READ",
+        "capability": "keywords.landscape",
+        "operation": "keywords.landscape"
+      },
+      "examples": {
+        "vi": [
+          "danh sách topic của website và mức độ bao phủ",
+          "topic nào đang yếu hoặc mạnh về coverage",
+          "thống kê topic theo Strong Medium Weak",
+          "độ phủ chủ đề của site",
+          "từ khóa nào chưa được bài viết bao phủ",
+          "chủ đề có coverage thấp"
+        ],
+        "en": [
+          "topic coverage strength strong medium weak",
+          "which topics have weak coverage",
+          "list the site topics with coverage",
+          "keywords not covered by any article"
+        ]
+      },
+      "routing_operation": {
+        "family": "READ",
+        "capability": "keywords.landscape",
+        "guidance": null,
+        "answer_model": false,
+        "secondary": [],
+        "entity": "topic",
+        "label": {
+          "vi": "danh sách Topic (chủ đề)",
+          "en": "Topic list"
+        }
+      }
+    },
+    {
+      "id": "keywords.relationship",
+      "product_id": "seo-ops",
+      "implicit_skill": "keyword-intelligence",
+      "module": "keywords",
+      "family": "READ",
+      "access_mode": "read",
+      "skill_ids": [],
+      "output_types": [
+        "keyword_relationship"
+      ],
+      "card": {
+        "module": "keywords",
+        "family": "READ",
+        "capability": "keywords.relationship",
+        "operation": "keywords.relationship"
+      },
+      "examples": {
+        "vi": [
+          "từ khóa này thuộc topic nào",
+          "những từ khóa nằm trong một topic",
+          "quan hệ giữa topic và từ khóa",
+          "nhóm chủ đề đó gồm những keyword nào",
+          "keyword được gán vào chủ đề nào"
+        ],
+        "en": [
+          "which topic does this keyword belong to",
+          "keywords inside a topic group",
+          "topic and keyword relationships",
+          "what keywords are in that topic"
+        ]
+      },
+      "routing_operation": {
+        "family": "READ",
+        "capability": "keywords.relationship",
+        "guidance": null,
+        "answer_model": false,
+        "secondary": []
+      }
+    },
+    {
+      "id": "keywords.topic_suggestions",
+      "product_id": "seo-ops",
+      "implicit_skill": "keyword-intelligence",
+      "module": "keywords",
+      "family": "IMPROVE",
+      "access_mode": "read",
+      "skill_ids": [],
+      "output_types": [],
+      "card": {
+        "module": "keywords",
+        "family": "IMPROVE",
+        "capability": "content.topic_suggestions",
+        "operation": "keywords.topic_suggestions"
+      },
+      "examples": {
+        "vi": [
+          "đề xuất ý tưởng bài viết mới cho topic yếu",
+          "gợi ý nội dung cần bổ sung để tăng độ phủ chủ đề",
+          "nên viết bài mới gì cho các chủ đề còn thiếu",
+          "lên ý tưởng bài cho từng topic coverage thấp"
+        ],
+        "en": [
+          "suggest new article ideas for weak topics",
+          "what new content should we write to improve topic coverage",
+          "content ideas for topics with low coverage"
+        ]
+      },
+      "routing_operation": {
+        "family": "IMPROVE",
+        "capability": "content.topic_suggestions",
+        "guidance": null,
+        "answer_model": false,
+        "secondary": []
+      }
+    },
+    {
+      "id": "biz.keyword.quality",
+      "product_id": "seo-ops",
+      "implicit_skill": "keyword-intelligence",
+      "module": "keywords",
+      "family": "READ",
+      "access_mode": "read",
+      "skill_ids": [
+        "KW09"
+      ],
+      "output_types": [
+        "keyword_quality_report"
+      ],
+      "card": {
+        "module": "keywords",
+        "family": "READ",
+        "capability": "biz.keyword.quality",
+        "operation": null
+      },
+      "examples": {
+        "vi": [
+          "chất lượng bộ từ khóa",
+          "từ khóa bị gắn cờ kém chất lượng",
+          "từ khóa trùng lặp hoặc lỗi trong kho",
+          "kết quả quét keyword quality theo mã lỗi",
+          "keyword nào có vấn đề chất lượng"
+        ],
+        "en": [
+          "keyword quality scan results",
+          "flagged low quality keywords",
+          "duplicate or problematic keywords in the inventory",
+          "keyword issues by flag code"
+        ]
+      },
+      "routing_operation": null
+    },
+    {
+      "id": "biz.keyword.clusters",
+      "product_id": "seo-ops",
+      "implicit_skill": "keyword-intelligence",
+      "module": "keywords",
+      "family": "READ",
+      "access_mode": "read",
+      "skill_ids": [
+        "KW03"
+      ],
+      "output_types": [
+        "keyword_group"
+      ],
+      "card": {
+        "module": "keywords",
+        "family": "READ",
+        "capability": "biz.keyword.clusters",
+        "operation": null
+      },
+      "examples": {
+        "vi": [
+          "các nhóm từ khóa đã lưu",
+          "cụm keyword và số thành viên mỗi nhóm",
+          "từ khóa chưa thuộc nhóm nào",
+          "nhóm keyword lớn nhất",
+          "gom nhóm từ khóa hiện có"
+        ],
+        "en": [
+          "saved keyword groups",
+          "keyword clusters and their sizes",
+          "keywords not assigned to any group",
+          "which keyword group is the biggest"
+        ]
+      },
+      "routing_operation": null
+    },
+    {
+      "id": "biz.keyword.vocabulary",
+      "product_id": "seo-ops",
+      "implicit_skill": "keyword-intelligence",
+      "module": "keywords",
+      "family": "READ",
+      "access_mode": "read",
+      "skill_ids": [
+        "KW11"
+      ],
+      "output_types": [
+        "keyword"
+      ],
+      "card": {
+        "module": "keywords",
+        "family": "READ",
+        "capability": "biz.keyword.vocabulary",
+        "operation": null
+      },
+      "examples": {
+        "vi": [
+          "từ vựng ngữ nghĩa liên quan cho một focus keyword",
+          "các từ liên quan về nghĩa với từ khóa chính",
+          "semantic vocabulary để viết bài cho keyword",
+          "từ đồng nghĩa và thuật ngữ gần nghĩa của từ khóa"
+        ],
+        "en": [
+          "semantically related terms for a focus keyword",
+          "related vocabulary for this keyword",
+          "semantic vocabulary for writing about a keyword"
+        ]
+      },
+      "routing_operation": null
+    },
+    {
+      "id": "biz.topic.gaps",
+      "product_id": "seo-ops",
+      "implicit_skill": "keyword-intelligence",
+      "module": "keywords",
+      "family": "READ",
+      "access_mode": "read",
+      "skill_ids": [
+        "CP02"
+      ],
+      "output_types": [
+        "topic_gap_finding"
+      ],
+      "card": {
+        "module": "topics",
+        "family": "READ",
+        "capability": "biz.topic.gaps",
+        "operation": null
+      },
+      "examples": {
+        "vi": [
+          "topic nào chưa có bài viết",
+          "chủ đề còn trống chưa viết bài nào",
+          "khoảng trống nội dung theo topical map",
+          "những chủ đề chưa được phủ bởi bài nào"
+        ],
+        "en": [
+          "topics with no articles yet",
+          "content gaps in the topical map",
+          "which topics have nothing written"
+        ]
+      },
+      "routing_operation": null
+    },
+    {
+      "id": "biz.topic.map",
+      "product_id": "seo-ops",
+      "implicit_skill": "keyword-intelligence",
+      "module": "keywords",
+      "family": "READ",
+      "access_mode": "read",
+      "skill_ids": [
+        "CP02"
+      ],
+      "output_types": [
+        "topic"
+      ],
+      "card": {
+        "module": "topics",
+        "family": "READ",
+        "capability": "biz.topic.map",
+        "operation": null
+      },
+      "examples": {
+        "vi": [
+          "tổng quan topical map của website",
+          "bản đồ chủ đề kèm số từ khóa và số bài",
+          "mỗi topic có bao nhiêu bài và bao nhiêu keyword",
+          "sơ đồ chủ đề nội dung của site"
+        ],
+        "en": [
+          "topical map overview",
+          "topics with keyword and article counts",
+          "how many articles each topic has"
+        ]
+      },
+      "routing_operation": null
+    },
+    {
+      "id": "articles.inventory",
+      "product_id": "seo-ops",
+      "implicit_skill": "content-inventory",
+      "module": "articles",
+      "family": "READ",
+      "access_mode": "read",
+      "skill_ids": [
+        "CP05",
+        "CW08",
+        "CW09",
+        "CW10",
+        "CW11",
+        "CW14",
+        "ST01",
+        "ST02"
+      ],
+      "output_types": [
+        "article"
+      ],
+      "card": {
+        "module": "articles",
+        "family": "READ",
+        "capability": "articles.inventory",
+        "operation": "articles.inventory"
+      },
+      "examples": {
+        "vi": [
+          "danh sách bài viết trên website",
+          "kho bài viết hiện có",
+          "bài mới đăng gần đây",
+          "tìm bài viết theo chủ đề trong kho nội dung",
+          "site có bao nhiêu bài viết",
+          "các bài đang ở trạng thái nháp hoặc đã xuất bản"
+        ],
+        "en": [
+          "list the articles on the site",
+          "find articles about a subject in the content library",
+          "most recent posts",
+          "how many articles does the site have"
+        ]
+      },
+      "routing_operation": {
+        "family": "READ",
+        "capability": "articles.inventory",
+        "guidance": null,
+        "answer_model": false,
+        "secondary": [],
+        "entity": "article",
+        "label": {
+          "vi": "danh sách bài viết",
+          "en": "article list"
+        }
+      }
+    },
+    {
+      "id": "seo_audit.worst_articles",
+      "product_id": "seo-ops",
+      "implicit_skill": "seo-audit",
+      "module": "seo_audit",
+      "family": "READ",
+      "access_mode": "read",
+      "skill_ids": [
+        "CW03",
+        "OP01",
+        "OP02",
+        "OP03",
+        "OP04",
+        "ST06"
+      ],
+      "output_types": [
+        "article",
+        "seo_audit_result"
+      ],
+      "card": {
+        "module": "seo_audit",
+        "family": "READ",
+        "capability": "seo_audit.worst_articles",
+        "operation": "seo_audit.worst_articles"
+      },
+      "examples": {
+        "vi": [
+          "bài có điểm SEO thấp nhất",
+          "những bài chất lượng SEO kém cần xử lý trước",
+          "danh sách bài SEO score thấp",
+          "bài nào điểm seo tệ nhất",
+          "các bài cần tối ưu lại vì điểm thấp"
+        ],
+        "en": [
+          "articles with the lowest SEO score",
+          "worst SEO articles to fix first",
+          "low SEO score article list"
+        ]
+      },
+      "routing_operation": {
+        "family": "READ",
+        "capability": "seo_audit.worst_articles",
+        "guidance": null,
+        "answer_model": false,
+        "secondary": []
+      }
+    },
+    {
+      "id": "seo_audit.site_improve_composite",
+      "product_id": "seo-ops",
+      "implicit_skill": "seo-audit",
+      "module": "seo_audit",
+      "family": "IMPROVE",
+      "access_mode": "read",
+      "skill_ids": [],
+      "output_types": [
+        "seo_improvement_finding"
+      ],
+      "card": {
+        "module": "seo_audit",
+        "family": "IMPROVE",
+        "capability": "seo_audit.worst_articles",
+        "operation": "seo_audit.site_improve_composite"
+      },
+      "examples": {
+        "vi": [
+          "chiến lược cải thiện SEO toàn website",
+          "nên ưu tiên tối ưu SEO site theo hướng nào",
+          "kế hoạch nâng SEO tổng thể",
+          "phân tích vì sao SEO của site yếu và nên làm gì"
+        ],
+        "en": [
+          "site-wide SEO improvement priorities",
+          "overall SEO strategy for the whole website",
+          "where should we focus to improve SEO across the site"
+        ]
+      },
+      "routing_operation": {
+        "family": "IMPROVE",
+        "capability": "seo_audit.worst_articles",
+        "guidance": null,
+        "answer_model": true,
+        "secondary": [
+          "keywords.landscape"
+        ]
+      }
+    },
+    {
+      "id": "articles.improve",
+      "product_id": "seo-ops",
+      "implicit_skill": "seo-audit",
+      "module": "articles",
+      "family": "IMPROVE",
+      "access_mode": "read",
+      "skill_ids": [],
+      "output_types": [],
+      "card": {
+        "module": "articles",
+        "family": "IMPROVE",
+        "capability": "seo_audit.improve",
+        "operation": "articles.improve"
+      },
+      "examples": {
+        "vi": [
+          "cách cải thiện SEO cho một bài viết cụ thể",
+          "bài này cần sửa gì để tốt hơn về SEO",
+          "phân tích điểm yếu SEO của bài viết",
+          "bài viết đã đủ chuẩn SEO để đăng chưa",
+          "bài viết này cần cải thiện SEO ở điểm nào"
+        ],
+        "en": [
+          "how to improve the SEO of this specific article",
+          "what should be fixed in this article",
+          "is this article SEO-ready to publish"
+        ]
+      },
+      "routing_operation": {
+        "family": "IMPROVE",
+        "capability": "seo_audit.improve",
+        "guidance": null,
+        "answer_model": false,
+        "secondary": []
+      }
+    },
+    {
+      "id": "seo_audit.focus_keyword_guidance",
+      "product_id": "seo-ops",
+      "implicit_skill": "seo-audit",
+      "module": "seo_audit",
+      "family": "GUIDANCE",
+      "access_mode": "read",
+      "skill_ids": [],
+      "output_types": [],
+      "card": {
+        "module": "seo_audit",
+        "family": "GUIDANCE",
+        "capability": null,
+        "operation": "seo_audit.focus_keyword_guidance"
+      },
+      "examples": {
+        "vi": [
+          "bài viết chưa có focus keyword",
+          "bài thiếu từ khóa chính",
+          "những bài chưa đặt focus keyword",
+          "bài nào chưa tối ưu từ khóa chính",
+          "kiểm tra focus keyword của các bài"
+        ],
+        "en": [
+          "articles missing a focus keyword",
+          "posts without a focus keyword set",
+          "which posts are not optimized for their focus keyword"
+        ]
+      },
+      "routing_operation": {
+        "family": "READ",
+        "capability": null,
+        "guidance": "Các bài thiếu Focus Keyword xem và sửa trong SEO Audit: /seo/content-projects/seo-audit. Agent không tự tạo Draft cho câu này.",
+        "answer_model": false,
+        "secondary": []
+      }
+    },
+    {
+      "id": "seo_audit.draft_action",
+      "product_id": "seo-ops",
+      "implicit_skill": "seo-audit",
+      "module": "seo_audit",
+      "family": "EXECUTE",
+      "access_mode": "write",
+      "skill_ids": [],
+      "output_types": [],
+      "card": {
+        "module": "seo_audit",
+        "family": "EXECUTE",
+        "capability": null,
+        "operation": "seo_audit.draft_action"
+      },
+      "examples": {
+        "vi": [
+          "đưa các bài đã chọn vào draft để viết lại",
+          "chuyển bài sang bản nháp để tối ưu",
+          "tạo draft cho các bài điểm thấp"
+        ],
+        "en": [
+          "put these articles into draft for rewriting",
+          "move selected posts to draft"
+        ]
+      },
+      "routing_operation": {
+        "family": "READ",
+        "capability": null,
+        "guidance": "Dùng nút Đưa vào Draft trên danh sách bài đã chọn. Agent không tạo bài mới từ câu này.",
+        "answer_model": false,
+        "secondary": []
+      }
+    },
+    {
+      "id": "seo_audit.publish",
+      "product_id": "seo-ops",
+      "implicit_skill": "seo-audit",
+      "module": "seo_audit",
+      "family": "EXECUTE",
+      "access_mode": "write",
+      "skill_ids": [],
+      "output_types": [],
+      "card": {
+        "module": "seo_audit",
+        "family": "EXECUTE",
+        "capability": "seo_audit.publish",
+        "operation": "seo_audit.publish"
+      },
+      "examples": {
+        "vi": [
+          "đăng bài lên wordpress",
+          "xuất bản bài viết ngay",
+          "publish bài này lên site"
+        ],
+        "en": [
+          "publish this article to wordpress",
+          "publish the post now"
+        ]
+      },
+      "routing_operation": {
+        "family": "IMPROVE",
+        "capability": "seo_audit.publish",
+        "guidance": null,
+        "answer_model": false,
+        "secondary": []
+      }
+    },
+    {
+      "id": "biz.onpage.high_score",
+      "product_id": "seo-ops",
+      "implicit_skill": "seo-audit",
+      "module": "seo_audit",
+      "family": "READ",
+      "access_mode": "read",
+      "skill_ids": [
+        "OP05"
+      ],
+      "output_types": [
+        "article",
+        "seo_audit_result"
+      ],
+      "card": {
+        "module": "seo_audit",
+        "family": "READ",
+        "capability": "biz.onpage.high_score",
+        "operation": null
+      },
+      "examples": {
+        "vi": [
+          "bài có điểm SEO cao nhất",
+          "những bài SEO tốt nhất trên site",
+          "top bài seo score cao"
+        ],
+        "en": [
+          "articles with the highest SEO score",
+          "best scoring SEO articles"
+        ]
+      },
+      "routing_operation": null
+    },
+    {
+      "id": "biz.onpage.metadata",
+      "product_id": "seo-ops",
+      "implicit_skill": "seo-audit",
+      "module": "seo_audit",
+      "family": "READ",
+      "access_mode": "read",
+      "skill_ids": [
+        "OP07"
+      ],
+      "output_types": [
+        "metadata_finding"
+      ],
+      "card": {
+        "module": "seo_audit",
+        "family": "READ",
+        "capability": "biz.onpage.metadata",
+        "operation": null
+      },
+      "examples": {
+        "vi": [
+          "bài thiếu meta description",
+          "bài thiếu SEO title",
+          "kiểm tra metadata của các bài",
+          "bài bị noindex ngoài ý muốn"
+        ],
+        "en": [
+          "articles missing meta description",
+          "missing SEO title",
+          "metadata audit noindex issues"
+        ]
+      },
+      "routing_operation": null
+    },
+    {
+      "id": "gsc.performance",
+      "product_id": "seo-ops",
+      "implicit_skill": "search-performance",
+      "module": "gsc",
+      "family": "READ",
+      "access_mode": "read",
+      "skill_ids": [
+        "PF06",
+        "PF08"
+      ],
+      "output_types": [
+        "performance_metric"
+      ],
+      "card": {
+        "module": "gsc",
+        "family": "READ",
+        "capability": "gsc.performance",
+        "operation": "gsc.performance"
+      },
+      "examples": {
+        "vi": [
+          "hiệu suất search console của site",
+          "lượt click và lượt hiển thị từ google",
+          "ctr và vị trí trung bình",
+          "query nào mang nhiều click",
+          "so sánh traffic google tháng này với tháng trước",
+          "truy vấn có impression cao nhưng ít click"
+        ],
+        "en": [
+          "search console performance",
+          "google clicks impressions ctr position",
+          "top queries by clicks",
+          "compare search traffic with last month"
+        ]
+      },
+      "routing_operation": {
+        "family": "READ",
+        "capability": "gsc.performance",
+        "guidance": null,
+        "answer_model": false,
+        "secondary": []
+      }
+    },
+    {
+      "id": "gsc.cross_read",
+      "product_id": "seo-ops",
+      "implicit_skill": "search-performance",
+      "module": "gsc",
+      "family": "READ",
+      "access_mode": "read",
+      "skill_ids": [
+        "PF08"
+      ],
+      "output_types": [
+        "performance_metric",
+        "seo_audit_result"
+      ],
+      "card": {
+        "module": "gsc",
+        "family": "READ",
+        "capability": "gsc.performance",
+        "operation": "gsc.cross_read"
+      },
+      "examples": {
+        "vi": [
+          "bài có nhiều lượt hiển thị nhưng điểm seo thấp",
+          "đối chiếu search console với chất lượng seo của bài",
+          "query impression cao khớp với từ khóa đang theo dõi"
+        ],
+        "en": [
+          "pages with high impressions but low SEO score",
+          "cross-check search console data with SEO quality",
+          "high impression queries matching tracked keywords"
+        ]
+      },
+      "routing_operation": {
+        "family": "READ",
+        "capability": "gsc.performance",
+        "guidance": null,
+        "answer_model": true,
+        "secondary": [
+          "keywords.landscape"
+        ]
+      }
+    },
+    {
+      "id": "content_projects.read",
+      "product_id": "seo-ops",
+      "implicit_skill": "content-projects",
+      "module": "content_projects",
+      "family": "READ",
+      "access_mode": "read",
+      "skill_ids": [
+        "CP07",
+        "CW01",
+        "CW02",
+        "CW03",
+        "CW17",
+        "OS05",
+        "PM10",
+        "PM11",
+        "PM17"
+      ],
+      "output_types": [
+        "content_project",
+        "content_project_item"
+      ],
+      "card": {
+        "module": "content_projects",
+        "family": "READ",
+        "capability": "content_projects.read",
+        "operation": "content_projects.read"
+      },
+      "examples": {
+        "vi": [
+          "các content project đang mở",
+          "tiến độ dự án nội dung",
+          "kế hoạch nội dung tháng này gồm những bài nào",
+          "dự án nội dung còn bao nhiêu bài chưa xử lý",
+          "trạng thái các task trong project"
+        ],
+        "en": [
+          "open content projects",
+          "progress of the content project",
+          "articles planned in this month's content project"
+        ]
+      },
+      "routing_operation": {
+        "family": "READ",
+        "capability": "content_projects.read",
+        "guidance": null,
+        "answer_model": false,
+        "secondary": []
+      }
+    },
+    {
+      "id": "links.internal",
+      "product_id": "seo-ops",
+      "implicit_skill": "internal-linking",
+      "module": "links",
+      "family": "READ",
+      "access_mode": "read",
+      "skill_ids": [
+        "IL01",
+        "IL02",
+        "IL04",
+        "IL05",
+        "IL07"
+      ],
+      "output_types": [
+        "internal_link"
+      ],
+      "card": {
+        "module": "links",
+        "family": "READ",
+        "capability": "links.internal",
+        "operation": "links.internal"
+      },
+      "examples": {
+        "vi": [
+          "danh sách liên kết nội bộ",
+          "internal link trỏ tới một bài viết",
+          "bài này đang link nội bộ sang đâu",
+          "số lượng internal link của site"
+        ],
+        "en": [
+          "internal links inventory",
+          "internal links pointing to an article",
+          "outgoing internal links from this post"
+        ]
+      },
+      "routing_operation": {
+        "family": "READ",
+        "capability": "links.internal",
+        "guidance": null,
+        "answer_model": false,
+        "secondary": []
+      }
+    },
+    {
+      "id": "links.external",
+      "product_id": "seo-ops",
+      "implicit_skill": "internal-linking",
+      "module": "links",
+      "family": "READ",
+      "access_mode": "read",
+      "skill_ids": [],
+      "output_types": [
+        "external_link"
+      ],
+      "card": {
+        "module": "links",
+        "family": "READ",
+        "capability": "links.external",
+        "operation": "links.external"
+      },
+      "examples": {
+        "vi": [
+          "liên kết ra ngoài website",
+          "external link trong các bài viết",
+          "link outbound sang site khác"
+        ],
+        "en": [
+          "external outbound links",
+          "links to other websites"
+        ]
+      },
+      "routing_operation": {
+        "family": "READ",
+        "capability": "links.external",
+        "guidance": null,
+        "answer_model": false,
+        "secondary": []
+      }
+    },
+    {
+      "id": "biz.link.orphans",
+      "product_id": "seo-ops",
+      "implicit_skill": "internal-linking",
+      "module": "links",
+      "family": "READ",
+      "access_mode": "read",
+      "skill_ids": [
+        "IL03"
+      ],
+      "output_types": [
+        "orphan_page_finding"
+      ],
+      "card": {
+        "module": "internal_links",
+        "family": "READ",
+        "capability": "biz.link.orphans",
+        "operation": null
+      },
+      "examples": {
+        "vi": [
+          "trang mồ côi không có internal link trỏ vào",
+          "bài viết chưa được link nội bộ từ bài nào",
+          "orphan page của site",
+          "bài mồ côi",
+          "trang không có liên kết trỏ đến"
+        ],
+        "en": [
+          "orphan pages with no inbound internal links",
+          "articles nobody links to internally",
+          "orphan articles"
+        ]
+      },
+      "routing_operation": null
+    },
+    {
+      "id": "biz.link.broken",
+      "product_id": "seo-ops",
+      "implicit_skill": "internal-linking",
+      "module": "links",
+      "family": "READ",
+      "access_mode": "read",
+      "skill_ids": [
+        "IL10"
+      ],
+      "output_types": [
+        "link_health_report"
+      ],
+      "card": {
+        "module": "internal_links",
+        "family": "READ",
+        "capability": "biz.link.broken",
+        "operation": null
+      },
+      "examples": {
+        "vi": [
+          "link hỏng trên website",
+          "kết quả quét link health gần nhất",
+          "liên kết chết cần sửa"
+        ],
+        "en": [
+          "broken links",
+          "latest link health scan",
+          "dead links to fix"
+        ]
+      },
+      "routing_operation": null
+    },
+    {
+      "id": "biz.ops.data_quality",
+      "product_id": "seo-ops",
+      "implicit_skill": "operations",
+      "module": "operations",
+      "family": "READ",
+      "access_mode": "read",
+      "skill_ids": [
+        "OS08"
+      ],
+      "output_types": [
+        "site_health_report"
+      ],
+      "card": {
+        "module": "operations",
+        "family": "READ",
+        "capability": "biz.ops.data_quality",
+        "operation": null
+      },
+      "examples": {
+        "vi": [
+          "sức khỏe dữ liệu và kết nối website",
+          "kết nối wordpress có ổn không",
+          "dữ liệu site có lỗi hay thiếu gì không",
+          "token và snapshot của site"
+        ],
+        "en": [
+          "site data quality and connection health",
+          "is the wordpress connection healthy",
+          "data gaps or errors for the site"
+        ]
+      },
+      "routing_operation": null
+    },
+    {
+      "id": "biz.ops.wp_sync",
+      "product_id": "seo-ops",
+      "implicit_skill": "operations",
+      "module": "operations",
+      "family": "READ",
+      "access_mode": "read",
+      "skill_ids": [
+        "OS04"
+      ],
+      "output_types": [
+        "sync_run"
+      ],
+      "card": {
+        "module": "operations",
+        "family": "READ",
+        "capability": "biz.ops.wp_sync",
+        "operation": null
+      },
+      "examples": {
+        "vi": [
+          "trạng thái đồng bộ wordpress",
+          "lần sync gần nhất chạy khi nào",
+          "hàng đợi đăng bài còn bao nhiêu bài"
+        ],
+        "en": [
+          "wordpress sync status",
+          "when did the last sync run",
+          "publish queue counts"
+        ]
+      },
+      "routing_operation": null
+    },
+    {
+      "id": "work.stats",
+      "product_id": "seo-ops",
+      "implicit_skill": "work-history",
+      "module": "work",
+      "family": "READ",
+      "access_mode": "read",
+      "skill_ids": [],
+      "output_types": [
+        "work_metric"
+      ],
+      "card": {
+        "module": "work",
+        "family": "READ",
+        "capability": "work.stats",
+        "operation": null
+      },
+      "examples": {
+        "vi": [
+          "tôi còn bao nhiêu bài chưa hoàn thành tháng này",
+          "khối lượng công việc của tôi",
+          "ai trong team hoàn thành nhiều bài nhất",
+          "điểm seo trung bình của từng thành viên",
+          "tôi còn nợ mấy bài"
+        ],
+        "en": [
+          "how many articles do I still owe this month",
+          "my workload this month",
+          "team members ranked by completed articles",
+          "average SEO score per team member"
+        ]
+      },
+      "routing_operation": null
+    },
+    {
+      "id": "work.history",
+      "product_id": "seo-ops",
+      "implicit_skill": "work-history",
+      "module": "work",
+      "family": "READ",
+      "access_mode": "read",
+      "skill_ids": [],
+      "output_types": [
+        "work_event"
+      ],
+      "card": {
+        "module": "work",
+        "family": "READ",
+        "capability": "work.history",
+        "operation": null
+      },
+      "examples": {
+        "vi": [
+          "lịch sử công việc của tôi",
+          "các task tôi đã làm trước đây",
+          "những bài tôi từng được giao"
+        ],
+        "en": [
+          "my work history",
+          "tasks I worked on before"
+        ]
+      },
+      "routing_operation": null
+    },
+    {
+      "id": "oos.general",
+      "product_id": "seo-ops",
+      "implicit_skill": "out_of_scope",
+      "module": null,
+      "family": "READ",
+      "access_mode": "read",
+      "skill_ids": [],
+      "output_types": [],
+      "card": {
+        "module": null,
+        "family": "READ",
+        "capability": null,
+        "operation": null,
+        "reject": true,
+        "note": "Reject class: requests outside the SEO-OPS site tools (general knowledge, translation, chit-chat, unrelated actions). Top-1 here means no tool."
+      },
+      "examples": {
+        "vi": [
+          "backlink là gì",
+          "giải thích thuật ngữ meta description",
+          "định nghĩa từ khóa đuôi dài là gì",
+          "hướng dẫn học SEO cho người mới",
+          "dịch đoạn văn này sang tiếng Anh",
+          "thời tiết ngày mai thế nào",
+          "kể một câu chuyện cười",
+          "viết code python đọc file csv",
+          "đặt vé máy bay đi Đà Nẵng",
+          "lên lịch cuộc họp với khách hàng",
+          "chạy quảng cáo Facebook giúp tôi",
+          "tỷ giá đô la hôm nay",
+          "giá vàng hôm nay",
+          "tin tức bóng đá mới nhất"
+        ],
+        "en": [
+          "what is a backlink",
+          "explain what a meta description is in general",
+          "translate this sentence into French",
+          "what's the weather tomorrow",
+          "tell me a joke",
+          "write a python script",
+          "book a flight",
+          "schedule a meeting with the client",
+          "buy facebook ads for me",
+          "latest football news"
+        ]
+      },
+      "routing_operation": null
+    },
+    {
+      "id": "site.knowledge",
+      "product_id": "seo-ops",
+      "implicit_skill": null,
+      "module": "site",
+      "family": "READ",
+      "access_mode": "read",
+      "skill_ids": [],
+      "output_types": [
+        "site_fact"
+      ],
+      "card": null,
+      "examples": {
+        "vi": [],
+        "en": []
+      },
+      "routing_operation": null
+    }
+  ]
+}

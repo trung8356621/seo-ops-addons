@@ -101,6 +101,19 @@ final class InternalLinkHandler
             $answer->line(sprintf('Link map mới xác định được bài đích cho %d/%d internal link (%s%%), chưa đủ để kết luận trang mồ côi. Danh sách dưới đây chỉ là ứng viên cần kiểm tra.',
                 (int) $total, (int) $total + $unresolved, number_format($resolvedRatio * 100, 1)));
         }
+        $answer->summary([
+            'eligible_articles' => (int) ($aggregate['eligible_articles'] ?? 0),
+            'articles_without_inbound_links' => $without,
+            'articles_single_inbound_link' => (int) ($aggregate['articles_single_internal_link'] ?? 0),
+            'resolved_internal_links' => (int) $total,
+            'unresolved_internal_links' => $unresolved,
+            'resolved_ratio' => round($resolvedRatio, 4),
+            'confirmed' => $reliable,
+        ])->dataset('orphan_page_finding', 'finding', array_map(static fn (array $o): array => [
+            'subject_ref' => (string) ($o['ref'] ?? '') !== '' ? (string) $o['ref'] : null,
+            'title' => (string) ($o['title'] ?? ''),
+            'confirmed' => $reliable,
+        ], $orphans), $without);
         if ($orphans !== []) {
             $answer->table($reliable ? 'Bài chưa có internal link trỏ tới' : 'Ứng viên (chưa xác nhận)', ['title' => 'Bài viết', 'ref' => 'Mã'], $orphans, $without);
         }
@@ -132,6 +145,11 @@ final class InternalLinkHandler
         $finished = $health['link_health_last_finished_at'] ?? null;
         $broken = $health['link_health_broken_candidates'] ?? null;
         $answer = BusinessAnswer::make($key, (int) $broken > 0 ? BusinessAnswer::OK : BusinessAnswer::EMPTY, 'Link hỏng', $service)
+            ->dataset('link_health_report', 'report', [[
+                'status' => (string) $status,
+                'finished_at' => $finished !== null ? (string) $finished : null,
+                'broken_candidates' => $broken === null ? null : (int) $broken,
+            ]])
             ->line(sprintf('Lần kiểm tra Link Health gần nhất: trạng thái "%s"%s, %d link nghi hỏng.',
                 (string) $status, $finished !== null ? ', kết thúc '.$finished : ' (chưa kết thúc)', (int) $broken));
         if ((string) $status !== 'completed') {

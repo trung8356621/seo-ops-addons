@@ -1,0 +1,123 @@
+{
+  "schema": "seo-ops.tool-cards.paraphrases.v1",
+  "revision": 5,
+  "note": "Skill Retrieval V1.4 card coverage: realistic user paraphrases per tool, written from the capability definitions (BusinessCapability descriptions, routing.json, SemanticOperationRegistry). Not derived from any benchmark item. Merged into tool cards at load time when policy cards_rev5 is on; tool-cards.json rev 4 is unchanged.",
+  "tools": {
+    "keywords.inventory": {
+      "vi": ["bên mình đang có bao nhiêu từ khóa trong hệ thống vậy", "tìm giúp từ khóa có chữ vali trong danh sách đang theo dõi", "kw nào đang được track cho mảng balo laptop", "cho xem hết danh sách keyword của site, sắp theo volume", "từ khóa về túi đeo chéo nữ mình đã thêm vào chưa"],
+      "en": ["how many keywords are we tracking right now", "search our tracked keywords for suitcase", "show the full keyword list sorted by volume", "is 'anti theft backpack' already in our keyword list"]
+    },
+    "keywords.landscape": {
+      "vi": ["tình hình bao phủ các chủ đề của site đang ra sao", "chủ đề nào đang mạnh, chủ đề nào còn yếu", "đếm số topic Strong Medium Weak giúp mình", "mảng vali đang được phủ nội dung tốt chưa", "tổng quan coverage theo topic của web"],
+      "en": ["overview of topic coverage across the site", "which topics are strong and which are weak", "count topics by coverage level", "how well is the luggage topic covered"]
+    },
+    "keywords.relationship": {
+      "vi": ["từ khóa balo chống nước nằm trong topic nào", "topic túi xách nữ gồm những từ khóa nào", "kw này thuộc nhóm chủ đề gì vậy", "liệt kê từ khóa con của chủ đề ví nam", "hai từ khóa này có cùng một topic không"],
+      "en": ["which topic does this keyword belong to", "list the keywords under the wallet topic", "are these two keywords in the same topic", "keywords that sit inside the backpack topic"]
+    },
+    "keywords.topic_suggestions": {
+      "vi": ["gợi ý vài đề tài bài mới từ bộ từ khóa vali", "tháng sau nên viết bài gì cho mảng balo học sinh", "lên ý tưởng bài viết từ các topic còn yếu", "đề xuất tiêu đề bài mới cho nhóm túi tote", "có ý tưởng content nào từ keyword chưa có bài không"],
+      "en": ["suggest new article ideas from our keywords", "what should we write next for the school backpack topic", "give me content ideas for weak topics", "propose new post titles for the tote bag group"]
+    },
+    "biz.keyword.quality": {
+      "vi": ["từ khóa nào đang bị gắn cờ lỗi", "kiểm tra kho từ khóa có kw rác hay trùng không", "những keyword thiếu volume hoặc dữ liệu sai", "kết quả quét chất lượng từ khóa gần nhất", "bao nhiêu từ khóa bị loại khỏi lần quét"],
+      "en": ["which keywords are flagged in the quality scan", "find junk or duplicate keywords", "keywords missing search volume", "latest keyword quality scan summary"]
+    },
+    "biz.keyword.clusters": {
+      "vi": ["mình đã lưu bao nhiêu nhóm từ khóa", "kw nào chưa được gom vào nhóm nào", "nhóm từ khóa vali kéo có những thành viên nào", "danh sách các cụm keyword đã tạo", "còn bao nhiêu từ khóa chưa phân nhóm"],
+      "en": ["how many keyword groups have we saved", "keywords not assigned to any group", "members of the rolling suitcase keyword group", "list our saved keyword clusters"]
+    },
+    "biz.keyword.vocabulary": {
+      "vi": ["từ vựng liên quan cho focus keyword balo chống gù", "cho mình mấy từ đồng nghĩa nên chèn vào bài ví da", "biến thể từ khóa gần nghĩa với túi xách công sở", "từ ngữ nghĩa nên dùng thêm cho bài về vali size 24", "list semantic terms cho kw cặp laptop"],
+      "en": ["related vocabulary for the focus keyword leather wallet", "semantic terms to add to the laptop bag article", "synonyms close to office handbag", "words similar to carry-on suitcase for this post"]
+    },
+    "biz.topic.gaps": {
+      "vi": ["chủ đề nào trong topical map chưa có bài nào", "mảng nào mình còn bỏ trống chưa viết", "topic nhiều từ khóa mà chưa có bài viết", "khoảng trống nội dung cần lấp trước", "liệt kê topic chưa được bài nào phủ"],
+      "en": ["topics in the map with no article yet", "content gaps we have not covered", "topics with many keywords but zero articles", "which topics still need a first article"]
+    },
+    "biz.topic.map": {
+      "vi": ["cho xem bản đồ chủ đề của site", "topical map hiện có bao nhiêu topic, mỗi topic mấy bài", "cấu trúc các chủ đề và số từ khóa từng chủ đề", "tổng quan topical map kèm trạng thái", "sơ đồ topic cha con của web"],
+      "en": ["show the topical map with article counts", "topic hierarchy of the site", "how many topics are in the topical map", "topical map overview with status"]
+    },
+    "articles.inventory": {
+      "vi": ["site có bài nào viết về vali nhôm chưa", "tìm bài có chữ chống trộm trong tiêu đề", "liệt kê các bài đang ở trạng thái nháp", "tháng này đăng được bao nhiêu bài rồi", "bài 'cách chọn ví nam' đăng ngày nào", "danh sách bài mới nhất trên web"],
+      "en": ["do we already have an article about aluminum suitcases", "find posts with anti-theft in the title", "list articles currently in draft", "how many posts were published this month", "when was the wallet buying guide published"]
+    },
+    "seo_audit.worst_articles": {
+      "vi": ["bài nào đang có điểm SEO tệ nhất", "top 10 bài điểm onpage thấp cần sửa trước", "những bài viết yếu nhất về SEO trên site", "điểm seo thấp nhất là bài nào vậy", "list bài dưới 50 điểm seo"],
+      "en": ["which articles have the worst SEO score", "top 10 lowest on-page scores to fix first", "weakest articles for SEO", "articles scoring under 50"]
+    },
+    "seo_audit.site_improve_composite": {
+      "vi": ["kế hoạch cải thiện SEO cho cả site nên bắt đầu từ đâu", "ưu tiên việc gì để nâng SEO toàn web", "lộ trình tối ưu tổng thể cho website tháng này", "nên tập trung sửa gì trước để tăng SEO chung", "đề xuất hướng cải thiện seo toàn trang"],
+      "en": ["where should we start improving SEO site-wide", "prioritized SEO plan for the whole site", "what to fix first to lift overall SEO", "site-level improvement roadmap"]
+    },
+    "articles.improve": {
+      "vi": ["bài 'balo du lịch nữ' cần sửa gì để lên điểm", "làm sao cải thiện SEO cho bài review vali kéo", "bài này còn thiếu gì về onpage", "check giúp bài ví da còn lỗi gì", "gợi ý chỉnh sửa để bài túi tote tốt hơn"],
+      "en": ["how can I improve the SEO of this article", "what is missing on the travel backpack post", "fix suggestions for the suitcase review", "what should I change in this post to score higher"]
+    },
+    "seo_audit.focus_keyword_guidance": {
+      "vi": ["focus keyword của bài này chọn vậy ổn chưa", "nên đặt từ khóa chính nào cho bài về ví nam", "bài nào chưa có focus keyword", "từ khóa chính bị trùng giữa các bài thì xử lý sao", "gợi ý focus kw cho bài balo laptop 15 inch"],
+      "en": ["is this a good focus keyword for the post", "which focus keyword should this wallet article use", "articles without a focus keyword", "focus keyword suggestions for the laptop backpack post"]
+    },
+    "seo_audit.draft_action": {
+      "vi": ["chuyển bài này về nháp giúp mình", "gỡ bài xuống bản nháp để sửa lại", "đưa mấy bài điểm thấp về draft"],
+      "en": ["move this article back to draft", "unpublish the post and keep it as a draft"]
+    },
+    "seo_audit.publish": {
+      "vi": ["đăng bài này lên web giúp mình", "xuất bản bài lên wordpress luôn", "cho bài này lên sóng"],
+      "en": ["publish this article to WordPress", "make this post live now"]
+    },
+    "biz.onpage.high_score": {
+      "vi": ["bài nào đang có điểm SEO cao nhất", "những bài onpage tốt nhất để làm mẫu", "top bài điểm seo trên 90", "bài viết chuẩn SEO nhất site là bài nào", "xếp hạng bài theo điểm seo từ cao xuống"],
+      "en": ["highest SEO score articles", "best on-page articles to use as examples", "posts scoring above 90", "rank articles by SEO score descending"]
+    },
+    "biz.onpage.metadata": {
+      "vi": ["bài nào thiếu meta description", "tiêu đề SEO quá dài hoặc bị trống", "trang nào đang bị noindex ngoài ý muốn", "kiểm tra title và mô tả meta các bài", "list bài trùng meta desc"],
+      "en": ["articles missing a meta description", "SEO titles that are too long or empty", "pages with unexpected noindex", "check titles and meta descriptions"]
+    },
+    "gsc.performance": {
+      "vi": ["lượt click từ Google tuần này thế nào", "từ khóa nào đang ở top 3 Google", "CTR trung bình 28 ngày qua", "traffic tìm kiếm tăng hay giảm so với tháng trước", "vị trí trung bình của kw vali kéo trên Google", "query nào nhiều lượt hiển thị nhất"],
+      "en": ["how many clicks did we get from Google this week", "keywords ranking in the top 3", "average CTR over the last 28 days", "is search traffic up or down versus last month", "queries with the most impressions"]
+    },
+    "gsc.cross_read": {
+      "vi": ["bài nhiều lượt hiển thị nhưng điểm SEO kém", "trang có click cao mà onpage còn yếu", "đối chiếu dữ liệu Google với điểm SEO từng bài", "bài traffic tốt nhưng chưa tối ưu thì là bài nào", "những bài vừa đăng quý trước hiệu quả tìm kiếm ra sao"],
+      "en": ["pages with high impressions but weak SEO score", "articles with good traffic that are poorly optimized", "compare Search Console data with SEO scores", "how did recently published posts perform in search"]
+    },
+    "content_projects.read": {
+      "vi": ["dự án nội dung tháng 12 đang tới đâu rồi", "các content project đang chạy", "chiến dịch Tết còn bao nhiêu bài chưa xong", "trong project balo học sinh có những bài nào", "tiến độ kế hoạch nội dung quý này"],
+      "en": ["progress of the December content project", "which content projects are running", "how many articles are left in the holiday campaign", "items in the school backpack project"]
+    },
+    "links.internal": {
+      "vi": ["bài vali nhôm có bao nhiêu link nội bộ", "những bài nào đang trỏ link về bài ví da", "internal link đi ra từ bài review balo", "liệt kê liên kết nội bộ của site", "bài này đang link nội bộ tới đâu"],
+      "en": ["how many internal links does this article have", "which posts link to the leather wallet guide", "internal links pointing out of the backpack review", "list internal links on the site"]
+    },
+    "links.external": {
+      "vi": ["site đang có bao nhiêu link ra ngoài", "bài nào trỏ link sang trang khác nhiều nhất", "liệt kê outbound link của bài vali", "link ngoài trong các bài viết", "bài này dẫn ra web nào"],
+      "en": ["how many external links do we have", "outbound links in the suitcase article", "which posts link out the most", "external links across our articles"]
+    },
+    "biz.link.orphans": {
+      "vi": ["bài nào chưa có link nội bộ nào trỏ vào", "trang mồ côi trên site", "những bài bị bỏ rơi không ai link tới", "orphan page cần thêm link", "đếm số bài mồ côi"],
+      "en": ["articles with no inbound internal link", "orphan pages on the site", "posts nobody links to", "how many orphan articles"]
+    },
+    "biz.link.broken": {
+      "vi": ["có link nào bị hỏng hay 404 không", "kết quả quét link health lần gần nhất", "link chết trong các bài viết", "liệt kê liên kết lỗi cần sửa", "bao nhiêu link gãy trên web"],
+      "en": ["any broken links or 404s", "latest link health scan results", "dead links in our articles", "list broken link candidates"]
+    },
+    "biz.ops.data_quality": {
+      "vi": ["dữ liệu của site có chỗ nào bất thường không", "kết nối wordpress với hệ thống còn ổn không", "tình trạng sức khỏe dữ liệu web", "token hay heartbeat của site có lỗi gì không", "dữ liệu bài viết có bị lệch so với web không"],
+      "en": ["any data health problems on the site", "is the WordPress connection healthy", "site health check status", "is our article data out of sync with the website"]
+    },
+    "biz.ops.wp_sync": {
+      "vi": ["lần đồng bộ wordpress gần nhất chạy lúc nào", "sync wp có bị lỗi không", "hàng đợi đăng bài còn bao nhiêu", "trạng thái đồng bộ với web hiện tại", "bao lâu rồi chưa sync dữ liệu"],
+      "en": ["when did the last WordPress sync run", "did the WordPress sync fail", "how many items are in the publish queue", "current sync status with the website"]
+    },
+    "work.stats": {
+      "vi": ["tuần này mỗi người viết được bao nhiêu bài", "thống kê năng suất của team content tháng này", "ai viết nhiều bài nhất tháng", "số bài đã sửa của từng thành viên", "tháng này mình còn bao nhiêu bài chưa xong"],
+      "en": ["articles written per person this week", "content team productivity this month", "who wrote the most articles", "edits per team member"]
+    },
+    "work.history": {
+      "vi": ["lịch sử công việc của mình gần đây", "những bài mình đã làm tuần trước", "các việc mình từng được giao", "nhật ký hoạt động của mình", "mình đã sửa những bài nào hôm qua"],
+      "en": ["my recent work history", "articles I worked on last week", "tasks assigned to me before", "my activity log"]
+    }
+  }
+}

@@ -61,6 +61,21 @@ return [
         'enabled' => (bool) env('AGENT_RUNTIME_LOCAL_TOOL_ROUTER', false),
     ],
 
+    /*
+    | Skill Retrieval V1. 'hybrid' (default) keeps the Wave 1/2 router unchanged.
+    | 'tool_card_v1' adds tool-card retrieval over all routable tools, the execution-intent
+    | detector and the conversation context resolver (same Semantic Engine, same model).
+    */
+    'skill_retrieval' => [
+        'engine' => env('AGENT_SKILL_RETRIEVAL_ENGINE', 'hybrid'),
+        // Read Runtime Integration (isolated runtime only until runtime acceptance):
+        // profile v1.4 = frozen research baseline; catalog real = Unified Skill Catalog candidates;
+        // qa_testing_skills lets testing skills execute (QA runtime only, never production).
+        'profile' => env('AGENT_SKILL_RETRIEVAL_PROFILE', 'v1.4'),
+        'catalog' => env('AGENT_SKILL_RETRIEVAL_CATALOG', 'real'),
+        'qa_testing_skills' => (bool) env('AGENT_SKILL_QA_TESTING_SKILLS', false),
+    ],
+
     'feedback' => [
         'url' => env('SEMANTIC_URL', 'http://127.0.0.1:8088'),
         'internal_token' => env('SEMANTIC_INTERNAL_API_TOKEN', ''),

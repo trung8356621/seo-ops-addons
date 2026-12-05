@@ -133,7 +133,17 @@ final class AgentRuntimeServiceProvider extends ServiceProvider
             });
         });
         $this->app->singleton(SemanticRoutingConfig::class, static fn ($app): SemanticRoutingConfig => new SemanticRoutingConfig(null, $app->make(AgentIntegrationRegistry::class)));
-        $this->app->singleton(LocalAgentToolRouter::class);
+        $this->app->singleton(LocalAgentToolRouter::class, static fn ($app): LocalAgentToolRouter => new LocalAgentToolRouter(
+            $app->make(WeightedRouteEvaluator::class),
+            $app->make(SemanticRoutingConfig::class),
+            new \Omnichannel\Addons\AgentRuntime\Routing\CatalogToolRouteAuthority(),
+            \Omnichannel\Addons\AgentRuntime\Routing\SkillRetrievalRuntime::build(
+                $app->make(WeightedRouteEvaluator::class),
+                (array) config('agent-runtime.skill_retrieval', []),
+            ),
+        ));
+        // Structural read-only boundary: natural-language turns dispatch only catalog-declared read capabilities.
+        $this->app->singleton(\Omnichannel\Addons\AgentRuntime\Catalog\Skill\ReadOnlyExecutionBoundary::class, static fn (): \Omnichannel\Addons\AgentRuntime\Catalog\Skill\ReadOnlyExecutionBoundary => \Omnichannel\Addons\AgentRuntime\Routing\SkillRetrievalRuntime::readOnlyBoundary());
         $this->app->singleton(StructuredRetrievalPlanner::class, static fn (): StructuredRetrievalPlanner => new StructuredRetrievalPlanner(
             maxCapabilities: max(1, (int) config('agent-runtime.structured_rag.max_capabilities', 5)),
         ));
@@ -162,6 +172,13 @@ final class AgentRuntimeServiceProvider extends ServiceProvider
         if (interface_exists(\App\Api\ExternalAgent\Contracts\ExternalAgentSeoAnalysisProvider::class)) {
             $this->app->bind(
                 \App\Api\ExternalAgent\Contracts\ExternalAgentSeoAnalysisProvider::class,
+                \Omnichannel\Addons\AgentRuntime\ExternalAgent\ExternalAgentSeoAnalysisService::class,
+            );
+        }
+        if (interface_exists(\App\Api\ExternalAgent\Contracts\ExternalAgentIntentRouteProvider::class)) {
+            // R-1: seo.intent_route (Routing -> Implicit Skill -> Context, no model) on the same service.
+            $this->app->bind(
+                \App\Api\ExternalAgent\Contracts\ExternalAgentIntentRouteProvider::class,
                 \Omnichannel\Addons\AgentRuntime\ExternalAgent\ExternalAgentSeoAnalysisService::class,
             );
         }

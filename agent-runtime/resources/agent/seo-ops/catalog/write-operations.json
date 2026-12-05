@@ -1,0 +1,326 @@
+{
+  "schema": "agent.skill-catalog.write-operations.v1",
+  "product_id": "seo-ops",
+  "version": 1,
+  "contracts_only": true,
+  "operations": [
+    {
+      "id": "keyword.assign_topic",
+      "product_id": "seo-ops",
+      "data_type": "keyword",
+      "status": "planned",
+      "input_schema": {
+        "ref": "keyword:<id>",
+        "topic_ref": "topic:<id>"
+      },
+      "validation": [
+        "schema",
+        "operation_status",
+        "entity_exists",
+        "same_site",
+        "permission",
+        "plan_version_approved",
+        "topic_exists"
+      ],
+      "handler": null,
+      "approval": "plan",
+      "rollback": "undecided"
+    },
+    {
+      "id": "keyword.set_review_status",
+      "product_id": "seo-ops",
+      "data_type": "keyword",
+      "status": "planned",
+      "input_schema": {
+        "ref": "keyword:<id>",
+        "review_status": "enum"
+      },
+      "validation": [
+        "schema",
+        "operation_status",
+        "entity_exists",
+        "same_site",
+        "permission",
+        "plan_version_approved"
+      ],
+      "handler": null,
+      "approval": "plan",
+      "rollback": "undecided"
+    },
+    {
+      "id": "keyword.merge_duplicate",
+      "product_id": "seo-ops",
+      "data_type": "keyword",
+      "status": "planned",
+      "input_schema": {
+        "ref": "keyword:<id>",
+        "into_ref": "keyword:<id>"
+      },
+      "validation": [
+        "schema",
+        "operation_status",
+        "entity_exists",
+        "same_site",
+        "permission",
+        "plan_version_approved"
+      ],
+      "handler": null,
+      "approval": "plan",
+      "rollback": "undecided"
+    },
+    {
+      "id": "keyword.remove",
+      "product_id": "seo-ops",
+      "data_type": "keyword",
+      "status": "planned",
+      "input_schema": {
+        "ref": "keyword:<id>"
+      },
+      "validation": [
+        "schema",
+        "operation_status",
+        "entity_exists",
+        "same_site",
+        "permission",
+        "plan_version_approved"
+      ],
+      "handler": null,
+      "approval": "plan",
+      "rollback": "undecided"
+    },
+    {
+      "id": "topic.create",
+      "product_id": "seo-ops",
+      "data_type": "topic",
+      "status": "planned",
+      "input_schema": {
+        "name": "string",
+        "parent_ref": "topic:<id>|null"
+      },
+      "validation": [
+        "schema",
+        "operation_status",
+        "same_site",
+        "permission",
+        "plan_version_approved"
+      ],
+      "handler": null,
+      "approval": "plan",
+      "rollback": "undecided"
+    },
+    {
+      "id": "topic.rename",
+      "product_id": "seo-ops",
+      "data_type": "topic",
+      "status": "planned",
+      "input_schema": {
+        "ref": "topic:<id>",
+        "name": "string"
+      },
+      "validation": [
+        "schema",
+        "operation_status",
+        "entity_exists",
+        "same_site",
+        "permission",
+        "plan_version_approved"
+      ],
+      "handler": null,
+      "approval": "plan",
+      "rollback": "undecided"
+    },
+    {
+      "id": "topic.set_parent",
+      "product_id": "seo-ops",
+      "data_type": "topic",
+      "status": "planned",
+      "input_schema": {
+        "ref": "topic:<id>",
+        "parent_ref": "topic:<id>|null"
+      },
+      "validation": [
+        "schema",
+        "operation_status",
+        "entity_exists",
+        "same_site",
+        "permission",
+        "plan_version_approved"
+      ],
+      "handler": null,
+      "approval": "plan",
+      "rollback": "undecided"
+    },
+    {
+      "id": "article.set_status_draft",
+      "product_id": "seo-ops",
+      "data_type": "article",
+      "status": "planned",
+      "input_schema": {
+        "ref": "article:<id>"
+      },
+      "validation": [
+        "schema",
+        "operation_status",
+        "entity_exists",
+        "same_site",
+        "permission",
+        "plan_version_approved"
+      ],
+      "handler": null,
+      "approval": "plan",
+      "rollback": "undecided",
+      "notes": "Existing seo_audit.draft_action -> content_project.draft.intake is not called in V1; not a handler"
+    },
+    {
+      "id": "article.update_metadata",
+      "product_id": "seo-ops",
+      "data_type": "article",
+      "status": "planned",
+      "input_schema": {
+        "ref": "article:<id>",
+        "seo_title": "string|null",
+        "meta_description": "string|null"
+      },
+      "validation": [
+        "schema",
+        "operation_status",
+        "entity_exists",
+        "same_site",
+        "permission",
+        "plan_version_approved"
+      ],
+      "handler": null,
+      "approval": "plan",
+      "rollback": "undecided"
+    },
+    {
+      "id": "article.publish",
+      "product_id": "seo-ops",
+      "data_type": "article",
+      "status": "planned",
+      "input_schema": {
+        "ref": "article:<id>"
+      },
+      "validation": [
+        "schema",
+        "operation_status",
+        "entity_exists",
+        "same_site",
+        "permission",
+        "plan_version_approved"
+      ],
+      "handler": null,
+      "approval": "plan",
+      "rollback": "undecided",
+      "notes": "seo_audit.publish is not_connected"
+    },
+    {
+      "id": "internal_link.add",
+      "product_id": "seo-ops",
+      "data_type": "internal_link",
+      "status": "planned",
+      "input_schema": {
+        "source_article_ref": "article:<id>",
+        "target_article_ref": "article:<id>",
+        "anchor_text": "string"
+      },
+      "validation": [
+        "schema",
+        "operation_status",
+        "entity_exists",
+        "same_site",
+        "permission",
+        "plan_version_approved"
+      ],
+      "handler": null,
+      "approval": "plan",
+      "rollback": "undecided"
+    },
+    {
+      "id": "internal_link.update_anchor",
+      "product_id": "seo-ops",
+      "data_type": "internal_link",
+      "status": "planned",
+      "input_schema": {
+        "source_article_ref": "article:<id>",
+        "target_article_ref": "article:<id>",
+        "anchor_text": "string"
+      },
+      "validation": [
+        "schema",
+        "operation_status",
+        "entity_exists",
+        "same_site",
+        "permission",
+        "plan_version_approved"
+      ],
+      "handler": null,
+      "approval": "plan",
+      "rollback": "undecided"
+    },
+    {
+      "id": "internal_link.remove",
+      "product_id": "seo-ops",
+      "data_type": "internal_link",
+      "status": "planned",
+      "input_schema": {
+        "source_article_ref": "article:<id>",
+        "target_article_ref": "article:<id>"
+      },
+      "validation": [
+        "schema",
+        "operation_status",
+        "entity_exists",
+        "same_site",
+        "permission",
+        "plan_version_approved"
+      ],
+      "handler": null,
+      "approval": "plan",
+      "rollback": "undecided"
+    },
+    {
+      "id": "content_project.create_from_plan",
+      "product_id": "seo-ops",
+      "data_type": "content_project",
+      "status": "planned",
+      "input_schema": {
+        "name": "string",
+        "items": "list"
+      },
+      "validation": [
+        "schema",
+        "operation_status",
+        "same_site",
+        "permission",
+        "plan_version_approved"
+      ],
+      "handler": null,
+      "approval": "plan",
+      "rollback": "undecided",
+      "notes": "Always last in a Plan; not a rollback module"
+    },
+    {
+      "id": "content_project.add_item",
+      "product_id": "seo-ops",
+      "data_type": "content_project",
+      "status": "planned",
+      "input_schema": {
+        "project_ref": "string",
+        "item": "object"
+      },
+      "validation": [
+        "schema",
+        "operation_status",
+        "entity_exists",
+        "same_site",
+        "permission",
+        "plan_version_approved"
+      ],
+      "handler": null,
+      "approval": "plan",
+      "rollback": "undecided",
+      "notes": "Always last in a Plan; not a rollback module"
+    }
+  ]
+}

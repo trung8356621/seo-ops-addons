@@ -238,7 +238,9 @@ final class AgentLocalExecutionTest extends TestCase
         $result = $coordinator->send(1, AgentProjectScope::site(4), 'hãy làm điều không có ví dụ tường minh', []);
 
         self::assertSame('local_tool_router_unsupported', $result->failureCode);
-        self::assertSame('Agent đã hiểu yêu cầu nhưng chức năng này hiện chưa được hỗ trợ.', $result->response?->message);
+        // (D-39 / D-41: an unsupported change route also carries the Read Mode notice)
+        self::assertStringStartsWith(\Omnichannel\Addons\AgentRuntime\Runtime\AgentTurnCoordinator::READ_MODE_NOTICE_VI, (string) $result->response?->message);
+        self::assertStringEndsWith('Agent đã hiểu yêu cầu nhưng chức năng này hiện chưa được hỗ trợ.', (string) $result->response?->message);
         self::assertStringNotContainsString('seo_audit.publish', (string) $result->response?->message);
         self::assertSame([], $transport->methods);
         self::assertSame(0, $result->executionTrace['external_model_calls']);
@@ -292,6 +294,7 @@ final class AgentLocalExecutionTest extends TestCase
             'label' => 'Demo Status', 'description' => 'Synthetic status.',
             'jev_selectable' => true, 'execution_mode' => 'direct',
             'requires_confirmation' => false, 'status' => 'available', 'modules' => [],
+            'access_mode' => 'read', // Read Runtime Integration: runtime registrations opt in to NL dispatch explicitly
         ]);
         try {
             $handlers = new AgentOperationHandlerRegistry();

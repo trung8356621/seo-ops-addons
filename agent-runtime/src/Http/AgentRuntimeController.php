@@ -1885,7 +1885,7 @@ final class AgentRuntimeController
 
             return $action;
         }, $response->actions);
-        $stamped = new AgentResponse($response->message, $response->blocks, $actions, $response->sources);
+        $stamped = new AgentResponse($response->message, $response->blocks, $actions, $response->sources, $response->data);
         $assistant = $persistence->rememberContinuation($run, $stamped, (array) $result->gscContinuation);
         $threads->touchLastMessage($thread);
         $data = $stamped->toArray();

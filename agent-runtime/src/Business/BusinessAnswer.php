@@ -25,6 +25,10 @@ final class BusinessAnswer
 
     public const MAX_ROWS = 25;
 
+    /** Machine-readable payload envelope; types are the product Data Type registry ids. */
+    public const DATA_SCHEMA = 'agent.typed-data.v1';
+    public const PRODUCT_ID = 'seo-ops';
+
     /** @var list<string> */
     private array $lines = [];
 
@@ -33,6 +37,12 @@ final class BusinessAnswer
 
     /** @var list<string> */
     private array $notes = [];
+
+    /** @var list<array<string, mixed>> */
+    private array $datasets = [];
+
+    /** @var array<string, mixed> */
+    private array $summary = [];
 
     private function __construct(
         private readonly string $capability,
@@ -101,6 +111,54 @@ final class BusinessAnswer
         return $this;
     }
 
+    /**
+     * Typed dataset alongside the Markdown presentation. Items keep raw values (not labels) and typed refs.
+     *
+     * @param  list<array<string, mixed>>  $items
+     */
+    public function dataset(string $type, string $kind, array $items, ?int $total = null, int $maxRows = self::MAX_ROWS): self
+    {
+        $items = array_values($items);
+        $total ??= count($items);
+        $shown = array_slice($items, 0, max(1, $maxRows));
+        $this->datasets[] = [
+            'type' => $type,
+            'type_schema' => 'seo.type.'.$type.'.v1',
+            'kind' => $kind,
+            'items' => $shown,
+            'total' => $total,
+            'truncated' => $total > count($shown),
+        ];
+
+        return $this;
+    }
+
+    /** @param array<string, mixed> $values  raw headline numbers of the answer */
+    public function summary(array $values): self
+    {
+        $this->summary = array_merge($this->summary, $values);
+
+        return $this;
+    }
+
+    /** @return array<string, mixed> */
+    public function data(): array
+    {
+        $data = [
+            'schema' => self::DATA_SCHEMA,
+            'product_id' => self::PRODUCT_ID,
+            'capability' => $this->capability,
+            'state' => $this->state,
+            'source' => $this->service,
+            'datasets' => $this->datasets,
+        ];
+        if ($this->summary !== []) {
+            $data['summary'] = $this->summary;
+        }
+
+        return $data;
+    }
+
     public function toResponse(): AgentResponse
     {
         $parts = [];
@@ -119,6 +177,6 @@ final class BusinessAnswer
             'name' => $this->capability,
             'status' => $this->state,
             'request' => $this->service,
-        ]]);
+        ]], $this->data());
     }
 }

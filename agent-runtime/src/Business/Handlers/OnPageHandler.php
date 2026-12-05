@@ -40,11 +40,17 @@ final class OnPageHandler
         }
         if ($eligible === 0) {
             return BusinessAnswer::make($key, $audited === 0 ? BusinessAnswer::NOT_SYNCED : BusinessAnswer::MISSING_DATA, 'Bài điểm SEO cao', $service)
+                ->summary(['audit_scope_total' => $scope, 'audited_total' => $audited, 'eligible_total' => 0])
                 ->line(sprintf('%d bài trong phạm vi Audit, %d bài đã được chấm, nhưng chưa có bài nào đủ điều kiện xếp hạng (cần focus keyword và điểm đã lưu).', $scope, $audited))
                 ->toResponse();
         }
         $rows = [];
+        $articles = [];
+        $results = [];
         foreach ((array) ($ranking['items'] ?? []) as $i => $item) {
+            $ref = (string) ($item['article_ref'] ?? '') !== '' ? (string) $item['article_ref'] : null;
+            $articles[] = ['ref' => $ref, 'title' => (string) ($item['title'] ?? ''), 'focus_keyword' => $item['focus_keyword'] ?? null];
+            $results[] = ['subject_ref' => $ref, 'seo_score' => $item['seo_score'] ?? null, 'rank' => $i + 1];
             $rows[] = [
                 'rank' => $i + 1,
                 'title' => (string) ($item['title'] ?? ''),
@@ -56,6 +62,9 @@ final class OnPageHandler
 
         return BusinessAnswer::make($key, BusinessAnswer::OK, 'Bài điểm SEO cao', $service)
             ->line(sprintf('Xếp hạng trên %d bài đủ điều kiện (đã chấm %d/%d bài trong phạm vi Audit).', $eligible, $audited, $scope))
+            ->summary(['audit_scope_total' => $scope, 'audited_total' => $audited, 'eligible_total' => $eligible, 'order' => 'seo_score_desc'])
+            ->dataset('article', 'entity', $articles, $eligible)
+            ->dataset('seo_audit_result', 'metric', $results, $eligible)
             ->table('Bài điểm SEO cao nhất', ['rank' => '#', 'title' => 'Bài viết', 'focus_keyword' => 'Focus keyword', 'seo_score' => 'SEO score', 'ref' => 'Mã'], $rows, $eligible)
             ->note('Điểm là seo_score đã lưu của SEO Audit; không phải traffic hay thứ hạng Google.')
             ->toResponse();
@@ -99,14 +108,18 @@ final class OnPageHandler
             'unexpected_noindex' => 'Đang noindex',
         ];
         $rows = [];
+        $items = [];
         foreach (self::METADATA_TYPES as $type) {
             $found = array_values(array_filter($open, static fn (array $f): bool => $f['type'] === $type));
             $rows[] = ['issue' => $labels[$type], 'count' => $found !== [] ? $found[0]['count'] : 0, 'severity' => $found[0]['severity'] ?? '—'];
+            $items[] = ['code' => $type, 'label' => $labels[$type], 'affected_articles' => $found !== [] ? $found[0]['count'] : 0, 'severity' => $found[0]['severity'] ?? null];
         }
         $total = array_sum(array_column($rows, 'count'));
 
         return BusinessAnswer::make($key, $total > 0 ? BusinessAnswer::OK : BusinessAnswer::EMPTY, 'Metadata bài viết', $service)
             ->line(sprintf('Theo lần đồng bộ SEO findings gần nhất (%s):', $lastSync))
+            ->summary(['last_sync' => $lastSync, 'affected_total' => $total])
+            ->dataset('metadata_finding', 'finding', $items)
             ->table('Vấn đề metadata', ['issue' => 'Vấn đề', 'count' => 'Số bài', 'severity' => 'Mức độ'], $rows)
             ->note('Số liệu lấy từ SEO findings đã lưu, có thể cũ hơn dữ liệu bài viết hiện tại. Agent không sửa meta.')
             ->toResponse();

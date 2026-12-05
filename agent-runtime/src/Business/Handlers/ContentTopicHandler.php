@@ -36,11 +36,13 @@ final class ContentTopicHandler
         $topicCount = (int) ($summary['topic_count'] ?? count($topics));
         if ($topicCount === 0) {
             return BusinessAnswer::make($key, BusinessAnswer::NOT_SYNCED, 'Topical Map', $service)
+                ->summary(['topic_count' => 0])
                 ->line('Website chưa có Topic nào trong Topical Map (chưa gom nhóm keyword thành Topic), nên chưa có bản đồ chủ đề để phân tích.')
                 ->toResponse();
         }
 
         $rows = [];
+        $items = [];
         $uncovered = 0;
         foreach ($topics as $topic) {
             $articles = (int) ($topic['article_count'] ?? 0);
@@ -59,14 +61,39 @@ final class ContentTopicHandler
                 'status' => (string) ($topic['status'] ?? ''),
                 'tags' => implode(', ', $tags),
             ];
+            $ref = isset($topic['id']) && is_scalar($topic['id']) ? 'topic:'.$topic['id'] : null;
+            $items[] = $gapsOnly ? [
+                'subject_ref' => $ref,
+                'name' => (string) ($topic['name'] ?? ''),
+                'keyword_count' => (int) ($topic['keyword_count'] ?? 0),
+                'coverage' => $topic['coverage'] ?? null,
+                'status' => $topic['status'] ?? null,
+            ] : [
+                'ref' => $ref,
+                'name' => (string) ($topic['name'] ?? ''),
+                'keyword_count' => (int) ($topic['keyword_count'] ?? 0),
+                'article_count' => $articles,
+                'coverage' => $topic['coverage'] ?? null,
+                'status' => $topic['status'] ?? null,
+                'tags' => array_values($tags),
+            ];
         }
         if ($gapsOnly) {
             usort($rows, static fn (array $a, array $b): int => $b['keywords'] <=> $a['keywords']);
+            usort($items, static fn (array $a, array $b): int => $b['keyword_count'] <=> $a['keyword_count']);
         }
         $shownTopics = count($topics);
         $answer = BusinessAnswer::make($key, $gapsOnly && $rows === [] ? BusinessAnswer::EMPTY : BusinessAnswer::OK, $gapsOnly ? 'Topic chưa có bài viết' : 'Topical Map', $service)
             ->line(sprintf('Topical Map có %d Topic, %d keyword đủ điều kiện, %d liên kết bài viết; %d Topic chưa có bài viết nào.',
-                $topicCount, (int) ($summary['total_keywords'] ?? 0), (int) ($summary['total_articles'] ?? 0), $uncovered));
+                $topicCount, (int) ($summary['total_keywords'] ?? 0), (int) ($summary['total_articles'] ?? 0), $uncovered))
+            ->summary([
+                'topic_count' => $topicCount,
+                'topics_read' => $shownTopics,
+                'eligible_keywords' => (int) ($summary['total_keywords'] ?? 0),
+                'article_links' => (int) ($summary['total_articles'] ?? 0),
+                'topics_without_articles' => $uncovered,
+            ])
+            ->dataset($gapsOnly ? 'topic_gap_finding' : 'topic', $gapsOnly ? 'finding' : 'entity', $items);
         if ($rows !== []) {
             $answer->table($gapsOnly ? 'Topic chưa có bài (nhiều keyword trước)' : 'Topic', [
                 'name' => 'Topic', 'keywords' => 'Keyword', 'articles' => 'Bài viết', 'coverage' => 'Độ phủ', 'status' => 'Trạng thái', 'tags' => 'Tag',

@@ -602,7 +602,7 @@ final class AgentQaController
             return $action;
         }, $response->actions);
 
-        return new AgentResponse($response->message, $response->blocks, $actions, $response->sources);
+        return new AgentResponse($response->message, $response->blocks, $actions, $response->sources, $response->data);
     }
 
     private function confirmationResponse(AgentToolConfirmationProposal $proposal, string $runUlid): AgentResponse

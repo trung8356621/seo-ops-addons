@@ -56,6 +56,7 @@ final class KeywordSemanticHandler
                 'label' => (string) ($tag['label'] ?? $tag['code']),
                 'count' => (int) $tag['count'],
                 'percent' => number_format((float) ($tag['percent'] ?? 0), 1).'%',
+                'percent_value' => round((float) ($tag['percent'] ?? 0), 4),
             ];
         }
         usort($rows, static fn (array $a, array $b): int => $b['count'] <=> $a['count']);
@@ -63,7 +64,19 @@ final class KeywordSemanticHandler
 
         $answer = BusinessAnswer::make($key, $tagged > 0 ? BusinessAnswer::OK : BusinessAnswer::EMPTY, 'Chất lượng keyword', $service)
             ->line(sprintf('Đã quét %d/%d keyword. %d keyword (%s%%) có ít nhất một cờ chất lượng; %d keyword đang được loại trừ khỏi phân tích.',
-                min($scanned, $total), $total, $tagged, number_format((float) ($summary['unique_tagged_percent'] ?? 0), 1), (int) ($summary['unique_excluded'] ?? 0)));
+                min($scanned, $total), $total, $tagged, number_format((float) ($summary['unique_tagged_percent'] ?? 0), 1), (int) ($summary['unique_excluded'] ?? 0)))
+            ->summary([
+                'total_keywords' => $total,
+                'scanned_keywords' => min($scanned, $total),
+                'tagged_keywords' => $tagged,
+                'tagged_percent' => round((float) ($summary['unique_tagged_percent'] ?? 0), 4),
+                'excluded_keywords' => (int) ($summary['unique_excluded'] ?? 0),
+                'scan_status' => $status,
+                'scan_stale' => ($summary['scan_stale'] ?? false) === true,
+            ])
+            ->dataset('keyword_quality_report', 'report', array_map(static fn (array $r): array => [
+                'code' => $r['code'], 'label' => $r['label'], 'count' => $r['count'], 'percent' => $r['percent_value'],
+            ], $rows), null, PHP_INT_MAX);
         if ($rows !== []) {
             $answer->table('Cờ chất lượng', ['label' => 'Vấn đề', 'code' => 'Mã', 'count' => 'Số keyword', 'percent' => 'Tỷ lệ'], $rows);
         }
@@ -108,6 +121,7 @@ final class KeywordSemanticHandler
         $service = 'KeywordGroupReadModel::paginateGroups';
         if ($groupCount === 0) {
             return BusinessAnswer::make($key, BusinessAnswer::NOT_SYNCED, 'Nhóm keyword', $service)
+                ->summary(['group_count' => 0, 'unassigned_keywords' => $unassigned])
                 ->line($unassigned > 0
                     ? sprintf('Website chưa có nhóm keyword nào; %d keyword đang chưa thuộc nhóm. Chưa chạy gom nhóm thì chưa có cụm để phân tích.', $unassigned)
                     : 'Website chưa có keyword và chưa có nhóm keyword nào.')
@@ -115,8 +129,18 @@ final class KeywordSemanticHandler
                 ->toResponse();
         }
         $rows = [];
+        $items = [];
         foreach ($groups as $group) {
             $members = array_slice(array_map(static fn (array $m): string => (string) ($m['phrase'] ?? ''), (array) ($group['members'] ?? [])), 0, 5);
+            $items[] = [
+                'ref' => isset($group['id']) && is_scalar($group['id']) ? 'keyword_group:'.$group['id'] : null,
+                'name' => (string) ($group['name'] ?? ''),
+                'representative_phrase' => (string) ($group['representative_phrase'] ?? ''),
+                'member_count' => (int) ($group['member_count'] ?? 0),
+                'topic_count' => (int) ($group['topic_count'] ?? 0),
+                'is_manual' => (bool) ($group['is_manual'] ?? false),
+                'sample_phrases' => array_values(array_filter($members)),
+            ];
             $rows[] = [
                 'name' => (string) ($group['name'] ?? ''),
                 'representative' => (string) ($group['representative_phrase'] ?? ''),
@@ -129,6 +153,8 @@ final class KeywordSemanticHandler
 
         return BusinessAnswer::make($key, BusinessAnswer::OK, 'Nhóm keyword', $service)
             ->line(sprintf('Website có %d nhóm keyword; %d keyword chưa thuộc nhóm nào.', $groupCount, $unassigned))
+            ->summary(['group_count' => $groupCount, 'unassigned_keywords' => $unassigned])
+            ->dataset('keyword_group', 'entity', $items, $groupCount)
             ->table('Nhóm keyword (theo thứ tự tạo)', [
                 'name' => 'Nhóm', 'representative' => 'Keyword đại diện', 'members' => 'Số keyword',
                 'topics' => 'Topic liên kết', 'source' => 'Nguồn', 'sample' => 'Ví dụ keyword',
@@ -161,6 +187,8 @@ final class KeywordSemanticHandler
         $service = 'VocabularySemanticRetrievalService::retrieve';
         if ($hits === []) {
             return BusinessAnswer::make($key, BusinessAnswer::EMPTY, 'Từ vựng ngữ nghĩa', $service)
+                ->summary(['focus' => $focus])
+                ->dataset('keyword', 'entity', [])
                 ->line(sprintf('Không tìm thấy từ vựng đã gắn tag Vocabulary đủ gần với "%s" trên website này.', $focus))
                 ->note('Kết quả rỗng có thể do website chưa có từ vựng cho chủ đề này, chỉ mục đang trễ, hoặc dịch vụ ngữ nghĩa tạm không phản hồi — không có nghĩa chủ đề đã đủ từ vựng.')
                 ->toResponse();
@@ -173,6 +201,13 @@ final class KeywordSemanticHandler
 
         return BusinessAnswer::make($key, BusinessAnswer::OK, 'Từ vựng ngữ nghĩa', $service)
             ->line(sprintf('%d từ vựng gần nhất với "%s" (chỉ lấy keyword đang có tag Vocabulary của website).', count($rows), $focus))
+            ->summary(['focus' => $focus])
+            ->dataset('keyword', 'entity', array_map(static fn (array $h): array => [
+                'ref' => isset($h['keyword_id']) ? 'keyword:'.(int) $h['keyword_id'] : null,
+                'phrase' => (string) $h['phrase'],
+                'heading' => (string) $h['heading'],
+                'score' => round((float) $h['score'], 4),
+            ], $hits))
             ->table('Từ vựng', ['phrase' => 'Từ vựng', 'heading' => 'Nhóm', 'score' => 'Độ gần'], $rows)
             ->note('Độ gần là điểm tương đồng ngữ nghĩa, không phải search volume hay thứ hạng.')
             ->toResponse();

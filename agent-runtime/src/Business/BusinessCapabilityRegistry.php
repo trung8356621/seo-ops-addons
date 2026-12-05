@@ -10,6 +10,7 @@ use Omnichannel\Addons\AgentRuntime\Catalog\AgentCapabilityCatalog;
 use Omnichannel\Addons\AgentRuntime\Domain\AgentProjectScope;
 use Omnichannel\Addons\AgentRuntime\Integration\AgentOperationHandlerRegistry;
 use Omnichannel\Addons\AgentRuntime\Response\AgentResponse;
+use Omnichannel\Addons\AgentRuntime\Catalog\Skill\SkillCatalog;
 use Throwable;
 
 /**
@@ -31,6 +32,8 @@ final class BusinessCapabilityRegistry
 
     /** @var array<string, BusinessCapability>|null */
     private static ?array $definitions = null;
+
+    private static ?SkillCatalog $skillCatalog = null;
 
     /** @return array<string, BusinessCapability> */
     public static function definitions(): array
@@ -153,8 +156,35 @@ final class BusinessCapabilityRegistry
                 'Không đọc được dữ liệu cho yêu cầu này lúc này. Chưa có kết luận nào được đưa ra.');
         }
 
-        return $response instanceof AgentResponse ? $response : BusinessAnswer::notice(
+        return $response instanceof AgentResponse ? self::stampData($response, $capability->key, $scope->siteId) : BusinessAnswer::notice(
             $capability->key, BusinessAnswer::UNAVAILABLE, 'Không đọc được dữ liệu cho yêu cầu này lúc này.');
+    }
+
+    /** Typed payload provenance is stamped here once, not in each handler: the site and the catalog skills served. */
+    private static function stampData(AgentResponse $response, string $capability, int $siteId): AgentResponse
+    {
+        if ($response->data === []) {
+            return $response;
+        }
+
+        return $response->withData(array_merge($response->data, [
+            'site_ref' => 'site:'.$siteId,
+            'skill_ids' => self::skillIdsFor($capability),
+        ]));
+    }
+
+    /** @return list<string> */
+    public static function skillIdsFor(string $capability): array
+    {
+        if (self::$skillCatalog === null) {
+            try {
+                self::$skillCatalog = SkillCatalog::load(dirname(__DIR__, 2).'/resources/agent/seo-ops/catalog');
+            } catch (Throwable) {
+                return [];
+            }
+        }
+
+        return self::$skillCatalog->skillIdsForCapability($capability);
     }
 
     /** @internal tests only */
