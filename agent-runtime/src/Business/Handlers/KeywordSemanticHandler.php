@@ -14,8 +14,6 @@ use Omnichannel\Addons\SearchIntelligence\Services\KeywordIntelligence\Vocabular
 use Omnichannel\Addons\SearchIntelligence\Services\KeywordQuality\KeywordQualityService;
 use Omnichannel\Addons\SearchIntelligence\Support\KeywordGroupSchema;
 use Omnichannel\Addons\SearchIntelligence\Support\KeywordWorkspace\KeywordUiInventoryQuery;
-use Illuminate\Support\Facades\DB;
-use Illuminate\Support\Facades\Schema;
 
 /**
  * Batch A (Keyword & Semantic). Each method delegates to the canonical service used by the
@@ -139,11 +137,13 @@ final class KeywordSemanticHandler
     /** Site keywords with no Topic membership (seo_topic_keywords), one bounded page plus the exact total. */
     private function keywordsWithoutTopic(int $siteId): AgentResponse
     {
-        if (! Schema::hasTable('seo_topic_keywords')) {
+        // seo_topic_keywords lives on the keyword connection (SEO database), not the default one.
+        $connection = app(KeywordUiInventoryQuery::class)->baseQuery($siteId, null)->getConnection();
+        if (! $connection->getSchemaBuilder()->hasTable('seo_topic_keywords')) {
             return BusinessAnswer::notice('biz.keyword.clusters', BusinessAnswer::UNSUPPORTED,
                 'Topical Map chưa được cài trên hệ thống này.', 'seo_topic_keywords');
         }
-        $assigned = DB::table('seo_topic_keywords')->where('site_id', $siteId)->select('keyword_id');
+        $assigned = $connection->table('seo_topic_keywords')->where('site_id', $siteId)->select('keyword_id');
         $base = fn () => app(KeywordUiInventoryQuery::class)->baseQuery($siteId, null)->whereNotIn('id', $assigned);
         $total = (int) $base()->count();
         $page = [];

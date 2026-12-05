@@ -78,9 +78,27 @@ final class SeoAccessExecutor
         }
 
         return [
-            'access_url' => $accessUrl,
+            'access_url' => self::onMintOrigin($accessUrl, $mintUrl),
             'expires_at' => (string) ($data['expires_at'] ?? ''),
         ];
+    }
+
+    /**
+     * Reads go to the origin the access was minted from, not to whatever host the minted URL names
+     * (APP_URL). Same host in a normal deployment; inside a lab behind a public tunnel it keeps
+     * self-calls on the internal base URL instead of leaving the network.
+     */
+    public static function onMintOrigin(string $accessUrl, string $mintUrl): string
+    {
+        $access = parse_url($accessUrl);
+        $mint = parse_url($mintUrl);
+        if (! is_array($access) || ! is_array($mint) || ! isset($access['path'], $mint['scheme'], $mint['host'])
+            || ! str_starts_with((string) $access['path'], '/api/v1/access/')) {
+            return $accessUrl;
+        }
+        $origin = $mint['scheme'].'://'.$mint['host'].(isset($mint['port']) ? ':'.$mint['port'] : '');
+
+        return $origin.$access['path'].(isset($access['query']) ? '?'.$access['query'] : '');
     }
 
     private function readResource(
