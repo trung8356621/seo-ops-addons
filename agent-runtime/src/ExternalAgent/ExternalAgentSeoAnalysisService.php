@@ -601,6 +601,10 @@ final class ExternalAgentSeoAnalysisService implements ExternalAgentSeoAnalysisP
         if ($ownerId <= 0) {
             return [];
         }
+        if (method_exists($context, 'effectiveSiteIds')) {
+            // Generic resource scope (include / exclude), resolved from live account data per request.
+            return $context->effectiveSiteIds();
+        }
         $ids = $this->siteAccess->accessibleSiteIds(fallbackOwnerId: $ownerId);
         $scoped = $context->scopedSiteId();
         if ($scoped !== null && $scoped > 0) {

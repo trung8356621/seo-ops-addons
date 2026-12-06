@@ -468,6 +468,11 @@ final class ExternalAgentObjectDataService implements ExternalAgentObjectDataPro
             return [$scopedSiteId];
         }
 
+        if (method_exists($context, 'effectiveSiteIds')) {
+            // Exclude-mode connections: account sites minus excluded ones (never wider than the account).
+            return $context->effectiveSiteIds();
+        }
+
         return $this->siteAccess->accessibleSiteIds(fallbackOwnerId: $ownerId);
     }
 

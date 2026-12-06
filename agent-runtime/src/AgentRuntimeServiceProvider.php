@@ -140,6 +140,13 @@ final class AgentRuntimeServiceProvider extends ServiceProvider
                 \Omnichannel\Addons\AgentRuntime\ExternalAgent\ExternalAgentSeoAnalysisService::class,
             );
         }
+        if (interface_exists(\App\Api\ExternalAgent\Contracts\ExternalAgentManagerDataProvider::class)) {
+            // Native Manager API: read-only SEO aggregates + plan target checks (never writes).
+            $this->app->bind(
+                \App\Api\ExternalAgent\Contracts\ExternalAgentManagerDataProvider::class,
+                \Omnichannel\Addons\AgentRuntime\ExternalAgent\ExternalAgentManagerDataService::class,
+            );
+        }
         if (interface_exists(\App\Api\ExternalAgent\Contracts\ExternalAgentIntentRouteProvider::class)) {
             // R-1: seo.intent_route (Routing -> Implicit Skill -> Context, no model) on the same service.
             $this->app->bind(
