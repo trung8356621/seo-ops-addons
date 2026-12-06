@@ -61,6 +61,15 @@ final class StructuredRagPipelineTest extends TestCase
         self::assertSame('analysis', $understanding->intent);
     }
 
+    public function test_content_coverage_variants_require_topic_data_not_an_article_inventory(): void
+    {
+        foreach (['Nhóm nào chưa có đủ bài viết?', 'Which topic groups do not have enough articles?', 'Topics nào đang thiếu content?'] as $question) {
+            $understanding = (new QueryUnderstandingService())->understand($question);
+            self::assertSame(['keyword_landscape'], $understanding->dataRequirements, $question);
+            self::assertSame(['keywords.landscape'], (new StructuredRetrievalPlanner())->plan($understanding)->capabilities, $question);
+        }
+    }
+
     public function test_general_knowledge_question_does_not_retrieve(): void
     {
         $understanding = (new QueryUnderstandingService())->understand('Internal link là gì?');

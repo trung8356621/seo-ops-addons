@@ -4,6 +4,8 @@ declare(strict_types=1);
 
 namespace Omnichannel\Addons\AgentRuntime\StructuredRag;
 
+use Omnichannel\Addons\AgentRuntime\Routing\InputNormalizer;
+
 final class QueryUnderstandingService
 {
     /** @param list<array{role: string, content: string}> $history */
@@ -28,6 +30,11 @@ final class QueryUnderstandingService
         $keywordIntent = preg_match('/(?:từ khóa|keyword|cụm từ khóa|truy vấn)/iu', $effective) === 1;
         $topicIntent = preg_match('/(?:topic|chủ đề|bao phủ|coverage|nội dung mới|phát triển nội dung|dna)/iu', $effective) === 1;
         $technicalIntent = preg_match('/(?:canonical|redirect|http status|trang lỗi|audit kỹ thuật|technical audit|crawl)/iu', $effective) === 1;
+        $folded = InputNormalizer::fold($text);
+        $contentCoverage = preg_match('/\b(?:nhom|cum|chu de|topics?|groups?|mang|linh vuc|content areas?)\b/u', $folded) === 1
+            && preg_match('/\b(?:bai|bai viet|noi dung|articles?|posts?|content)\b/u', $folded) === 1
+            && preg_match('/\b(?:thieu|chua du|khong du|chua co du|khong co du|not enough|do not have enough|does not have enough|insufficient|missing|lacks?|lacking|too few|needs? more)\b/u', $folded) === 1
+            && preg_match('/\b(?:xóa|xoá|sửa|chỉnh sửa|cập nhật|thêm|tạo|đăng|publish|unpublish|delete|remove|edit|update|create|write)\b/u', $text) !== 1;
 
         if ($articleIntent) $requirements[] = 'articles';
         if ($articleQuality) $requirements[] = 'article_quality';
@@ -37,6 +44,10 @@ final class QueryUnderstandingService
         if ($keywordIntent && preg_match('/(?:đang theo dõi|đang quản lý|kho|danh sách|liệt kê|có mặt|bao nhiêu|tổng số|số lượng|how many|keyword:)/iu', $effective) === 1) $requirements[] = 'keyword_inventory';
         if ($keywordIntent && ! in_array('keyword_inventory', $requirements, true)) $requirements[] = 'keyword_landscape';
         if ($topicIntent) $requirements[] = 'topic_coverage';
+        if ($contentCoverage) {
+            $requirements = array_values(array_filter($requirements, static fn (string $value): bool => ! in_array($value, ['articles', 'topic_coverage'], true)));
+            $requirements[] = 'keyword_landscape';
+        }
         $this->addWhen($requirements, 'internal_links', '/(?:internal link|liên kết nội bộ)/iu', $effective);
         $this->addWhen($requirements, 'external_links', '/(?:external link|liên kết ngoài|backlink)/iu', $effective);
         $this->addWhen($requirements, 'content_projects', '/(?:content project|dự án nội dung|kế hoạch nội dung|draft)/iu', $effective);
