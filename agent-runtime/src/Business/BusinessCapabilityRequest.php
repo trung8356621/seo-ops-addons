@@ -16,5 +16,6 @@ final readonly class BusinessCapabilityRequest
         public string $role,
         public string $message,
         public array $parameters = [],
+        public ?string $dataLanguage = null,
     ) {}
 }

@@ -8,8 +8,8 @@
       "en": ["how many keywords are we tracking right now", "search our tracked keywords for suitcase", "show the full keyword list sorted by volume", "is 'anti theft backpack' already in our keyword list"]
     },
     "keywords.landscape": {
-      "vi": ["tình hình bao phủ các chủ đề của site đang ra sao", "chủ đề nào đang mạnh, chủ đề nào còn yếu", "đếm số topic Strong Medium Weak giúp mình", "mảng vali đang được phủ nội dung tốt chưa", "tổng quan coverage theo topic của web"],
-      "en": ["overview of topic coverage across the site", "which topics are strong and which are weak", "count topics by coverage level", "how well is the luggage topic covered"]
+      "vi": ["tình hình bao phủ các chủ đề của site đang ra sao", "chủ đề nào đang mạnh, chủ đề nào còn yếu", "đếm số topic Strong Medium Weak giúp mình", "mảng vali đang được phủ nội dung tốt chưa", "tổng quan coverage theo topic của web", "nhóm chủ đề nào còn thiếu bài viết", "mảng nội dung nào chưa có đủ bài"],
+      "en": ["overview of topic coverage across the site", "which topics are strong and which are weak", "count topics by coverage level", "how well is the luggage topic covered", "which topic groups do not have enough articles", "content areas with insufficient posts"]
     },
     "keywords.relationship": {
       "vi": ["từ khóa balo chống nước nằm trong topic nào", "topic túi xách nữ gồm những từ khóa nào", "kw này thuộc nhóm chủ đề gì vậy", "liệt kê từ khóa con của chủ đề ví nam", "hai từ khóa này có cùng một topic không"],

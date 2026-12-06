@@ -123,6 +123,30 @@ final class AgentTypedPayloadPropagationTest extends TestCase
         self::assertSame($catalog->productId(), BusinessAnswer::PRODUCT_ID);
     }
 
+    #[Test]
+    public function contextual_follow_up_preserves_full_structured_history_and_reaches_provider(): void
+    {
+        $class = \Omnichannel\Addons\AgentRuntime\ExternalAgent\ExternalAgentSeoAnalysisService::class;
+        $service = (new \ReflectionClass($class))->newInstanceWithoutConstructor();
+        $long = str_repeat('x', 1500).' recommendation two';
+        $historyMethod = new \ReflectionMethod($class, 'history');
+        $history = $historyMethod->invoke($service, [
+            ['role' => 'assistant', 'content' => $long, 'context' => ['recommendations' => [['id' => 'recommendation:2', 'ordinal' => 2]]]],
+        ]);
+        self::assertSame($long, $history[0]['content']);
+        self::assertSame('recommendation:2', $history[0]['context']['recommendations'][0]['id']);
+
+        $result = [
+            'status' => 'prepared',
+            'route' => null,
+            'prepared' => ['failureCode' => 'local_tool_router_unsupported', 'response' => BusinessAnswer::notice('unsupported', BusinessAnswer::UNSUPPORTED, 'unsupported')],
+        ];
+        $context = $this->routedContext($result, 'vi', 'Phân tích kỹ hơn đề xuất thứ hai.', $history);
+        self::assertSame('provider_with_context', $context['policy']);
+        self::assertSame('conversation_context', $context['context']['status']);
+        self::assertSame($long, $context['context']['conversation_context']['messages'][0]['content']);
+    }
+
     /** @param array<string, mixed> $data */
     private function assertEnvelope(array $data, string $label): void
     {
@@ -142,7 +166,7 @@ final class AgentTypedPayloadPropagationTest extends TestCase
      * @param  array<string, mixed>  $result
      * @return array{context: array<string, mixed>, policy: string, retrievals: int}
      */
-    private function routedContext(array $result, string $language): array
+    private function routedContext(array $result, string $language, string $question = '', array $history = []): array
     {
         if (! interface_exists(\App\Api\ExternalAgent\Contracts\ExternalAgentIntentRouteProvider::class)) {
             // The client checkout used for tests predates R-1 (e317bce); declare the same contract so the service loads.
@@ -155,7 +179,7 @@ final class AgentTypedPayloadPropagationTest extends TestCase
         })->call($service);
         $method = new \ReflectionMethod($class, 'routedContext');
 
-        return $method->invoke($service, $result['status'], $result['route'], $result['prepared'], true, $language);
+        return $method->invoke($service, $result['status'], $result['route'], $result['prepared'], true, $language, $question, $history);
     }
 
     private function coordinator(string $engine, string $key): AgentTurnCoordinator

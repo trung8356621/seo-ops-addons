@@ -122,6 +122,10 @@ final class SkillRetrievalV1
             // chosen lexically; it still only offers guidance / asks for confirmation downstream.
             return ['kind' => 'execution', 'tool' => $target, 'score' => 1.0, 'candidates' => [], 'query' => $this->represent($message), 'lexical' => true];
         }
+        if (! $isExecution && $this->isContentCoverageRead($message)) {
+            return ['kind' => 'tool', 'tool' => 'keywords.landscape', 'score' => 1.0, 'candidates' => [],
+                'query' => $this->represent($message), 'lexical' => true, 'coverage_read' => true];
+        }
         if (! $isExecution && ($this->options['deterministic'] ?? true) === true) {
             $route = $deterministic($message);
             if ($route instanceof LocalToolRoute) {
@@ -197,6 +201,17 @@ final class SkillRetrievalV1
         }
 
         return $decision;
+    }
+
+    /** Concept-level read intent: a topic/group/content area has insufficient article/content coverage. */
+    private function isContentCoverageRead(string $message): bool
+    {
+        $folded = InputNormalizer::fold($message);
+        $hasSubject = preg_match('/\b(?:nhom|cum|chu de|topics?|groups?|mang|linh vuc|content areas?)\b/u', $folded) === 1;
+        $hasContent = preg_match('/\b(?:bai|bai viet|noi dung|articles?|posts?|content)\b/u', $folded) === 1;
+        $hasGap = preg_match('/\b(?:thieu|chua du|khong du|chua co du|khong co du|not enough|do not have enough|does not have enough|insufficient|missing|lacks?|lacking|too few|needs? more)\b/u', $folded) === 1;
+
+        return $hasSubject && $hasContent && $hasGap;
     }
 
     /** @param list<array{tool: string, skill: string, score: float, simulated: bool}> $candidates @return array<string, mixed> */

@@ -70,6 +70,8 @@ final class KeywordGroupUiReadModelTest extends TestCase
         self::assertSame(3, $reader->unassignedCount(self::SITE, null));
         self::assertSame(2, $reader->unassignedCount(self::SITE, ['vi']));
         self::assertSame(1, $reader->unassignedCount(self::SITE, ['en']));
+        self::assertSame([$enOnly], array_column($reader->unassignedPage(self::SITE, 25, 0, ['en'], 'en'), 'keyword_id'));
+        self::assertEqualsCanonicalizing([$unassignedVi, $unassignedVi2], array_column($reader->unassignedPage(self::SITE, 25, 0, ['vi'], 'vi'), 'keyword_id'));
 
         $hits = $reader->searchUnassigned(self::SITE, 'học', ['vi']);
         $ids = array_column($hits, 'keyword_id');

@@ -138,6 +138,24 @@ final class AgentSkillRetrievalV1Test extends TestCase
         $this->assertSame('keywords.landscape', $decision['tool']);
     }
 
+    public function test_insufficient_article_coverage_is_a_read_across_paraphrases_not_a_mutation(): void
+    {
+        $engine = new SkillRetrievalV1(new ScriptedEvaluator([]), ToolCardCatalog::load());
+        $none = static fn (string $m): ?LocalToolRoute => null;
+        foreach ([
+            'Nhóm nào chưa có đủ bài viết?',
+            'Chủ đề nào còn thiếu nội dung?',
+            'Which topic groups do not have enough articles?',
+            'Topics nào đang thiếu content?',
+            'Content area nào needs more bài viết?',
+        ] as $question) {
+            $decision = $engine->decide($question, [], $none);
+            self::assertSame('keywords.landscape', $decision['tool'], $question);
+            self::assertTrue($decision['coverage_read'], $question);
+        }
+        self::assertNotSame('keywords.landscape', $engine->decide('Xóa nhóm chưa có đủ bài viết', [], $none)['tool'] ?? null);
+    }
+
     public function test_below_min_score_is_out_of_scope(): void
     {
         $evaluator = new ScriptedEvaluator(['thời tiết hôm nay' => ['articles.inventory' => 0.21]]);

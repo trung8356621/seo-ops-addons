@@ -381,12 +381,19 @@ final class KeywordGroupReadModel
      *
      * @return list<array{keyword_id: int, phrase: string}>
      */
-    public function unassignedPage(int $siteId, int $limit = 25, int $offset = 0): array
+    public function unassignedPage(
+        int $siteId,
+        int $limit = 25,
+        int $offset = 0,
+        ?array $languageVariants = null,
+        ?string $languageCode = null,
+        bool $acceptLegacyNullLanguage = false,
+    ): array
     {
         if ($siteId <= 0 || ! KeywordGroupSchema::tablesReady()) {
             return [];
         }
-        $rows = $this->unassignedBaseQuery($siteId, null)
+        $rows = $this->unassignedBaseQuery($siteId, $languageVariants, $languageCode, $acceptLegacyNullLanguage)
             ->orderBy('phrase')
             ->orderBy('id')
             ->offset(max(0, $offset))

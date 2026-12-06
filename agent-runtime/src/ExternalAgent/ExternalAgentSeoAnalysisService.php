@@ -93,12 +93,13 @@ final class ExternalAgentSeoAnalysisService implements ExternalAgentSeoAnalysisP
         $includeEvidence = ($arguments['include_evidence'] ?? true) !== false;
         $language = preg_match('/[àáạảãâầấậẩẫăằắặẳẵèéẹẻẽêềếệểễìíịỉĩòóọỏõôồốộổỗơờớợởỡùúụủũưừứựửữỳýỵỷỹđ]/iu', $question) === 1 ? 'vi' : 'en';
 
+        $history = $this->history($arguments['history'] ?? null);
         $coordinator = $this->coordinator ?? app(AgentTurnCoordinator::class);
         $result = $coordinator->prepareWithoutModel(
             (int) ($context->accountOwnerId() ?? 0),
             AgentProjectScope::site($siteId, $dataLanguage),
             $question,
-            $this->history($arguments['history'] ?? null),
+            $history,
         );
         $route = $result['route'] instanceof LocalToolRoute ? $result['route'] : null;
         $prepared = is_array($result['prepared']) ? $result['prepared'] : null;
@@ -107,7 +108,7 @@ final class ExternalAgentSeoAnalysisService implements ExternalAgentSeoAnalysisP
             $trace['structured_rag'] = $result['structured_rag'];
         }
 
-        $contextOut = $this->routedContext($result['status'], $route, $prepared, $includeEvidence, $language);
+        $contextOut = $this->routedContext($result['status'], $route, $prepared, $includeEvidence, $language, $question, $history);
         $readMode = $this->readMode($result, $language);
         if ($readMode !== null && is_string($contextOut['context']['message'] ?? null)
             && ! str_starts_with($contextOut['context']['message'], $readMode['notice'])) {
@@ -221,7 +222,7 @@ final class ExternalAgentSeoAnalysisService implements ExternalAgentSeoAnalysisP
         ];
     }
 
-    private function routedContext(string $status, ?LocalToolRoute $route, ?array $prepared, bool $includeEvidence, string $language): array
+    private function routedContext(string $status, ?LocalToolRoute $route, ?array $prepared, bool $includeEvidence, string $language, string $question, array $history): array
     {
         $failure0 = is_string($prepared['failureCode'] ?? null) ? $prepared['failureCode'] : null;
         if ($status === 'router_unavailable' || $status === 'scope_not_site' || $failure0 === 'local_tool_router_unavailable') {
@@ -242,6 +243,15 @@ final class ExternalAgentSeoAnalysisService implements ExternalAgentSeoAnalysisP
 
         if ($route instanceof LocalToolRoute && is_string($route->guidance) && $route->guidance !== '') {
             return ['context' => ['status' => 'guidance', 'language' => $language, 'message' => $route->guidance], 'policy' => 'answer_from_routing', 'retrievals' => 0];
+        }
+        if ($response !== null && $failure !== null && str_starts_with($failure, 'local_tool_router_')
+            && $this->isContextualFollowUp($question, $history)) {
+            return ['context' => [
+                'status' => 'conversation_context',
+                'language' => $language,
+                'conversation_context' => ['messages' => $history],
+                'limitations' => ['No new server retrieval was required; resolve the follow-up from the existing conversation context.'],
+            ], 'policy' => 'provider_with_context', 'retrievals' => 0];
         }
         if ($response !== null && $failure !== null && (! $hasSources || in_array($failure, self::ROUTING_ONLY_FAILURES, true) || str_starts_with($failure, 'local_tool_router_'))) {
             $kind = match (true) {
@@ -608,18 +618,37 @@ final class ExternalAgentSeoAnalysisService implements ExternalAgentSeoAnalysisP
             return [];
         }
         $safe = [];
-        foreach (array_slice(array_values($history), -6) as $item) {
+        foreach (array_values($history) as $item) {
             if (! is_array($item)) {
                 continue;
             }
             $role = in_array($item['role'] ?? '', ['user', 'assistant'], true) ? (string) $item['role'] : 'user';
             $content = trim((string) ($item['content'] ?? ''));
             if ($content !== '') {
-                $safe[] = ['role' => $role, 'content' => mb_substr($content, 0, 1000)];
+                $entry = ['role' => $role, 'content' => $content];
+                if ($role === 'assistant' && is_array($item['context'] ?? null)) {
+                    $structured = (new AgentPublicPayloadSanitizer())->sanitize($item['context']);
+                    if (is_array($structured)) {
+                        $entry['context'] = $structured;
+                    }
+                }
+                $safe[] = $entry;
             }
         }
 
         return $safe;
+    }
+
+    /** Existing-answer references should be resolved by the native provider, not rejected as a new tool intent. */
+    private function isContextualFollowUp(string $question, array $history): bool
+    {
+        if (! collect($history)->contains(static fn (array $item): bool => ($item['role'] ?? null) === 'assistant' && trim((string) ($item['content'] ?? '')) !== '')) {
+            return false;
+        }
+        $folded = mb_strtolower($question);
+
+        return preg_match('/\b(?:đề xuất|khuyến nghị|ý|mục|phương án|recommendation|option)\s+(?:thứ\s+)?(?:\d+|nhất|hai|ba|tư|bốn|năm|first|second|third|fourth|fifth)\b/iu', $folded) === 1
+            || preg_match('/\b(?:phân tích kỹ hơn|đào sâu|giải thích thêm|nói rõ hơn|more detail|go deeper|expand on)\b/iu', $folded) === 1;
     }
 
     private function positiveInt(mixed $value, string $field): int

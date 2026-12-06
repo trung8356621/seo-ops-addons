@@ -103,18 +103,20 @@ final class KeywordSemanticHandler
                 'Chức năng nhóm keyword chưa được cài trên hệ thống này.', 'KeywordGroupReadModel');
         }
         $model = app(KeywordGroupReadModel::class);
+        $language = $request->dataLanguage !== null && $request->dataLanguage !== 'all' ? $request->dataLanguage : null;
+        $variants = $language !== null ? [$language] : null;
         $asks = self::asksForUnassigned($request->message);
         if ($asks === 'topic') {
-            return $this->keywordsWithoutTopic($request->siteId);
+            return $this->keywordsWithoutTopic($request->siteId, $variants);
         }
-        $unassigned = $model->unassignedCount($request->siteId);
+        $unassigned = $model->unassignedCount($request->siteId, $variants, $language);
         if ($asks === 'group') {
-            return $this->presentUnassignedKeywords('group', $unassigned, $model->unassignedPage($request->siteId, BusinessAnswer::MAX_ROWS));
+            return $this->presentUnassignedKeywords('group', $unassigned, $model->unassignedPage($request->siteId, BusinessAnswer::MAX_ROWS, 0, $variants, $language));
         }
-        $page = $model->paginateGroups($request->siteId, 1, 50);
+        $page = $model->paginateGroups($request->siteId, 1, 50, $variants, $language);
 
         return $this->presentKeywordClusters(
-            $model->groupCount($request->siteId),
+            $model->groupCount($request->siteId, $variants, $language),
             $unassigned,
             array_values($page->items()),
         );
@@ -135,7 +137,7 @@ final class KeywordSemanticHandler
     }
 
     /** Site keywords with no Topic membership (seo_topic_keywords), one bounded page plus the exact total. */
-    private function keywordsWithoutTopic(int $siteId): AgentResponse
+    private function keywordsWithoutTopic(int $siteId, ?array $languageVariants): AgentResponse
     {
         // seo_topic_keywords lives on the keyword connection (SEO database), not the default one.
         $connection = app(KeywordUiInventoryQuery::class)->baseQuery($siteId, null)->getConnection();
@@ -144,7 +146,7 @@ final class KeywordSemanticHandler
                 'Topical Map chưa được cài trên hệ thống này.', 'seo_topic_keywords');
         }
         $assigned = $connection->table('seo_topic_keywords')->where('site_id', $siteId)->select('keyword_id');
-        $base = fn () => app(KeywordUiInventoryQuery::class)->baseQuery($siteId, null)->whereNotIn('id', $assigned);
+        $base = fn () => app(KeywordUiInventoryQuery::class)->baseQuery($siteId, $languageVariants)->whereNotIn('id', $assigned);
         $total = (int) $base()->count();
         $page = [];
         foreach ($base()->orderBy('phrase')->orderBy('id')->limit(BusinessAnswer::MAX_ROWS)->get(['id', 'phrase']) as $row) {

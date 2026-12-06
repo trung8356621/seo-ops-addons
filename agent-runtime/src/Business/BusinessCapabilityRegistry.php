@@ -141,6 +141,7 @@ final class BusinessCapabilityRegistry
             $context->role,
             (string) ($payload['message'] ?? ''),
             is_array($payload['parameters'] ?? null) ? $payload['parameters'] : [],
+            $scope->dataLanguage,
         );
         try {
             [$class, $method] = $capability->handler;
