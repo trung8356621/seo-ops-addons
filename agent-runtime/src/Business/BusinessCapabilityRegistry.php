@@ -30,6 +30,9 @@ final class BusinessCapabilityRegistry
      */
     private const ANALYTICAL_INTENT = '/\b(?:vì sao|tại sao|phân tích|so sánh|đề xuất|gợi ý|kế hoạch|chiến lược|ưu tiên|nguyên nhân|lý do|ảnh hưởng|áp dụng|cái nào|nên (?:viết|sửa|làm|xử lý|ưu tiên|tối ưu|cải thiện)|why|analy[sz]e|compare|recommend|prioriti[sz]e)\b/u';
 
+    /** Commands must stay on the execution/read-only-boundary path, never a deterministic read match. */
+    private const MUTATION_INTENT = '/\b(?:xóa|xoá|sửa|chỉnh sửa|cập nhật|thêm|tạo|đăng|publish|unpublish|delete|remove|edit|update|create|write)\b/u';
+
     /** @var array<string, BusinessCapability>|null */
     private static ?array $definitions = null;
 
@@ -66,7 +69,7 @@ final class BusinessCapabilityRegistry
     public static function match(string $message): ?BusinessCapability
     {
         $text = mb_strtolower(trim($message));
-        if ($text === '' || self::isAnalytical($text)) {
+        if ($text === '' || self::isAnalytical($text) || preg_match(self::MUTATION_INTENT, $text) === 1) {
             return null;
         }
         foreach (self::definitions() as $capability) {

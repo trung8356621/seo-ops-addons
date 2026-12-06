@@ -106,6 +106,9 @@ final class AgentBusinessCapabilityFrameworkTest extends TestCase
             'Từ khóa nào bị gắn cờ chất lượng?' => 'biz.keyword.quality',
             'Có bao nhiêu từ khóa chưa thuộc nhóm?' => 'biz.keyword.clusters',
             'Topic nào chưa có bài viết?' => 'biz.topic.gaps',
+            'Nhóm nào chưa có đủ bài viết?' => 'biz.topic.map',
+            'Which topic groups do not have enough articles?' => 'biz.topic.map',
+            'Topics nào đang thiếu content?' => 'biz.topic.map',
             'Bài nào có điểm SEO cao nhất?' => 'biz.onpage.high_score',
             'Bài nào thiếu meta description?' => 'biz.onpage.metadata',
             'Có trang mồ côi nào không?' => 'biz.link.orphans',
@@ -115,6 +118,8 @@ final class AgentBusinessCapabilityFrameworkTest extends TestCase
         foreach ($factual as $text => $key) {
             self::assertSame($key, BusinessCapabilityRegistry::match($text)?->key, $text);
         }
+
+        self::assertNull(BusinessCapabilityRegistry::match('Hãy xóa nhóm thiếu bài viết và chỉnh sửa các bài liên quan'));
 
         $analytical = [
             'Phân tích vì sao chất lượng từ khóa kém và đề xuất kế hoạch cải thiện',
