@@ -78,7 +78,8 @@ class SeoAccessKeywordsComposer
         if ($mentionedIn !== '') {
             return $this->mentions($siteId, $inventory, $mentionedIn);
         }
-        $queryBuilder = $inventory->baseQuery($siteId);
+        $language = trim((string) ($query['language'] ?? ''));
+        $queryBuilder = $inventory->baseQuery($siteId, $language !== '' && $language !== 'all' ? [$language] : null);
         $phrase = trim((string) ($query['phrase'] ?? ''));
         $keywordRef = trim((string) ($query['keyword_ref'] ?? ''));
         $mode = $query['search_mode'] ?? 'exact';
@@ -145,6 +146,7 @@ class SeoAccessKeywordsComposer
             'site_ref' => 'site:'.$siteId,
             'generated_at' => now()->toIso8601String(),
             'summary' => ['keyword_total' => $keywords->total()],
+            'data_language' => $language !== '' ? $language : null,
             'items' => $items,
             ...($lookup === null || $mode === 'contains' ? [] : ['lookup' => $lookup]),
             ...($candidates === null ? [] : ['contains_candidates' => $candidates]),

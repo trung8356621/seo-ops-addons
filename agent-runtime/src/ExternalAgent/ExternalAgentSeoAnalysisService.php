@@ -27,6 +27,7 @@ use Omnichannel\Addons\AgentRuntime\StructuredRag\DatasetPackageWriter;
 use Omnichannel\Addons\AgentRuntime\StructuredRag\EvidenceContextBuilder;
 use Omnichannel\Addons\AgentRuntime\StructuredRag\StructuredRagPipeline;
 use RuntimeException;
+use Omnichannel\Addons\WordPress\Services\SitePrimaryLanguageService;
 
 /**
  * External Agent SEO Analysis tools over the same retrieval stack as the Internal Agent:
@@ -88,13 +89,14 @@ final class ExternalAgentSeoAnalysisService implements ExternalAgentSeoAnalysisP
             throw new InvalidArgumentException('question is required (max 2000 characters).');
         }
         $siteId = $this->resolveSite($context, $arguments['site_id'] ?? null);
+        $dataLanguage = $this->resolveDataLanguage($siteId, $arguments['data_language'] ?? null);
         $includeEvidence = ($arguments['include_evidence'] ?? true) !== false;
         $language = preg_match('/[àáạảãâầấậẩẫăằắặẳẵèéẹẻẽêềếệểễìíịỉĩòóọỏõôồốộổỗơờớợởỡùúụủũưừứựửữỳýỵỷỹđ]/iu', $question) === 1 ? 'vi' : 'en';
 
         $coordinator = $this->coordinator ?? app(AgentTurnCoordinator::class);
         $result = $coordinator->prepareWithoutModel(
             (int) ($context->accountOwnerId() ?? 0),
-            AgentProjectScope::site($siteId),
+            AgentProjectScope::site($siteId, $dataLanguage),
             $question,
             $this->history($arguments['history'] ?? null),
         );
@@ -115,6 +117,7 @@ final class ExternalAgentSeoAnalysisService implements ExternalAgentSeoAnalysisP
 
         return $this->sanitize([
             'site_ref' => 'site:'.$siteId,
+            'data_language' => $dataLanguage,
             'routing' => $this->routingSummary($route, $result['status'], $result['mode']),
             'skill' => ImplicitSkillMap::forRoute($route),
             'context' => $contextOut['context'],
@@ -274,13 +277,23 @@ final class ExternalAgentSeoAnalysisService implements ExternalAgentSeoAnalysisP
     public function listSites(ExternalAgentContext $context): array
     {
         $ids = $this->accessibleSiteIds($context);
+        $languageService = app(SitePrimaryLanguageService::class);
         $sites = $ids === [] ? [] : Site::query()->whereIn('id', $ids)->orderBy('id')->get(['id', 'domain', 'status'])
-            ->map(static fn (Site $site): array => [
+            ->map(static function (Site $site) use ($languageService): array {
+                $primary = $languageService->resolvePrimaryLanguage($site);
+                $options = $languageService->hasPolylang($site) ? $languageService->syncedLanguageOptions($site) : [];
+                if ($primary !== null && ! isset($options[$primary])) {
+                    $options[$primary] = $languageService->primaryLanguageLabel($site, $primary) ?? strtoupper($primary);
+                }
+                return [
                 'site_id' => (int) $site->id,
                 'site_ref' => 'site:'.$site->id,
                 'domain' => (string) $site->domain,
                 'status' => $site->status,
-            ])->values()->all();
+                'primary_language' => $primary,
+                'languages' => array_map(static fn (string $code, string $label): array => ['code' => $code, 'label' => $label], array_keys($options), array_values($options)),
+                ];
+            })->values()->all();
 
         return ['sites' => $sites, 'connection_site_id' => $context->scopedSiteId(), 'total' => count($sites)];
     }
@@ -292,8 +305,10 @@ final class ExternalAgentSeoAnalysisService implements ExternalAgentSeoAnalysisP
             throw new InvalidArgumentException('resource must be one of: '.implode(', ', array_keys(self::RESOURCES)).'.');
         }
         $siteId = $this->resolveSite($context, $arguments['site_id'] ?? null);
+        $dataLanguage = $this->resolveDataLanguage($siteId, $arguments['data_language'] ?? null);
         [$capability, $entityType] = self::RESOURCES[$resource];
         $parameters = $this->parameters($resource, $entityType, $arguments);
+        $parameters['data_language'] = $dataLanguage;
         if ($resource === 'articles' && in_array($parameters['task'] ?? null, ['low_score', 'high_score'], true)) {
             $capability = 'seo_audit.worst_articles';
         }
@@ -309,7 +324,7 @@ final class ExternalAgentSeoAnalysisService implements ExternalAgentSeoAnalysisP
             $parameters['limit_explicit'] = true;
         }
 
-        $scope = AgentProjectScope::site($siteId);
+        $scope = AgentProjectScope::site($siteId, $dataLanguage);
         $decision = new RetrievalDecision(true, 'factual', $capability, [$capability], $resource, [$resource], $parameters, false, false, 'table', 'vi');
         $built = $this->context->build($this->retrieval->execute($decision, $scope));
         $source = $built->bundle->sources[0] ?? null;
@@ -317,6 +332,7 @@ final class ExternalAgentSeoAnalysisService implements ExternalAgentSeoAnalysisP
 
         return $this->sanitize([
             'site_ref' => 'site:'.$siteId,
+            'data_language' => $dataLanguage,
             'resource' => $resource,
             'capability' => $capability,
             'parameters' => $parameters,
@@ -331,6 +347,21 @@ final class ExternalAgentSeoAnalysisService implements ExternalAgentSeoAnalysisP
         ]);
     }
 
+    private function resolveDataLanguage(int $siteId, mixed $requested): string
+    {
+        $site = Site::query()->findOrFail($siteId);
+        $service = app(SitePrimaryLanguageService::class);
+        $primary = $service->resolvePrimaryLanguage($site);
+        $options = $service->hasPolylang($site) ? $service->syncedLanguageOptions($site) : [];
+        if ($primary !== null) $options[$primary] ??= $service->primaryLanguageLabel($site, $primary) ?? strtoupper($primary);
+        $language = is_string($requested) && trim($requested) !== '' ? strtolower(trim($requested)) : $primary;
+        if ($language === 'all') return 'all';
+        if ($language === null || ! isset($options[$language])) {
+            throw new InvalidArgumentException('data_language must be one of the languages configured for this website, or all.');
+        }
+        return $language;
+    }
+
     public function prepareContext(ExternalAgentContext $context, array $arguments): array
     {
         $question = is_string($arguments['question'] ?? null) ? trim($arguments['question']) : '';
@@ -338,7 +369,8 @@ final class ExternalAgentSeoAnalysisService implements ExternalAgentSeoAnalysisP
             throw new InvalidArgumentException('question is required (max 2000 characters).');
         }
         $siteId = $this->resolveSite($context, $arguments['site_id'] ?? null);
-        $result = $this->pipeline->prepare(AgentProjectScope::site($siteId), $question, $this->history($arguments['history'] ?? null))->toArray();
+        $dataLanguage = $this->resolveDataLanguage($siteId, $arguments['data_language'] ?? null);
+        $result = $this->pipeline->prepare(AgentProjectScope::site($siteId, $dataLanguage), $question, $this->history($arguments['history'] ?? null))->toArray();
         if (($arguments['include_model_input'] ?? false) !== true) {
             unset($result['model_input']);
         } elseif (is_array($result['model_input'] ?? null) && array_key_exists('export_text', $result['model_input'])) {
@@ -357,6 +389,7 @@ final class ExternalAgentSeoAnalysisService implements ExternalAgentSeoAnalysisP
             $understood = is_array($result['retrieval_parameters'] ?? null) ? $result['retrieval_parameters'] : [];
             $result['next_tool_arguments'] = array_filter([
                 'site_id' => $siteId,
+                'data_language' => $dataLanguage,
                 'status' => is_string($understood['status'] ?? null) ? $understood['status'] : null,
                 'limit' => isset($understood['limit_max']) ? (int) $understood['limit_max'] : null,
             ], static fn (mixed $value): bool => $value !== null);
@@ -364,6 +397,7 @@ final class ExternalAgentSeoAnalysisService implements ExternalAgentSeoAnalysisP
 
         return $this->sanitize([
             'site_ref' => 'site:'.$siteId,
+            'data_language' => $dataLanguage,
             ...$result,
             'runtime_metrics' => ['php_peak_memory_bytes' => memory_get_peak_usage(true)],
         ]);

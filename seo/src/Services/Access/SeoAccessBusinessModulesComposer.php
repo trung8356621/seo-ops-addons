@@ -102,6 +102,10 @@ final class SeoAccessBusinessModulesComposer
         $query = SeoArticle::query()
             ->where('site_id', $siteId)
             ->where('status', '!=', 'trash');
+        $language = trim((string) ($filters['language'] ?? ''));
+        if ($language !== '' && $language !== 'all') {
+            $query->where('language', $language);
+        }
         $status = trim((string) ($filters['status'] ?? ''));
         if ($status !== '') {
             $query->whereIn('status', ArticlePublicationStatus::storedValuesFor($status));
@@ -131,7 +135,7 @@ final class SeoAccessBusinessModulesComposer
             ->orderBy('id')
             ->offset($offset)
             ->limit($limit)
-            ->get(['id', 'site_id', 'title', 'slug', 'status', 'created_at', 'updated_at'])
+            ->get(['id', 'site_id', 'title', 'slug', 'status', 'language', 'created_at', 'updated_at'])
             ->map(static function (SeoArticle $article) use ($filters, $search): array {
                 $identity = [
                     'article_ref' => 'article:'.$article->id,
@@ -139,6 +143,7 @@ final class SeoAccessBusinessModulesComposer
                     'slug' => $article->slug,
                     'status' => ArticlePublicationStatus::canonical((string) $article->status),
                     'stored_status' => (string) $article->status,
+                    'language' => (string) $article->language,
                 ];
                 if ($search !== '') {
                     $identity['title_match'] = mb_strtolower(trim((string) $article->title)) === mb_strtolower($search) ? 'exact' : 'contains';

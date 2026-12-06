@@ -77,6 +77,7 @@ final class TemporarySeoAccessController
             'status' => $request->query('status'),
             'has_focus_article' => $request->query('has_focus_article'),
             'name' => $request->query('name'),
+            'language' => $request->query('language'),
         ];
 
         return $this->runReadSafely(
@@ -98,6 +99,7 @@ final class TemporarySeoAccessController
             'keyword_ref' => $request->query('keyword_ref'),
             'search_mode' => $request->query('search_mode'),
             'mentioned_in' => $request->query('mentioned_in'),
+            'language' => $request->query('language'),
         ]));
     }
 
@@ -178,6 +180,7 @@ final class TemporarySeoAccessController
             'projection' => $request->query('projection'),
             'search' => $request->query('search'),
             'offset' => $request->query('offset'),
+            'language' => $request->query('language'),
         ];
 
         return $this->runReadSafely(fn (): array => $this->business->articles(

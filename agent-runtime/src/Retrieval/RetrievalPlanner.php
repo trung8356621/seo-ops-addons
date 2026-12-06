@@ -26,7 +26,7 @@ final class RetrievalPlanner
 
         $steps = [];
         foreach ($decision->modules as $resource) {
-            $steps[] = $this->stepFor($resource, $decision);
+            $steps[] = $this->stepFor($resource, $decision, $scope);
         }
 
         return new RetrievalPlan(
@@ -37,11 +37,16 @@ final class RetrievalPlanner
         );
     }
 
-    private function stepFor(string $resource, RetrievalDecision $decision): RetrievalStep
+    private function stepFor(string $resource, RetrievalDecision $decision, AgentProjectScope $scope): RetrievalStep
     {
         $query = [];
         $topicRef = null;
         $articleRef = null;
+        $dataLanguage = $decision->parameters['data_language'] ?? $scope->dataLanguage;
+        if (is_string($dataLanguage) && $dataLanguage !== '' && $dataLanguage !== 'all'
+            && in_array($resource, ['articles', 'keyword_inventory', 'keywords', 'topics'], true)) {
+            $query['language'] = $dataLanguage;
+        }
         if (in_array($resource, ['gsc', 'content_projects'], true)) {
             $period = $decision->parameters['period'] ?? '';
             if (preg_match('/^\d{4}-\d{2}$/', $period) === 1) {

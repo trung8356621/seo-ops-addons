@@ -17,6 +17,7 @@ final readonly class AgentProjectScope
         public string $type,
         public ?int $siteId = null,
         public ?string $siteRef = null,
+        public ?string $dataLanguage = null,
     ) {}
 
     public static function global(): self
@@ -24,13 +25,13 @@ final readonly class AgentProjectScope
         return new self('global');
     }
 
-    public static function site(int $siteId): self
+    public static function site(int $siteId, ?string $dataLanguage = null): self
     {
         if ($siteId <= 0) {
             throw new InvalidArgumentException('Site scope requires a positive site id.');
         }
 
-        return new self('site', $siteId, 'site:'.$siteId);
+        return new self('site', $siteId, 'site:'.$siteId, $dataLanguage);
     }
 
     public static function assigned(): self
@@ -59,7 +60,7 @@ final readonly class AgentProjectScope
                 }
             }
 
-            return self::site($siteId);
+            return self::site($siteId, is_string($payload['data_language'] ?? null) ? $payload['data_language'] : null);
         }
 
         throw new InvalidArgumentException('Project scope type must be global, site, or assigned.');
@@ -96,6 +97,7 @@ final readonly class AgentProjectScope
             'type' => 'site',
             'site_id' => $this->siteId,
             'site_ref' => $this->siteRef,
+            'data_language' => $this->dataLanguage,
         ];
     }
 }
