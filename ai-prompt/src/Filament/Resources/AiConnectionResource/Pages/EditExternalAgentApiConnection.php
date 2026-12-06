@@ -10,6 +10,7 @@ use App\Api\ExternalAgent\ExternalAgentScopeCatalog;
 use App\Models\ExternalAgentConnection;
 use Filament\Actions\Action;
 use Filament\Forms;
+use Filament\Forms\Get;
 use Filament\Forms\Components\Actions\Action as FormInputAction;
 use Filament\Forms\Concerns\InteractsWithForms;
 use Filament\Forms\Contracts\HasForms;
@@ -172,17 +173,52 @@ class EditExternalAgentApiConnection extends ResourcePage implements HasForms
                             ])
                             ->required()
                             ->native(false),
+                        Forms\Components\Placeholder::make('audience_summary')
+                            ->label(__('seo-content-ai::filament.api_connections.external_agent_audience'))
+                            ->content(fn (): string => ($connection instanceof ExternalAgentConnection && $connection->isDesktopManager()
+                                ? __('seo-content-ai::filament.api_connections.external_agent_audience_desktop_manager')
+                                : __('seo-content-ai::filament.api_connections.external_agent_audience_external'))
+                                .' — '.__('seo-content-ai::filament.api_connections.external_agent_audience_locked')),
+                        Forms\Components\Select::make('site_mode')
+                            ->label(__('seo-content-ai::filament.api_connections.external_agent_site_mode'))
+                            ->options([
+                                'exclude' => __('seo-content-ai::filament.api_connections.external_agent_site_mode_exclude'),
+                                'include' => __('seo-content-ai::filament.api_connections.external_agent_site_mode_include'),
+                            ])
+                            ->live()
+                            ->visible(fn (): bool => $this->isDesktopManager())
+                            ->native(false),
+                        Forms\Components\Select::make('excluded_site_ids')
+                            ->label(__('seo-content-ai::filament.api_connections.external_agent_excluded_sites'))
+                            ->helperText(__('seo-content-ai::filament.api_connections.external_agent_excluded_sites_help'))
+                            ->multiple()
+                            ->options(fn (): array => $this->siteOptions())
+                            ->searchable()
+                            ->visible(fn (Get $get): bool => $this->isDesktopManager() && $get('site_mode') !== 'include')
+                            ->native(false),
                         Forms\Components\Select::make('site_id')
                             ->label(__('seo-content-ai::filament.api_connections.external_agent_site_scope'))
                             ->placeholder(__('seo-content-ai::filament.api_connections.external_agent_all_sites'))
                             ->options(fn (): array => $this->siteOptions())
                             ->searchable()
+                            ->visible(fn (Get $get): bool => ! $this->isDesktopManager() || $get('site_mode') === 'include')
                             ->native(false),
+                        Forms\Components\Checkbox::make('confirm_widen')
+                            ->label(__('seo-content-ai::filament.api_connections.external_agent_confirm_widen'))
+                            ->helperText(__('seo-content-ai::filament.api_connections.external_agent_confirm_widen_help'))
+                            ->visible(fn (): bool => $this->isDesktopManager())
+                            ->columnSpanFull(),
                         Forms\Components\CheckboxList::make('scopes')
                             ->label(__('seo-content-ai::filament.api_connections.external_agent_scopes'))
                             ->options(ExternalAgentScopeCatalog::labels())
-                            ->required()
+                            ->required(fn (): bool => ! $this->isDesktopManager())
+                            ->visible(fn (): bool => ! $this->isDesktopManager())
                             ->helperText(__('seo-content-ai::filament.api_connections.external_agent_scopes_help'))
+                            ->columnSpanFull(),
+                        Forms\Components\Placeholder::make('desktop_scopes_locked')
+                            ->label(__('seo-content-ai::filament.api_connections.external_agent_scopes'))
+                            ->content(__('seo-content-ai::filament.api_connections.external_agent_desktop_scopes_locked'))
+                            ->visible(fn (): bool => $this->isDesktopManager())
                             ->columnSpanFull(),
                     ])
                     ->columns(2),
@@ -279,15 +315,33 @@ class EditExternalAgentApiConnection extends ResourcePage implements HasForms
 
         $data = $this->form->getState();
         $siteId = isset($data['site_id']) && is_numeric($data['site_id']) ? (int) $data['site_id'] : null;
+        $manager = app(ExternalAgentConnectionManager::class);
 
         try {
-            $updated = app(ExternalAgentConnectionManager::class)->updateSettings(
-                connection: $connection,
-                name: (string) ($data['name'] ?? ''),
-                scopes: $data['scopes'] ?? [],
-                siteId: $siteId,
-                active: (string) ($data['status'] ?? 'inactive') === 'active',
-            );
+            if ($connection->isDesktopManager()) {
+                // Scopes stay read-only; the site rule changes through updateSiteRule (never widens silently).
+                $siteMode = (string) ($data['site_mode'] ?? 'exclude') === 'include' ? 'include' : 'exclude';
+                $updated = \Illuminate\Support\Facades\DB::transaction(function () use ($manager, $connection, $data, $siteId, $siteMode): ExternalAgentConnection {
+                    $ruled = $manager->updateSiteRule(
+                        connection: $connection,
+                        siteMode: $siteMode,
+                        excludedSiteIds: array_values(array_map('intval', (array) ($data['excluded_site_ids'] ?? []))),
+                        siteId: $siteMode === 'include' ? $siteId : null,
+                        allowWiden: (bool) ($data['confirm_widen'] ?? false),
+                    );
+                    $ruled->forceFill(['name' => trim((string) ($data['name'] ?? '')) ?: $ruled->name])->save();
+
+                    return $manager->setActive($ruled, (string) ($data['status'] ?? 'inactive') === 'active');
+                });
+            } else {
+                $updated = $manager->updateSettings(
+                    connection: $connection,
+                    name: (string) ($data['name'] ?? ''),
+                    scopes: $data['scopes'] ?? [],
+                    siteId: $siteId,
+                    active: (string) ($data['status'] ?? 'inactive') === 'active',
+                );
+            }
         } catch (\InvalidArgumentException $e) {
             Notification::make()
                 ->title($e->getMessage())
@@ -426,9 +480,19 @@ class EditExternalAgentApiConnection extends ResourcePage implements HasForms
             'revealed_api_key_display' => (string) ($this->revealedApiKey ?? ''),
             'name' => (string) $connection->name,
             'status' => (string) $connection->status,
-            'site_id' => $connection->site_id,
+            'site_id' => $connection->isExcludeMode() ? null : $connection->site_id,
+            'site_mode' => $connection->siteMode(),
+            'excluded_site_ids' => $connection->excludedSiteIdList(),
+            'confirm_widen' => false,
             'scopes' => $connection->scopeList(),
         ]);
+    }
+
+    private function isDesktopManager(): bool
+    {
+        $connection = $this->resolveConnection($this->recordId);
+
+        return $connection instanceof ExternalAgentConnection && $connection->isDesktopManager();
     }
 
     /**

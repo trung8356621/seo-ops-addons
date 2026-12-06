@@ -195,14 +195,30 @@ class CreateAiConnection extends SeoCreateRecord
             : null;
 
         try {
-            $created = app(\App\Api\ExternalAgent\ExternalAgentConnectionManager::class)->create(
-                name: (string) ($data['name'] ?? 'External Agent'),
-                scopes: $data['external_agent_scopes'] ?? \App\Api\ExternalAgent\ExternalAgentScopeCatalog::defaultScopes(),
-                userId: $userId,
-                accountOwnerId: $ownerId,
-                siteId: $siteId,
-                active: (string) ($data['external_agent_status'] ?? 'active') === 'active',
-            );
+            $manager = app(\App\Api\ExternalAgent\ExternalAgentConnectionManager::class);
+            if ((string) ($data['external_agent_audience'] ?? 'external') === 'desktop_manager' && $userId !== null) {
+                // Native Desktop Manager: read-only, Manager-or-above creator, include/exclude site rule.
+                $siteMode = (string) ($data['external_agent_site_mode'] ?? 'exclude') === 'include' ? 'include' : 'exclude';
+                $created = $manager->createDesktopManager(
+                    name: (string) ($data['name'] ?? 'Desktop Manager'),
+                    userId: $userId,
+                    siteMode: $siteMode,
+                    excludedSiteIds: array_values(array_map('intval', (array) ($data['external_agent_excluded_site_ids'] ?? []))),
+                    siteId: $siteMode === 'include' ? $siteId : null,
+                );
+                if ((string) ($data['external_agent_status'] ?? 'active') !== 'active') {
+                    $created['connection'] = $manager->setActive($created['connection'], false);
+                }
+            } else {
+                $created = $manager->create(
+                    name: (string) ($data['name'] ?? 'External Agent'),
+                    scopes: $data['external_agent_scopes'] ?? \App\Api\ExternalAgent\ExternalAgentScopeCatalog::defaultScopes(),
+                    userId: $userId,
+                    accountOwnerId: $ownerId,
+                    siteId: $siteId,
+                    active: (string) ($data['external_agent_status'] ?? 'active') === 'active',
+                );
+            }
         } catch (\InvalidArgumentException $e) {
             Notification::make()
                 ->title($e->getMessage())

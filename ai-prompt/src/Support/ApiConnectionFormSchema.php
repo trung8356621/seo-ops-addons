@@ -441,18 +441,53 @@ final class ApiConnectionFormSchema
                                     __('seo-content-ai::filament.api_connections.copy_failed'),
                                 ))
                         ),
+                    Forms\Components\Select::make('external_agent_audience')
+                        ->label(__('seo-content-ai::filament.api_connections.external_agent_audience'))
+                        ->options([
+                            'external' => __('seo-content-ai::filament.api_connections.external_agent_audience_external'),
+                            'desktop_manager' => __('seo-content-ai::filament.api_connections.external_agent_audience_desktop_manager'),
+                        ])
+                        ->default('external')
+                        ->live()
+                        ->helperText(__('seo-content-ai::filament.api_connections.external_agent_audience_help'))
+                        ->native(false),
+                    Forms\Components\Select::make('external_agent_site_mode')
+                        ->label(__('seo-content-ai::filament.api_connections.external_agent_site_mode'))
+                        ->options([
+                            'exclude' => __('seo-content-ai::filament.api_connections.external_agent_site_mode_exclude'),
+                            'include' => __('seo-content-ai::filament.api_connections.external_agent_site_mode_include'),
+                        ])
+                        ->default('exclude')
+                        ->live()
+                        ->visible(fn (Get $get): bool => $get('external_agent_audience') === 'desktop_manager')
+                        ->native(false),
+                    Forms\Components\Select::make('external_agent_excluded_site_ids')
+                        ->label(__('seo-content-ai::filament.api_connections.external_agent_excluded_sites'))
+                        ->helperText(__('seo-content-ai::filament.api_connections.external_agent_excluded_sites_help'))
+                        ->multiple()
+                        ->options(fn (): array => self::accessibleSiteOptions())
+                        ->searchable()
+                        ->visible(fn (Get $get): bool => $get('external_agent_audience') === 'desktop_manager' && $get('external_agent_site_mode') !== 'include')
+                        ->native(false),
                     Forms\Components\Select::make('external_agent_site_id')
                         ->label(__('seo-content-ai::filament.api_connections.external_agent_site_scope'))
                         ->placeholder(__('seo-content-ai::filament.api_connections.external_agent_all_sites'))
                         ->options(fn (): array => self::accessibleSiteOptions())
                         ->searchable()
+                        ->visible(fn (Get $get): bool => $get('external_agent_audience') !== 'desktop_manager' || $get('external_agent_site_mode') === 'include')
                         ->native(false),
                     Forms\Components\CheckboxList::make('external_agent_scopes')
                         ->label(__('seo-content-ai::filament.api_connections.external_agent_scopes'))
                         ->options(\App\Api\ExternalAgent\ExternalAgentScopeCatalog::labels())
                         ->default(\App\Api\ExternalAgent\ExternalAgentScopeCatalog::defaultScopes())
-                        ->required(fn (Get $get): bool => ApiConnectionProviders::isExternalAgent($get('provider')))
+                        ->required(fn (Get $get): bool => ApiConnectionProviders::isExternalAgent($get('provider')) && $get('external_agent_audience') !== 'desktop_manager')
+                        ->visible(fn (Get $get): bool => $get('external_agent_audience') !== 'desktop_manager')
                         ->helperText(__('seo-content-ai::filament.api_connections.external_agent_scopes_help'))
+                        ->columnSpanFull(),
+                    Forms\Components\Placeholder::make('external_agent_desktop_scopes_locked')
+                        ->label(__('seo-content-ai::filament.api_connections.external_agent_scopes'))
+                        ->content(__('seo-content-ai::filament.api_connections.external_agent_desktop_scopes_locked'))
+                        ->visible(fn (Get $get): bool => $get('external_agent_audience') === 'desktop_manager')
                         ->columnSpanFull(),
                     Forms\Components\Select::make('external_agent_status')
                         ->label(__('seo-content-ai::filament.ai_connection.status'))
