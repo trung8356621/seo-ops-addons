@@ -106,9 +106,6 @@ final class AgentBusinessCapabilityFrameworkTest extends TestCase
             'Từ khóa nào bị gắn cờ chất lượng?' => 'biz.keyword.quality',
             'Có bao nhiêu từ khóa chưa thuộc nhóm?' => 'biz.keyword.clusters',
             'Topic nào chưa có bài viết?' => 'biz.topic.gaps',
-            'Nhóm nào chưa có đủ bài viết?' => 'biz.topic.map',
-            'Which topic groups do not have enough articles?' => 'biz.topic.map',
-            'Topics nào đang thiếu content?' => 'biz.topic.map',
             'Bài nào có điểm SEO cao nhất?' => 'biz.onpage.high_score',
             'Bài nào thiếu meta description?' => 'biz.onpage.metadata',
             'Có trang mồ côi nào không?' => 'biz.link.orphans',
@@ -137,6 +134,18 @@ final class AgentBusinessCapabilityFrameworkTest extends TestCase
             self::assertNull(BusinessCapabilityRegistry::match($text), $text);
             self::assertStringStartsNotWith('biz.', (string) $router->route($text)->capability, $text);
         }
+    }
+
+    #[Test]
+    public function coverage_gap_variants_use_the_language_filtered_read_capability_and_mutations_do_not(): void
+    {
+        $evaluator = $this->createMock(WeightedRouteEvaluator::class);
+        $evaluator->expects($this->never())->method('evaluate');
+        $router = new LocalAgentToolRouter($evaluator, new SemanticRoutingConfig());
+        foreach (['Nhóm nào chưa có đủ bài viết?', 'Which topic groups do not have enough articles?', 'Topics nào đang thiếu content?'] as $text) {
+            self::assertSame('keywords.landscape', $router->route($text)->capability, $text);
+        }
+        self::assertNull($router->deterministicRouteV1('Hãy xóa nhóm thiếu bài viết và chỉnh sửa các bài liên quan'));
     }
 
     #[Test]

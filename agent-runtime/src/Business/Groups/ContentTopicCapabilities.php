@@ -27,7 +27,7 @@ final class ContentTopicCapabilities
                 'Topical Map overview',
                 'Topical Map: Topics with keyword and article counts, coverage, status, tags.',
                 'topics',
-                '/topical map|bản đồ (?:chủ đề|topic)|(?:nhóm|cụm|chủ đề|topics?|groups?|content areas?).{0,40}(?:thiếu|chưa đủ|không đủ|chưa có đủ|not enough|do not have enough|does not have enough|insufficient|lacking|too few|needs? more).{0,30}(?:bài|bài viết|nội dung|articles?|posts?|content)|(?:nhóm|cụm|chủ đề|topics?|groups?|content areas?).{0,30}(?:bài|bài viết|nội dung|articles?|posts?|content).{0,30}(?:thiếu|chưa đủ|không đủ|not enough|insufficient|lacking|too few)/u',
+                '/topical map|bản đồ (?:chủ đề|topic)/u',
                 ['CP02'],
                 [ContentTopicHandler::class, 'topicalMap'],
             ),

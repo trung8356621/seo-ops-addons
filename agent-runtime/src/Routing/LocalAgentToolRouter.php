@@ -62,7 +62,7 @@ final class LocalAgentToolRouter
             return $this->workRoute('work.stats');
         }
 
-        return $this->businessCapabilityRoute($message);
+        return $this->contentCoverageRoute($message) ?? $this->businessCapabilityRoute($message);
     }
 
     /** @param array<string, mixed> $decision */
@@ -133,6 +133,11 @@ final class LocalAgentToolRouter
         $work = $this->workStatsRoute($message);
         if ($work instanceof LocalToolRoute) {
             return $work;
+        }
+
+        $coverage = $this->contentCoverageRoute($message);
+        if ($coverage instanceof LocalToolRoute) {
+            return $coverage;
         }
 
         $business = $this->businessCapabilityRoute($message);
@@ -267,6 +272,26 @@ final class LocalAgentToolRouter
             [],
             ['operation' => $capability->key, 'catalog_ids' => $capability->catalogIds],
         );
+    }
+
+    /** Coverage-gap questions are reads of the language-filtered Keyword Landscape, never mutations. */
+    private function contentCoverageRoute(string $message): ?LocalToolRoute
+    {
+        $folded = InputNormalizer::fold($message);
+        $hasSubject = preg_match('/\b(?:nhom|cum|chu de|topics?|groups?|mang|linh vuc|content areas?)\b/u', $folded) === 1;
+        $hasContent = preg_match('/\b(?:bai|bai viet|noi dung|articles?|posts?|content)\b/u', $folded) === 1;
+        $hasGap = preg_match('/\b(?:thieu|chua du|khong du|chua co du|khong co du|not enough|do not have enough|does not have enough|insufficient|missing|lacks?|lacking|too few|needs? more)\b/u', $folded) === 1;
+        $hasMutation = preg_match('/\b(?:xóa|xoá|sửa|chỉnh sửa|cập nhật|thêm|tạo|đăng|publish|unpublish|delete|remove|edit|update|create|write)\b/u', mb_strtolower($message)) === 1;
+        if (! $hasSubject || ! $hasContent || ! $hasGap || $hasMutation) {
+            return null;
+        }
+        if (! AgentCapabilityCatalog::known('keywords.landscape') || ! AgentCapabilityCatalog::isAvailable('keywords.landscape')
+            || ! $this->authority->accepts('keywords.landscape')) {
+            return null;
+        }
+
+        return new LocalToolRoute('confident', 'keywords.landscape', 1.0, true, [], 'deterministic', 'READ', 'keywords', null, false, [],
+            ['operation' => 'keywords.landscape', 'coverage_read' => true]);
     }
 
     /** @param array<string, mixed> $result */
