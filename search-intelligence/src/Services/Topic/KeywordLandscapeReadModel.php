@@ -12,6 +12,7 @@ use Omnichannel\Addons\SearchIntelligence\Services\KeywordIntelligence\SkipKeywo
 use Omnichannel\Addons\SearchIntelligence\Support\KeywordQuality\KeywordQualityTopicFilter;
 use Omnichannel\Addons\SearchIntelligence\Services\Topic\Dto\KeywordLandscape;
 use Omnichannel\Addons\SearchIntelligence\Services\Topic\Dto\KeywordLandscapeTopic;
+use Omnichannel\Addons\SearchIntelligence\Support\KeywordWorkspace\KeywordUiInventoryQuery;
 
 /**
  * Canonical site-level Keyword Landscape (Keyword MCP type-1).
@@ -41,7 +42,7 @@ final class KeywordLandscapeReadModel
         return $this->mcpSkip ?? app(SkipKeywordFromMcpService::class);
     }
 
-    public function forSite(int $siteId, bool $includeDna = true): KeywordLandscape
+    public function forSite(int $siteId, bool $includeDna = true, ?array $languageVariants = null): KeywordLandscape
     {
         if ($siteId <= 0 || ! TopicReclusterService::tablesReady()) {
             return new KeywordLandscape($siteId, [], null);
@@ -66,6 +67,29 @@ final class KeywordLandscapeReadModel
         /** @var list<int> $topicIds */
         $topicIds = $topics->pluck('id')->map(static fn ($id): int => (int) $id)->all();
         $excludedKeywordIds = $this->mcpExcludedKeywordIdsForTopics($siteId, $topicIds);
+        if ($languageVariants !== null && $languageVariants !== []) {
+            $includedKeywordIds = app(KeywordUiInventoryQuery::class)->keywordIds($siteId, $languageVariants);
+            $memberships = SeoTopicKeyword::query()
+                ->where('site_id', $siteId)
+                ->whereIn('topic_id', $topicIds)
+                ->get(['topic_id', 'keyword_id']);
+            $included = array_fill_keys($includedKeywordIds, true);
+            $languageTopicIds = [];
+            foreach ($memberships as $membership) {
+                $keywordId = (int) $membership->keyword_id;
+                if (isset($included[$keywordId])) {
+                    $languageTopicIds[(int) $membership->topic_id] = true;
+                } else {
+                    $excludedKeywordIds[] = $keywordId;
+                }
+            }
+            $excludedKeywordIds = array_values(array_unique($excludedKeywordIds));
+            $topics = $topics->filter(static fn (SeoTopic $topic): bool => isset($languageTopicIds[(int) $topic->id]))->values();
+            $topicIds = array_keys($languageTopicIds);
+            if ($topicIds === []) {
+                return new KeywordLandscape($siteId, [], null);
+            }
+        }
         $articleCounts = $this->articleCounter->countForTopics($siteId, $topicIds, $excludedKeywordIds);
         $shares = $this->shareCalculator->percentages($articleCounts);
         $tagMetrics = $this->tagMetrics->forTopics($siteId, $topicIds, $articleCounts, $excludedKeywordIds);
@@ -124,13 +148,13 @@ final class KeywordLandscapeReadModel
         return new KeywordLandscape($siteId, array_values($rows), $sourceUpdatedAt);
     }
 
-    public function findTopic(int $siteId, int $topicId, bool $includeDna = true): ?KeywordLandscapeTopic
+    public function findTopic(int $siteId, int $topicId, bool $includeDna = true, ?array $languageVariants = null): ?KeywordLandscapeTopic
     {
         if ($siteId <= 0 || $topicId <= 0) {
             return null;
         }
 
-        $landscape = $this->forSite($siteId, $includeDna);
+        $landscape = $this->forSite($siteId, $includeDna, $languageVariants);
 
         return $landscape->findById($topicId);
     }

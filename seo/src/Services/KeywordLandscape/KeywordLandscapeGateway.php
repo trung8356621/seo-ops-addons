@@ -35,14 +35,14 @@ final class KeywordLandscapeGateway
         private readonly KeywordLandscapeReadModel $readModel,
     ) {}
 
-    public function forSite(int $siteId, bool $includeDna = true): KeywordLandscape
+    public function forSite(int $siteId, bool $includeDna = true, ?array $languageVariants = null): KeywordLandscape
     {
-        return $this->readModel->forSite($siteId, $includeDna);
+        return $this->readModel->forSite($siteId, $includeDna, $languageVariants);
     }
 
-    public function findTopic(int $siteId, int $topicId, bool $includeDna = true): ?KeywordLandscapeTopic
+    public function findTopic(int $siteId, int $topicId, bool $includeDna = true, ?array $languageVariants = null): ?KeywordLandscapeTopic
     {
-        return $this->readModel->findTopic($siteId, $topicId, $includeDna);
+        return $this->readModel->findTopic($siteId, $topicId, $includeDna, $languageVariants);
     }
 
     public function sourceUpdatedAt(int $siteId): ?string

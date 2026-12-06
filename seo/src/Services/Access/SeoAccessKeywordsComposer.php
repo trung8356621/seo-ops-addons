@@ -326,7 +326,9 @@ class SeoAccessKeywordsComposer
         $name = $this->optionalStringFilter($query, 'name');
 
         // Landscape list stays compact — DNA belongs to Topic Detail.
-        $dto = $this->landscape->forSite($siteId, false);
+        $language = trim((string) ($query['language'] ?? ''));
+        $languageVariants = $language !== '' && $language !== 'all' ? [$language] : null;
+        $dto = $this->landscape->forSite($siteId, false, $languageVariants);
         $topics = $dto->topics;
 
         if ($coverage !== null) {
@@ -384,6 +386,7 @@ class SeoAccessKeywordsComposer
             'site_ref' => 'site:'.$siteId,
             'generated_at' => now()->toIso8601String(),
             'source_updated_at' => $dto->sourceUpdatedAt,
+            'data_language' => $language !== '' ? $language : null,
             'summary' => [
                 'topic_count' => $dto->topicCount(),
                 'coverage_counts' => $coverageCounts,
