@@ -26,12 +26,10 @@ use Omnichannel\Addons\Content\Services\ArticleWritingExecutionService;
 use Omnichannel\Addons\Content\Support\ArticleGenerationSourceResult;
 use Omnichannel\Addons\ContentProjects\Models\SeoProjectTask;
 use Omnichannel\Addons\ContentProjects\Services\ArticleGenerationInputResolver;
-use Omnichannel\Addons\ContentProjects\Support\ContentProject\ContentProjectGenerationKeyword;
+use Omnichannel\Addons\ContentProjects\Services\ContentProject\ContentProjectRewriteKeywordCanonicalizer;
 use Omnichannel\Addons\ContentProjects\Support\ContentProject\ContentProjectItemIdentity;
 use Omnichannel\Addons\ContentProjects\Support\ContentProject\ContentProjectTaskCanonicalInputBuilder;
 use Omnichannel\Addons\ContentProjects\Support\SpecializedWorkflow\FaqOutlineRequestInstruction;
-use Omnichannel\Addons\SearchFoundation\Models\Keyword;
-use Omnichannel\Addons\Seo\Services\SeoAnalyzerService;
 
 /**
  * Prepares prompt inputs for the External Agent with the SAME builders the internal Generator uses,
@@ -50,8 +48,8 @@ use Omnichannel\Addons\Seo\Services\SeoAnalyzerService;
  *  - Dry compile:     PromptRunnerService::compilePrompt (no provider call).
  *
  * Read-only: resolver repairs (post_type recheck, article link reconcile) run inside a rolled-back
- * SEO-DB transaction; the WordPress keyword push of ContentProjectRewriteKeywordCanonicalizer is NOT
- * executed (only its keyword selection is mirrored).
+ * SEO-DB transaction; the local keyword persistence of ContentProjectRewriteKeywordCanonicalizer is NOT
+ * executed (only its side-effect-free selectTarget() is shared).
  */
 final class ExternalAgentGenerationInputService
 {
@@ -131,6 +129,9 @@ final class ExternalAgentGenerationInputService
         } catch (\Throwable $e) {
             return ['variables' => [], 'article' => $article, 'site_id' => (int) $article->site_id, 'task_type' => null, 'error' => $e->getMessage()];
         }
+        // Same canonical subject builder as project tasks (an existing article is a rewrite subject): the
+        // Outline and Vocabulary {{input}} is the canonical item input (ExternalAgentPromptMcpService contract).
+        $variables = ContentProjectTaskCanonicalInputBuilder::stamp($variables, SeoProjectTask::TYPE_REWRITE);
 
         return ['variables' => $variables, 'article' => $article, 'site_id' => (int) $article->site_id, 'task_type' => null, 'error' => null];
     }
@@ -509,7 +510,7 @@ final class ExternalAgentGenerationInputService
     }
 
     /**
-     * Mirrors ContentProjectRewriteKeywordCanonicalizer's keyword selection WITHOUT its WordPress push.
+     * Uses ContentProjectRewriteKeywordCanonicalizer::selectTarget() WITHOUT its local keyword persistence.
      *
      * @param  array<string, mixed>  $variables
      * @return array<string, mixed>
@@ -519,19 +520,11 @@ final class ExternalAgentGenerationInputService
         if ($type !== SeoProjectTask::TYPE_REWRITE || ! $article instanceof SeoArticle) {
             return $variables;
         }
-        $projectKeyword = ContentProjectGenerationKeyword::effective($task);
-        if ($projectKeyword !== '') {
-            $target = Keyword::preparePhraseForStorage($projectKeyword);
-        } else {
-            try {
-                $article->loadMissing(['articleMetas', 'site']);
-                $target = ContentProjectItemIdentity::normalize(app(SeoAnalyzerService::class)->resolveFocusKeywordForArticle($article));
-            } catch (\Throwable) {
-                $target = '';
-            }
-            if ($target === '') {
-                $target = ContentProjectItemIdentity::normalize($article->title !== null ? (string) $article->title : null);
-            }
+        try {
+            $article->loadMissing(['articleMetas', 'site']);
+            $target = app(ContentProjectRewriteKeywordCanonicalizer::class)->selectTarget($task, $article);
+        } catch (\Throwable) {
+            $target = ContentProjectItemIdentity::normalize($article->title !== null ? (string) $article->title : null);
         }
         if ($target !== '') {
             $variables['focus_keyword'] = $target;

@@ -121,9 +121,14 @@ final class ExternalAgentCtaContractTest extends TestCase
         self::assertStringContainsString('CTA_PLAN_CHANGED', $svc);
         self::assertStringContainsString("['no_placement', 'already_applied']", $svc);
         self::assertStringNotContainsString('->generate(', substr($svc, (int) strpos($svc, 'private function compileCta('), 2500));
-        // schema: still the same 8 Content Project tools, specialized.cta added (read-only seo.* tools are listed separately).
+        // schema: still the same 8 Content Project tools, specialized.cta added. Read-only seo.* tools (seo.intent_route,
+        // seo.site_list, seo.data_read, ...) are separate definitions behind the seo:analysis:read scope and not counted here.
         $contentProjectTools = substr($mcp, 0, (int) strpos($mcp, 'private function seoAnalysisToolDefinitions('));
-        self::assertSame(8, substr_count($contentProjectTools, "'name' => '") - substr_count($contentProjectTools, "'name' => '$"));
+        $named = substr_count($contentProjectTools, "'name' => '") - substr_count($contentProjectTools, "'name' => '$");
+        self::assertSame(8, $named - substr_count($contentProjectTools, "'name' => 'seo."));
+        foreach (['connection.ping', 'prompt.get', 'project.object_info', 'project.object_item', 'article.single', 'prompt.step_input', 'article.result_write', 'project.item_skip'] as $tool) {
+            self::assertStringContainsString("'name' => '{$tool}'", $contentProjectTools);
+        }
         self::assertStringContainsString("'enum' => ['completed', 'failed', 'not_applicable']", $mcp);
     }
 }
