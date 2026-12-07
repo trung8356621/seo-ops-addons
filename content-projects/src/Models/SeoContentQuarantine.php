@@ -1,0 +1,34 @@
+<?php
+
+declare(strict_types=1);
+
+namespace Omnichannel\Addons\ContentProjects\Models;
+
+use Illuminate\Database\Eloquent\Model;
+
+/** Persistent Content Planning exclusion: canonical identity = website + object (independent of Project / Plan). */
+class SeoContentQuarantine extends Model
+{
+    public const TYPE_ARTICLE = 'article';
+
+    public const TYPE_KEYWORD = 'keyword';
+
+    public const SOURCE_SEO_AUDIT = 'seo_audit';
+
+    public const SOURCE_CONTENT_PLAN = 'content_plan';
+
+    public const SOURCE_MIGRATION = 'migration';
+
+    protected $connection = 'omi_seo_ai';
+
+    protected $table = 'seo_content_quarantines';
+
+    protected $guarded = [];
+
+    protected $casts = [
+        'site_id' => 'integer',
+        'object_id' => 'integer',
+        'content_plan_id' => 'integer',
+        'created_by' => 'integer',
+    ];
+}

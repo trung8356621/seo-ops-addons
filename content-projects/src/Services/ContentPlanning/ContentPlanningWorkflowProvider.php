@@ -1,0 +1,140 @@
+<?php
+
+declare(strict_types=1);
+
+namespace Omnichannel\Addons\ContentProjects\Services\ContentPlanning;
+
+use App\Api\ExternalAgent\Contracts\ExternalAgentManagerActor;
+use App\Api\ExternalAgent\Contracts\ExternalAgentManagerWorkflowProvider;
+use App\Models\User;
+use Omnichannel\Addons\ContentProjects\Models\SeoContentPlan;
+use Omnichannel\Addons\ContentProjects\Services\ContentProjectWriterMonthlyCapacityService;
+
+/**
+ * SEO-OPS business workflows for the Native Manager API (/manager/workflows/{workflow}/{action}).
+ * The client (Core) is product-neutral: it authenticates, re-verifies Manager-or-above and passes the effective
+ * website scope. Every action here re-checks website membership against that scope.
+ */
+final class ContentPlanningWorkflowProvider implements ExternalAgentManagerWorkflowProvider
+{
+    public function __construct(
+        private readonly ContentPlanCandidateService $candidates,
+        private readonly ContentPlanService $plans,
+        private readonly ContentPlanPublisher $publisher,
+        private readonly ContentQuarantineService $quarantine,
+        private readonly InternalLinkPoolService $pool,
+        private readonly SeoAuditDesktopService $seoAudit,
+    ) {}
+
+    public function workflows(): array
+    {
+        return ['content-plans', 'quarantine', 'link-pool', 'seo-audit'];
+    }
+
+    public function handle(string $workflow, string $action, string $method, array $input, ExternalAgentManagerActor $actor): array
+    {
+        $key = $workflow.'.'.$action;
+        $write = $method !== 'GET';
+        $routes = [
+            'content-plans.stats' => false, 'content-plans.list' => false, 'content-plans.show' => false, 'content-plans.history' => false, 'content-plans.writers' => false,
+            'content-plans.create' => true, 'content-plans.ideas' => true, 'content-plans.edit' => true, 'content-plans.exclude' => true, 'content-plans.include' => true,
+            'content-plans.quarantine' => true, 'content-plans.cancel' => true, 'content-plans.publish' => true,
+            'quarantine.list' => false, 'quarantine.add' => true, 'quarantine.restore' => true,
+            'link-pool.list' => false, 'link-pool.candidates' => false, 'link-pool.replenish' => true, 'link-pool.match-plan' => true,
+            'link-pool.match-tasks' => true, 'link-pool.unmatch' => true, 'link-pool.verify' => true,
+            'seo-audit.overview' => false, 'seo-audit.drafts' => false, 'seo-audit.edit' => true, 'seo-audit.review' => true,
+            'seo-audit.remove' => true, 'seo-audit.publish' => true,
+        ];
+        if (! array_key_exists($key, $routes)) {
+            return $this->error(404, 'unknown_action', 'Unknown workflow action.');
+        }
+        if ($routes[$key] !== $write) {
+            return $this->error(405, 'method_not_allowed', $routes[$key] ? 'Use POST.' : 'Use GET.');
+        }
+
+        $siteIds = $actor->siteIds;
+        $siteId = $this->siteId($input);
+        $needsSite = ! in_array($key, ['content-plans.list', 'content-plans.show', 'content-plans.ideas', 'content-plans.edit', 'content-plans.exclude', 'content-plans.include', 'content-plans.quarantine', 'content-plans.cancel', 'content-plans.publish', 'content-plans.writers', 'quarantine.list', 'link-pool.match-plan', 'seo-audit.overview', 'seo-audit.drafts', 'seo-audit.edit', 'seo-audit.review', 'seo-audit.remove', 'seo-audit.publish'], true);
+        if ($siteId !== null && ! in_array($siteId, $siteIds, true)) {
+            return $this->error(403, 'external_agent_site_scope_denied', 'Requested site is outside this connection scope.');
+        }
+        if ($needsSite && $siteId === null) {
+            return $this->error(422, 'site_required', 'site_id is required.');
+        }
+        $lang = isset($input['data_language']) ? (string) $input['data_language'] : null;
+        $uid = $actor->userId;
+
+        $plan = null;
+        if (str_starts_with($key, 'content-plans.') && ! in_array($action, ['stats', 'list', 'history', 'create', 'writers'], true)
+            || $key === 'link-pool.match-plan') {
+            $plan = $this->plans->find((string) ($input['plan_ref'] ?? ''), $siteIds);
+            if (! $plan instanceof SeoContentPlan) {
+                return $this->error(404, 'plan_not_found', 'Content Plan not found in your websites.');
+            }
+        }
+
+        return match ($key) {
+            'content-plans.stats' => $this->ok(['stats' => $this->candidates->stats($siteId, $lang, (string) ($input['article_scope'] ?? '')),
+                'allocation' => isset($input['count']) ? $this->candidates->allocation($siteId, $lang, (string) ($input['article_scope'] ?? ''), (int) $input['count'], (int) ($input['rewrite_percent'] ?? 50)) : null]),
+            'content-plans.list' => $this->ok(['plans' => $this->plans->list($siteIds, $siteId, (int) ($input['limit'] ?? 50))]),
+            'content-plans.show' => $this->ok(['plan' => $this->plans->present($plan), 'history' => $this->plans->history((int) $plan->site_id, $plan->items()->get()->map->ref()->all(), (int) $plan->id)]),
+            'content-plans.history' => $this->ok(['history' => $this->plans->history($siteId, array_slice((array) ($input['refs'] ?? []), 0, 500))]),
+            'content-plans.writers' => $this->ok(['writers' => app(ContentProjectWriterMonthlyCapacityService::class)->writerSelectorPayload(((string) ($input['month'] ?? now()->format('Y-m'))).'-01')]),
+            'content-plans.create' => $this->plans->create($siteId, $input, $uid),
+            'content-plans.ideas' => $this->plans->saveIdeas($plan, array_values((array) ($input['ideas'] ?? [])), ($input['regen'] ?? false) === true, array_values((array) ($input['skill_versions'] ?? []))),
+            'content-plans.edit' => $this->plans->editItem($plan, (string) ($input['ref'] ?? ''), (array) ($input['fields'] ?? [])),
+            'content-plans.exclude' => $this->plans->setExcluded($plan, array_values((array) ($input['refs'] ?? [])), true),
+            'content-plans.include' => $this->plans->setExcluded($plan, array_values((array) ($input['refs'] ?? [])), false),
+            'content-plans.quarantine' => $this->plans->quarantineItems($plan, array_values((array) ($input['refs'] ?? [])), isset($input['reason']) ? (string) $input['reason'] : null, $uid),
+            'content-plans.cancel' => $this->plans->cancel($plan),
+            'content-plans.publish' => $this->publisher->publish($plan, (string) ($input['month'] ?? ''), array_values((array) ($input['writer_ids'] ?? [])), $uid),
+
+            'quarantine.list' => $this->ok($this->quarantine->list($siteId !== null ? [$siteId] : $siteIds, isset($input['object_type']) ? (string) $input['object_type'] : null, (int) ($input['page'] ?? 1), (int) ($input['per_page'] ?? 50))),
+            'quarantine.add' => $this->ok($this->quarantine->quarantine($siteId, (string) ($input['object_type'] ?? 'article'), array_values((array) ($input['ids'] ?? [])), isset($input['reason']) ? (string) $input['reason'] : null, $uid)),
+            'quarantine.restore' => $this->ok($this->quarantine->restore($siteId, (string) ($input['object_type'] ?? 'article'), array_values((array) ($input['ids'] ?? [])))),
+
+            'link-pool.list' => $this->ok($this->pool->list($siteId, isset($input['status']) ? (string) $input['status'] : null)),
+            'link-pool.candidates' => $this->ok($this->pool->candidates($siteId, $lang, (int) ($input['limit'] ?? 300))),
+            'link-pool.replenish' => $this->pool->replenish($siteId, $lang, array_values((array) ($input['entries'] ?? [])), $uid),
+            'link-pool.match-plan' => $this->pool->matchPlan($plan, array_values((array) ($input['matches'] ?? []))),
+            'link-pool.match-tasks' => $this->pool->matchTasks($siteId, array_values((array) ($input['matches'] ?? []))),
+            'link-pool.unmatch' => $this->pool->unmatch($siteId, array_map('intval', (array) ($input['requirement_ids'] ?? []))),
+            'link-pool.verify' => $this->pool->verify($siteId),
+
+            'seo-audit.overview' => $this->ok($this->seoAudit->overview($siteIds, $siteId, isset($input['month']) ? (string) $input['month'] : null, $this->user($uid))),
+            'seo-audit.drafts' => $this->ok($this->seoAudit->drafts($siteId !== null ? [$siteId] : $siteIds, $input)),
+            'seo-audit.edit' => $this->seoAudit->edit($siteIds, (int) ($input['task_id'] ?? 0), (array) ($input['attributes'] ?? []), $uid),
+            'seo-audit.review' => $this->seoAudit->review($siteIds, array_map('intval', (array) ($input['task_ids'] ?? [])), ($input['reviewed'] ?? true) !== false, $uid),
+            'seo-audit.remove' => $this->seoAudit->remove($siteIds, array_map('intval', (array) ($input['task_ids'] ?? [])), isset($input['note']) ? (string) $input['note'] : null, $uid),
+            'seo-audit.publish' => $this->seoAudit->publish($siteIds, array_map('intval', (array) ($input['task_ids'] ?? [])), array_map('intval', (array) ($input['writer_ids'] ?? [])), (string) ($input['month'] ?? ''), ($input['dry_run'] ?? false) === true, $this->user($uid)),
+        };
+    }
+
+    private function user(int $id): User
+    {
+        return User::query()->findOrFail($id);
+    }
+
+    /** @param array<string, mixed> $input */
+    private function siteId(array $input): ?int
+    {
+        $raw = trim((string) ($input['site_id'] ?? ''));
+        if (preg_match('/^site:(\d+)$/i', $raw, $m) === 1) {
+            $raw = $m[1];
+        }
+
+        return ctype_digit($raw) && (int) $raw > 0 ? (int) $raw : null;
+    }
+
+    /** @return array{status: int, body: array<string, mixed>} */
+    private function ok(array $body): array
+    {
+        return ['status' => 200, 'body' => $body];
+    }
+
+    /** @return array{status: int, body: array<string, mixed>} */
+    private function error(int $status, string $code, string $message): array
+    {
+        return ['status' => $status, 'body' => ['error' => ['code' => $code, 'message' => $message]]];
+    }
+}

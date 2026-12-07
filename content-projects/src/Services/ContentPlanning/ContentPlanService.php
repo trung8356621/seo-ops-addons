@@ -1,0 +1,489 @@
+<?php
+
+declare(strict_types=1);
+
+namespace Omnichannel\Addons\ContentProjects\Services\ContentPlanning;
+
+use Illuminate\Database\QueryException;
+use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Str;
+use InvalidArgumentException;
+use Omnichannel\Addons\ContentProjects\Models\SeoContentPlan;
+use Omnichannel\Addons\ContentProjects\Models\SeoContentPlanItem;
+use Omnichannel\Addons\ContentProjects\Models\SeoContentQuarantine;
+use Omnichannel\Addons\ContentProjects\Models\SeoInternalLinkRequirement;
+
+/**
+ * Agent Content Plan lifecycle (Steps 1, 2, 4 and Cancel). Step 3 lives in {@see ContentPlanPublisher}.
+ *
+ * Reservations: every item of an active plan holds `reservation_key` (unique) so two active plans can never hold
+ * the same website object. Exclude keeps the reservation until the plan ends; Cancel (Step 2 only) and Completion
+ * clear them. Quarantine is persistent and is never undone by Cancel or Completion.
+ */
+final class ContentPlanService
+{
+    public const PROPOSAL_FIELDS = ['primary_keyword', 'title', 'description', 'writing_direction'];
+
+    public function __construct(
+        private readonly ContentPlanCandidateService $candidates,
+        private readonly ContentQuarantineService $quarantine,
+    ) {}
+
+    /**
+     * Step 1: reserve candidates for a new plan. A shortage is reported (409) unless the Manager explicitly accepts
+     * it; the requested ratio itself is never changed.
+     *
+     * @param  array<string, mixed>  $input
+     * @return array{status: int, body: array<string, mixed>}
+     */
+    public function create(int $siteId, array $input, int $actorId): array
+    {
+        $language = $this->candidates->lang(isset($input['data_language']) ? (string) $input['data_language'] : null);
+        $scope = $this->candidates->scope((string) ($input['article_scope'] ?? SeoContentPlan::SCOPE_OUTSIDE));
+        $count = (int) ($input['count'] ?? 0);
+        $percent = (int) ($input['rewrite_percent'] ?? 50);
+        if ($count < 1 || $count > 200) {
+            return $this->error(422, 'invalid_count', 'count must be between 1 and 200.');
+        }
+        $alloc = $this->candidates->allocation($siteId, $language, $scope, $count, $percent);
+        if (! $alloc['satisfiable'] && ($input['accept_shortage'] ?? false) !== true) {
+            return ['status' => 409, 'body' => ['error' => ['code' => 'candidate_shortage', 'message' => 'Not enough eligible candidates for the requested ratio.'], 'allocation' => $alloc]];
+        }
+
+        $plan = null;
+        $reserved = ['rewrite' => 0, 'new' => 0];
+        $conflicts = 0;
+        DB::connection('omi_seo_ai')->transaction(function () use ($siteId, $language, $scope, $alloc, $input, $actorId, &$plan, &$reserved, &$conflicts): void {
+            $plan = SeoContentPlan::query()->create([
+                'plan_ref' => 'cp_'.Str::lower(Str::ulid()->toBase32()),
+                'site_id' => $siteId,
+                'language' => $language,
+                'status' => SeoContentPlan::STATUS_CANDIDATES,
+                'source' => 'agent',
+                'requested_count' => $alloc['requested'],
+                'rewrite_percent' => $alloc['rewrite_percent'],
+                'article_scope' => $scope,
+                'title' => mb_substr(trim((string) ($input['title'] ?? '')), 0, 300) ?: null,
+                'skill_versions' => is_array($input['skill_versions'] ?? null) ? array_slice($input['skill_versions'], 0, 20) : null,
+                'meta' => [
+                    'allocation' => $alloc,
+                    'conversation_ref' => isset($input['conversation_ref']) ? mb_substr((string) $input['conversation_ref'], 0, 80) : null,
+                ],
+                'created_by' => $actorId,
+            ]);
+            foreach (['rewrite' => $alloc['rewrite_wanted'], 'new' => $alloc['new_wanted']] as $kind => $wanted) {
+                $tries = 0;
+                $exclude = [];
+                while ($reserved[$kind] < $wanted && $tries < 3) {
+                    $need = $wanted - $reserved[$kind];
+                    $rows = $kind === 'rewrite'
+                        ? $this->candidates->rewriteCandidates($siteId, $language, $scope, $need, $exclude)
+                        : $this->candidates->newCandidates($siteId, $language, $need, $exclude);
+                    if ($rows === []) {
+                        break;
+                    }
+                    foreach ($rows as $row) {
+                        $exclude[] = (int) $row['object_id'];
+                        if ($this->reserve($plan, $kind, $row)) {
+                            $reserved[$kind]++;
+                        } else {
+                            $conflicts++;
+                        }
+                    }
+                    $tries++;
+                }
+            }
+            $meta = $plan->meta ?? [];
+            $meta['reserved'] = $reserved;
+            $meta['reservation_conflicts'] = $conflicts;
+            $plan->forceFill(['meta' => $meta])->save();
+        });
+
+        return ['status' => 201, 'body' => ['plan' => $this->present($plan->fresh())]];
+    }
+
+    /**
+     * Step 2: store Agent Ideas. With `regen` only the listed (selected) items change; identities never change and
+     * unlisted Ideas are untouched. Unknown refs are rejected (an Agent cannot add or swap candidates).
+     *
+     * @param  list<array<string, mixed>>  $ideas
+     * @return array{status: int, body: array<string, mixed>}
+     */
+    public function saveIdeas(SeoContentPlan $plan, array $ideas, bool $regen, array $skillVersions = []): array
+    {
+        if (! in_array($plan->status, [SeoContentPlan::STATUS_CANDIDATES, SeoContentPlan::STATUS_IDEAS], true)) {
+            return $this->error(409, 'plan_not_editable', 'Ideas can only change in Step 1–2.');
+        }
+        $items = $plan->items()->get()->keyBy(static fn (SeoContentPlanItem $i): string => $i->ref());
+        $errors = [];
+        $updated = 0;
+        DB::connection('omi_seo_ai')->transaction(function () use ($ideas, $items, $regen, &$errors, &$updated): void {
+            foreach (array_slice($ideas, 0, 400) as $idx => $idea) {
+                $ref = is_array($idea) ? (string) ($idea['ref'] ?? '') : '';
+                $item = $items->get($ref);
+                if (! $item instanceof SeoContentPlanItem) {
+                    $errors[] = ['index' => $idx, 'ref' => $ref, 'message' => 'Unknown candidate reference (not part of this plan).'];
+                    continue;
+                }
+                if (in_array($item->state, [SeoContentPlanItem::STATE_QUARANTINED, SeoContentPlanItem::STATE_TRANSFERRED], true)) {
+                    $errors[] = ['index' => $idx, 'ref' => $ref, 'message' => 'Item is '.$item->state.' and cannot change.'];
+                    continue;
+                }
+                $proposal = $this->proposal(is_array($idea['proposal'] ?? null) ? $idea['proposal'] : $idea, $item);
+                if ($proposal['title'] === '') {
+                    $errors[] = ['index' => $idx, 'ref' => $ref, 'message' => 'proposal.title is required.'];
+                    continue;
+                }
+                $recommendation = ($idea['recommendation'] ?? 'improve') === 'skip' ? 'skip' : 'proceed';
+                $state = $item->state;
+                if ($item->state === SeoContentPlanItem::STATE_CANDIDATE || $regen) {
+                    // A skip recommendation becomes an Exclude the Manager can revert; reservation stays.
+                    $state = $recommendation === 'skip' ? SeoContentPlanItem::STATE_EXCLUDED : SeoContentPlanItem::STATE_IDEA;
+                }
+                $item->forceFill([
+                    'proposal' => $proposal + ['reason' => mb_substr(trim((string) ($idea['reason'] ?? '')), 0, 2000), 'recommendation' => $recommendation, 'evidence' => array_slice(array_values(array_filter((array) ($idea['evidence'] ?? []), 'is_string')), 0, 10)],
+                    'urgency' => max(1, min(5, (int) ($idea['urgency'] ?? 3))),
+                    'state' => $state,
+                    'regen_count' => $regen ? $item->regen_count + 1 : $item->regen_count,
+                ])->save();
+                $updated++;
+            }
+        });
+        if ($plan->status === SeoContentPlan::STATUS_CANDIDATES && $updated > 0) {
+            $plan->status = SeoContentPlan::STATUS_IDEAS;
+        }
+        if ($skillVersions !== []) {
+            $plan->skill_versions = array_slice(array_values(array_unique(array_merge($plan->skill_versions ?? [], $skillVersions), SORT_REGULAR)), 0, 40);
+        }
+        $plan->save();
+
+        return ['status' => $errors === [] ? 200 : 207, 'body' => ['updated' => $updated, 'errors' => $errors, 'plan' => $this->present($plan->fresh())]];
+    }
+
+    /**
+     * Manual inline edit of proposed fields and/or the per-item instruction (Step 2).
+     *
+     * @param  array<string, mixed>  $fields
+     * @return array{status: int, body: array<string, mixed>}
+     */
+    public function editItem(SeoContentPlan $plan, string $ref, array $fields): array
+    {
+        if ($plan->status !== SeoContentPlan::STATUS_IDEAS && $plan->status !== SeoContentPlan::STATUS_CANDIDATES) {
+            return $this->error(409, 'plan_not_editable', 'Ideas can only change in Step 2.');
+        }
+        $item = $this->item($plan, $ref);
+        if ($item === null) {
+            return $this->error(404, 'item_not_found', 'Item is not part of this plan.');
+        }
+        $proposal = $item->proposal ?? [];
+        foreach (self::PROPOSAL_FIELDS as $f) {
+            if (array_key_exists($f, $fields)) {
+                $proposal[$f] = mb_substr(trim((string) $fields[$f]), 0, $f === 'title' || $f === 'primary_keyword' ? 300 : 4000);
+            }
+        }
+        $proposal['manually_edited'] = true;
+        $update = ['proposal' => $proposal];
+        if (array_key_exists('instruction', $fields)) {
+            $update['instruction'] = mb_substr(trim((string) $fields['instruction']), 0, 4000) ?: null;
+        }
+        if (array_key_exists('urgency', $fields)) {
+            $update['urgency'] = max(1, min(5, (int) $fields['urgency']));
+        }
+        $item->forceFill($update)->save();
+
+        return ['status' => 200, 'body' => ['item' => $this->presentItem($item)]];
+    }
+
+    /**
+     * @param  list<string>  $refs
+     * @return array{status: int, body: array<string, mixed>}
+     */
+    public function setExcluded(SeoContentPlan $plan, array $refs, bool $excluded): array
+    {
+        if ($plan->status !== SeoContentPlan::STATUS_IDEAS && $plan->status !== SeoContentPlan::STATUS_CANDIDATES) {
+            return $this->error(409, 'plan_not_editable', 'Exclude is available in Step 2 only.');
+        }
+        $n = 0;
+        foreach ($this->items($plan, $refs) as $item) {
+            if ($excluded && in_array($item->state, [SeoContentPlanItem::STATE_IDEA, SeoContentPlanItem::STATE_CANDIDATE], true)) {
+                $item->forceFill(['state' => SeoContentPlanItem::STATE_EXCLUDED])->save();
+                $this->releaseLinkMatches([$item->id]);
+                $n++;
+            } elseif (! $excluded && $item->state === SeoContentPlanItem::STATE_EXCLUDED) {
+                $item->forceFill(['state' => $item->proposal ? SeoContentPlanItem::STATE_IDEA : SeoContentPlanItem::STATE_CANDIDATE])->save();
+                $n++;
+            }
+        }
+
+        return ['status' => 200, 'body' => ['changed' => $n, 'plan' => $this->present($plan->fresh())]];
+    }
+
+    /**
+     * Persistent Quarantine from Step 2 (shared Quarantine store, website + object).
+     *
+     * @param  list<string>  $refs
+     * @return array{status: int, body: array<string, mixed>}
+     */
+    public function quarantineItems(SeoContentPlan $plan, array $refs, ?string $reason, int $actorId): array
+    {
+        if ($plan->status !== SeoContentPlan::STATUS_IDEAS && $plan->status !== SeoContentPlan::STATUS_CANDIDATES) {
+            return $this->error(409, 'plan_not_editable', 'Quarantine is available in Step 2 only.');
+        }
+        $n = 0;
+        foreach ($this->items($plan, $refs) as $item) {
+            if ($item->state === SeoContentPlanItem::STATE_TRANSFERRED) {
+                continue;
+            }
+            $why = $reason ?: ($item->instruction ?: ($item->proposal['reason'] ?? null));
+            $this->quarantine->quarantine((int) $plan->site_id, (string) $item->object_type, [(int) $item->object_id], $why, $actorId, SeoContentQuarantine::SOURCE_CONTENT_PLAN, (int) $plan->id);
+            $item->forceFill(['state' => SeoContentPlanItem::STATE_QUARANTINED])->save();
+            $this->releaseLinkMatches([$item->id]);
+            $n++;
+        }
+
+        return ['status' => 200, 'body' => ['quarantined' => $n, 'plan' => $this->present($plan->fresh())]];
+    }
+
+    /**
+     * Cancel is offered in Step 2 (and Step 1) only. Temporary reservations are released; Quarantine stays.
+     *
+     * @return array{status: int, body: array<string, mixed>}
+     */
+    public function cancel(SeoContentPlan $plan): array
+    {
+        if (! in_array($plan->status, [SeoContentPlan::STATUS_CANDIDATES, SeoContentPlan::STATUS_IDEAS], true)) {
+            return $this->error(409, 'cancel_not_allowed', 'A plan can be cancelled only before Publish (Step 2).');
+        }
+        DB::connection('omi_seo_ai')->transaction(function () use ($plan): void {
+            $ids = $plan->items()->pluck('id')->all();
+            $this->releaseLinkMatches($ids);
+            SeoContentPlanItem::query()->where('plan_id', $plan->id)->update(['reservation_key' => null]);
+            $plan->forceFill(['status' => SeoContentPlan::STATUS_CANCELLED, 'cancelled_at' => now()])->save();
+        });
+
+        return ['status' => 200, 'body' => ['plan' => $this->present($plan->fresh())]];
+    }
+
+    /**
+     * Step 4: release every temporary reservation. Excluded objects become eligible again; Quarantine stays;
+     * transferred objects stay out through their live Content Project task (conflicting planning work).
+     */
+    public function complete(SeoContentPlan $plan): void
+    {
+        DB::connection('omi_seo_ai')->transaction(function () use ($plan): void {
+            $open = $plan->items()->whereNotIn('state', [SeoContentPlanItem::STATE_TRANSFERRED, SeoContentPlanItem::STATE_EXCLUDED, SeoContentPlanItem::STATE_QUARANTINED])->pluck('id')->all();
+            $this->releaseLinkMatches($open);
+            SeoContentPlanItem::query()->where('plan_id', $plan->id)->update(['reservation_key' => null]);
+            $plan->forceFill(['status' => SeoContentPlan::STATUS_COMPLETED, 'completed_at' => now()])->save();
+        });
+    }
+
+    /**
+     * History-aware investigation context: what earlier plans already decided about these objects.
+     *
+     * @param  list<string>  $refs
+     * @return array<string, list<array<string, mixed>>>
+     */
+    public function history(int $siteId, array $refs, ?int $exceptPlanId = null): array
+    {
+        $byType = [];
+        foreach ($refs as $ref) {
+            if (preg_match('/^(article|keyword):(\d+)$/', (string) $ref, $m) === 1) {
+                $byType[$m[1]][] = (int) $m[2];
+            }
+        }
+        $out = [];
+        foreach ($byType as $type => $ids) {
+            $rows = SeoContentPlanItem::query()->with('plan:id,plan_ref,status,created_at')
+                ->where('site_id', $siteId)->where('object_type', $type)->whereIn('object_id', $ids)
+                ->when($exceptPlanId !== null, static fn ($q) => $q->where('plan_id', '!=', $exceptPlanId))
+                ->orderByDesc('id')->limit(500)->get();
+            foreach ($rows as $r) {
+                $out[$r->ref()][] = [
+                    'plan_ref' => $r->plan?->plan_ref,
+                    'plan_status' => $r->plan?->status,
+                    'state' => $r->state,
+                    'title' => $r->proposal['title'] ?? null,
+                    'reason' => $r->proposal['reason'] ?? null,
+                    'task_id' => $r->task_id,
+                    'at' => $r->updated_at?->toIso8601String(),
+                ];
+            }
+        }
+
+        return $out;
+    }
+
+    /** @param list<int> $itemIds */
+    public function releaseLinkMatches(array $itemIds): void
+    {
+        if ($itemIds === []) {
+            return;
+        }
+        $reqs = SeoInternalLinkRequirement::query()->whereIn('matched_plan_item_id', $itemIds)
+            ->where('status', SeoInternalLinkRequirement::STATUS_MATCHED)->whereNull('matched_task_id')->get();
+        foreach ($reqs as $r) {
+            $r->forceFill(['status' => SeoInternalLinkRequirement::STATUS_WAITING, 'matched_plan_item_id' => null, 'match_source' => null, 'matched_at' => null])->save();
+        }
+        SeoContentPlanItem::query()->whereIn('id', $itemIds)->update(['embed_links' => null]);
+    }
+
+    public function find(string $planRef, array $siteIds): ?SeoContentPlan
+    {
+        $plan = SeoContentPlan::query()->where('plan_ref', $planRef)->first();
+
+        return $plan instanceof SeoContentPlan && in_array((int) $plan->site_id, $siteIds, true) ? $plan : null;
+    }
+
+    /**
+     * @param  list<int>  $siteIds
+     * @return list<array<string, mixed>>
+     */
+    public function list(array $siteIds, ?int $siteId = null, int $limit = 50): array
+    {
+        $q = SeoContentPlan::query()->whereIn('site_id', $siteIds)->orderByDesc('id')->limit(max(1, min(200, $limit)));
+        if ($siteId !== null) {
+            $q->where('site_id', $siteId);
+        }
+
+        return $q->get()->map(fn (SeoContentPlan $p): array => $this->present($p, false))->all();
+    }
+
+    /**
+     * @return array<string, mixed>
+     */
+    public function present(SeoContentPlan $plan, bool $withItems = true): array
+    {
+        $counts = SeoContentPlanItem::query()->where('plan_id', $plan->id)->selectRaw('state, kind, count(*) as c')->groupBy('state', 'kind')->get();
+        $summary = [];
+        foreach ($counts as $c) {
+            $summary[$c->state][$c->kind] = (int) $c->c;
+        }
+        $out = [
+            'plan_ref' => $plan->plan_ref,
+            'site_ref' => 'site:'.$plan->site_id,
+            'data_language' => $plan->language ?? 'all',
+            'status' => $plan->status,
+            'step' => $plan->step(),
+            'title' => $plan->title,
+            'requested_count' => $plan->requested_count,
+            'rewrite_percent' => $plan->rewrite_percent,
+            'article_scope' => $plan->article_scope,
+            'allocation' => $plan->meta['allocation'] ?? null,
+            'reserved' => $plan->meta['reserved'] ?? null,
+            'publish' => $plan->meta['publish'] ?? null,
+            'skill_versions' => $plan->skill_versions ?? [],
+            'summary' => $summary,
+            'can_cancel' => in_array($plan->status, [SeoContentPlan::STATUS_CANDIDATES, SeoContentPlan::STATUS_IDEAS], true),
+            'created_at' => $plan->created_at?->toIso8601String(),
+            'completed_at' => $plan->completed_at?->toIso8601String(),
+            'cancelled_at' => $plan->cancelled_at?->toIso8601String(),
+        ];
+        if ($withItems) {
+            $out['items'] = $plan->items()->orderBy('id')->get()->map(fn (SeoContentPlanItem $i): array => $this->presentItem($i))->all();
+        }
+
+        return $out;
+    }
+
+    /** @return array<string, mixed> */
+    public function presentItem(SeoContentPlanItem $i): array
+    {
+        return [
+            'ref' => $i->ref(),
+            'kind' => $i->kind,
+            'object_type' => $i->object_type,
+            'object_id' => $i->object_id,
+            'state' => $i->state,
+            'reserved' => $i->reservation_key !== null,
+            'original' => $i->original ?? [],
+            'proposal' => $i->proposal,
+            'instruction' => $i->instruction,
+            'urgency' => $i->urgency,
+            'embed_links' => $i->embed_links ?? [],
+            'regen_count' => $i->regen_count,
+            'task_id' => $i->task_id,
+        ];
+    }
+
+    /**
+     * @param  array<string, mixed>  $row
+     */
+    private function reserve(SeoContentPlan $plan, string $kind, array $row): bool
+    {
+        $type = (string) $row['object_type'];
+        $id = (int) $row['object_id'];
+        $original = $row;
+        unset($original['ref'], $original['object_type'], $original['object_id']);
+        try {
+            DB::connection('omi_seo_ai')->transaction(function () use ($plan, $kind, $type, $id, $original): void {
+                SeoContentPlanItem::query()->create([
+                    'plan_id' => $plan->id,
+                    'site_id' => $plan->site_id,
+                    'kind' => $kind,
+                    'object_type' => $type,
+                    'object_id' => $id,
+                    'reservation_key' => SeoContentPlanItem::reservationKey((int) $plan->site_id, $type, $id),
+                    'state' => SeoContentPlanItem::STATE_CANDIDATE,
+                    'original' => $original,
+                ]);
+            });
+
+            return true;
+        } catch (QueryException) {
+            return false; // reserved concurrently by another active plan
+        }
+    }
+
+    /**
+     * @param  array<string, mixed>  $raw
+     * @return array<string, string>
+     */
+    private function proposal(array $raw, SeoContentPlanItem $item): array
+    {
+        $original = $item->original ?? [];
+        $keyword = trim((string) ($raw['primary_keyword'] ?? ''));
+        if ($keyword === '') {
+            // Primary keyword changes only when the Agent proposes one; otherwise keep the original.
+            $keyword = (string) ($original['focus_keyword'] ?? $original['phrase'] ?? '');
+        }
+
+        return [
+            'primary_keyword' => mb_substr($keyword, 0, 300),
+            'title' => mb_substr(trim((string) ($raw['title'] ?? '')), 0, 300),
+            'description' => mb_substr(trim((string) ($raw['description'] ?? '')), 0, 4000),
+            'writing_direction' => mb_substr(trim((string) ($raw['writing_direction'] ?? '')), 0, 4000),
+        ];
+    }
+
+    private function item(SeoContentPlan $plan, string $ref): ?SeoContentPlanItem
+    {
+        return $this->items($plan, [$ref])[0] ?? null;
+    }
+
+    /**
+     * @param  list<string>  $refs
+     * @return list<SeoContentPlanItem>
+     */
+    private function items(SeoContentPlan $plan, array $refs): array
+    {
+        $out = [];
+        foreach (array_slice(array_unique(array_map('strval', $refs)), 0, 400) as $ref) {
+            if (preg_match('/^(article|keyword):(\d+)$/', $ref, $m) !== 1) {
+                continue;
+            }
+            $item = SeoContentPlanItem::query()->where('plan_id', $plan->id)->where('object_type', $m[1])->where('object_id', (int) $m[2])->first();
+            if ($item instanceof SeoContentPlanItem) {
+                $out[] = $item;
+            }
+        }
+
+        return $out;
+    }
+
+    /** @return array{status: int, body: array<string, mixed>} */
+    private function error(int $status, string $code, string $message): array
+    {
+        return ['status' => $status, 'body' => ['error' => ['code' => $code, 'message' => $message]]];
+    }
+}

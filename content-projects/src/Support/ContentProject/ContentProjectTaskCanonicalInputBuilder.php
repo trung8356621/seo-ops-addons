@@ -205,11 +205,72 @@ final class ContentProjectTaskCanonicalInputBuilder
             $input = self::forCreate($variables, $task);
         }
 
+        $links = self::embedLinks($task);
+        if ($links !== []) {
+            $variables['embed_links'] = $links;
+            $input = trim($input."\n".self::embedLinksBlock($links));
+        }
+
         if ($input !== '') {
             $variables['input'] = $input;
         }
 
         return $variables;
+    }
+
+    /**
+     * Embed Links requested for this item (Internal Link Pool → Idea → task.embed_links). The generator receives them
+     * in its writing input so the links are placed while the article is written; nothing inserts links afterwards.
+     *
+     * @return list<array{url: string, anchor: string, target_ref: string|null}>
+     */
+    public static function embedLinks(mixed $source): array
+    {
+        // Project task (stamp) or the already-stamped variables value (generator path; legacy SeoTask has no links).
+        $raw = $source instanceof SeoProjectTask ? $source->getAttribute('embed_links') : $source;
+        if (is_string($raw)) {
+            $raw = json_decode($raw, true);
+        }
+        if (! is_array($raw)) {
+            return [];
+        }
+        $out = [];
+        $seen = [];
+        foreach ($raw as $row) {
+            $url = is_array($row) ? trim((string) ($row['target_url'] ?? $row['url'] ?? '')) : '';
+            if ($url === '' || ! preg_match('#^https?://#i', $url) || isset($seen[strtolower(rtrim($url, '/'))])) {
+                continue;
+            }
+            $seen[strtolower(rtrim($url, '/'))] = true;
+            $out[] = [
+                'url' => $url,
+                'anchor' => trim((string) ($row['anchor'] ?? $row['keyword'] ?? '')),
+                'target_ref' => isset($row['target_ref']) ? (string) $row['target_ref'] : null,
+            ];
+        }
+
+        return array_slice($out, 0, 10);
+    }
+
+    /**
+     * @param  list<array{url: string, anchor: string, target_ref: string|null}>  $links
+     */
+    public static function embedLinksBlock(array $links): string
+    {
+        $lines = ['Liên kết nội bộ bắt buộc chèn trong bài (đặt tự nhiên trong nội dung liên quan, mỗi URL một lần, dùng đúng URL):'];
+        foreach ($links as $l) {
+            $lines[] = '- '.$l['url'].($l['anchor'] !== '' ? ' — anchor gợi ý: '.$l['anchor'] : '');
+        }
+
+        return implode("\n", $lines);
+    }
+
+    public static function isAgentPlanTask(SeoProjectTask $task): bool
+    {
+        return \Omnichannel\Addons\ContentProjects\Models\SeoContentProjectItemOrigin::query()
+            ->where('project_task_id', (int) $task->getKey())
+            ->where('source_type', \Omnichannel\Addons\ContentProjects\Models\SeoContentProjectItemOrigin::SOURCE_AGENT_PLAN)
+            ->exists();
     }
 
     /**
@@ -227,9 +288,11 @@ final class ContentProjectTaskCanonicalInputBuilder
 
         $state ??= new SeoAuditRewriteBriefState;
         if (! $state->isFlowTask($task)) {
-            return $variables;
-        }
-        if (! $state->isApproved($task)) {
+            // Native Manager Agent Plan: title/keyword/brief were decided in Step 2 (Ideas kept by the Manager).
+            if (! self::isAgentPlanTask($task)) {
+                return $variables;
+            }
+        } elseif (! $state->isApproved($task)) {
             throw new InvalidArgumentException((string) $state->blockingReason($task));
         }
 

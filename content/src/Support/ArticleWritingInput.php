@@ -26,6 +26,8 @@ final class ArticleWritingInput
         public readonly ?int $runItemId = null,
         public readonly ?int $sourcePromptResultId = null,
         public readonly array $metadata = [],
+        /** Embed Links requested by the planning item: list<array{url: string, anchor: string}>. */
+        public readonly array $embedLinks = [],
     ) {}
 
     public function sourceHash(): string

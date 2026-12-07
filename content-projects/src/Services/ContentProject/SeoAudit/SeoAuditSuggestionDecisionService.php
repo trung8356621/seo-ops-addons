@@ -6,28 +6,37 @@ namespace Omnichannel\Addons\ContentProjects\Services\ContentProject\SeoAudit;
 
 use Omnichannel\Addons\Content\Models\SeoArticle;
 use Omnichannel\Addons\ContentProjects\Models\SeoContentProjectSuggestionDecision;
+use Omnichannel\Addons\ContentProjects\Models\SeoContentQuarantine;
+use Omnichannel\Addons\ContentProjects\Services\ContentPlanning\ContentQuarantineService;
 use Omnichannel\Addons\ContentProjects\Models\SeoProject;
 use Illuminate\Support\Facades\DB;
 
 /**
- * Project-scoped suggestion decisions (dismiss / optional accepted trace).
+ * Suggestion decisions. Article Quarantine is delegated to the shared persistent ContentQuarantineService
+ * (website + article, independent of Project / Plan). New-content fingerprints and accepted traces stay
+ * project-scoped in seo_content_project_suggestion_decisions.
  */
 final class SeoAuditSuggestionDecisionService
 {
+    public function __construct(private readonly ContentQuarantineService $quarantine = new ContentQuarantineService) {}
+
     /**
+     * Article Quarantine is the shared persistent Content Planning Quarantine (website + article), independent of
+     * the Project: the project argument is kept for the existing callers. Optional $siteId narrows the result.
+     *
      * @return array<int, true> article_id => true
      */
-    public function dismissedArticleIds(SeoProject $project, string $sourceType = SeoContentProjectSuggestionDecision::SOURCE_SEO_AUDIT): array
+    public function dismissedArticleIds(SeoProject $project, string $sourceType = SeoContentProjectSuggestionDecision::SOURCE_SEO_AUDIT, ?int $siteId = null): array
     {
-        $ids = SeoContentProjectSuggestionDecision::query()
-            ->where('project_id', (int) $project->getKey())
-            ->where('source_type', $sourceType)
-            ->where('decision', SeoContentProjectSuggestionDecision::DECISION_DISMISSED)
-            ->whereNotNull('article_id')
-            ->pluck('article_id')
-            ->map(static fn (mixed $id): int => (int) $id)
-            ->filter(static fn (int $id): bool => $id > 0)
-            ->all();
+        unset($project);
+        if ($sourceType !== SeoContentProjectSuggestionDecision::SOURCE_SEO_AUDIT) {
+            return [];
+        }
+        $q = SeoContentQuarantine::query()->where('object_type', SeoContentQuarantine::TYPE_ARTICLE);
+        if ($siteId !== null && $siteId > 0) {
+            $q->where('site_id', $siteId);
+        }
+        $ids = $q->pluck('object_id')->map(static fn (mixed $id): int => (int) $id)->filter(static fn (int $id): bool => $id > 0)->all();
 
         return array_fill_keys($ids, true);
     }
@@ -42,27 +51,27 @@ final class SeoAuditSuggestionDecisionService
         ?int $actorId = null,
         string $sourceType = SeoContentProjectSuggestionDecision::SOURCE_SEO_AUDIT,
         ?int $siteId = null,
+        ?string $reason = null,
     ): array {
+        unset($sourceType);
         $articleIds = $this->normalizeArticleIds($articleIds);
         if ($articleIds === []) {
             return ['dismissed' => 0, 'restored' => 0];
         }
 
         $count = 0;
-        DB::connection('omi_seo_ai')->transaction(function () use ($project, $articleIds, $actorId, $sourceType, $siteId, &$count): void {
-            foreach ($articleIds as $articleId) {
-                $this->upsertDecision(
-                    $project,
-                    $sourceType,
-                    SeoContentProjectSuggestionDecision::articleSourceKey($articleId),
-                    SeoContentProjectSuggestionDecision::DECISION_DISMISSED,
-                    $articleId,
-                    $actorId,
-                    siteId: $siteId,
-                );
-                $count++;
-            }
-        });
+        // The article's own website is canonical; the given/project site is only a fallback for missing rows.
+        $fallbackSite = $siteId !== null && $siteId > 0 ? $siteId : (int) ($project->site_id ?? 0);
+        foreach ($this->articleSites($articleIds, $fallbackSite) as $site => $ids) {
+            $count += $this->quarantine->quarantine(
+                $site,
+                SeoContentQuarantine::TYPE_ARTICLE,
+                $ids,
+                $reason ?? 'SEO Audit',
+                $actorId,
+                SeoContentQuarantine::SOURCE_SEO_AUDIT,
+            )['quarantined'];
+        }
 
         return ['dismissed' => $count, 'restored' => 0];
     }
@@ -81,14 +90,15 @@ final class SeoAuditSuggestionDecisionService
             return ['dismissed' => 0, 'restored' => 0];
         }
 
-        $deleted = SeoContentProjectSuggestionDecision::query()
-            ->where('project_id', (int) $project->getKey())
-            ->where('source_type', $sourceType)
-            ->where('decision', SeoContentProjectSuggestionDecision::DECISION_DISMISSED)
-            ->whereIn('article_id', $articleIds)
+        $restored = (int) SeoContentQuarantine::query()
+            ->where('object_type', SeoContentQuarantine::TYPE_ARTICLE)
+            ->whereIn('object_id', $articleIds)
             ->delete();
+        // Keep legacy project-scoped rows consistent so a code rollback does not resurrect restored articles.
+        $this->legacyDismissed($sourceType)->whereIn('article_id', $articleIds)->delete();
+        unset($project);
 
-        return ['dismissed' => 0, 'restored' => (int) $deleted];
+        return ['dismissed' => 0, 'restored' => $restored];
     }
 
     public function countDismissedForSite(
@@ -96,11 +106,12 @@ final class SeoAuditSuggestionDecisionService
         int $siteId,
         string $sourceType = SeoContentProjectSuggestionDecision::SOURCE_SEO_AUDIT,
     ): int {
+        unset($project, $sourceType);
         if ($siteId <= 0) {
             return 0;
         }
 
-        return (int) $this->dismissedForSiteQuery($project, $siteId, $sourceType)->count();
+        return $this->quarantine->count($siteId, SeoContentQuarantine::TYPE_ARTICLE);
     }
 
     public function clearDismissedForSite(
@@ -108,30 +119,53 @@ final class SeoAuditSuggestionDecisionService
         int $siteId,
         string $sourceType = SeoContentProjectSuggestionDecision::SOURCE_SEO_AUDIT,
     ): int {
+        unset($project);
         if ($siteId <= 0) {
             return 0;
         }
 
-        return (int) $this->dismissedForSiteQuery($project, $siteId, $sourceType)->delete();
+        $cleared = (int) SeoContentQuarantine::query()
+            ->where('site_id', $siteId)
+            ->where('object_type', SeoContentQuarantine::TYPE_ARTICLE)
+            ->delete();
+        $this->legacyDismissed($sourceType)->where(static function ($query) use ($siteId): void {
+            $query->where('site_id', $siteId)
+                ->orWhere(static function ($legacy) use ($siteId): void {
+                    $legacy->whereNull('site_id')
+                        ->whereIn('article_id', SeoArticle::query()->select('id')->where('site_id', $siteId));
+                });
+        })->delete();
+
+        return $cleared;
     }
 
     /**
      * @return \Illuminate\Database\Eloquent\Builder<SeoContentProjectSuggestionDecision>
      */
-    private function dismissedForSiteQuery(SeoProject $project, int $siteId, string $sourceType): \Illuminate\Database\Eloquent\Builder
+    private function legacyDismissed(string $sourceType): \Illuminate\Database\Eloquent\Builder
     {
         return SeoContentProjectSuggestionDecision::query()
-            ->where('project_id', (int) $project->getKey())
             ->where('source_type', $sourceType)
             ->where('decision', SeoContentProjectSuggestionDecision::DECISION_DISMISSED)
-            ->where(static function ($query) use ($siteId): void {
-                // Shared Draft rows may have site_id=NULL with site ownership on linked Article.
-                $query->where('site_id', $siteId)
-                    ->orWhere(static function ($legacy) use ($siteId): void {
-                        $legacy->whereNull('site_id')
-                            ->whereIn('article_id', SeoArticle::query()->select('id')->where('site_id', $siteId));
-                    });
-            });
+            ->whereNotNull('article_id');
+    }
+
+    /**
+     * @param  list<int>  $articleIds
+     * @return array<int, list<int>> site_id => article ids
+     */
+    private function articleSites(array $articleIds, int $fallbackSite): array
+    {
+        $sites = SeoArticle::query()->whereIn('id', $articleIds)->pluck('site_id', 'id')->all();
+        $out = [];
+        foreach ($articleIds as $id) {
+            $site = (int) ($sites[$id] ?? 0) ?: $fallbackSite;
+            if ($site > 0) {
+                $out[$site][] = $id;
+            }
+        }
+
+        return $out;
     }
 
     public function markAccepted(

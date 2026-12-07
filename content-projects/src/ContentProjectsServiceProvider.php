@@ -28,6 +28,12 @@ final class ContentProjectsServiceProvider extends ServiceProvider
             \App\Api\ExternalAgent\Contracts\ExternalAgentResultWriteProvider::class,
             \Omnichannel\Addons\ContentProjects\Services\ExternalAgent\ExternalAgentResultWriteService::class,
         );
+        if (interface_exists(\App\Api\ExternalAgent\Contracts\ExternalAgentManagerWorkflowProvider::class)) {
+            $this->app->bind(
+                \App\Api\ExternalAgent\Contracts\ExternalAgentManagerWorkflowProvider::class,
+                \Omnichannel\Addons\ContentProjects\Services\ContentPlanning\ContentPlanningWorkflowProvider::class,
+            );
+        }
     }
 
     private function registerLegacyAliases(): void

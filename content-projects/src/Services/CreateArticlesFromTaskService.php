@@ -1033,6 +1033,7 @@ class CreateArticlesFromTaskService
                 'workflow_execution_snapshot' => $this->workflowSnapshotBuilder->fromTask($task)->toArray(),
                 'content_node_id' => $contentNodeId,
             ],
+            embedLinks: \Omnichannel\Addons\ContentProjects\Support\ContentProject\ContentProjectTaskCanonicalInputBuilder::embedLinks($variables['embed_links'] ?? null),
         );
 
         $contentFound = $contentNodeId !== null

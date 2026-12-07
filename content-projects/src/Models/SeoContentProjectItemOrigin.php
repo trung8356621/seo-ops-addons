@@ -17,6 +17,9 @@ class SeoContentProjectItemOrigin extends Model
 
     public const SOURCE_MANUAL = 'manual';
 
+    /** Native Manager Agent Content Plan (Step 3 transfer). Everything else is a Manual Plan. */
+    public const SOURCE_AGENT_PLAN = 'agent_plan';
+
     public $timestamps = false;
 
     protected $connection = 'omi_seo_ai';

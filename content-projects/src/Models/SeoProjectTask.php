@@ -102,6 +102,7 @@ class SeoProjectTask extends Model
         'generation_paused_at' => 'datetime',
         'archived_at' => 'datetime',
         'deleted_at' => 'datetime',
+        'embed_links' => 'array',
     ];
 
     public function isReviewCheckpointEnabled(): bool

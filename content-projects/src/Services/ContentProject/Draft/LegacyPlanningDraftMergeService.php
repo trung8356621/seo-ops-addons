@@ -324,7 +324,7 @@ final class LegacyPlanningDraftMergeService
             ->where('status', SeoProject::STATUS_DRAFT)
             ->whereNotNull('site_id')
             ->where(function ($q): void {
-                $q->whereNull('kind')->orWhere('kind', '!=', SeoProject::KIND_ARCHIVE);
+                $q->whereNull('kind')->orWhereNotIn('kind', [SeoProject::KIND_ARCHIVE, SeoProject::KIND_AGENT_PLAN]);
             })
             ->orderBy('site_id')
             ->orderByDesc('id')

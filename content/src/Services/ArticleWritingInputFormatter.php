@@ -35,6 +35,11 @@ final class ArticleWritingInputFormatter
             $blocks[] = 'Mô tả bổ sung: '.$description;
         }
 
+        $links = self::linkLines($writing->embedLinks);
+        if ($links !== []) {
+            $blocks[] = "Liên kết nội bộ bắt buộc chèn (đặt tự nhiên trong đoạn liên quan, mỗi URL một lần, giữ đúng URL):\n".implode("\n", $links);
+        }
+
         $body = trim($writing->input);
         if ($body !== '' || $writing->sourceType !== ArticleWritingSourceType::Brief) {
             if ($body !== '') {
@@ -43,6 +48,25 @@ final class ArticleWritingInputFormatter
         }
 
         return implode("\n\n", $blocks);
+    }
+
+    /**
+     * @param  array<int, mixed>  $links
+     * @return list<string>
+     */
+    private static function linkLines(array $links): array
+    {
+        $out = [];
+        foreach (array_slice($links, 0, 10) as $l) {
+            $url = is_array($l) ? trim((string) ($l['url'] ?? '')) : '';
+            if ($url === '') {
+                continue;
+            }
+            $anchor = trim((string) ($l['anchor'] ?? ''));
+            $out[] = '- '.$url.($anchor !== '' ? ' — anchor gợi ý: '.$anchor : '');
+        }
+
+        return $out;
     }
 
     /**
@@ -64,6 +88,9 @@ final class ArticleWritingInputFormatter
         $variables['source_prompt_result_id'] = $meta['source_prompt_result_id'];
         $variables['description_present'] = $meta['description_present'];
         $variables['article_writing_formatted'] = true;
+        if ($writing->embedLinks !== []) {
+            $variables['embed_links'] = $writing->embedLinks;
+        }
 
         if ($writing->title !== '') {
             $variables['post_title'] = $writing->title;

@@ -37,6 +37,13 @@ class SeoProject extends Model
 
     public const KIND_ARCHIVE = 'archive';
 
+    /**
+     * Plan-specific Draft of a Native Manager Agent Content Plan. It is a Draft (status=draft) so the existing
+     * Publish (split) business service accepts it, but it is never the Shared Planning Draft, never a legacy
+     * per-site Draft to merge, and never listed in the common SEO Audit Draft.
+     */
+    public const KIND_AGENT_PLAN = 'agent_plan';
+
     protected $connection = 'omi_seo_ai';
 
     protected $table = 'seo_projects';

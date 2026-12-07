@@ -161,7 +161,7 @@ final class PlanningDraftResolver
             ->where('status', SeoProject::STATUS_DRAFT)
             ->activeProjects()
             ->where(function (Builder $q): void {
-                $q->whereNull('kind')->orWhere('kind', '!=', SeoProject::KIND_ARCHIVE);
+                $q->whereNull('kind')->orWhereNotIn('kind', [SeoProject::KIND_ARCHIVE, SeoProject::KIND_AGENT_PLAN]);
             });
     }
 }
