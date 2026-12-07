@@ -245,7 +245,11 @@ final class InternalLinkPoolService
                 $task = SeoProjectTask::query()->whereKey($tid)->lockForUpdate()->first();
                 $ok = $task instanceof SeoProjectTask && (int) $task->site_id === $siteId && $this->isUngeneratedDraftTask($task);
                 $req = SeoInternalLinkRequirement::query()->whereKey($rid)->lockForUpdate()->first();
-                $reason = $this->rejectReason($req, $siteId, $ok, $task?->embed_links ?? [], (int) ($task?->article_id ?? 0));
+                // B-60: Improve tasks keep the existing article body as their writing input (canonical stamp() skips
+                // them), so Embed Links would never reach the generator. Reject instead of storing an unusable link.
+                $reason = $ok && SeoProjectTask::normalizeType((string) $task->type) === SeoProjectTask::TYPE_IMPROVE
+                    ? 'improve_task_not_supported'
+                    : $this->rejectReason($req, $siteId, $ok, $task?->embed_links ?? [], (int) ($task?->article_id ?? 0));
                 if ($reason !== null) {
                     $rejected[] = ['task_id' => $tid, 'requirement_id' => $rid, 'reason' => $reason];
                     continue;

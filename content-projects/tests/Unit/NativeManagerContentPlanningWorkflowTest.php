@@ -478,6 +478,32 @@ final class NativeManagerContentPlanningWorkflowTest extends TestCase
         self::assertSame((int) $shared->id, (int) SeoProjectTask::query()->find($t2)->project_id);
     }
 
+    public function test_manual_plan_link_matching_rejects_improve_items_whose_input_cannot_carry_links(): void
+    {
+        $shared = new SeoProject;
+        $shared->forceFill(['user_id' => $this->owner->id, 'site_id' => null, 'name' => 'Draft', 'status' => SeoProject::STATUS_DRAFT, 'month' => '2026-12-01'])->save();
+        $target = $this->article('Link target', meta: ['wp_permalink' => 'https://shop.test/link-target/']);
+        $pool = app(InternalLinkPoolService::class);
+        $reqId = (int) DB::connection('omi_seo_ai')->table('seo_internal_link_requirements')->insertGetId([
+            'site_id' => self::SITE, 'target_article_id' => $target, 'target_url' => 'https://shop.test/link-target/',
+            'active_key' => self::SITE.':'.$target, 'status' => SeoInternalLinkRequirement::STATUS_WAITING, 'created_at' => now(), 'updated_at' => now(),
+        ]);
+        $row = fn (string $type, string $key): array => ['project_id' => $shared->id, 'site_id' => self::SITE, 'article_id' => $this->article('Src '.$key), 'type' => $type, 'status' => 'pending', 'keyword' => 'kw '.$key, 'source_key' => $key, 'created_at' => now(), 'updated_at' => now()];
+        $improve = (int) DB::connection('omi_seo_ai')->table('seo_project_tasks')->insertGetId($row('improve', 'i1'));
+        $rewrite = (int) DB::connection('omi_seo_ai')->table('seo_project_tasks')->insertGetId($row('rewrite', 'r1'));
+
+        // B-60: canonical stamp() never adds Embed Links to Improve input, so the link would silently be lost.
+        $res = $pool->matchTasks(self::SITE, [['task_id' => $improve, 'requirement_id' => $reqId, 'anchor' => 'xem']])['body'];
+        self::assertSame(0, $res['matched']);
+        self::assertSame('improve_task_not_supported', $res['rejected'][0]['reason']);
+        self::assertSame(SeoInternalLinkRequirement::STATUS_WAITING, SeoInternalLinkRequirement::query()->find($reqId)->status);
+        self::assertSame([], ContentProjectTaskCanonicalInputBuilder::embedLinks(SeoProjectTask::query()->find($improve)));
+
+        $ok = $pool->matchTasks(self::SITE, [['task_id' => $rewrite, 'requirement_id' => $reqId, 'anchor' => 'xem']])['body'];
+        self::assertSame(1, $ok['matched']);
+        self::assertSame('https://shop.test/link-target/', ContentProjectTaskCanonicalInputBuilder::embedLinks(SeoProjectTask::query()->find($rewrite))[0]['url']);
+    }
+
     // ---------------------------------------------------------------- helpers
 
     private function api(string $key): self
