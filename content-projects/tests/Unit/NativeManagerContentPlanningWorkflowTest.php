@@ -478,6 +478,101 @@ final class NativeManagerContentPlanningWorkflowTest extends TestCase
         self::assertSame((int) $shared->id, (int) SeoProjectTask::query()->find($t2)->project_id);
     }
 
+    public function test_seo_audit_drafts_are_server_paginated_filtered_and_label_provenance_once(): void
+    {
+        $shared = new SeoProject;
+        $shared->forceFill(['user_id' => $this->owner->id, 'site_id' => null, 'name' => 'Draft', 'status' => SeoProject::STATUS_DRAFT, 'month' => '2026-12-01'])->save();
+        $db = DB::connection('omi_seo_ai');
+        for ($i = 1; $i <= 60; $i++) {
+            $tid = (int) $db->table('seo_project_tasks')->insertGetId([
+                'project_id' => $shared->id, 'site_id' => $i <= 55 ? self::SITE : self::OTHER_SITE, 'article_id' => null, 'type' => $i % 3 === 0 ? 'rewrite' : 'create',
+                'status' => 'pending', 'keyword' => 'kw '.$i, 'source_key' => 'p'.$i, 'planning_reviewed_at' => $i % 2 === 0 ? now() : null,
+                'created_at' => now(), 'updated_at' => now()->subSeconds($i),
+            ]);
+            $db->table('seo_content_project_item_origins')->insert(['project_id' => $shared->id, 'project_task_id' => $tid,
+                'source_type' => $i <= 10 ? SeoContentProjectItemOrigin::SOURCE_AGENT_PLAN : SeoContentProjectItemOrigin::SOURCE_MANUAL, 'created_at' => now()]);
+        }
+        $db->table('seo_project_tasks')->insert(['project_id' => $shared->id, 'site_id' => null, 'type' => 'create', 'status' => 'pending', 'keyword' => 'no domain', 'source_key' => 'nd', 'created_at' => now(), 'updated_at' => now()]);
+
+        $key = $this->desktopKey($this->manager, [self::OTHER_SITE]);
+        $p1 = $this->api($key)->getJson($this->url('seo-audit', 'drafts', ['per_page' => 25]))->assertOk();
+        $p1->assertJsonPath('total', 55)->assertJsonPath('last_page', 3)->assertJsonPath('page', 1)->assertJsonPath('counts.all', 55)
+            ->assertJsonPath('unassigned', 1)->assertJsonPath('source_counts.agent_plan', 10)->assertJsonPath('source_counts.manual_plan', 45);
+        self::assertCount(25, $p1->json('rows'));
+        self::assertSame([self::SITE => 'shop.test'], array_map('strval', $p1->json('sites')), 'domain filter options stay inside the connection scope');
+        $p3 = $this->api($key)->getJson($this->url('seo-audit', 'drafts', ['per_page' => 25, 'page' => 3]))->assertOk();
+        self::assertCount(5, $p3->json('rows'));
+        self::assertSame(51, $p3->json('rows.0.stt'));
+        $this->api($key)->getJson($this->url('seo-audit', 'drafts', ['per_page' => 25, 'page' => 99]))->assertJsonPath('page', 3);
+
+        $agent = $this->api($key)->getJson($this->url('seo-audit', 'drafts', ['source' => 'agent_plan']))->assertOk();
+        $agent->assertJsonPath('total', 10);
+        foreach ($agent->json('rows') as $r) {
+            self::assertSame('agent_plan', $r['planning_source']);
+        }
+        $reviewed = $this->api($key)->getJson($this->url('seo-audit', 'drafts', ['review' => 'reviewed', 'type' => 'rewrite']))->assertOk();
+        self::assertSame(27, $reviewed->json('counts.reviewed'), 'tab counts ignore the review/type filters (Web behaviour)');
+        foreach ($reviewed->json('rows') as $r) {
+            self::assertTrue($r['planning_reviewed']);
+            self::assertSame('rewrite', $r['type']);
+        }
+        $this->api($key)->getJson($this->url('seo-audit', 'drafts', ['domain' => (string) self::OTHER_SITE]))->assertJsonPath('total', 0);
+    }
+
+    public function test_seo_audit_publish_preview_follows_smart_publish_and_publish_moves_exactly_the_plan(): void
+    {
+        $shared = new SeoProject;
+        $shared->forceFill(['user_id' => $this->owner->id, 'site_id' => null, 'name' => 'Draft', 'status' => SeoProject::STATUS_DRAFT, 'month' => '2026-12-01'])->save();
+        $ids = [];
+        foreach ([[self::SITE, 3], [self::OTHER_SITE, 1]] as [$site, $n]) {
+            for ($i = 0; $i < $n; $i++) {
+                $ids[$site][] = (int) DB::connection('omi_seo_ai')->table('seo_project_tasks')->insertGetId(['project_id' => $shared->id, 'site_id' => $site,
+                    'article_id' => $this->article('Src '.$site.'-'.$i, site: $site), 'type' => 'rewrite', 'status' => 'pending', 'keyword' => 'kw', 'source_key' => 's'.$site.$i,
+                    'planning_reviewed_at' => now(), 'created_at' => now(), 'updated_at' => now()]);
+            }
+        }
+        $writer = $this->user('Writer9', User::ROLE_STAFF, (int) $this->owner->id);
+        // Writer listing = Spatie role seo.content_manager (same source as the Web modal's writer selector).
+        Schema::create('roles', function (Blueprint $t): void {
+            $t->id();
+            $t->string('name');
+            $t->string('guard_name')->default('web');
+            $t->timestamps();
+        });
+        Schema::create('model_has_roles', function (Blueprint $t): void {
+            $t->unsignedBigInteger('role_id');
+            $t->string('model_type');
+            $t->unsignedBigInteger('model_id');
+        });
+        $roleId = (int) DB::table('roles')->insertGetId(['name' => 'seo.content_manager', 'guard_name' => 'web']);
+        DB::table('model_has_roles')->insert(['role_id' => $roleId, 'model_type' => User::class, 'model_id' => $writer->id]);
+        Schema::table('users', function (Blueprint $t): void {
+            $t->boolean('is_system')->nullable();
+        });
+        $key = $this->desktopKey($this->manager);
+        $this->api($key)->getJson($this->url('seo-audit', 'publish-preview', ['month' => 'bad']))->assertStatus(422);
+
+        $preview = $this->api($key)->getJson($this->url('seo-audit', 'publish-preview', ['month' => '2027-01', 'limit' => 2]))->assertOk();
+        $preview->assertJsonPath('limit', 2)->assertJsonPath('is_custom', true)->assertJsonPath('smart_publish.total_publish', 3)
+            ->assertJsonPath('smart_publish.total_kept', 1)->assertJsonPath('selected', 3)->assertJsonPath('domain_count', 2);
+        $rows = collect($preview->json('smart_publish.rows'))->keyBy('site_id');
+        self::assertSame(['existing' => 0, 'limit' => 2, 'publish_count' => 2, 'kept_in_draft' => 1], array_intersect_key($rows[self::SITE], array_flip(['existing', 'limit', 'publish_count', 'kept_in_draft'])));
+        $w = collect($preview->json('writers'))->firstWhere('id', (int) $writer->id);
+        self::assertNotNull($w, json_encode($preview->json('writers')).' '.$writer->id);
+        self::assertTrue($w['included'], 'capacity > 0 writers are included by default, like the Web modal');
+        self::assertSame(3, array_sum(array_column(array_filter($preview->json('writers'), static fn ($r) => $r['included']), 'new_allocation')), 'allocations cover exactly the planned items');
+        self::assertSame($w['current'] + $w['new_allocation'], $w['resulting']);
+
+        $body = ['month' => '2027-01', 'limit' => 2, 'writer_ids' => [(int) $writer->id]];
+        $this->api($key)->postJson($this->url('seo-audit', 'publish'), $body + ['preview_hash' => 'stale'])->assertStatus(409)->assertJsonPath('error.code', 'stale_preview');
+        self::assertSame((int) $shared->id, (int) SeoProjectTask::query()->find($ids[self::SITE][0])->project_id, 'stale preview publishes nothing');
+
+        $hash = $this->api($key)->getJson($this->url('seo-audit', 'publish-preview', ['month' => '2027-01', 'limit' => 2, 'writer_ids' => [(int) $writer->id]]))->json('preview_hash');
+        $this->api($key)->postJson($this->url('seo-audit', 'publish'), $body + ['preview_hash' => $hash])->assertOk();
+        $moved = SeoProjectTask::query()->whereIn('id', array_merge(...array_values($ids)))->where('project_id', '!=', $shared->id)->pluck('id')->map(static fn ($v): int => (int) $v)->sort()->values()->all();
+        self::assertSame([$ids[self::SITE][0], $ids[self::SITE][1], $ids[self::OTHER_SITE][0]], $moved, 'only the per-domain plan moved; the item over the limit stays in Draft');
+    }
+
     public function test_manual_plan_link_matching_rejects_improve_items_whose_input_cannot_carry_links(): void
     {
         $shared = new SeoProject;
@@ -742,6 +837,7 @@ final class NativeManagerContentPlanningWorkflowTest extends TestCase
             $t->string('loai_san_pham', 500)->nullable();
             $t->integer('sort_order')->nullable();
             $t->date('target_date')->nullable();
+            $t->date('planning_month')->nullable();
             $t->timestamp('planning_reviewed_at')->nullable();
             $t->unsignedBigInteger('planning_reviewed_by')->nullable();
             $t->unsignedBigInteger('archived_from_project_id')->nullable();

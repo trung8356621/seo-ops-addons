@@ -43,7 +43,7 @@ final class ContentPlanningWorkflowProvider implements ExternalAgentManagerWorkf
             'link-pool.list' => false, 'link-pool.candidates' => false, 'link-pool.replenish' => true, 'link-pool.match-plan' => true,
             'link-pool.match-tasks' => true, 'link-pool.unmatch' => true, 'link-pool.verify' => true,
             'seo-audit.overview' => false, 'seo-audit.drafts' => false, 'seo-audit.edit' => true, 'seo-audit.review' => true,
-            'seo-audit.remove' => true, 'seo-audit.publish' => true,
+            'seo-audit.remove' => true, 'seo-audit.publish' => true, 'seo-audit.publish-preview' => false,
         ];
         if (! array_key_exists($key, $routes)) {
             return $this->error(404, 'unknown_action', 'Unknown workflow action.');
@@ -54,7 +54,7 @@ final class ContentPlanningWorkflowProvider implements ExternalAgentManagerWorkf
 
         $siteIds = $actor->siteIds;
         $siteId = $this->siteId($input);
-        $needsSite = ! in_array($key, ['content-plans.list', 'content-plans.show', 'content-plans.ideas', 'content-plans.edit', 'content-plans.exclude', 'content-plans.include', 'content-plans.quarantine', 'content-plans.cancel', 'content-plans.publish', 'content-plans.writers', 'quarantine.list', 'link-pool.match-plan', 'seo-audit.overview', 'seo-audit.drafts', 'seo-audit.edit', 'seo-audit.review', 'seo-audit.remove', 'seo-audit.publish'], true);
+        $needsSite = ! in_array($key, ['content-plans.list', 'content-plans.show', 'content-plans.ideas', 'content-plans.edit', 'content-plans.exclude', 'content-plans.include', 'content-plans.quarantine', 'content-plans.cancel', 'content-plans.publish', 'content-plans.writers', 'quarantine.list', 'link-pool.match-plan', 'seo-audit.overview', 'seo-audit.drafts', 'seo-audit.edit', 'seo-audit.review', 'seo-audit.remove', 'seo-audit.publish', 'seo-audit.publish-preview'], true);
         if ($siteId !== null && ! in_array($siteId, $siteIds, true)) {
             return $this->error(403, 'external_agent_site_scope_denied', 'Requested site is outside this connection scope.');
         }
@@ -106,7 +106,8 @@ final class ContentPlanningWorkflowProvider implements ExternalAgentManagerWorkf
             'seo-audit.edit' => $this->seoAudit->edit($siteIds, (int) ($input['task_id'] ?? 0), (array) ($input['attributes'] ?? []), $uid),
             'seo-audit.review' => $this->seoAudit->review($siteIds, array_map('intval', (array) ($input['task_ids'] ?? [])), ($input['reviewed'] ?? true) !== false, $uid),
             'seo-audit.remove' => $this->seoAudit->remove($siteIds, array_map('intval', (array) ($input['task_ids'] ?? [])), isset($input['note']) ? (string) $input['note'] : null, $uid),
-            'seo-audit.publish' => $this->seoAudit->publish($siteIds, array_map('intval', (array) ($input['task_ids'] ?? [])), array_map('intval', (array) ($input['writer_ids'] ?? [])), (string) ($input['month'] ?? ''), ($input['dry_run'] ?? false) === true, $this->user($uid)),
+            'seo-audit.publish' => $this->seoAudit->publish($siteIds, $input, $this->user($uid)),
+            'seo-audit.publish-preview' => $this->seoAudit->publishPreview($siteIds, $input),
         };
     }
 
