@@ -136,7 +136,10 @@ final class SeoDatabaseConnectionService
 
         try {
             $pdo = DB::connection($name)->getPdo();
-            $runtimeDatabase = DB::connection($name)->selectOne('select database() as db');
+            // B-61: `database()` is MySQL-only; PostgreSQL exposes the same value as current_database().
+            $runtimeDatabase = DB::connection($name)->selectOne(
+                DB::connection($name)->getDriverName() === 'pgsql' ? 'select current_database() as db' : 'select database() as db',
+            );
             $runtimeDbName = is_object($runtimeDatabase)
                 ? (string) ($runtimeDatabase->db ?? '')
                 : (is_array($runtimeDatabase) ? (string) ($runtimeDatabase['db'] ?? '') : '');

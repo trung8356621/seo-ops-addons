@@ -48,6 +48,8 @@ final class PublishingConnectionBootstrapParityContractTest extends TestCase
         );
         self::assertStringContainsString('function bootstrapAndVerifyFromConnection', $service);
         self::assertStringContainsString('select database()', $service);
+        // B-61: PostgreSQL runtime verification must not call the MySQL-only database() function.
+        self::assertStringContainsString("getDriverName() === 'pgsql' ? 'select current_database() as db'", $service);
         self::assertStringContainsString('DB::purge', $service);
     }
 
