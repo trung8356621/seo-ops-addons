@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Omnichannel\Addons\ContentProjects\Services\ContentPlanning;
 
+use Omnichannel\Addons\Content\Models\SeoArticle;
 use Illuminate\Database\Query\Builder;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Schema;
@@ -215,7 +216,7 @@ final class ContentPlanCandidateService
     {
         $q = DB::connection('omi_seo_ai')->table('articles as a')
             ->where('a.site_id', $siteId)
-            ->where('a.status', 'published');
+            ->whereIn('a.status', SeoArticle::PUBLISHED_STATUSES);
         if (Schema::connection('omi_seo_ai')->hasColumn('articles', 'deleted_at')) {
             $q->whereNull('a.deleted_at');
         }

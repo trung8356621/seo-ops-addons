@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Omnichannel\Addons\ContentProjects\Services\ContentPlanning;
 
+use Omnichannel\Addons\Content\Models\SeoArticle;
 use Illuminate\Database\QueryException;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Schema;
@@ -53,7 +54,7 @@ final class InternalLinkPoolService
             ->join('article_meta as m', static function ($j): void {
                 $j->on('m.article_id', '=', 'a.id')->where('m.meta_key', '=', 'wp_permalink');
             })
-            ->where('a.site_id', $siteId)->where('a.status', 'published')
+            ->where('a.site_id', $siteId)->whereIn('a.status', SeoArticle::PUBLISHED_STATUSES)
             ->where('m.meta_value', '!=', '')
             ->whereNotIn('a.id', $this->activeTargetIds($siteId))
             ->whereNotIn('a.id', $this->quarantine->idSubquery($siteId, SeoContentQuarantine::TYPE_ARTICLE));

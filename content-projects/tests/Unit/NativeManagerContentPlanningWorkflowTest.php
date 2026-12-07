@@ -136,7 +136,8 @@ final class NativeManagerContentPlanningWorkflowTest extends TestCase
     public function test_step1_scope_modes_and_exclusions_are_backend_authoritative(): void
     {
         $outside = $this->article('Outside A');
-        $outsideB = $this->article('Outside B');
+        // B-57: production stores WordPress-published articles as status "publish"; both spellings are published.
+        $outsideB = $this->article('Outside B', status: 'publish');
         $inArchived = $this->article('In archived project');
         $inActiveDone = $this->article('In active project, completed');
         $inDraftOpen = $this->article('Open in shared draft');
