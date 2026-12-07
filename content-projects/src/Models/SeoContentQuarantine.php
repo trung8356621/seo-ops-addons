@@ -19,6 +19,9 @@ class SeoContentQuarantine extends Model
 
     public const SOURCE_MIGRATION = 'migration';
 
+    /** V0.4: website-scoped exclusion approved in a Native Manager Plan V2 group (keyword.exclude / article.quarantine). */
+    public const SOURCE_NATIVE_PLAN = 'native_plan';
+
     protected $connection = 'omi_seo_ai';
 
     protected $table = 'seo_content_quarantines';

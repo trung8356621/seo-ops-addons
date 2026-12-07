@@ -9,6 +9,10 @@ use App\Api\ExternalAgent\Contracts\ExternalAgentManagerWorkflowProvider;
 use App\Models\User;
 use Omnichannel\Addons\ContentProjects\Models\SeoContentPlan;
 use Omnichannel\Addons\ContentProjects\Services\ContentProjectWriterMonthlyCapacityService;
+use Omnichannel\Addons\ContentProjects\Services\PlanV2\PlanV2ApplyService;
+use Omnichannel\Addons\ContentProjects\Services\PlanV2\PlanV2ContextService;
+use Omnichannel\Addons\ContentProjects\Services\PlanV2\PlanV2HydrationService;
+use Omnichannel\Addons\ContentProjects\Services\PlanV2\QuickFixBatchService;
 
 /**
  * SEO-OPS business workflows for the Native Manager API (/manager/workflows/{workflow}/{action}).
@@ -28,7 +32,7 @@ final class ContentPlanningWorkflowProvider implements ExternalAgentManagerWorkf
 
     public function workflows(): array
     {
-        return ['content-plans', 'quarantine', 'link-pool', 'seo-audit'];
+        return ['content-plans', 'quarantine', 'link-pool', 'seo-audit', 'plan-v2'];
     }
 
     public function handle(string $workflow, string $action, string $method, array $input, ExternalAgentManagerActor $actor): array
@@ -44,6 +48,9 @@ final class ContentPlanningWorkflowProvider implements ExternalAgentManagerWorkf
             'link-pool.match-tasks' => true, 'link-pool.unmatch' => true, 'link-pool.verify' => true,
             'seo-audit.overview' => false, 'seo-audit.drafts' => false, 'seo-audit.edit' => true, 'seo-audit.review' => true,
             'seo-audit.remove' => true, 'seo-audit.publish' => true, 'seo-audit.publish-preview' => false,
+            // V0.4 Plan V2: bindings + ledger, system hydration, registry apply, Quick Fix batches.
+            'plan-v2.context' => false, 'plan-v2.hydrate' => true, 'plan-v2.apply' => true,
+            'plan-v2.quick-fix-start' => true, 'plan-v2.quick-fix-status' => false, 'plan-v2.quick-fix-retry' => true, 'plan-v2.quick-fix-cancel' => true,
         ];
         if (! array_key_exists($key, $routes)) {
             return $this->error(404, 'unknown_action', 'Unknown workflow action.');
@@ -54,7 +61,7 @@ final class ContentPlanningWorkflowProvider implements ExternalAgentManagerWorkf
 
         $siteIds = $actor->siteIds;
         $siteId = $this->siteId($input);
-        $needsSite = ! in_array($key, ['content-plans.list', 'content-plans.show', 'content-plans.ideas', 'content-plans.edit', 'content-plans.exclude', 'content-plans.include', 'content-plans.quarantine', 'content-plans.cancel', 'content-plans.publish', 'content-plans.writers', 'quarantine.list', 'link-pool.match-plan', 'seo-audit.overview', 'seo-audit.drafts', 'seo-audit.edit', 'seo-audit.review', 'seo-audit.remove', 'seo-audit.publish', 'seo-audit.publish-preview'], true);
+        $needsSite = ! in_array($key, ['content-plans.list', 'content-plans.show', 'content-plans.ideas', 'content-plans.edit', 'content-plans.exclude', 'content-plans.include', 'content-plans.quarantine', 'content-plans.cancel', 'content-plans.publish', 'content-plans.writers', 'quarantine.list', 'link-pool.match-plan', 'seo-audit.overview', 'seo-audit.drafts', 'seo-audit.edit', 'seo-audit.review', 'seo-audit.remove', 'seo-audit.publish', 'seo-audit.publish-preview', 'plan-v2.quick-fix-status', 'plan-v2.quick-fix-retry', 'plan-v2.quick-fix-cancel'], true);
         if ($siteId !== null && ! in_array($siteId, $siteIds, true)) {
             return $this->error(403, 'external_agent_site_scope_denied', 'Requested site is outside this connection scope.');
         }
@@ -108,6 +115,20 @@ final class ContentPlanningWorkflowProvider implements ExternalAgentManagerWorkf
             'seo-audit.remove' => $this->seoAudit->remove($siteIds, array_map('intval', (array) ($input['task_ids'] ?? [])), isset($input['note']) ? (string) $input['note'] : null, $uid),
             'seo-audit.publish' => $this->seoAudit->publish($siteIds, $input, $this->user($uid)),
             'seo-audit.publish-preview' => $this->seoAudit->publishPreview($siteIds, $input),
+
+            'plan-v2.context' => $this->ok([
+                'site_ref' => 'site:'.$siteId,
+                'data_language' => $lang,
+                'bindings' => app(PlanV2ContextService::class)->bindings($siteId, $lang, (string) ($input['article_scope'] ?? 'outside_projects')),
+                'semantic' => ($input['include_semantic'] ?? '1') !== '0' ? app(PlanV2ContextService::class)->semantic($siteId) : null,
+                'ledger' => isset($input['ledger_key']) ? app(PlanV2ContextService::class)->ledger((int) $actor->connectionId, (string) $input['ledger_key'], $siteId) : null,
+            ]),
+            'plan-v2.hydrate' => $this->ok(app(PlanV2HydrationService::class)->hydrate($siteId, $lang, array_values((array) ($input['refs'] ?? [])))),
+            'plan-v2.apply' => app(PlanV2ApplyService::class)->apply($siteId, $lang, $input, $uid),
+            'plan-v2.quick-fix-start' => app(QuickFixBatchService::class)->start($siteId, $input, $uid),
+            'plan-v2.quick-fix-status' => app(QuickFixBatchService::class)->status($siteIds, (string) ($input['run_ref'] ?? '')),
+            'plan-v2.quick-fix-retry' => app(QuickFixBatchService::class)->retry($siteIds, (string) ($input['run_ref'] ?? ''), $uid),
+            'plan-v2.quick-fix-cancel' => app(QuickFixBatchService::class)->cancel($siteIds, (string) ($input['run_ref'] ?? '')),
         };
     }
 

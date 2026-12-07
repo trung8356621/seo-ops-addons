@@ -40,6 +40,9 @@ final class ContentPlanService
     {
         $language = $this->candidates->lang(isset($input['data_language']) ? (string) $input['data_language'] : null);
         $scope = $this->candidates->scope((string) ($input['article_scope'] ?? SeoContentPlan::SCOPE_OUTSIDE));
+        if (is_array($input['candidates'] ?? null)) {
+            return $this->createExplicit($siteId, $language, $input, $actorId);
+        }
         $count = (int) ($input['count'] ?? 0);
         $percent = (int) ($input['rewrite_percent'] ?? 50);
         if ($count < 1 || $count > 200) {
@@ -100,6 +103,116 @@ final class ContentPlanService
         });
 
         return ['status' => 201, 'body' => ['plan' => $this->present($plan->fresh())]];
+    }
+
+    /**
+     * V0.4 (Plan V2, WP6) — explicit-candidate mode: the exact records a Manager approved in a Plan V2 group.
+     *
+     * Every candidate is revalidated right before reservation (same eligibility as parameter mode: website,
+     * language, published, quarantine, open Content Project work, active reservations). A rejected candidate is
+     * reported with its reason and is NEVER replaced by another record (O5). The approved proposal is preserved as
+     * the item's Idea, so Steps 2–4 (edit, Internal Link matching, shared Publish) run unchanged.
+     * Full Rewrite keeps the article ID and URL/slug (O8) and carries the new direction into the generation input.
+     *
+     * @param  array<string, mixed>  $input  {candidates: [{ref, treatment: rewrite|full_rewrite|new, proposal: {...}, urgency?, reason?}], ...}
+     * @return array{status: int, body: array<string, mixed>}
+     */
+    private function createExplicit(int $siteId, ?string $language, array $input, int $actorId): array
+    {
+        $raw = array_slice(array_values(array_filter((array) $input['candidates'], 'is_array')), 0, 201);
+        if ($raw === [] || count($raw) > 200) {
+            return $this->error(422, 'invalid_candidates', 'candidates must contain 1–200 records.');
+        }
+        $scope = SeoContentPlan::SCOPE_ALL;
+        $accepted = [];
+        $rejected = [];
+        $seen = [];
+        foreach ($raw as $c) {
+            $ref = (string) ($c['ref'] ?? '');
+            $treatment = (string) ($c['treatment'] ?? '');
+            if (preg_match('/^(article|keyword):([1-9]\d*)$/', $ref, $m) !== 1 || isset($seen[$ref])) {
+                $rejected[] = ['ref' => $ref, 'reason' => isset($seen[$ref]) ? 'duplicate' : 'invalid_ref'];
+                continue;
+            }
+            $seen[$ref] = true;
+            [$type, $id] = [$m[1], (int) $m[2]];
+            if (($type === 'article') !== in_array($treatment, ['rewrite', 'full_rewrite'], true) || ($type === 'keyword' && $treatment !== 'new')) {
+                $rejected[] = ['ref' => $ref, 'reason' => 'treatment_mismatch'];
+                continue;
+            }
+            if (! $this->candidates->isEligible($siteId, $language, $scope, $type, $id)) {
+                $rejected[] = ['ref' => $ref, 'reason' => $this->candidates->ineligibilityReason($siteId, $language, $type, $id)];
+                continue;
+            }
+            $row = $this->candidates->candidateRow($siteId, $language, $scope, $type, $id);
+            if ($row === null) {
+                $rejected[] = ['ref' => $ref, 'reason' => 'not_eligible'];
+                continue;
+            }
+            $accepted[] = ['row' => $row, 'candidate' => $c, 'treatment' => $treatment];
+        }
+        if ($accepted === []) {
+            return ['status' => 409, 'body' => ['error' => ['code' => 'no_eligible_candidates', 'message' => 'None of the approved records is still eligible.'], 'rejected' => $rejected]];
+        }
+
+        $plan = null;
+        $reserved = ['rewrite' => 0, 'new' => 0];
+        DB::connection('omi_seo_ai')->transaction(function () use ($siteId, $language, $scope, $input, $actorId, $accepted, &$plan, &$reserved, &$rejected): void {
+            $rewrites = count(array_filter($accepted, static fn (array $a): bool => $a['treatment'] !== 'new'));
+            $plan = SeoContentPlan::query()->create([
+                'plan_ref' => 'cp_'.Str::lower(Str::ulid()->toBase32()),
+                'site_id' => $siteId,
+                'language' => $language,
+                'status' => SeoContentPlan::STATUS_IDEAS,
+                'source' => 'agent',
+                'requested_count' => count($accepted),
+                'rewrite_percent' => (int) round($rewrites * 100 / max(1, count($accepted))),
+                'article_scope' => $scope,
+                'title' => mb_substr(trim((string) ($input['title'] ?? '')), 0, 300) ?: null,
+                'skill_versions' => is_array($input['skill_versions'] ?? null) ? array_slice($input['skill_versions'], 0, 20) : null,
+                'meta' => [
+                    'mode' => 'explicit',
+                    'origin' => is_array($input['origin'] ?? null) ? array_slice($input['origin'], 0, 6) : null,
+                    'conversation_ref' => isset($input['conversation_ref']) ? mb_substr((string) $input['conversation_ref'], 0, 80) : null,
+                ],
+                'created_by' => $actorId,
+            ]);
+            foreach ($accepted as $a) {
+                $kind = $a['treatment'] === 'new' ? SeoContentPlanItem::KIND_NEW : SeoContentPlanItem::KIND_REWRITE;
+                if (! $this->reserve($plan, $kind, $a['row'])) {
+                    $rejected[] = ['ref' => $a['row']['ref'], 'reason' => 'reserved_by_another_plan'];
+                    continue;
+                }
+                $reserved[$kind]++;
+                $item = $plan->items()->where('object_type', $a['row']['object_type'])->where('object_id', $a['row']['object_id'])->first();
+                $p = is_array($a['candidate']['proposal'] ?? null) ? $a['candidate']['proposal'] : [];
+                $proposal = $this->proposal($p, $item);
+                if ($proposal['title'] === '') {
+                    $proposal['title'] = (string) ($item->original['title'] ?? $item->original['phrase'] ?? '');
+                }
+                $proposal += [
+                    'reason' => mb_substr(trim((string) ($a['candidate']['reason'] ?? '')), 0, 2000),
+                    'recommendation' => 'proceed',
+                    'evidence' => [],
+                    'treatment' => $a['treatment'],
+                    // Rewrite keeps topic + direction (content-based); Full Rewrite = new direction from the new
+                    // keyword/title, same article ID and URL (O8).
+                    'rewrite_mode' => $a['treatment'] === 'full_rewrite' ? 'keyword' : ($a['treatment'] === 'rewrite' ? 'content' : null),
+                    'origin' => 'plan_v2',
+                ];
+                $item->forceFill([
+                    'proposal' => array_filter($proposal, static fn ($v) => $v !== null),
+                    'urgency' => max(1, min(5, (int) ($a['candidate']['urgency'] ?? 3))),
+                    'state' => SeoContentPlanItem::STATE_IDEA,
+                ])->save();
+            }
+            $meta = $plan->meta ?? [];
+            $meta['reserved'] = $reserved;
+            $meta['rejected'] = $rejected;
+            $plan->forceFill(['meta' => $meta])->save();
+        });
+
+        return ['status' => 201, 'body' => ['plan' => $this->present($plan->fresh()), 'rejected' => $rejected]];
     }
 
     /**

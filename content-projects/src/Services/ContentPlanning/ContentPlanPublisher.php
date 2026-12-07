@@ -177,6 +177,17 @@ final class ContentPlanPublisher
                 'post_type' => app(ContentProjectTaskPostTypeRecheckService::class)->resolveCanonicalForArticle($article),
                 'rewrite_notes' => mb_substr((string) ($p['reason'] ?? ''), 0, 2000) ?: null,
             ];
+            // V0.4 Plan V2 explicit items: Rewrite = content-based (keeps topic + direction); Full Rewrite = new
+            // direction from the new keyword/title. Same article ID → same URL/slug (O8). Parameter-mode items keep
+            // the previous behaviour (no rewrite_mode set).
+            $mode = (string) ($p['rewrite_mode'] ?? '');
+            if (in_array($mode, [SeoProjectTask::REWRITE_MODE_CONTENT, SeoProjectTask::REWRITE_MODE_KEYWORD], true)
+                && Schema::connection('omi_seo_ai')->hasColumn('seo_project_tasks', 'rewrite_mode')) {
+                $attrs['rewrite_mode'] = $mode;
+            }
+            if (($p['treatment'] ?? null) === 'full_rewrite') {
+                $attrs['secondary_description'] = mb_substr('Viết lại toàn bộ theo hướng mới (giữ nguyên bài và URL).'.($secondary !== '' ? "\n".$secondary : ''), 0, 8000);
+            }
         } else {
             $phrase = trim((string) ($item->original['phrase'] ?? $keyword));
             $attrs += [

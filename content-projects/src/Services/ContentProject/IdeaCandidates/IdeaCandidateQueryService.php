@@ -236,6 +236,11 @@ final class IdeaCandidateQueryService
                     ->where('meta_value', '1');
             });
         }
+        // V0.4 (O2): website-scoped keyword exclusion / quarantine (seo_content_quarantines) also leaves Idea candidates.
+        if (Schema::connection('omi_seo_ai')->hasTable('seo_content_quarantines')) {
+            $query->whereNotIn($query->getModel()->getTable().'.id', \Illuminate\Support\Facades\DB::connection('omi_seo_ai')->table('seo_content_quarantines')
+                ->select('object_id')->where('site_id', $siteId)->where('object_type', 'keyword'));
+        }
 
         return $query;
     }

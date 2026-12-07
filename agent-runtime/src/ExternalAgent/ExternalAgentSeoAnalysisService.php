@@ -339,6 +339,10 @@ final class ExternalAgentSeoAnalysisService implements ExternalAgentSeoAnalysisP
         $built = $this->context->build($this->retrieval->execute($decision, $scope));
         $source = $built->bundle->sources[0] ?? null;
         unset($parameters['limit_explicit']);
+        $pagination = $isList ? $this->listPagination($resource, $parameters, $requestedLimit, $source) : null;
+        if ($source instanceof RetrievalSource && $entityType !== null) {
+            $this->recordLedger($context, $arguments, $siteId, [$entityType], $source->data, 'mcp', $isList ? $resource : null, $pagination);
+        }
 
         return $this->sanitize([
             'site_ref' => 'site:'.$siteId,
@@ -350,7 +354,7 @@ final class ExternalAgentSeoAnalysisService implements ExternalAgentSeoAnalysisP
             'reason' => $source instanceof RetrievalSource ? $source->reason : 'no_source_returned',
             'request' => $source instanceof RetrievalSource ? $source->request : null,
             'data' => $source instanceof RetrievalSource ? $source->data : null,
-            ...($isList ? ['pagination' => $this->listPagination($resource, $parameters, $requestedLimit, $source)] : []),
+            ...($isList ? ['pagination' => $pagination] : []),
             'limitations' => $built->limitations,
             'context_budget' => $built->budget(),
             'runtime_metrics' => ['php_peak_memory_bytes' => memory_get_peak_usage(true)],
@@ -405,6 +409,8 @@ final class ExternalAgentSeoAnalysisService implements ExternalAgentSeoAnalysisP
             ], static fn (mixed $value): bool => $value !== null);
         }
 
+        $this->recordLedger($context, $arguments, $siteId, ['keyword', 'topic', 'article'], $result['retrieved_evidence'] ?? null, 'prepared_context');
+
         return $this->sanitize([
             'site_ref' => 'site:'.$siteId,
             'data_language' => $dataLanguage,
@@ -446,6 +452,7 @@ final class ExternalAgentSeoAnalysisService implements ExternalAgentSeoAnalysisP
         $limit = isset($arguments['limit']) ? min(self::MAX_LIMIT, $this->positiveInt($arguments['limit'], 'limit')) : 50;
         $page = $this->datasets->rows($id, $offset, $limit) ?? throw new RuntimeException('Dataset not found or expired.', 404);
         unset($manifest['download_url']);
+        $this->recordLedger($context, $arguments, $siteId, ['article'], $page['rows'], 'dataset');
 
         return ['dataset' => $manifest, 'offset' => $offset, 'returned' => count($page['rows']), 'next_offset' => $page['next_offset'], 'rows' => $page['rows']];
     }
@@ -571,6 +578,44 @@ final class ExternalAgentSeoAnalysisService implements ExternalAgentSeoAnalysisP
         $next = $pages !== null && $page < $pages && $delivered >= $retrieved ? $page + 1 : null;
 
         return $out + ['page' => $page, 'total_pages' => $pages, 'next_page' => $next, 'has_more' => $next !== null || ($delivered < $retrieved)];
+    }
+
+    /** List resources → Plan V2 population binding ids (V0.4 coverage ledger). */
+    private const LEDGER_POPULATIONS = ['keyword_inventory' => 'keywords.all', 'articles' => 'articles.all', 'topics' => 'topics.all'];
+
+    /**
+     * V0.4 coverage ledger: record the record refs this read delivered to the agent, when the client asked for a
+     * ledger (X-Native-Ledger → ledger_key, set by the MCP controller only). Refs only; failures never break the read.
+     *
+     * @param  list<string>  $types
+     * @param  array<string, mixed>|null  $pagination
+     */
+    private function recordLedger(ExternalAgentContext $context, array $arguments, int $siteId, array $types, mixed $data, string $source, ?string $resource = null, ?array $pagination = null): void
+    {
+        $key = $arguments['ledger_key'] ?? null;
+        if (! is_string($key) || ! class_exists(\App\Api\ExternalAgent\ExternalAgentReadLedger::class)) {
+            return;
+        }
+        try {
+            $json = json_encode($data, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES) ?: '';
+            $ledger = app(\App\Api\ExternalAgent\ExternalAgentReadLedger::class);
+            foreach ($types as $type) {
+                preg_match_all('/"'.$type.':([1-9]\d*)"/', $json, $m);
+                $refs = array_values(array_unique(array_map(static fn (string $id): string => $type.':'.$id, $m[1])));
+                $population = $resource !== null ? (self::LEDGER_POPULATIONS[$resource] ?? null) : null;
+                if ($refs === [] && $population === null) {
+                    continue;
+                }
+                $next = null;
+                if ($population !== null && is_array($pagination) && ($pagination['has_more'] ?? false)) {
+                    $next = array_filter(['resource' => $resource, 'page' => $pagination['next_page'] ?? null, 'offset' => $pagination['next_offset'] ?? null], static fn ($v) => $v !== null);
+                }
+                $ledger->record((int) $context->connectionId(), $key, $siteId, $type, $refs, $population, $next,
+                    isset($pagination['total']) ? (int) $pagination['total'] : null, $source);
+            }
+        } catch (\Throwable $e) {
+            report($e);
+        }
     }
 
     private function resolveSite(ExternalAgentContext $context, mixed $raw): int

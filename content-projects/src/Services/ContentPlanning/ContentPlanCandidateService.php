@@ -110,12 +110,15 @@ final class ContentPlanCandidateService
      *
      * @return list<array<string, mixed>>
      */
-    public function rewriteCandidates(int $siteId, ?string $language, string $scope, int $limit, array $excludeIds = []): array
+    public function rewriteCandidates(int $siteId, ?string $language, string $scope, int $limit, array $excludeIds = [], array $onlyIds = []): array
     {
         $lang = $this->lang($language);
         $q = $this->rewriteQuery($siteId, $lang, $this->scope($scope));
         if ($excludeIds !== []) {
             $q->whereNotIn('a.id', $excludeIds);
+        }
+        if ($onlyIds !== []) {
+            $q->whereIn('a.id', $onlyIds);
         }
         $hasProfiles = Schema::connection('omi_seo_ai')->hasTable('seo_article_profiles');
         if ($hasProfiles) {
@@ -151,11 +154,14 @@ final class ContentPlanCandidateService
      *
      * @return list<array<string, mixed>>
      */
-    public function newCandidates(int $siteId, ?string $language, int $limit, array $excludeIds = []): array
+    public function newCandidates(int $siteId, ?string $language, int $limit, array $excludeIds = [], array $onlyIds = []): array
     {
         $q = $this->newQuery($siteId, $this->lang($language));
         if ($excludeIds !== []) {
             $q->whereNotIn('keywords.id', $excludeIds);
+        }
+        if ($onlyIds !== []) {
+            $q->whereIn('keywords.id', $onlyIds);
         }
         $volumeKey = KeywordMetaKey::siteSearchVolume($siteId);
         $q->leftJoin('keyword_meta as kv', static function ($j) use ($volumeKey): void {
@@ -183,10 +189,54 @@ final class ContentPlanCandidateService
     {
         $lang = $this->lang($language);
         if ($objectType === 'article') {
-            return $this->rewriteQuery($siteId, $lang, $this->scope($scope))->where('a.id', $objectId)->exists();
+            return $this->rewriteQuery($siteId, $lang, $this->scope($scope))->select('a.id')->where('a.id', $objectId)->exists();
         }
 
         return $this->newQuery($siteId, $lang)->where('keywords.id', $objectId)->exists();
+    }
+
+    /** V0.4 explicit mode: the candidate row (same shape as parameter mode) for one exact record, or null. */
+    public function candidateRow(int $siteId, ?string $language, string $scope, string $objectType, int $objectId): ?array
+    {
+        $rows = $objectType === 'article'
+            ? $this->rewriteCandidates($siteId, $language, $scope, 1, [], [$objectId])
+            : $this->newCandidates($siteId, $language, 1, [], [$objectId]);
+
+        return $rows[0] ?? null;
+    }
+
+    /** V0.4 explicit mode: why an exact record is not eligible (reported to the Manager; never substituted). */
+    public function ineligibilityReason(int $siteId, ?string $language, string $objectType, int $objectId): string
+    {
+        $lang = $this->lang($language);
+        $db = DB::connection('omi_seo_ai');
+        if ($db->table('seo_content_quarantines')->where('site_id', $siteId)->where('object_type', $objectType)->where('object_id', $objectId)->exists()) {
+            return 'quarantined_or_excluded';
+        }
+        if ((clone $this->reservedIds($siteId, $objectType))->where('object_id', $objectId)->exists()) {
+            return 'reserved_by_active_content_plan';
+        }
+        if ($objectType === 'article') {
+            if (! $this->publishedArticles($siteId, $lang)->where('a.id', $objectId)->exists()) {
+                return 'not_published_in_website_or_language';
+            }
+            if ($this->articlesInOpenWork($siteId)->where('t.article_id', $objectId)->exists()) {
+                return 'in_open_content_project_work';
+            }
+
+            return 'not_eligible';
+        }
+        if (! app(KeywordUiInventoryQuery::class)->baseQuery($siteId, $lang !== null ? [$lang] : null)->whereKey($objectId)->exists()) {
+            return 'not_in_website_keyword_inventory';
+        }
+        if ($db->table('keyword_meta')->where('keyword_id', $objectId)->where('meta_key', KeywordMetaKey::siteMainArticleId($siteId))->where('meta_value', '!=', '')->where('meta_value', '!=', '0')->exists()) {
+            return 'already_has_focus_article';
+        }
+        if ($db->table('keyword_meta')->where('keyword_id', $objectId)->where('meta_key', KeywordMetaKey::SeoHidden->value)->where('meta_value', '1')->exists()) {
+            return 'hidden_from_seo';
+        }
+
+        return 'in_open_content_project_work_or_covered';
     }
 
     public function scope(string $scope): string

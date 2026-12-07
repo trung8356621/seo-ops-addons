@@ -30,6 +30,13 @@ final class BusinessCapabilityRegistry
      */
     private const ANALYTICAL_INTENT = '/\b(?:vì sao|tại sao|phân tích|so sánh|đề xuất|gợi ý|kế hoạch|chiến lược|ưu tiên|nguyên nhân|lý do|ảnh hưởng|áp dụng|cái nào|nên (?:viết|sửa|làm|xử lý|ưu tiên|tối ưu|cải thiện)|why|analy[sz]e|compare|recommend|prioriti[sz]e)\b/u';
 
+    /**
+     * Decision / judgement intent (V0.4 WP1). "Which X should be excluded", "which articles deserve rewriting",
+     * "how should this site improve": the answer is a business decision, so it must reach Native Agent reasoning
+     * instead of a direct typed read. Letter lookarounds instead of , because  is ASCII-only for Vietnamese.
+     */
+    private const DECISION_INTENT = '/(?<!\p{L})(?:nên|có nên|đáng|xứng đáng|cần (?:loại|giữ|gộp|viết lại|xử lý|sửa|cải thiện|tối ưu)|giữ hay|loại hay|cải thiện|should|deserve|deserves|worth|improve|which\s+\w+\s+(?:to|need|needs))(?!\p{L})/u';
+
     /** Commands must stay on the execution/read-only-boundary path, never a deterministic read match. */
     private const MUTATION_INTENT = '/\b(?:xóa|xoá|sửa|chỉnh sửa|cập nhật|thêm|tạo|đăng|publish|unpublish|delete|remove|edit|update|create|write)\b/u';
 
@@ -83,7 +90,9 @@ final class BusinessCapabilityRegistry
 
     public static function isAnalytical(string $message): bool
     {
-        return preg_match(self::ANALYTICAL_INTENT, mb_strtolower($message)) === 1;
+        $text = mb_strtolower($message);
+
+        return preg_match(self::ANALYTICAL_INTENT, $text) === 1 || preg_match(self::DECISION_INTENT, $text) === 1;
     }
 
     public static function registerCatalog(?BusinessCapability $only = null): void
