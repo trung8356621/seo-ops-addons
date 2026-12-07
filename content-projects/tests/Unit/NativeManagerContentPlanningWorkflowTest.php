@@ -256,6 +256,8 @@ final class NativeManagerContentPlanningWorkflowTest extends TestCase
 
         // Quarantine is persistent and survives Cancel; Cancel releases temporary reservations.
         $this->api($key)->postJson($this->url('content-plans', 'quarantine'), ['plan_ref' => $ref, 'refs' => ['article:'.$a2], 'reason' => 'san pham ngung ban'])->assertOk()->assertJsonPath('quarantined', 1);
+        // B-58: Quarantine releases the plan reservation immediately (D-63), before Cancel / completion.
+        self::assertNull(SeoContentPlanItem::query()->where('object_id', $a2)->value('reservation_key'));
         $this->api($key)->postJson($this->url('content-plans', 'cancel'), ['plan_ref' => $ref])->assertOk()->assertJsonPath('plan.status', 'cancelled');
         self::assertSame(0, SeoContentPlanItem::query()->whereNotNull('reservation_key')->count());
         $q = SeoContentQuarantine::query()->where('object_id', $a2)->first();

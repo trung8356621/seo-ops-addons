@@ -236,7 +236,8 @@ final class ContentPlanService
             }
             $why = $reason ?: ($item->instruction ?: ($item->proposal['reason'] ?? null));
             $this->quarantine->quarantine((int) $plan->site_id, (string) $item->object_type, [(int) $item->object_id], $why, $actorId, SeoContentQuarantine::SOURCE_CONTENT_PLAN, (int) $plan->id);
-            $item->forceFill(['state' => SeoContentPlanItem::STATE_QUARANTINED])->save();
+            // D-63: Quarantine is persistent and website-scoped, so the plan's temporary reservation is released (B-58).
+            $item->forceFill(['state' => SeoContentPlanItem::STATE_QUARANTINED, 'reservation_key' => null])->save();
             $this->releaseLinkMatches([$item->id]);
             $n++;
         }
