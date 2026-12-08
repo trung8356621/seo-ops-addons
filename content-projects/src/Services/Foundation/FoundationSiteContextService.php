@@ -59,22 +59,41 @@ final class FoundationSiteContextService
             ];
         }, $important['items'] ?? [])));
 
+        $company = $knowledge['identity']['company_short_identity']
+            ?? $knowledge['identity']['brand']
+            ?? $knowledge['identity']['site_title']
+            ?? null;
+        $shortDescription = $knowledge['identity']['short_description']
+            ?? (is_array($knowledge['writing_context'] ?? null) ? ($knowledge['writing_context']['business_summary'] ?? null) : null);
+        $industryKey = $site instanceof Site ? trim((string) ($site->getMeta('seo_industry_context_key') ?? '')) : '';
+        $primaryLanguage = $site instanceof Site ? trim((string) ($site->getMeta('seo_primary_language') ?? '')) : '';
+        $typeLabel = DomainListPresentation::websiteTypeLabel($websiteType);
+
         return [
             'methodology_version' => self::METHODOLOGY_VERSION,
             'site_ref' => 'site:'.$siteId,
             'official' => true,
+            // Flat convenience fields for Desktop Native Manager / prompts (SSOT remains Site Configuration).
+            'website_type' => $websiteType !== '' ? $websiteType : null,
+            'website_type_label' => $typeLabel,
+            'company' => $company,
+            'short_description' => $shortDescription,
+            'industry' => $industryKey !== '' ? $industryKey : ($typeLabel ?: null),
+            'products_services' => null,
+            'primary_language' => $primaryLanguage !== '' ? $primaryLanguage : null,
+            'discovery_strategy' => $knowledge['identity']['discovery_strategy'] ?? null,
             'identity' => [
                 'domain' => $knowledge['identity']['domain'] ?? ($site?->domain),
                 'site_title' => $knowledge['identity']['site_title'] ?? null,
                 'brand' => $knowledge['identity']['brand'] ?? null,
                 'website_type' => $websiteType !== '' ? $websiteType : null,
-                'website_type_label' => DomainListPresentation::websiteTypeLabel($websiteType),
+                'website_type_label' => $typeLabel,
                 'discovery_strategy' => $knowledge['identity']['discovery_strategy'] ?? null,
                 'company_short_identity' => $knowledge['identity']['company_short_identity'] ?? null,
                 'short_description' => $knowledge['identity']['short_description'] ?? null,
                 'cms' => $knowledge['identity']['cms'] ?? null,
-                'primary_language' => $site instanceof Site ? trim((string) ($site->getMeta('seo_primary_language') ?? '')) ?: null : null,
-                'industry_context_key' => $site instanceof Site ? trim((string) ($site->getMeta('seo_industry_context_key') ?? '')) ?: null : null,
+                'primary_language' => $primaryLanguage !== '' ? $primaryLanguage : null,
+                'industry_context_key' => $industryKey !== '' ? $industryKey : null,
             ],
             'writing_context' => $knowledge['writing_context'] ?? null,
             'important_pages' => [
