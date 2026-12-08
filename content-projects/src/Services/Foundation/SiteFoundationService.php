@@ -375,7 +375,9 @@ final class SiteFoundationService
         $rows = $q->orderBy('l.batch_no')->orderBy('l.id')->forPage($page, $perPage)->get(['l.id', 'l.keyword_id', 'k.phrase', 'l.state', 'l.decision', 'l.proposal', 'l.result', 'l.error', 'l.batch_no']);
         $topicNames = [];
         $ids = [];
+        $keywordIds = [];
         foreach ($rows as $r) {
+            $keywordIds[] = (int) $r->keyword_id;
             $p = json_decode((string) $r->proposal, true) ?: [];
             foreach (['topic_ref', 'topic_from'] as $f) {
                 if (isset($p[$f])) {
@@ -386,16 +388,41 @@ final class SiteFoundationService
         if ($ids !== []) {
             $topicNames = $db->table('seo_topics')->where('site_id', $siteId)->whereIn('id', array_unique($ids))->pluck('name', 'id')->all();
         }
+        $currentTopics = [];
+        if ($keywordIds !== []) {
+            foreach ($db->table('seo_topic_keywords as tk')->leftJoin('seo_topics as t', 't.id', '=', 'tk.topic_id')->where('tk.site_id', $siteId)->whereIn('tk.keyword_id', array_unique($keywordIds))->get(['tk.keyword_id', 'tk.topic_id', 't.name']) as $tr) {
+                $currentTopics[(int) $tr->keyword_id] = ['ref' => 'topic:'.(int) $tr->topic_id, 'name' => (string) $tr->name];
+            }
+        }
+        $roles = app(FoundationInventoryQuery::class)->rolesForKeywordIds($siteId, $keywordIds, null);
+        $focus = $this->focusTargets($siteId, $keywordIds);
+        $urls = $this->keywordMetaMap($keywordIds, KeywordMetaKey::siteTargetUrl($siteId));
         $items = [];
         foreach ($rows as $r) {
+            $kid = (int) $r->keyword_id;
             $p = json_decode((string) $r->proposal, true) ?: [];
             foreach (['topic_ref' => 'topic_name', 'topic_from' => 'topic_from_name'] as $f => $n) {
                 if (isset($p[$f])) {
                     $p[$n] = $topicNames[(int) substr((string) $p[$f], 6)] ?? null;
                 }
             }
-            $items[] = ['ledger_id' => (int) $r->id, 'ref' => 'keyword:'.(int) $r->keyword_id, 'phrase' => (string) $r->phrase, 'state' => (string) $r->state,
-                'decision' => $r->decision, 'proposal' => $p, 'result' => $r->result ? json_decode((string) $r->result, true) : null, 'error' => $r->error, 'batch_no' => $r->batch_no !== null ? (int) $r->batch_no : null];
+            $ft = $focus[$kid][0] ?? null;
+            $items[] = [
+                'ledger_id' => (int) $r->id,
+                'ref' => 'keyword:'.$kid,
+                'phrase' => (string) $r->phrase,
+                'state' => (string) $r->state,
+                'decision' => $r->decision,
+                'proposal' => $p,
+                'result' => $r->result ? json_decode((string) $r->result, true) : null,
+                'error' => $r->error,
+                'batch_no' => $r->batch_no !== null ? (int) $r->batch_no : null,
+                'roles' => $roles[$kid] ?? [],
+                'seo_target_title' => $ft['title'] ?? null,
+                'seo_target_url' => $urls[$kid] ?? null,
+                'page_type' => $ft['page_type'] ?? null,
+                'topic' => $currentTopics[$kid] ?? null,
+            ];
         }
         $summary = [];
         foreach (['quarantine', 'topic', 'new_topic', 'all', 'tags', 'directions', 'keep'] as $cat) {
@@ -754,16 +781,40 @@ final class SiteFoundationService
     public function topicProposals(int $siteId, string $runRef): array
     {
         $this->assertRun($siteId, $runRef);
+        $db = DB::connection(self::C);
         $groups = [];
-        foreach (DB::connection(self::C)->table('seo_foundation_ledger')->where('run_ref', $runRef)->where('decision', 'keep')->whereNotNull('proposal')->get(['keyword_id', 'proposal', 'state']) as $row) {
+        $rows = $db->table('seo_foundation_ledger as l')
+            ->join('keywords as k', 'k.id', '=', 'l.keyword_id')
+            ->where('l.run_ref', $runRef)
+            ->where('l.decision', 'keep')
+            ->whereIn('l.state', ['proposed', 'approved', 'rejected', 'applied', 'evaluated'])
+            ->whereNotNull('l.proposal')
+            ->get(['l.id', 'l.keyword_id', 'k.phrase', 'l.proposal', 'l.state']);
+        foreach ($rows as $row) {
             $p = json_decode((string) $row->proposal, true) ?: [];
             $name = TopicNaming::canonicalName((string) ($p['new_topic'] ?? ''));
             if ($name === '') {
                 continue;
             }
             $key = mb_strtolower($name);
-            $groups[$key] ??= ['group_key' => $key, 'new_topic' => $name, 'keywords' => []];
-            $groups[$key]['keywords'][] = ['ref' => 'keyword:'.(int) $row->keyword_id, 'state' => (string) $row->state];
+            $groups[$key] ??= [
+                'group_key' => $key,
+                'name' => $name,
+                'new_topic' => $name,
+                'ledger_ids' => [],
+                'keywords' => [],
+                'pending' => 0,
+            ];
+            $groups[$key]['keywords'][] = [
+                'ledger_id' => (int) $row->id,
+                'ref' => 'keyword:'.(int) $row->keyword_id,
+                'phrase' => (string) $row->phrase,
+                'state' => (string) $row->state,
+            ];
+            if (in_array((string) $row->state, ['proposed', 'evaluated'], true)) {
+                $groups[$key]['ledger_ids'][] = (int) $row->id;
+                $groups[$key]['pending']++;
+            }
         }
 
         return ['run_ref' => $runRef, 'groups' => array_values($groups)];

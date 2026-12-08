@@ -104,19 +104,38 @@ final class FoundationInventoryQuery
     }
 
     /**
+     * Roles for a known id set (avoids loading the whole inventory when hydrating a review page).
+     *
      * @param  list<int>  $keywordIds
+     * @param  list<string>|null  $languageVariants
      * @return array<int, list<string>>
      */
     public function rolesForKeywordIds(int $siteId, array $keywordIds, ?array $languageVariants = null): array
     {
-        if ($keywordIds === []) {
+        $keywordIds = array_values(array_unique(array_map('intval', $keywordIds)));
+        if ($keywordIds === [] || $siteId <= 0) {
             return [];
         }
-        $anchor = array_fill_keys($this->dictionary()->keywordIds($siteId, $languageVariants), true);
-        $focus = array_fill_keys($this->focusKeywordIds($siteId, $languageVariants), true);
+        $focusKey = KeywordMetaKey::siteMainArticleId($siteId);
+        $focus = [];
+        foreach (DB::connection(self::C)->table('keyword_meta')->whereIn('keyword_id', $keywordIds)->where('meta_key', $focusKey)->get(['keyword_id', 'meta_value']) as $r) {
+            if ((int) $r->meta_value > 0) {
+                $focus[(int) $r->keyword_id] = true;
+            }
+        }
+        $anchor = [];
+        foreach (DB::connection(self::C)->table('seo_link_maps as lm')
+            ->join('articles as a', 'a.id', '=', 'lm.source_article_id')
+            ->where('a.site_id', $siteId)
+            ->whereNull('a.deleted_at')
+            ->whereIn('lm.keyword_id', $keywordIds)
+            ->whereNotNull('lm.source_article_id')
+            ->distinct()
+            ->pluck('lm.keyword_id') as $id) {
+            $anchor[(int) $id] = true;
+        }
         $out = [];
         foreach ($keywordIds as $id) {
-            $id = (int) $id;
             $roles = [];
             if (isset($anchor[$id])) {
                 $roles[] = 'anchor';
