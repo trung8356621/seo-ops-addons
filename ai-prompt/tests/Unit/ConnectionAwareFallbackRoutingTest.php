@@ -940,6 +940,148 @@ final class ConnectionAwareFallbackRoutingTest extends TestCase
         $this->assertNull($method->invoke($runner, '', ['_execution_bounds_key' => 'article.content.generate']));
     }
 
+    /**
+     * Real FS entrypoint context: ArticleFeaturedSnippetGeneratorService sets `_execution_bounds_key`
+     * on a Settings prompt without hook_key → PromptRunnerService::routingContextForPrompt → router.
+     */
+    private function featuredSnippetRunnerContext(int $userId): AiRoutingContext
+    {
+        $runner = (new \ReflectionClass(\Omnichannel\Addons\AiPrompt\Services\PromptRunnerService::class))->newInstanceWithoutConstructor();
+        $method = new \ReflectionMethod($runner, 'routingContextForPrompt');
+        $prompt = new \Omnichannel\Addons\AiPrompt\Models\SeoPrompt(['name' => 'FS', 'hook_key' => null]);
+        $context = $method->invoke($runner, $prompt, null, false, [
+            'input' => 'balo',
+            '_execution_bounds_key' => \Omnichannel\Addons\Content\Services\ArticleFeaturedSnippetGeneratorService::EXECUTION_BOUNDS_KEY,
+        ]);
+        $this->assertInstanceOf(AiRoutingContext::class, $context);
+        $this->assertNull($context->hookKey, 'hook key (budget/validation) unchanged');
+
+        return $context->with(['userId' => $userId]);
+    }
+
+    /** Simulate an HTTP attempt that waits its full timeout: the shared deadline moves closer. */
+    private function consumeAttemptTimeout(): int
+    {
+        $timeout = (int) (ShortPromptHookExecutionBounds::providerOptions('article.featured_snippet.generate')['http_timeout_seconds'] ?? 0);
+        $deadline = ShortPromptHookExecutionBounds::activeDeadline();
+        $this->assertNotNull($deadline);
+        ShortPromptHookExecutionBounds::bindDeadline($deadline - $timeout);
+
+        return $timeout;
+    }
+
+    public function test_fs_entrypoint_openrouter_timeout_leaves_budget_for_alternative_connection(): void
+    {
+        $this->seedTwoOpenRouterConnections(96, ['or/a', 'or/b', 'or/c'], ['or2/x']);
+        $context = $this->featuredSnippetRunnerContext(96);
+        $this->assertSame(ShortPromptHookExecutionBounds::MAX_AI_ATTEMPTS, $context->maxAiAttempts);
+        $this->assertSame('article.featured_snippet.generate', $context->boundsKey());
+
+        $trace = [];
+        [$output] = $this->router->executeWithProfile(
+            AiExecutionProfile::TextReasoning->value,
+            $context,
+            function ($candidate) use (&$trace): array {
+                $remaining = ShortPromptHookExecutionBounds::remainingSeconds();
+                $timeout = (int) ShortPromptHookExecutionBounds::providerOptions('article.featured_snippet.generate')['http_timeout_seconds'];
+                // Non-OpenAI clients (DeepSeek/Gemini/Claude) receive the same cap via clientHttpTimeout().
+                $this->assertSame($timeout, ShortPromptHookExecutionBounds::clientHttpTimeout(['http_timeout_seconds' => $timeout], 180));
+                $trace[] = [$candidate->model, $timeout, $remaining];
+                if (str_starts_with($candidate->model, 'or/')) {
+                    $this->consumeAttemptTimeout();
+                    throw new PromptRunException('cURL error 28: Operation timed out after 70001 milliseconds with 0 bytes received');
+                }
+
+                return ['ok', null];
+            },
+        );
+
+        $this->assertSame('ok', $output);
+        $this->assertSame(['or/a', 'or2/x'], array_column($trace, 0));
+        foreach ($trace as [$model, $timeout, $remaining]) {
+            $this->assertGreaterThan(0, $timeout);
+            $this->assertLessThanOrEqual(ShortPromptHookExecutionBounds::HTTP_TIMEOUT_SECONDS, $timeout, $model);
+            $this->assertLessThanOrEqual((int) floor($remaining), $timeout, $model.': timeout within remaining deadline');
+        }
+        // Alternative connection still had real budget after the OpenRouter timeout (≈ 100 − 70 s).
+        $this->assertGreaterThanOrEqual(25, $trace[1][1]);
+    }
+
+    public function test_fs_entrypoint_caps_attempts_and_stops_when_deadline_is_spent(): void
+    {
+        // Five different connections, so per-connection timeout skipping cannot be what limits calls.
+        $userId = 97;
+        $ids = [];
+        foreach (['A', 'B', 'C', 'D', 'E'] as $name) {
+            $conn = ApiConnection::query()->create([
+                'user_id' => $userId,
+                'provider' => ApiConnectionProviders::OPENROUTER,
+                'name' => 'OR '.$name,
+                'api_key' => 'test-openrouter-key-'.$userId.'-'.$name,
+                'status' => 'active',
+                'is_global' => false,
+                'metadata' => [],
+            ]);
+            $model = $this->model($conn, 'or'.strtolower($name).'/m');
+            $this->grant($conn, $model);
+            $ids[] = (int) $model->id;
+        }
+        $this->priorities->appendToArea($userId, AiModelArea::TextReasoning, $ids);
+        $context = $this->featuredSnippetRunnerContext($userId);
+
+        // (a) attempts never exceed 3 even when every route fails fast.
+        $calls = [];
+        try {
+            $this->router->executeWithProfile(AiExecutionProfile::TextReasoning->value, $context, function ($candidate) use (&$calls): array {
+                $calls[] = $candidate->model;
+                throw new PromptRunException('Provider API error (503): temporarily unavailable', 503);
+            });
+            $this->fail('Expected exhaustion');
+        } catch (AiRoutesExhaustedException) {
+        }
+        $this->assertCount(ShortPromptHookExecutionBounds::MAX_AI_ATTEMPTS, $calls);
+
+        // (b) timeouts spend the wall clock: 70 s + remaining 30 s → no third call once the deadline is gone.
+        AiRuntimeHealthState::query()->delete();
+        $calls = [];
+        $timeouts = [];
+        try {
+            $this->router->executeWithProfile(AiExecutionProfile::TextReasoning->value, $context, function ($candidate) use (&$calls, &$timeouts): array {
+                $calls[] = $candidate->model;
+                $timeouts[] = $this->consumeAttemptTimeout();
+                throw new PromptRunException('cURL error 28: Operation timed out after 70001 milliseconds with 0 bytes received');
+            });
+            $this->fail('Expected exhaustion');
+        } catch (AiRoutesExhaustedException $exception) {
+            $skips = array_column($exception->context['routing_attempts'] ?? [], 'skip_reason');
+            $this->assertContains('short_hook_wall_clock_exhausted', $skips);
+        }
+        $this->assertCount(2, $calls, 'no provider call after the deadline is spent');
+        $this->assertSame(ShortPromptHookExecutionBounds::HTTP_TIMEOUT_SECONDS, $timeouts[0]);
+        $this->assertLessThanOrEqual(ShortPromptHookExecutionBounds::TOTAL_WALL_CLOCK_SECONDS - ShortPromptHookExecutionBounds::HTTP_TIMEOUT_SECONDS, $timeouts[1]);
+        $this->assertLessThanOrEqual(ShortPromptHookExecutionBounds::TOTAL_WALL_CLOCK_SECONDS, array_sum($timeouts));
+        $this->assertNull(ShortPromptHookExecutionBounds::activeDeadline());
+    }
+
+    public function test_router_enforces_bounds_caps_without_caller_precap(): void
+    {
+        $this->seedTwoOpenRouterConnections(98, ['or/a', 'or/b', 'or/c', 'or/d', 'or/e'], []);
+        $calls = [];
+        try {
+            $this->router->executeWithProfile(
+                AiExecutionProfile::TextReasoning->value,
+                new AiRoutingContext(userId: 98, executionBoundsKey: 'article.featured_snippet.generate'),
+                function ($candidate) use (&$calls): array {
+                    $calls[] = $candidate->model;
+                    throw new PromptRunException('Provider API error (503): temporarily unavailable', 503);
+                },
+            );
+            $this->fail('Expected exhaustion');
+        } catch (AiRoutesExhaustedException) {
+        }
+        $this->assertCount(ShortPromptHookExecutionBounds::MAX_AI_ATTEMPTS, $calls);
+    }
+
     private function connectionIdFor(int $userId, string $model): int
     {
         foreach ($this->targets->eligibleCandidates($userId, AiExecutionProfile::TextReasoning, new AiRoutingContext(userId: $userId)) as $cand) {

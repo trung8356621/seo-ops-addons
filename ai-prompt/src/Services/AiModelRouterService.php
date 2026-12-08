@@ -368,6 +368,10 @@ final class AiModelRouterService implements \Omnichannel\Addons\AiPrompt\Contrac
             ?? $settings[AiResilienceSettingsService::KEY_MAX_AI_ATTEMPTS]);
         $maxFreeAttempts = (int) ($context->maxFreeAttempts
             ?? $settings[AiResilienceSettingsService::KEY_MAX_FREE_ATTEMPTS]);
+        // Interactive short-hook bounds are enforced here, at the attempt loop, regardless of whether
+        // the caller pre-capped the context (the enriched-context caps are not read by the loop).
+        $maxAiAttempts = (int) (ShortPromptHookExecutionBounds::capMaxAiAttempts($maxAiAttempts, $context->boundsKey()) ?? $maxAiAttempts);
+        $maxFreeAttempts = (int) (ShortPromptHookExecutionBounds::capMaxFreeAttempts($maxFreeAttempts, $context->boundsKey()) ?? $maxFreeAttempts);
         if ($settingsStarted > 0) {
             AiLatencyDiag::setMs('routing_resilience_settings_ms', (hrtime(true) - $settingsStarted) / 1_000_000);
         }
@@ -795,8 +799,10 @@ final class AiModelRouterService implements \Omnichannel\Addons\AiPrompt\Contrac
             }
 
             // Skip when wall budget is gone OR too small to start another provider HTTP call.
+            // Single source of truth with providerOptions(): the bound deadline (same value as
+            // $shortHookDeadline unless rebound), so no attempt starts once the wall budget is gone.
             $shortHookRemaining = $shortHookDeadline !== null
-                ? ($shortHookDeadline - microtime(true))
+                ? (ShortPromptHookExecutionBounds::remainingSeconds() ?? ($shortHookDeadline - microtime(true)))
                 : null;
             if ($shortHookRemaining !== null && $shortHookRemaining < 2.0) {
                 $candidatesSkipped++;

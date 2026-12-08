@@ -105,6 +105,22 @@ final class ShortPromptHookExecutionBounds
         return ['http_timeout_seconds' => $timeout];
     }
 
+    /**
+     * Provider-client HTTP timeout: the client's default, lowered (never raised) by an
+     * `http_timeout_seconds` option (set from the remaining short-hook wall budget).
+     *
+     * @param  array<string, mixed>  $options
+     */
+    public static function clientHttpTimeout(array $options, int $defaultSeconds): int
+    {
+        $requested = $options['http_timeout_seconds'] ?? null;
+        if (! is_numeric($requested)) {
+            return $defaultSeconds;
+        }
+
+        return max(1, min($defaultSeconds, (int) $requested));
+    }
+
     public static function capMaxAiAttempts(?int $current, ?string $hookKey): ?int
     {
         if (! self::matches($hookKey)) {
