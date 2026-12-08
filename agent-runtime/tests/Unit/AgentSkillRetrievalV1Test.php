@@ -25,10 +25,10 @@ final class AgentSkillRetrievalV1Test extends TestCase
         $this->assertSame('các từ khóa của bài viết này', $normalizer->normalize('Các  KW của BV này'));
     }
 
-    public function test_catalog_covers_all_29_tools_with_valid_bindings(): void
+    public function test_catalog_covers_all_30_tools_with_valid_bindings(): void
     {
         $catalog = ToolCardCatalog::load();
-        $this->assertCount(29, array_filter($catalog->tools(), static fn (array $t): bool => ($t['reject'] ?? false) !== true));
+        $this->assertCount(30, array_filter($catalog->tools(), static fn (array $t): bool => ($t['reject'] ?? false) !== true));
         $executes = array_keys(array_filter($catalog->tools(), static fn (array $t): bool => $t['family'] === 'EXECUTE'));
         sort($executes);
         $this->assertSame(['seo_audit.draft_action', 'seo_audit.publish'], $executes);

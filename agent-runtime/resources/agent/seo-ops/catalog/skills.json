@@ -77,7 +77,8 @@
       "status": "testing",
       "status_basis": "generic_capability_only",
       "capabilities": [
-        "articles.inventory"
+        "articles.inventory",
+        "biz.site.counts"
       ],
       "optional_capabilities": [
         "keywords.inventory",
@@ -86,7 +87,8 @@
       ],
       "reads_for_plan": [],
       "output_types": [
-        "article"
+        "article",
+        "site_inventory_totals"
       ],
       "implicit_skill": null,
       "workspace_agent": "website_overview",

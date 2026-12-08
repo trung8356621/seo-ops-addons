@@ -201,4 +201,11 @@ final class AgentSkillCatalogTest extends TestCase
             $this->assertDoesNotMatchRegularExpression('/seo|wordpress|keyword|article/i', (string) file_get_contents($file), basename($file));
         }
     }
+
+    /** B-86: a business capability the router can match must be declared read in the product catalog, or the boundary refuses it. */
+    public function test_site_counts_is_a_declared_read_capability(): void
+    {
+        $boundary = new \Omnichannel\Addons\AgentRuntime\Catalog\Skill\ReadOnlyExecutionBoundary(self::catalog());
+        $this->assertSame('allowed', $boundary->decision('biz.site.counts'));
+    }
 }

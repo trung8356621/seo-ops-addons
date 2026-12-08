@@ -732,6 +732,22 @@
         "buy facebook ads for me",
         "latest football news"
       ]
+    },
+    "biz.site.counts": {
+      "skill": "content-inventory",
+      "module": "articles",
+      "family": "READ",
+      "capability": "biz.site.counts",
+      "operation": null,
+      "cards_vi": [
+        "website này có bao nhiêu bài viết, bao nhiêu từ khóa và bao nhiêu chủ đề",
+        "tổng số bài viết và từ khóa của site",
+        "đếm số bài viết, từ khóa, chủ đề hiện có"
+      ],
+      "cards_en": [
+        "how many articles, keywords and topics does this site have",
+        "total articles and keywords on the site"
+      ]
     }
   }
 }

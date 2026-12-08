@@ -1191,6 +1191,38 @@
         "en": []
       },
       "routing_operation": null
+    },
+    {
+      "id": "biz.site.counts",
+      "product_id": "seo-ops",
+      "implicit_skill": "content-inventory",
+      "module": "operations",
+      "family": "READ",
+      "access_mode": "read",
+      "skill_ids": [
+        "ST02"
+      ],
+      "output_types": [
+        "site_inventory_totals"
+      ],
+      "card": {
+        "module": "articles",
+        "family": "READ",
+        "capability": "biz.site.counts",
+        "operation": null
+      },
+      "examples": {
+        "vi": [
+          "website này có bao nhiêu bài viết, bao nhiêu từ khóa và bao nhiêu chủ đề",
+          "tổng số bài viết và từ khóa của site",
+          "đếm số bài viết, từ khóa, chủ đề hiện có"
+        ],
+        "en": [
+          "how many articles, keywords and topics does this site have",
+          "total articles and keywords on the site"
+        ]
+      },
+      "routing_operation": null
     }
   ]
 }

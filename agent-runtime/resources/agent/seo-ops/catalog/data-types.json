@@ -434,6 +434,27 @@
       ],
       "write_operations": [],
       "note": "fields to verify"
+    },
+    {
+      "id": "site_inventory_totals",
+      "product_id": "seo-ops",
+      "kind": "metric",
+      "schema": "seo.type.site_inventory_totals.v1",
+      "ref_pattern": "site_ref",
+      "fields": [
+        "website_articles",
+        "website_category_pages",
+        "unpublished_articles",
+        "unpublished_in_content_projects",
+        "keywords",
+        "topics",
+        "keywords_with_topic",
+        "keywords_without_topic"
+      ],
+      "read_capabilities": [
+        "biz.site.counts"
+      ],
+      "write_operations": []
     }
   ]
 }
