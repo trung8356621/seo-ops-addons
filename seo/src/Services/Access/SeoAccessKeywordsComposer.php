@@ -75,11 +75,16 @@ class SeoAccessKeywordsComposer
         $perPage = min($perPage, self::MAX_PER_PAGE);
         $inventory = $this->inventory ?? app(KeywordUiInventoryQuery::class);
         $mentionedIn = trim((string) ($query['mentioned_in'] ?? ''));
+        $dataScope = GrowthScopeFilter::scope($query);
         if ($mentionedIn !== '') {
-            return $this->mentions($siteId, $inventory, $mentionedIn);
+            [$out, $removed] = GrowthScopeFilter::prune($this->mentions($siteId, $inventory, $mentionedIn), $siteId, null, $dataScope);
+
+            return $out + ['growth_scope' => GrowthScopeFilter::meta($dataScope, $removed)];
         }
         $language = trim((string) ($query['language'] ?? ''));
         $queryBuilder = $inventory->baseQuery($siteId, $language !== '' && $language !== 'all' ? [$language] : null);
+        // V0.6 WP3: growth scope at query level (totals and pages exclude quarantined keywords).
+        GrowthScopeFilter::keywords($queryBuilder, $siteId, $dataScope);
         $phrase = trim((string) ($query['phrase'] ?? ''));
         $keywordRef = trim((string) ($query['keyword_ref'] ?? ''));
         $mode = $query['search_mode'] ?? 'exact';
@@ -147,6 +152,7 @@ class SeoAccessKeywordsComposer
             'generated_at' => now()->toIso8601String(),
             'summary' => ['keyword_total' => $keywords->total()],
             'data_language' => $language !== '' ? $language : null,
+            'growth_scope' => GrowthScopeFilter::meta($dataScope),
             'items' => $items,
             ...($lookup === null || $mode === 'contains' ? [] : ['lookup' => $lookup]),
             ...($candidates === null ? [] : ['contains_candidates' => $candidates]),

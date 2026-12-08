@@ -32,7 +32,7 @@ final class ContentPlanningWorkflowProvider implements ExternalAgentManagerWorkf
 
     public function workflows(): array
     {
-        return ['content-plans', 'quarantine', 'link-pool', 'seo-audit', 'plan-v2', 'topic-groups', 'generation'];
+        return ['content-plans', 'quarantine', 'link-pool', 'seo-audit', 'plan-v2', 'topic-groups', 'generation', 'foundation'];
     }
 
     public function handle(string $workflow, string $action, string $method, array $input, ExternalAgentManagerActor $actor): array
@@ -55,6 +55,12 @@ final class ContentPlanningWorkflowProvider implements ExternalAgentManagerWorkf
             // V0.5 WP9: native content execution via the External Agent article services (step-input is a read-only
             // dry compile sent as POST because it carries the outline/vocabulary/body of the running item).
             'generation.queue' => false, 'generation.item' => false, 'generation.step-input' => true, 'generation.submit' => true,
+            // V0.6 Keyword Foundation, Master Strategy, Growth scope, Quick Fix Anchor/Link.
+            'foundation.status' => false, 'foundation.overview' => false, 'foundation.review' => false, 'foundation.scope' => false,
+            'foundation.remediation' => false, 'foundation.strategy' => false, 'foundation.agent-context' => false, 'foundation.link-preview' => false,
+            'foundation.start' => true, 'foundation.batch' => true, 'foundation.propose' => true, 'foundation.decide' => true, 'foundation.apply' => true,
+            'foundation.retry' => true, 'foundation.verify' => true, 'foundation.strategy-save' => true, 'foundation.strategy-activate' => true,
+            'foundation.direction' => true, 'foundation.ratio' => true, 'foundation.link-apply' => true, 'foundation.link-sync' => true,
             'plan-v2.quick-fix-start' => true, 'plan-v2.quick-fix-status' => false, 'plan-v2.quick-fix-retry' => true, 'plan-v2.quick-fix-cancel' => true,
         ];
         if (! array_key_exists($key, $routes)) {
@@ -83,6 +89,15 @@ final class ContentPlanningWorkflowProvider implements ExternalAgentManagerWorkf
             if (! $plan instanceof SeoContentPlan) {
                 return $this->error(404, 'plan_not_found', 'Content Plan not found in your websites.');
             }
+        }
+
+        if (str_starts_with($key, 'foundation.')) {
+            return $this->foundation($action, $input, $actor, (int) $siteId);
+        }
+        // V0.6 Unlock Gate (D-127): growth workflows need a website whose Keyword Foundation is ready.
+        if (in_array($key, ['content-plans.create', 'plan-v2.context', 'plan-v2.apply'], true) && $siteId !== null
+            && ! app(\Omnichannel\Addons\ContentProjects\Services\Foundation\SiteFoundationService::class)->isUnlocked($siteId)) {
+            return $this->error(423, 'foundation_required', 'Website chưa hoàn thành Keyword Initialization: Growth Agent đang khóa. Bắt đầu Initialization trong Keyword Foundation.');
         }
 
         if (str_starts_with($key, 'generation.')) {
@@ -171,6 +186,78 @@ final class ContentPlanningWorkflowProvider implements ExternalAgentManagerWorkf
 
             return $this->error(in_array($code, [403, 404, 409, 422], true) ? $code : 409, $errorCode, $msg);
         }
+    }
+
+    /**
+     * V0.6 Keyword Foundation / Master Strategy / Growth scope / Quick Fix link (Manager actions, website-scoped).
+     *
+     * @param  array<string, mixed>  $input
+     * @return array{status: int, body: array<string, mixed>}
+     */
+    private function foundation(string $action, array $input, ExternalAgentManagerActor $actor, int $siteId): array
+    {
+        $f = app(\Omnichannel\Addons\ContentProjects\Services\Foundation\SiteFoundationService::class);
+        $st = app(\Omnichannel\Addons\ContentProjects\Services\Foundation\MasterStrategyService::class);
+        $scope = app(\Omnichannel\Addons\ContentProjects\Services\Foundation\GrowthScopeService::class);
+        $run = (string) ($input['run_ref'] ?? '');
+        $uid = $actor->userId;
+        $lang = isset($input['data_language']) ? (string) $input['data_language'] : null;
+        try {
+            return match ($action) {
+                'status' => $this->ok($f->status($siteId)),
+                'overview' => $this->ok($f->overview($siteId, (int) ($input['topic_limit'] ?? 300))),
+                'start' => $this->ok($f->start($siteId, $uid, ($input['restart'] ?? false) === true)),
+                'batch' => $this->ok($f->batch($siteId, $run, (int) ($input['size'] ?? 100))),
+                'propose' => $this->ok($f->propose($siteId, $run, array_values(array_filter((array) ($input['items'] ?? []), 'is_array')), (array) ($input['meta'] ?? []))),
+                'review' => $this->ok($f->review($siteId, $run, $input)),
+                'decide' => $this->ok($f->decide($siteId, $run, $input, $uid)),
+                'apply' => $this->ok($f->apply($siteId, $run, $uid)),
+                'retry' => $this->ok($f->retry($siteId, $run)),
+                'verify' => $this->ok($f->verify($siteId, $run, $uid)),
+                'scope' => $this->ok($scope->stats($siteId, $lang)),
+                'remediation' => $this->ok($this->remediation($scope, $siteId, $lang, $input)),
+                'strategy' => $this->ok(['active' => $st->active($siteId), 'draft' => $st->draft($siteId), 'history' => $st->history($siteId),
+                    'version' => isset($input['version']) ? $st->version($siteId, (int) $input['version']) : null]),
+                'agent-context' => $this->ok(['strategy' => $st->agentContext($siteId, isset($input['direction_id']) ? (string) $input['direction_id'] : null),
+                    'foundation' => ['unlocked' => $f->isUnlocked($siteId)], 'scope' => $scope->stats($siteId, $lang)]),
+                'strategy-save' => $this->ok(['draft' => $st->saveDraft($siteId, $input, $uid)]),
+                'strategy-activate' => $this->ok(['active' => $st->activate($siteId, (int) ($input['version'] ?? 0), $uid), 'status' => $f->status($siteId)]),
+                'direction' => $this->ok(['active' => $st->changeDirection($siteId, (string) ($input['op'] ?? ''), (array) ($input['direction'] ?? []), $uid, isset($input['provenance']) && is_array($input['provenance']) ? $input['provenance'] : null)]),
+                'ratio' => $this->ok(['active' => $st->setRatio($siteId, $input['new_article_ratio'] ?? null, $uid)]),
+                'link-preview' => $this->ok(app(\Omnichannel\Addons\ContentProjects\Services\Foundation\QuickFixLinkService::class)->preview($siteId, (int) ($input['link_id'] ?? 0), isset($input['run_ref']) && $input['run_ref'] !== '' ? (string) $input['run_ref'] : null)),
+                'link-apply' => app(\Omnichannel\Addons\ContentProjects\Services\Foundation\QuickFixLinkService::class)->apply($siteId, $input, $uid),
+                'link-sync' => app(\Omnichannel\Addons\ContentProjects\Services\Foundation\QuickFixLinkService::class)->sync($siteId, $input, $uid),
+            };
+        } catch (\InvalidArgumentException $e) {
+            $msg = $e->getMessage();
+
+            return $this->error(422, preg_match('/^([A-Z_]{6,}):/', $msg, $m) === 1 ? strtolower($m[1]) : 'validation_failed', $msg);
+        } catch (\Illuminate\Database\QueryException $e) {
+            throw $e;
+        } catch (\RuntimeException $e) {
+            $msg = $e->getMessage();
+            $code = (int) $e->getCode();
+
+            return $this->error(in_array($code, [403, 404, 409, 422, 423], true) ? $code : 409, preg_match('/^([A-Z_]{6,}):/', $msg, $m) === 1 ? strtolower($m[1]) : 'foundation_refused', $msg);
+        }
+    }
+
+    /** @return array<string, mixed> remediation scope: excluded articles (with reasons) + anchor backlog */
+    private function remediation(\Omnichannel\Addons\ContentProjects\Services\Foundation\GrowthScopeService $scope, int $siteId, ?string $lang, array $input): array
+    {
+        $page = max(1, (int) ($input['page'] ?? 1));
+        $per = max(1, min(200, (int) ($input['per_page'] ?? 50)));
+        $reasons = $scope->articleReasons($siteId, $lang);
+        $ids = array_slice(array_keys($reasons), ($page - 1) * $per, $per);
+        $titles = $ids === [] ? [] : \Illuminate\Support\Facades\DB::connection('omi_seo_ai')->table('articles')->whereIn('id', $ids)->get(['id', 'title', 'status'])->keyBy('id');
+        $articles = [];
+        foreach ($ids as $id) {
+            $a = $titles[$id] ?? null;
+            $articles[] = ['ref' => 'article:'.$id, 'title' => $a ? (string) $a->title : null, 'status' => $a ? (string) $a->status : null] + $reasons[$id];
+        }
+
+        return ['articles' => ['items' => $articles, 'total' => count($reasons), 'page' => $page, 'per_page' => $per],
+            'anchor_links' => $scope->anchorBacklog($siteId, (int) ($input['links_page'] ?? 1), $per)];
     }
 
     private function user(int $id): User

@@ -1,0 +1,771 @@
+<?php
+
+declare(strict_types=1);
+
+namespace Omnichannel\Addons\ContentProjects\Services\Foundation;
+
+use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Schema;
+use Illuminate\Support\Str;
+use InvalidArgumentException;
+use Omnichannel\Addons\ContentProjects\Models\SeoContentQuarantine;
+use Omnichannel\Addons\ContentProjects\Services\ContentPlanning\ContentQuarantineService;
+use Omnichannel\Addons\ContentProjects\Services\PlanV2\PlanV2ApplyService;
+use Omnichannel\Addons\ContentProjects\Services\PlanV2\PlanV2AssessmentService;
+use Omnichannel\Addons\SearchFoundation\Enums\KeywordMetaKey;
+use Omnichannel\Addons\SearchIntelligence\Services\KeywordQuality\KeywordQualityService;
+use Omnichannel\Addons\SearchIntelligence\Support\KeywordQuality\KeywordQualityCode;
+use Omnichannel\Addons\SearchIntelligence\Support\KeywordWorkspace\KeywordUiInventoryQuery;
+
+/**
+ * V0.6 WP1 + Unlock Gate — Keyword-first Initialization of one website (D-121..D-124).
+ *
+ * The Coverage Ledger (seo_foundation_ledger) is the Initialization Plan: the backend hands out the WHOLE keyword
+ * inventory in batches and records retrieved → evaluated → proposed → approved/rejected → applied per keyword, so
+ * pagination, context windows or restarts can never skip a record. Proposals are only proposals until the Manager
+ * decides them; apply reuses existing executors and is idempotent per row. The website is unlocked only by verify().
+ */
+final class SiteFoundationService
+{
+    private const C = 'omi_seo_ai';
+
+    public const MAX_BATCH = 100;
+
+    public const APPLY_CHUNK = 100;
+
+    private const DONE_STATES = ['evaluated', 'proposed', 'approved', 'rejected', 'applied', 'failed'];
+
+    public function __construct(
+        private readonly MasterStrategyService $strategies,
+        private readonly GrowthScopeService $scope,
+        private readonly ContentQuarantineService $quarantine,
+        private readonly PlanV2AssessmentService $assessments,
+    ) {}
+
+    public static function ready(): bool
+    {
+        return Schema::connection(self::C)->hasTable('seo_site_foundations') && Schema::connection(self::C)->hasTable('seo_foundation_ledger');
+    }
+
+    public static function gateEnabled(): bool
+    {
+        $override = config('seo-ops.foundation_gate');
+        if ($override !== null) {
+            return filter_var($override, FILTER_VALIDATE_BOOL);
+        }
+
+        return filter_var(env('SEO_OPS_FOUNDATION_GATE', true), FILTER_VALIDATE_BOOL);
+    }
+
+    /** Growth Agent unlocked for this website (gate off ⇒ always unlocked). */
+    public function isUnlocked(int $siteId): bool
+    {
+        if (! self::gateEnabled()) {
+            return true;
+        }
+        if (! self::ready()) {
+            return false;
+        }
+
+        return DB::connection(self::C)->table('seo_site_foundations')->where('site_id', $siteId)->whereNotNull('unlocked_at')->exists();
+    }
+
+    /** @return array<string, mixed> */
+    public function status(int $siteId): array
+    {
+        if (! self::ready()) {
+            return ['site_ref' => 'site:'.$siteId, 'state' => 'unavailable', 'unlocked' => false, 'reasons' => ['foundation_schema_missing']];
+        }
+        $row = DB::connection(self::C)->table('seo_site_foundations')->where('site_id', $siteId)->first();
+        $coverage = $row && $row->run_ref ? $this->coverage($siteId, (string) $row->run_ref) : null;
+        $active = $this->strategies->active($siteId);
+        $draft = $this->strategies->draft($siteId);
+        $unlocked = self::gateEnabled() ? ($row && $row->unlocked_at !== null) : true;
+        $reasons = [];
+        if (! $unlocked) {
+            if (! $row || ! $row->run_ref) {
+                $reasons[] = 'not_started';
+            } else {
+                if ($coverage['pending'] > 0) {
+                    $reasons[] = 'survey_incomplete';
+                }
+                if ($coverage['by_state']['proposed'] > 0) {
+                    $reasons[] = 'decisions_pending';
+                }
+                if ($coverage['by_state']['approved'] > 0) {
+                    $reasons[] = 'apply_pending';
+                }
+                if ($coverage['by_state']['failed'] > 0 || $coverage['by_state']['stale'] > 0) {
+                    $reasons[] = 'apply_failed_or_stale';
+                }
+            }
+            if ($active === null) {
+                $reasons[] = 'strategy_not_approved';
+            }
+        }
+
+        return [
+            'site_ref' => 'site:'.$siteId,
+            'state' => $row ? (string) $row->state : 'not_started',
+            'unlocked' => $unlocked,
+            'gate' => self::gateEnabled(),
+            'unlocked_at' => $row->unlocked_at ?? null,
+            'verified_at' => $row->verified_at ?? null,
+            'run_ref' => $row->run_ref ?? null,
+            'coverage' => $coverage,
+            'strategy' => ['active_version' => $active['version'] ?? null, 'draft_version' => $draft['version'] ?? null],
+            'apply_report' => $row && $row->apply_report ? json_decode((string) $row->apply_report, true) : null,
+            'reasons' => array_values(array_unique($reasons)),
+        ];
+    }
+
+    /**
+     * Inventory structure for the strategy draft (whole website, no keyword lists): totals, Topics with sizes,
+     * Keyword Groups count, quality summary, existing quarantine.
+     *
+     * @return array<string, mixed>
+     */
+    public function overview(int $siteId, int $topicLimit = 300): array
+    {
+        $db = DB::connection(self::C);
+        $inventoryIds = app(KeywordUiInventoryQuery::class)->baseQuery($siteId)->select('keywords.id')->toBase();
+        $topics = $db->table('seo_topics as t')->leftJoin('seo_topic_keywords as tk', static fn ($j) => $j->on('tk.topic_id', '=', 't.id')->on('tk.site_id', '=', 't.site_id'))
+            ->where('t.site_id', $siteId)->groupBy('t.id', 't.name')->selectRaw('t.id, t.name, COUNT(tk.keyword_id) as n')
+            ->orderByDesc('n')->orderBy('t.id')->limit(max(1, min(1000, $topicLimit)))->get();
+        $topicTotal = (int) $db->table('seo_topics')->where('site_id', $siteId)->count();
+        $groupTotal = Schema::connection(self::C)->hasTable('seo_keyword_groups') ? (int) $db->table('seo_keyword_groups')->where('site_id', $siteId)->count() : null;
+        $inTopic = (int) $db->table('seo_topic_keywords')->where('site_id', $siteId)->whereIn('keyword_id', $inventoryIds)->count();
+        $quality = null;
+        try {
+            $quality = app(KeywordQualityService::class)->summary($siteId);
+        } catch (\Throwable) {
+            $quality = null;
+        }
+
+        return [
+            'site_ref' => 'site:'.$siteId,
+            'inventory_total' => app(KeywordUiInventoryQuery::class)->baseQuery($siteId)->count(),
+            'keywords_in_topic' => $inTopic,
+            'topics_total' => $topicTotal,
+            'topics' => $topics->map(static fn ($t) => ['ref' => 'topic:'.(int) $t->id, 'name' => (string) $t->name, 'keywords' => (int) $t->n])->all(),
+            'topics_listed' => $topics->count(),
+            'keyword_groups_total' => $groupTotal,
+            'quality' => $quality ? ['scanned' => $quality['scanned'] ?? null, 'unique_tagged' => $quality['unique_tagged'] ?? null,
+                'tags' => array_map(static fn ($t) => ['code' => $t['code'], 'label' => $t['label'], 'count' => $t['count']], $quality['tags'] ?? [])] : null,
+            'quarantine' => $this->scope->stats($siteId),
+        ];
+    }
+
+    /**
+     * Starts (or resumes) the survey run. restart=true opens a new run (Foundation Review of a ready website keeps
+     * the website unlocked; its new decisions still need approval).
+     *
+     * @return array<string, mixed>
+     */
+    public function start(int $siteId, int $actorId, bool $restart = false): array
+    {
+        $this->assertReady();
+        DB::connection(self::C)->transaction(function () use ($siteId, $actorId, $restart): void {
+            $db = DB::connection(self::C);
+            $db->table('seo_site_foundations')->insertOrIgnore(['site_id' => $siteId, 'state' => 'not_started', 'created_at' => now(), 'updated_at' => now()]);
+            $row = $db->table('seo_site_foundations')->where('site_id', $siteId)->lockForUpdate()->first();
+            if ($row->run_ref && ! $restart) {
+                return; // resume: same run, same ledger (idempotent)
+            }
+            $db->table('seo_site_foundations')->where('id', $row->id)->update([
+                'run_ref' => 'fnd_'.Str::lower((string) Str::ulid()),
+                'state' => $row->unlocked_at ? 'ready' : 'surveying',
+                'inventory_total' => app(KeywordUiInventoryQuery::class)->baseQuery($siteId)->count(),
+                'started_by' => $actorId,
+                'apply_report' => null,
+                'updated_at' => now(),
+            ]);
+        });
+
+        return $this->status($siteId);
+    }
+
+    /**
+     * Next batch of keywords not yet evaluated in this run (Topic → Keyword Group → phrase order). Keywords handed
+     * out earlier but never evaluated (interrupted provider) are handed out again; stale rows are re-surveyed.
+     *
+     * @return array<string, mixed>
+     */
+    public function batch(int $siteId, string $runRef, int $size = self::MAX_BATCH): array
+    {
+        $this->assertRun($siteId, $runRef);
+        $size = max(1, min(self::MAX_BATCH, $size));
+        $db = DB::connection(self::C);
+        $done = $db->table('seo_foundation_ledger')->select('keyword_id')->where('run_ref', $runRef)->whereIn('state', self::DONE_STATES);
+        $q = app(KeywordUiInventoryQuery::class)->baseQuery($siteId)
+            ->leftJoin('seo_topic_keywords as ftk', static fn ($j) => $j->on('ftk.keyword_id', '=', 'keywords.id')->where('ftk.site_id', '=', $siteId))
+            ->leftJoin('seo_topics as ft', 'ft.id', '=', 'ftk.topic_id')
+            ->leftJoin('seo_keyword_group_keywords as fgk', static fn ($j) => $j->on('fgk.keyword_id', '=', 'keywords.id')->where('fgk.site_id', '=', $siteId))
+            ->leftJoin('seo_keyword_groups as fg', 'fg.id', '=', 'fgk.group_id')
+            ->whereNotIn('keywords.id', $done)
+            ->orderByRaw('CASE WHEN ftk.topic_id IS NULL THEN 1 ELSE 0 END')->orderBy('ftk.topic_id')->orderBy('fgk.group_id')->orderBy('keywords.phrase')->orderBy('keywords.id')
+            ->limit($size);
+        $rows = $q->get(['keywords.id', 'keywords.phrase', 'keywords.type', 'keywords.source', 'ftk.topic_id', 'ft.name as topic_name', 'fgk.group_id', 'fg.name as group_name']);
+        $ids = $rows->pluck('id')->map(static fn ($v): int => (int) $v)->all();
+        $batchNo = (int) $db->table('seo_foundation_ledger')->where('run_ref', $runRef)->max('batch_no') + 1;
+        $now = now();
+        foreach ($rows as $r) {
+            $db->table('seo_foundation_ledger')->upsert([[
+                'run_ref' => $runRef, 'site_id' => $siteId, 'keyword_id' => (int) $r->id, 'phrase_hash' => $this->hash((string) $r->phrase),
+                'batch_no' => $batchNo, 'state' => 'retrieved', 'created_at' => $now, 'updated_at' => $now,
+            ]], ['run_ref', 'keyword_id'], ['phrase_hash', 'batch_no', 'state', 'updated_at']);
+        }
+        $quality = $this->qualityCodes($siteId, $ids);
+        $focus = $this->focusArticles($siteId, $ids);
+        $items = [];
+        foreach ($rows as $r) {
+            $id = (int) $r->id;
+            $items[] = array_filter([
+                'ref' => 'keyword:'.$id,
+                'phrase' => (string) $r->phrase,
+                'type' => $r->type !== null ? (string) $r->type : null,
+                'source' => $r->source !== null ? (string) $r->source : null,
+                'topic' => $r->topic_id ? ['ref' => 'topic:'.(int) $r->topic_id, 'name' => (string) $r->topic_name] : null,
+                'keyword_group' => $r->group_id ? ['ref' => 'keyword_group:'.(int) $r->group_id, 'name' => (string) $r->group_name] : null,
+                'quality_codes' => $quality[$id] ?? null,
+                'focus_article' => $focus[$id] ?? null,
+            ], static fn ($v) => $v !== null);
+        }
+        $coverage = $this->coverage($siteId, $runRef);
+
+        return ['site_ref' => 'site:'.$siteId, 'run_ref' => $runRef, 'batch_no' => $rows->isEmpty() ? null : $batchNo, 'items' => $items, 'coverage' => $coverage,
+            'done' => $rows->isEmpty() && $coverage['pending'] === 0];
+    }
+
+    /**
+     * Records the Agent's evaluation of retrieved keywords. A keyword that was not handed out in this run is refused
+     * (records the Agent did not read cannot be placed). Re-proposing an undecided row replaces its proposal.
+     *
+     * @param  list<array<string, mixed>>  $items
+     * @param  array<string, mixed>  $meta  {provider?, skill?}
+     * @return array<string, mixed>
+     */
+    public function propose(int $siteId, string $runRef, array $items, array $meta = []): array
+    {
+        $this->assertRun($siteId, $runRef);
+        $db = DB::connection(self::C);
+        $results = [];
+        $topicIds = [];
+        foreach ($items as $it) {
+            if (is_array($it) && preg_match('/^topic:([1-9]\d*)$/', (string) ($it['topic_ref'] ?? ''), $m) === 1) {
+                $topicIds[] = (int) $m[1];
+            }
+        }
+        $validTopics = $topicIds === [] ? [] : array_fill_keys($db->table('seo_topics')->where('site_id', $siteId)->whereIn('id', array_unique($topicIds))->pluck('id')->map(static fn ($v): int => (int) $v)->all(), true);
+        $directionKeys = $this->directionKeys($siteId);
+        foreach (array_slice($items, 0, self::MAX_BATCH) as $it) {
+            $ref = is_array($it) ? (string) ($it['ref'] ?? '') : '';
+            if (preg_match('/^keyword:([1-9]\d*)$/', $ref, $m) !== 1) {
+                $results[] = ['ref' => $ref, 'state' => 'rejected', 'reason' => 'invalid_ref'];
+
+                continue;
+            }
+            $kid = (int) $m[1];
+            $row = $db->table('seo_foundation_ledger')->where('run_ref', $runRef)->where('keyword_id', $kid)->first();
+            if (! $row) {
+                $results[] = ['ref' => $ref, 'state' => 'rejected', 'reason' => 'not_retrieved_in_run'];
+
+                continue;
+            }
+            if (in_array($row->state, ['approved', 'rejected', 'applied'], true)) {
+                $results[] = ['ref' => $ref, 'state' => 'unchanged', 'reason' => 'already_decided'];
+
+                continue;
+            }
+            $decision = ($it['decision'] ?? 'keep') === 'quarantine' ? 'quarantine' : 'keep';
+            $topicRef = null;
+            if (preg_match('/^topic:([1-9]\d*)$/', (string) ($it['topic_ref'] ?? ''), $t) === 1) {
+                $topicRef = isset($validTopics[(int) $t[1]]) ? 'topic:'.(int) $t[1] : null;
+            }
+            $qualityTags = array_values(array_unique(array_filter(array_map('strval', (array) ($it['quality_tags'] ?? [])), static fn ($c) => KeywordQualityCode::isKnown($c))));
+            $semantic = array_values(array_slice(array_unique(array_filter(array_map(static fn ($t) => mb_substr(trim((string) $t), 0, 60), (array) ($it['semantic_tags'] ?? [])))), 0, 8));
+            $dirs = array_values(array_unique(array_filter(array_map('strval', (array) ($it['directions'] ?? [])), static fn ($d) => $directionKeys === null || isset($directionKeys[$d]))));
+            $proposal = array_filter([
+                'decision' => $decision,
+                'reason' => mb_substr(trim((string) ($it['reason'] ?? '')), 0, 600) ?: null,
+                'topic_ref' => $decision === 'keep' ? $topicRef : null,
+                'new_topic' => $decision === 'keep' && isset($it['new_topic']) ? mb_substr(trim((string) $it['new_topic']), 0, 160) ?: null : null,
+                'semantic_tags' => $decision === 'keep' && $semantic !== [] ? $semantic : null,
+                'quality_tags' => $qualityTags !== [] ? $qualityTags : null,
+                'directions' => $decision === 'keep' && $dirs !== [] ? $dirs : null,
+                'relevance' => in_array($it['relevance'] ?? null, ['core', 'support', 'peripheral', 'off_strategy'], true) ? $it['relevance'] : null,
+                'confidence' => isset($it['confidence']) && is_numeric($it['confidence']) ? max(0, min(1, (float) $it['confidence'])) : null,
+                'provider' => isset($meta['provider']) ? mb_substr((string) $meta['provider'], 0, 60) : null,
+                'skill' => isset($meta['skill']) ? mb_substr((string) $meta['skill'], 0, 120) : null,
+            ], static fn ($v) => $v !== null);
+            if ($topicRef !== null && $decision === 'keep') {
+                $current = $db->table('seo_topic_keywords')->where('site_id', $siteId)->where('keyword_id', $kid)->value('topic_id');
+                if ((int) $current === (int) substr($topicRef, 6)) {
+                    unset($proposal['topic_ref']); // already there: not a change
+                } elseif ($current) {
+                    $proposal['topic_from'] = 'topic:'.(int) $current;
+                }
+            }
+            $actionable = $decision === 'quarantine' || isset($proposal['topic_ref']) || isset($proposal['new_topic']) || isset($proposal['semantic_tags']) || isset($proposal['quality_tags']) || isset($proposal['directions']);
+            $db->table('seo_foundation_ledger')->where('id', $row->id)->update([
+                'state' => $actionable ? 'proposed' : 'evaluated', 'decision' => $decision,
+                'proposal' => json_encode($proposal, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES), 'evaluated_at' => now(), 'error' => null, 'updated_at' => now(),
+            ]);
+            $results[] = ['ref' => $ref, 'state' => $actionable ? 'proposed' : 'evaluated'];
+        }
+        $db->table('seo_site_foundations')->where('site_id', $siteId)->where('state', 'surveying')
+            ->update(['state' => $this->coverage($siteId, $runRef)['pending'] === 0 ? 'review' : 'surveying', 'updated_at' => now()]);
+
+        return ['run_ref' => $runRef, 'results' => $results, 'counts' => array_count_values(array_column($results, 'state')), 'coverage' => $this->coverage($siteId, $runRef)];
+    }
+
+    /**
+     * Review list (Initialization Plan) with category filter: quarantine | topic | new_topic | tags | directions | keep
+     * and state filter; 50 per page. Summary counts per category for the whole run.
+     *
+     * @param  array<string, mixed>  $filter
+     * @return array<string, mixed>
+     */
+    public function review(int $siteId, string $runRef, array $filter = []): array
+    {
+        $this->assertRun($siteId, $runRef);
+        $db = DB::connection(self::C);
+        $perPage = max(1, min(200, (int) ($filter['per_page'] ?? 50)));
+        $page = max(1, (int) ($filter['page'] ?? 1));
+        $q = $db->table('seo_foundation_ledger as l')->join('keywords as k', 'k.id', '=', 'l.keyword_id')->where('l.run_ref', $runRef);
+        $category = (string) ($filter['category'] ?? '');
+        $this->category($q, $category);
+        if (in_array($filter['state'] ?? null, ['retrieved', 'evaluated', 'proposed', 'approved', 'rejected', 'applied', 'stale', 'failed'], true)) {
+            $q->where('l.state', $filter['state']);
+        }
+        if (($s = trim((string) ($filter['search'] ?? ''))) !== '') {
+            \App\Support\Database\AccentInsensitiveLike::where($q, 'k.phrase', '%'.strtr($s, ['!' => '!!', '%' => '!%', '_' => '!_']).'%', escape: '!');
+        }
+        $total = (clone $q)->count();
+        $rows = $q->orderBy('l.batch_no')->orderBy('l.id')->forPage($page, $perPage)->get(['l.id', 'l.keyword_id', 'k.phrase', 'l.state', 'l.decision', 'l.proposal', 'l.result', 'l.error', 'l.batch_no']);
+        $topicNames = [];
+        $ids = [];
+        foreach ($rows as $r) {
+            $p = json_decode((string) $r->proposal, true) ?: [];
+            foreach (['topic_ref', 'topic_from'] as $f) {
+                if (isset($p[$f])) {
+                    $ids[] = (int) substr((string) $p[$f], 6);
+                }
+            }
+        }
+        if ($ids !== []) {
+            $topicNames = $db->table('seo_topics')->where('site_id', $siteId)->whereIn('id', array_unique($ids))->pluck('name', 'id')->all();
+        }
+        $items = [];
+        foreach ($rows as $r) {
+            $p = json_decode((string) $r->proposal, true) ?: [];
+            foreach (['topic_ref' => 'topic_name', 'topic_from' => 'topic_from_name'] as $f => $n) {
+                if (isset($p[$f])) {
+                    $p[$n] = $topicNames[(int) substr((string) $p[$f], 6)] ?? null;
+                }
+            }
+            $items[] = ['ledger_id' => (int) $r->id, 'ref' => 'keyword:'.(int) $r->keyword_id, 'phrase' => (string) $r->phrase, 'state' => (string) $r->state,
+                'decision' => $r->decision, 'proposal' => $p, 'result' => $r->result ? json_decode((string) $r->result, true) : null, 'error' => $r->error, 'batch_no' => $r->batch_no !== null ? (int) $r->batch_no : null];
+        }
+        $summary = [];
+        foreach (['quarantine', 'topic', 'new_topic', 'tags', 'directions', 'keep'] as $cat) {
+            $cq = $db->table('seo_foundation_ledger as l')->where('l.run_ref', $runRef);
+            $this->category($cq, $cat);
+            $summary[$cat] = $cq->selectRaw('l.state, COUNT(*) as n')->groupBy('l.state')->pluck('n', 'state')->map(static fn ($v): int => (int) $v)->all();
+        }
+
+        return ['run_ref' => $runRef, 'items' => $items, 'total' => $total, 'page' => $page, 'per_page' => $perPage, 'summary' => $summary, 'coverage' => $this->coverage($siteId, $runRef)];
+    }
+
+    /**
+     * Manager decision on selected rows (ledger ids or refs) or a whole category. Only evaluated/proposed rows change;
+     * decided/applied rows are untouched.
+     *
+     * @param  array<string, mixed>  $input  {ledger_ids?, refs?, category?, approve: bool}
+     * @return array<string, mixed>
+     */
+    public function decide(int $siteId, string $runRef, array $input, int $actorId): array
+    {
+        $this->assertRun($siteId, $runRef);
+        $approve = ($input['approve'] ?? true) !== false;
+        $q = DB::connection(self::C)->table('seo_foundation_ledger as l')->where('l.run_ref', $runRef)->whereIn('l.state', ['evaluated', 'proposed', ...($approve ? ['rejected'] : ['approved'])]);
+        $ids = array_values(array_filter(array_map('intval', (array) ($input['ledger_ids'] ?? []))));
+        $refs = array_values(array_filter(array_map(static fn ($r) => preg_match('/^keyword:([1-9]\d*)$/', (string) $r, $m) === 1 ? (int) $m[1] : 0, (array) ($input['refs'] ?? []))));
+        if ($ids !== []) {
+            $q->whereIn('l.id', array_slice($ids, 0, 5000));
+        } elseif ($refs !== []) {
+            $q->whereIn('l.keyword_id', array_slice($refs, 0, 5000));
+        } elseif (in_array($input['category'] ?? null, ['quarantine', 'topic', 'new_topic', 'tags', 'directions', 'keep'], true)) {
+            $this->category($q, (string) $input['category']);
+        } else {
+            throw new InvalidArgumentException('Select ledger_ids, refs or a category.');
+        }
+        $n = $q->update(['state' => $approve ? 'approved' : 'rejected', 'decided_by' => $actorId, 'decided_at' => now(), 'updated_at' => now()]);
+
+        return ['run_ref' => $runRef, 'changed' => $n, 'coverage' => $this->coverage($siteId, $runRef)];
+    }
+
+    /**
+     * Applies approved rows (up to APPLY_CHUNK per call; the caller repeats while `remaining` > 0), then verifies.
+     * Idempotent: applied rows are skipped; each row re-checks keyword existence + phrase snapshot (drift ⇒ stale).
+     *
+     * @return array<string, mixed>
+     */
+    public function apply(int $siteId, string $runRef, int $actorId): array
+    {
+        $this->assertRun($siteId, $runRef);
+        $db = DB::connection(self::C);
+        $db->table('seo_site_foundations')->where('site_id', $siteId)->where('state', '!=', 'ready')->update(['state' => 'applying', 'updated_at' => now()]);
+        $rows = $db->table('seo_foundation_ledger')->where('run_ref', $runRef)->where('state', 'approved')->orderBy('id')->limit(self::APPLY_CHUNK)->get();
+        $phrases = $db->table('keywords')->whereIn('id', $rows->pluck('keyword_id')->all())->pluck('phrase', 'id')->all();
+        $prov = ['plan_ref' => 'foundation:'.$runRef, 'group_key' => 'foundation', 'actor_id' => $actorId, 'data_language' => null];
+        $counts = ['applied' => 0, 'stale' => 0, 'failed' => 0];
+        $topicMoves = [];
+        foreach ($rows as $r) {
+            $kid = (int) $r->keyword_id;
+            $ref = 'keyword:'.$kid;
+            $p = json_decode((string) $r->proposal, true) ?: [];
+            if (! isset($phrases[$kid]) || $this->hash((string) $phrases[$kid]) !== (string) $r->phrase_hash) {
+                $db->table('seo_foundation_ledger')->where('id', $r->id)->update(['state' => 'stale', 'error' => isset($phrases[$kid]) ? 'phrase_changed_since_survey' : 'keyword_deleted', 'updated_at' => now()]);
+                $counts['stale']++;
+
+                continue;
+            }
+            try {
+                $result = [];
+                if (($p['decision'] ?? 'keep') === 'quarantine') {
+                    $this->quarantine->quarantine($siteId, SeoContentQuarantine::TYPE_KEYWORD, [$kid], $p['reason'] ?? 'Foundation: không phù hợp chiến lược', $actorId, SeoContentQuarantine::SOURCE_FOUNDATION);
+                    $result['quarantine'] = 'applied';
+                    $result['decision'] = $this->assessments->record($siteId, $ref, ['decision' => ['action' => 'keyword.quarantine', 'reason' => $p['reason'] ?? null, 'approved_at' => now()->toIso8601String()]], $prov);
+                } else {
+                    if (isset($p['topic_ref'])) {
+                        $topicMoves[] = $r;
+                    }
+                    $fields = array_filter([
+                        'semantic_tags' => $p['semantic_tags'] ?? null,
+                        'strategy_directions' => $p['directions'] ?? null,
+                        'relevance' => $p['relevance'] ?? null,
+                        'decision' => array_filter(['action' => 'keyword.keep', 'reason' => $p['reason'] ?? null, 'new_topic' => $p['new_topic'] ?? null, 'approved_at' => now()->toIso8601String()]),
+                    ], static fn ($v) => $v !== null);
+                    $result['enrichment'] = $this->assessments->record($siteId, $ref, $fields, $prov);
+                }
+                if (! empty($p['quality_tags'])) {
+                    $svc = app(KeywordQualityService::class);
+                    $codes = array_values(array_unique(array_merge($svc->codesFor($siteId, $kid), $p['quality_tags'])));
+                    $svc->syncManual($siteId, $kid, $codes);
+                    $result['quality_tags'] = $codes;
+                    $this->assessments->record($siteId, $ref, ['quality_tags' => $codes], $prov);
+                }
+                $db->table('seo_foundation_ledger')->where('id', $r->id)->update(['state' => isset($p['topic_ref']) && ($p['decision'] ?? 'keep') === 'keep' ? 'approved' : 'applied',
+                    'result' => json_encode($result, JSON_UNESCAPED_UNICODE), 'applied_at' => isset($p['topic_ref']) ? null : now(), 'error' => null, 'updated_at' => now()]);
+                if (! isset($p['topic_ref']) || ($p['decision'] ?? 'keep') !== 'keep') {
+                    $counts['applied']++;
+                }
+            } catch (\Throwable $e) {
+                report($e);
+                $db->table('seo_foundation_ledger')->where('id', $r->id)->update(['state' => 'failed', 'error' => mb_substr($e->getMessage(), 0, 500), 'updated_at' => now()]);
+                $counts['failed']++;
+            }
+        }
+        // Topic membership through the Plan V2 executor (locks, DNA rebuild, enrichment) in one call.
+        if ($topicMoves !== []) {
+            $items = array_map(static function ($r): array {
+                $p = json_decode((string) $r->proposal, true) ?: [];
+
+                return ['ref' => 'keyword:'.(int) $r->keyword_id, 'reason' => $p['reason'] ?? null, 'proposed' => ['topic_ref' => $p['topic_ref']]];
+            }, $topicMoves);
+            try {
+                $res = app(PlanV2ApplyService::class)->apply($siteId, null, ['action' => 'keyword.assign_topic', 'plan_ref' => $prov['plan_ref'], 'group_key' => 'foundation.topic', 'items' => $items], $actorId);
+            } catch (\Throwable $e) {
+                report($e);
+                $res = ['body' => ['error' => ['message' => 'topic_apply_failed: '.mb_substr($e->getMessage(), 0, 200)]]];
+            }
+            $byRef = [];
+            foreach (($res['body']['results'] ?? []) as $x) {
+                $byRef[(string) $x['ref']] = $x;
+            }
+            foreach ($topicMoves as $r) {
+                $x = $byRef['keyword:'.(int) $r->keyword_id] ?? ['state' => 'failed', 'reason' => $res['body']['error']['message'] ?? 'no_result'];
+                $ok = in_array($x['state'], ['applied', 'unchanged'], true);
+                $prev = json_decode((string) $db->table('seo_foundation_ledger')->where('id', $r->id)->value('result'), true) ?: [];
+                $db->table('seo_foundation_ledger')->where('id', $r->id)->update(['state' => $ok ? 'applied' : 'failed', 'result' => json_encode($prev + ['topic' => $x], JSON_UNESCAPED_UNICODE),
+                    'applied_at' => $ok ? now() : null, 'error' => $ok ? null : mb_substr((string) ($x['reason'] ?? 'topic_move_failed'), 0, 500), 'updated_at' => now()]);
+                $counts[$ok ? 'applied' : 'failed']++;
+            }
+        }
+        $this->scope->forget($siteId);
+        $remaining = (int) $db->table('seo_foundation_ledger')->where('run_ref', $runRef)->where('state', 'approved')->count();
+        $verify = $remaining === 0 ? $this->verify($siteId, $runRef, $actorId) : null;
+
+        return ['run_ref' => $runRef, 'counts' => $counts, 'remaining' => $remaining, 'verification' => $verify, 'status' => $this->status($siteId)];
+    }
+
+    /**
+     * Returns a website to "waiting for Manager review" after decisions that must not count as the owner's
+     * (e.g. acceptance testing), keeping the whole survey (proposals are reused, no provider call).
+     *
+     * - Ledger: rejected / approved rows → proposed; an applied quarantine row whose quarantine no longer exists →
+     *   proposed, and the side effects written by that apply are withdrawn (its Foundation assessments superseded,
+     *   the quality tags / suppressions created by the apply removed). Applied rows whose effect is still live
+     *   stay applied (the Manager restores them from Quarantine). Every previous decision is kept in
+     *   `result.decision_history`.
+     * - Website: state review, unlock cleared (growth locked again by the gate); history in `apply_report`.
+     * - Master Strategy (optional): every active/superseded revision approved before the reopen becomes
+     *   `withdrawn` (kept, with provenance), and the latest body is offered again as a new unapproved draft.
+     *
+     * @return array<string, mixed>
+     */
+    public function reopenReview(int $siteId, string $note, ?int $actorId = null, bool $withdrawStrategy = true): array
+    {
+        $db = DB::connection(self::C);
+        $row = $db->table('seo_site_foundations')->where('site_id', $siteId)->first();
+        if ($row === null || ! $row->run_ref) {
+            throw new InvalidArgumentException('Website has no Foundation survey to reopen.');
+        }
+        $runRef = (string) $row->run_ref;
+        $now = now();
+        $at = $now->toIso8601String();
+        $out = ['site_ref' => 'site:'.$siteId, 'run_ref' => $runRef, 'ledger' => ['reopened' => 0, 'kept_applied' => 0], 'withdrawn_assessments' => 0, 'removed_quality_tags' => 0, 'removed_suppressions' => 0, 'strategy' => null];
+
+        $db->transaction(function () use ($db, $siteId, $runRef, $row, $note, $actorId, $now, $at, $withdrawStrategy, &$out): void {
+            $live = array_fill_keys($db->table('seo_content_quarantines')->where('site_id', $siteId)->where('object_type', SeoContentQuarantine::TYPE_KEYWORD)
+                ->pluck('object_id')->map(static fn ($v): int => (int) $v)->all(), true);
+            $rows = $db->table('seo_foundation_ledger')->where('run_ref', $runRef)->where('site_id', $siteId)
+                ->whereIn('state', ['approved', 'rejected', 'applied'])->lockForUpdate()->get();
+            foreach ($rows as $r) {
+                $kid = (int) $r->keyword_id;
+                $result = json_decode((string) $r->result, true) ?: [];
+                if ($r->state === 'applied' && ($r->decision !== 'quarantine' || isset($live[$kid]))) {
+                    $out['ledger']['kept_applied']++;
+
+                    continue;
+                }
+                $entry = ['state' => (string) $r->state, 'decision' => $r->decision, 'decided_by' => $r->decided_by !== null ? (int) $r->decided_by : null,
+                    'decided_at' => $r->decided_at ? (string) $r->decided_at : null, 'applied_at' => $r->applied_at ? (string) $r->applied_at : null,
+                    'reopened_at' => $at, 'reopened_by' => $actorId, 'note' => mb_substr($note, 0, 300)];
+                if ($r->state === 'applied') {
+                    $entry['apply_result'] = array_diff_key($result, ['decision_history' => true]);
+                    $out['withdrawn_assessments'] += $db->table('seo_object_assessments')->where('site_id', $siteId)->where('object_type', 'keyword')->where('object_id', $kid)
+                        ->where('plan_ref', 'foundation:'.$runRef)->whereNull('superseded_at')->update(['superseded_at' => $now, 'updated_at' => $now]);
+                    if (! empty($result['quality_tags']) && $r->applied_at && Schema::connection(self::C)->hasTable('seo_keyword_quality_tags')) {
+                        // syncManual wrote these rows at apply time: remove only rows created by that apply.
+                        $since = \Illuminate\Support\Carbon::parse((string) $r->applied_at)->subSeconds(60);
+                        $out['removed_quality_tags'] += $db->table('seo_keyword_quality_tags')->where('site_id', $siteId)->where('keyword_id', $kid)->where('created_at', '>=', $since)->delete();
+                        if (Schema::connection(self::C)->hasTable('seo_keyword_quality_suppressions')) {
+                            $out['removed_suppressions'] += $db->table('seo_keyword_quality_suppressions')->where('site_id', $siteId)->where('keyword_id', $kid)->where('created_at', '>=', $since)->delete();
+                        }
+                    }
+                }
+                $result['decision_history'] = array_merge($result['decision_history'] ?? [], [$entry]);
+                unset($result['quarantine'], $result['decision'], $result['quality_tags'], $result['enrichment'], $result['topic']);
+                $db->table('seo_foundation_ledger')->where('id', $r->id)->update(['state' => 'proposed', 'decided_by' => null, 'decided_at' => null, 'applied_at' => null,
+                    'error' => null, 'result' => json_encode($result, JSON_UNESCAPED_UNICODE), 'updated_at' => $now]);
+                $out['ledger']['reopened']++;
+            }
+
+            if ($withdrawStrategy) {
+                $approved = $db->table('seo_master_strategies')->where('site_id', $siteId)->whereIn('status', ['active', 'superseded'])->orderBy('version')->lockForUpdate()->get();
+                $draft = $db->table('seo_master_strategies')->where('site_id', $siteId)->where('status', 'draft')->exists();
+                $latest = $approved->last();
+                foreach ($approved as $s) {
+                    $prov = json_decode((string) $s->provenance, true) ?: [];
+                    $prov['withdrawn'] = ['at' => $at, 'by' => $actorId, 'previous_status' => (string) $s->status, 'note' => mb_substr($note, 0, 300)];
+                    $db->table('seo_master_strategies')->where('id', $s->id)->update(['status' => 'withdrawn', 'provenance' => json_encode($prov, JSON_UNESCAPED_UNICODE), 'updated_at' => $now]);
+                }
+                $newVersion = null;
+                if ($latest !== null && ! $draft) {
+                    $newVersion = (int) $db->table('seo_master_strategies')->where('site_id', $siteId)->max('version') + 1;
+                    $db->table('seo_master_strategies')->insert([
+                        'site_id' => $siteId, 'version' => $newVersion, 'status' => 'draft', 'body' => $latest->body, 'new_article_ratio' => $latest->new_article_ratio,
+                        'provenance' => json_encode(['source' => 'reopen_review', 'copied_from_version' => (int) $latest->version, 'run_ref' => $runRef, 'note' => mb_substr($note, 0, 300)], JSON_UNESCAPED_UNICODE),
+                        'change_note' => mb_substr('Bản nháp chờ Manager duyệt (mở lại từ v'.(int) $latest->version.' chưa được Owner xác nhận)', 0, 500),
+                        'created_by' => $actorId, 'created_at' => $now, 'updated_at' => $now,
+                    ]);
+                }
+                $out['strategy'] = ['withdrawn' => $approved->pluck('version')->map(static fn ($v): int => (int) $v)->all(), 'draft_version' => $newVersion];
+            }
+
+            $report = json_decode((string) $row->apply_report, true) ?: [];
+            $report['reopen_history'] = array_merge($report['reopen_history'] ?? [], [[
+                'at' => $at, 'by' => $actorId, 'note' => mb_substr($note, 0, 300),
+                'previous' => ['state' => (string) $row->state, 'unlocked_at' => $row->unlocked_at ? (string) $row->unlocked_at : null, 'unlocked_by' => $row->unlocked_by !== null ? (int) $row->unlocked_by : null,
+                    'verified_at' => $row->verified_at ? (string) $row->verified_at : null, 'checks' => $report['checks'] ?? null],
+                'ledger' => $out['ledger'], 'strategy' => $out['strategy'],
+            ]]);
+            $db->table('seo_site_foundations')->where('id', $row->id)->update(['state' => 'review', 'unlocked_at' => null, 'unlocked_by' => null, 'verified_at' => null,
+                'apply_report' => json_encode($report, JSON_UNESCAPED_UNICODE), 'updated_at' => $now]);
+        });
+        $this->scope->forget($siteId);
+
+        return $out + ['coverage' => $this->coverage($siteId, $runRef), 'status' => $this->status($siteId)];
+    }
+
+    /** Re-queues failed rows for apply (approved again) and stale rows for re-survey. @return array<string, mixed> */
+    public function retry(int $siteId, string $runRef): array
+    {
+        $this->assertRun($siteId, $runRef);
+        $db = DB::connection(self::C);
+        $failed = $db->table('seo_foundation_ledger')->where('run_ref', $runRef)->where('state', 'failed')->update(['state' => 'approved', 'error' => null, 'updated_at' => now()]);
+        $stale = $db->table('seo_foundation_ledger')->where('run_ref', $runRef)->where('state', 'stale')->update(['state' => 'retrieved', 'proposal' => null, 'decision' => null, 'updated_at' => now()]);
+
+        return ['failed_requeued' => $failed, 'stale_resurvey' => $stale, 'status' => $this->status($siteId)];
+    }
+
+    /**
+     * Unlock verification (D-124): coverage complete, nothing approved-but-unapplied / failed / stale, active Master
+     * Strategy, every applied quarantine present in Quarantine and the growth scope recounted. Only here is `ready`
+     * and `unlocked_at` written; a failed check leaves the website locked with the reasons.
+     *
+     * @return array<string, mixed>
+     */
+    public function verify(int $siteId, string $runRef, int $actorId): array
+    {
+        $this->assertRun($siteId, $runRef);
+        $db = DB::connection(self::C);
+        $cov = $this->coverage($siteId, $runRef);
+        $checks = [
+            'survey_complete' => $cov['pending'] === 0,
+            'decisions_made' => $cov['by_state']['proposed'] === 0,
+            'apply_complete' => $cov['by_state']['approved'] === 0 && $cov['by_state']['failed'] === 0 && $cov['by_state']['stale'] === 0,
+            'strategy_active' => $this->strategies->active($siteId) !== null,
+        ];
+        $quarantined = $db->table('seo_foundation_ledger')->where('run_ref', $runRef)->where('state', 'applied')->where('decision', 'quarantine')->pluck('keyword_id')->map(static fn ($v): int => (int) $v)->all();
+        $missing = [];
+        foreach (array_chunk($quarantined, 1000) as $chunk) {
+            $present = $db->table('seo_content_quarantines')->where('site_id', $siteId)->where('object_type', 'keyword')->whereIn('object_id', $chunk)->pluck('object_id')->map(static fn ($v): int => (int) $v)->all();
+            $missing = array_merge($missing, array_values(array_diff($chunk, $present)));
+        }
+        $this->scope->forget($siteId);
+        $excluded = array_fill_keys($this->scope->excludedKeywordIds($siteId), true);
+        $notExcluded = array_values(array_filter($quarantined, static fn ($id) => ! isset($excluded[$id])));
+        $checks['quarantine_recorded'] = $missing === [];
+        $checks['clean_scope_verified'] = $notExcluded === [];
+        $stats = $this->scope->stats($siteId);
+        $ok = ! in_array(false, $checks, true);
+        $report = ['checked_at' => now()->toIso8601String(), 'checks' => $checks, 'missing_quarantine' => array_slice($missing, 0, 50), 'scope' => $stats];
+        DB::connection(self::C)->transaction(function () use ($db, $siteId, $ok, $report, $actorId): void {
+            $row = $db->table('seo_site_foundations')->where('site_id', $siteId)->lockForUpdate()->first();
+            $db->table('seo_site_foundations')->where('id', $row->id)->update([
+                'state' => $ok ? 'ready' : ($row->unlocked_at ? 'ready' : 'review'),
+                'verified_at' => $ok ? now() : $row->verified_at,
+                'unlocked_at' => $ok ? ($row->unlocked_at ?? now()) : $row->unlocked_at,
+                'unlocked_by' => $ok ? ($row->unlocked_by ?? $actorId) : $row->unlocked_by,
+                'apply_report' => json_encode($report, JSON_UNESCAPED_UNICODE),
+                'updated_at' => now(),
+            ]);
+        });
+
+        return ['ok' => $ok] + $report;
+    }
+
+    /** @return array<string, mixed> */
+    public function coverage(int $siteId, string $runRef): array
+    {
+        $db = DB::connection(self::C);
+        $inventory = app(KeywordUiInventoryQuery::class);
+        $total = $inventory->baseQuery($siteId)->count();
+        $byState = array_fill_keys(['retrieved', 'evaluated', 'proposed', 'approved', 'rejected', 'applied', 'stale', 'failed'], 0);
+        $inv = $inventory->baseQuery($siteId)->select('keywords.id')->toBase();
+        foreach ($db->table('seo_foundation_ledger')->where('run_ref', $runRef)->whereIn('keyword_id', $inv)->selectRaw('state, COUNT(*) as n')->groupBy('state')->get() as $r) {
+            $byState[(string) $r->state] = (int) $r->n;
+        }
+        $done = 0;
+        foreach (self::DONE_STATES as $s) {
+            $done += $byState[$s];
+        }
+        $retrievedTotal = $done + $byState['retrieved'] + $byState['stale'];
+
+        return [
+            'inventory_total' => $total,
+            'retrieved' => $retrievedTotal,
+            'evaluated' => $done,
+            'proposed' => $byState['proposed'] + $byState['approved'] + $byState['rejected'] + $byState['applied'] + $byState['failed'],
+            'approved' => $byState['approved'] + $byState['applied'] + $byState['failed'],
+            'applied' => $byState['applied'],
+            'pending' => max(0, $total - $done),
+            'by_state' => $byState,
+            'percent' => $total > 0 ? round($done * 100 / $total, 1) : 100.0,
+        ];
+    }
+
+    private function category(\Illuminate\Database\Query\Builder $q, string $category): void
+    {
+        $json = 'l.proposal';
+        match ($category) {
+            'quarantine' => $q->where('l.decision', 'quarantine'),
+            'topic' => $q->where('l.decision', 'keep')->where($json, 'like', '%"topic_ref"%'),
+            'new_topic' => $q->where('l.decision', 'keep')->where($json, 'like', '%"new_topic"%'),
+            'tags' => $q->where(static fn ($w) => $w->where($json, 'like', '%"semantic_tags"%')->orWhere($json, 'like', '%"quality_tags"%')),
+            'directions' => $q->where($json, 'like', '%"directions"%'),
+            'keep' => $q->where('l.decision', 'keep'),
+            default => null,
+        };
+    }
+
+    /** @return array<string, true>|null direction ids of the active or draft strategy (null = none yet, accept any key) */
+    private function directionKeys(int $siteId): ?array
+    {
+        $s = $this->strategies->draft($siteId) ?? $this->strategies->active($siteId);
+        if ($s === null || $s['body']['directions'] === []) {
+            return null;
+        }
+
+        return array_fill_keys(array_column($s['body']['directions'], 'id'), true);
+    }
+
+    /** @param list<int> $ids @return array<int, list<string>> */
+    private function qualityCodes(int $siteId, array $ids): array
+    {
+        if ($ids === [] || ! Schema::connection(self::C)->hasTable('seo_keyword_quality_tags')) {
+            return [];
+        }
+        $out = [];
+        foreach (DB::connection(self::C)->table('seo_keyword_quality_tags')->where('site_id', $siteId)->whereIn('keyword_id', $ids)->get(['keyword_id', 'code']) as $r) {
+            $out[(int) $r->keyword_id][] = (string) $r->code;
+        }
+
+        return $out;
+    }
+
+    /** @param list<int> $ids @return array<int, array<string, mixed>> */
+    private function focusArticles(int $siteId, array $ids): array
+    {
+        if ($ids === []) {
+            return [];
+        }
+        $db = DB::connection(self::C);
+        $map = $db->table('keyword_meta')->whereIn('keyword_id', $ids)->where('meta_key', KeywordMetaKey::siteMainArticleId($siteId))->pluck('meta_value', 'keyword_id')->all();
+        $aids = array_values(array_filter(array_map('intval', $map)));
+        $titles = $aids === [] ? [] : $db->table('articles')->where('site_id', $siteId)->whereNull('deleted_at')->whereIn('id', $aids)->get(['id', 'title', 'status'])->keyBy('id');
+        $out = [];
+        foreach ($map as $kid => $aid) {
+            $a = $titles[(int) $aid] ?? null;
+            if ($a) {
+                $out[(int) $kid] = ['ref' => 'article:'.(int) $aid, 'title' => (string) $a->title, 'status' => (string) $a->status];
+            }
+        }
+
+        return $out;
+    }
+
+    private function hash(string $phrase): string
+    {
+        return hash('sha256', mb_strtolower(trim($phrase)));
+    }
+
+    private function assertReady(): void
+    {
+        if (! self::ready()) {
+            throw new \RuntimeException('FOUNDATION_UNAVAILABLE: foundation tables are not migrated.', 409);
+        }
+    }
+
+    private function assertRun(int $siteId, string $runRef): void
+    {
+        $this->assertReady();
+        $cur = DB::connection(self::C)->table('seo_site_foundations')->where('site_id', $siteId)->value('run_ref');
+        if ($runRef === '' || $cur !== $runRef) {
+            throw new \RuntimeException('FOUNDATION_RUN_MISMATCH: this run is not the current Initialization run of the website.', 409);
+        }
+    }
+}

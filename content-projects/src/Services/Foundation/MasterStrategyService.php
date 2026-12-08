@@ -1,0 +1,415 @@
+<?php
+
+declare(strict_types=1);
+
+namespace Omnichannel\Addons\ContentProjects\Services\Foundation;
+
+use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Str;
+use InvalidArgumentException;
+
+/**
+ * V0.6 WP2 / WP6 — Master Strategy: the long-lived Default Plan of a website (D-128).
+ *
+ * Revisions only: every change writes a new row; activating one supersedes the previous active revision in the same
+ * transaction (one active revision per website, enforced under a row lock on the website's foundation row).
+ * Directions keep stable ids across revisions; pausing never deletes, so Plans referencing old directions stay valid.
+ * The new/existing article ratio is null until the Manager configures it (no default is invented).
+ */
+final class MasterStrategyService
+{
+    private const C = 'omi_seo_ai';
+
+    public const TEXT_FIELDS = ['business_profile', 'goals', 'industry', 'products_services', 'audiences', 'focus', 'content_scope', 'restrictions', 'foundation_summary'];
+
+    public const LIST_FIELDS = ['core_topics', 'support_topics'];
+
+    public const DIRECTION_FIELDS = ['name', 'goal', 'audience', 'content_scope', 'limits', 'keywords_hint', 'focus'];
+
+    /** @return array<string, mixed>|null */
+    public function active(int $siteId): ?array
+    {
+        $row = DB::connection(self::C)->table('seo_master_strategies')->where('site_id', $siteId)->where('status', 'active')->orderByDesc('version')->first();
+
+        return $row ? $this->present($row) : null;
+    }
+
+    /** @return array<string, mixed>|null latest draft (not yet approved) */
+    public function draft(int $siteId): ?array
+    {
+        $row = DB::connection(self::C)->table('seo_master_strategies')->where('site_id', $siteId)->where('status', 'draft')->orderByDesc('version')->first();
+
+        return $row ? $this->present($row) : null;
+    }
+
+    /** @return list<array<string, mixed>> revision history, newest first (bodies omitted) */
+    public function history(int $siteId, int $limit = 50): array
+    {
+        return DB::connection(self::C)->table('seo_master_strategies')->where('site_id', $siteId)->orderByDesc('version')->limit(max(1, min(200, $limit)))
+            ->get(['id', 'version', 'status', 'new_article_ratio', 'change_note', 'created_by', 'approved_by', 'approved_at', 'created_at'])
+            ->map(static fn ($r): array => [
+                'version' => (int) $r->version, 'status' => (string) $r->status, 'new_article_ratio' => $r->new_article_ratio !== null ? (int) $r->new_article_ratio : null,
+                'change_note' => $r->change_note, 'created_by' => $r->created_by !== null ? (int) $r->created_by : null,
+                'approved_by' => $r->approved_by !== null ? (int) $r->approved_by : null, 'approved_at' => $r->approved_at, 'created_at' => $r->created_at,
+            ])->all();
+    }
+
+    /** @return array<string, mixed>|null */
+    public function version(int $siteId, int $version): ?array
+    {
+        $row = DB::connection(self::C)->table('seo_master_strategies')->where('site_id', $siteId)->where('version', $version)->first();
+
+        return $row ? $this->present($row) : null;
+    }
+
+    /**
+     * Saves a draft revision (replaces an existing draft of the same website, keeps its version number).
+     * Base = the active revision when the input omits fields, so a partial change never drops directions.
+     *
+     * @param  array<string, mixed>  $input  {body, new_article_ratio?, provenance?, change_note?}
+     * @return array<string, mixed>
+     */
+    public function saveDraft(int $siteId, array $input, int $actorId): array
+    {
+        return DB::connection(self::C)->transaction(function () use ($siteId, $input, $actorId): array {
+            $this->lockSite($siteId);
+            $active = $this->active($siteId);
+            $base = $active['body'] ?? $this->emptyBody();
+            $body = $this->normalizeBody(is_array($input['body'] ?? null) ? $input['body'] : [], $base);
+            $ratio = array_key_exists('new_article_ratio', $input) ? $this->ratio($input['new_article_ratio']) : ($active['new_article_ratio'] ?? null);
+            $db = DB::connection(self::C);
+            $draft = $db->table('seo_master_strategies')->where('site_id', $siteId)->where('status', 'draft')->lockForUpdate()->first();
+            $values = [
+                'body' => json_encode($body, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES),
+                'new_article_ratio' => $ratio,
+                'provenance' => isset($input['provenance']) && is_array($input['provenance']) ? json_encode($this->provenance($input['provenance']), JSON_UNESCAPED_UNICODE) : ($draft->provenance ?? null),
+                'change_note' => isset($input['change_note']) ? mb_substr(trim((string) $input['change_note']), 0, 500) : null,
+                'updated_at' => now(),
+            ];
+            if ($draft) {
+                $db->table('seo_master_strategies')->where('id', $draft->id)->update($values);
+                $id = (int) $draft->id;
+            } else {
+                $version = (int) $db->table('seo_master_strategies')->where('site_id', $siteId)->max('version') + 1;
+                $id = (int) $db->table('seo_master_strategies')->insertGetId($values + ['site_id' => $siteId, 'version' => $version, 'status' => 'draft', 'created_by' => $actorId, 'created_at' => now()]);
+            }
+
+            return $this->present($db->table('seo_master_strategies')->where('id', $id)->first());
+        });
+    }
+
+    /**
+     * Manager approval: the draft becomes active, the previous active revision superseded (one transaction).
+     *
+     * @return array<string, mixed>
+     */
+    public function activate(int $siteId, int $version, int $actorId): array
+    {
+        return DB::connection(self::C)->transaction(function () use ($siteId, $version, $actorId): array {
+            $this->lockSite($siteId);
+            $db = DB::connection(self::C);
+            $row = $db->table('seo_master_strategies')->where('site_id', $siteId)->where('version', $version)->lockForUpdate()->first();
+            if (! $row) {
+                throw new InvalidArgumentException('STRATEGY_NOT_FOUND: revision not found for this website.');
+            }
+            if ($row->status === 'active') {
+                return $this->present($row);
+            }
+            if ($row->status !== 'draft') {
+                throw new InvalidArgumentException('STRATEGY_NOT_DRAFT: only a draft revision can be approved.');
+            }
+            $body = json_decode((string) $row->body, true) ?: [];
+            if (trim((string) ($body['business_profile'] ?? '')) === '' || array_filter($body['directions'] ?? [], static fn ($d) => ($d['status'] ?? 'active') === 'active') === []) {
+                throw new InvalidArgumentException('STRATEGY_INCOMPLETE: Business Profile and at least one active Strategy Direction are required.');
+            }
+            $db->table('seo_master_strategies')->where('site_id', $siteId)->where('status', 'active')->update(['status' => 'superseded', 'updated_at' => now()]);
+            $db->table('seo_master_strategies')->where('id', $row->id)->update(['status' => 'active', 'approved_by' => $actorId, 'approved_at' => now(), 'updated_at' => now()]);
+
+            return $this->present($db->table('seo_master_strategies')->where('id', $row->id)->first());
+        });
+    }
+
+    /**
+     * Direction change on top of the ACTIVE revision → new active revision directly (Manager action, no
+     * re-initialization). op: add | update | pause | resume. Other directions are copied unchanged.
+     *
+     * @param  array<string, mixed>  $direction
+     * @return array<string, mixed>
+     */
+    public function changeDirection(int $siteId, string $op, array $direction, int $actorId, ?array $provenance = null): array
+    {
+        if (! in_array($op, ['add', 'update', 'pause', 'resume'], true)) {
+            throw new InvalidArgumentException('Unsupported direction operation.');
+        }
+
+        return DB::connection(self::C)->transaction(function () use ($siteId, $op, $direction, $actorId, $provenance): array {
+            $this->lockSite($siteId);
+            $active = $this->active($siteId);
+            if ($active === null) {
+                throw new InvalidArgumentException('STRATEGY_NOT_ACTIVE: approve the Master Strategy first.');
+            }
+            $body = $active['body'];
+            $dirs = $body['directions'];
+            $note = '';
+            if ($op === 'add') {
+                $new = $this->direction($direction, null, $active['version'] + 1);
+                foreach ($dirs as $d) {
+                    if ($this->sameName($d['name'], $new['name'])) {
+                        throw new InvalidArgumentException('DIRECTION_DUPLICATE: a direction with this name already exists ('.$d['name'].').');
+                    }
+                }
+                $dirs[] = $new;
+                $note = 'Thêm hướng: '.$new['name'];
+            } else {
+                $id = (string) ($direction['id'] ?? '');
+                $idx = null;
+                foreach ($dirs as $i => $d) {
+                    if ($d['id'] === $id) {
+                        $idx = $i;
+                    }
+                }
+                if ($idx === null) {
+                    throw new InvalidArgumentException('DIRECTION_NOT_FOUND: direction not found in the active Master Strategy.');
+                }
+                if ($op === 'update') {
+                    $upd = $this->direction($direction + $dirs[$idx], $dirs[$idx], (int) $dirs[$idx]['created_in']);
+                    foreach ($dirs as $i => $d) {
+                        if ($i !== $idx && $this->sameName($d['name'], $upd['name'])) {
+                            throw new InvalidArgumentException('DIRECTION_DUPLICATE: a direction with this name already exists ('.$d['name'].').');
+                        }
+                    }
+                    $dirs[$idx] = $upd;
+                    $note = 'Sửa hướng: '.$upd['name'];
+                } else {
+                    $dirs[$idx]['status'] = $op === 'pause' ? 'paused' : 'active';
+                    $note = ($op === 'pause' ? 'Ngừng hướng: ' : 'Dùng lại hướng: ').$dirs[$idx]['name'];
+                    if ($op === 'pause' && array_filter($dirs, static fn ($d) => $d['status'] === 'active') === []) {
+                        throw new InvalidArgumentException('DIRECTION_LAST_ACTIVE: keep at least one active direction.');
+                    }
+                }
+            }
+            $body['directions'] = array_values($dirs);
+            $db = DB::connection(self::C);
+            $version = (int) $db->table('seo_master_strategies')->where('site_id', $siteId)->max('version') + 1;
+            $db->table('seo_master_strategies')->where('site_id', $siteId)->where('status', 'active')->update(['status' => 'superseded', 'updated_at' => now()]);
+            $id = $db->table('seo_master_strategies')->insertGetId([
+                'site_id' => $siteId, 'version' => $version, 'status' => 'active',
+                'body' => json_encode($body, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES),
+                'new_article_ratio' => $active['new_article_ratio'],
+                'provenance' => json_encode($this->provenance($provenance ?? ['source' => 'manual']), JSON_UNESCAPED_UNICODE),
+                'change_note' => mb_substr($note, 0, 500), 'created_by' => $actorId, 'approved_by' => $actorId, 'approved_at' => now(), 'created_at' => now(), 'updated_at' => now(),
+            ]);
+
+            return $this->present($db->table('seo_master_strategies')->where('id', $id)->first());
+        });
+    }
+
+    /** Ratio change = new active revision (Manager setting; null clears it). @return array<string, mixed> */
+    public function setRatio(int $siteId, mixed $ratio, int $actorId): array
+    {
+        return DB::connection(self::C)->transaction(function () use ($siteId, $ratio, $actorId): array {
+            $this->lockSite($siteId);
+            $active = $this->active($siteId);
+            if ($active === null) {
+                throw new InvalidArgumentException('STRATEGY_NOT_ACTIVE: approve the Master Strategy first.');
+            }
+            $value = $this->ratio($ratio);
+            if ($value === $active['new_article_ratio']) {
+                return $active;
+            }
+            $db = DB::connection(self::C);
+            $version = (int) $db->table('seo_master_strategies')->where('site_id', $siteId)->max('version') + 1;
+            $db->table('seo_master_strategies')->where('site_id', $siteId)->where('status', 'active')->update(['status' => 'superseded', 'updated_at' => now()]);
+            $id = $db->table('seo_master_strategies')->insertGetId([
+                'site_id' => $siteId, 'version' => $version, 'status' => 'active', 'body' => json_encode($active['body'], JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES),
+                'new_article_ratio' => $value, 'provenance' => json_encode(['source' => 'manual'], JSON_UNESCAPED_UNICODE),
+                'change_note' => $value === null ? 'Bỏ cấu hình tỷ lệ bài mới/bài cũ' : "Tỷ lệ bài mới/bài cũ: {$value}% / ".(100 - $value).'%',
+                'created_by' => $actorId, 'approved_by' => $actorId, 'approved_at' => now(), 'created_at' => now(), 'updated_at' => now(),
+            ]);
+
+            return $this->present($db->table('seo_master_strategies')->where('id', $id)->first());
+        });
+    }
+
+    /**
+     * Compact Agent context (WP4): identity, version, profile, goals, active directions (+ the selected one in full),
+     * ratio. No keyword lists.
+     *
+     * @return array<string, mixed>|null
+     */
+    public function agentContext(int $siteId, ?string $directionId = null): ?array
+    {
+        $s = $this->active($siteId);
+        if ($s === null) {
+            return null;
+        }
+        $b = $s['body'];
+        $dirs = array_values(array_filter($b['directions'], static fn ($d) => $d['status'] === 'active'));
+        $selected = null;
+        foreach ($b['directions'] as $d) {
+            if ($directionId !== null && $d['id'] === $directionId) {
+                $selected = $d;
+            }
+        }
+
+        return [
+            'site_ref' => 'site:'.$siteId,
+            'strategy_version' => $s['version'],
+            'approved_at' => $s['approved_at'],
+            'business_profile' => mb_substr((string) $b['business_profile'], 0, 2000),
+            'goals' => mb_substr((string) $b['goals'], 0, 1000),
+            'focus' => mb_substr((string) $b['focus'], 0, 500),
+            'audiences' => mb_substr((string) $b['audiences'], 0, 600),
+            'core_topics' => array_slice($b['core_topics'], 0, 20),
+            'support_topics' => array_slice($b['support_topics'], 0, 20),
+            'content_scope' => mb_substr((string) $b['content_scope'], 0, 800),
+            'restrictions' => mb_substr((string) $b['restrictions'], 0, 800),
+            'directions' => array_map(static fn ($d) => ['id' => $d['id'], 'name' => $d['name'], 'goal' => $d['goal'], 'focus' => $d['focus']], $dirs),
+            'selected_direction' => $selected,
+            'selected_direction_status' => $directionId === null ? 'none' : ($selected === null ? 'not_found' : $selected['status']),
+            'new_article_ratio' => $s['new_article_ratio'],
+            'new_article_ratio_note' => $s['new_article_ratio'] === null ? 'not configured by the owner: do not apply a fixed new/existing ratio; create-first methodology still applies' : null,
+        ];
+    }
+
+    /** @return array<string, mixed> */
+    private function present(object $row): array
+    {
+        return [
+            'version' => (int) $row->version,
+            'status' => (string) $row->status,
+            'body' => $this->normalizeBody(json_decode((string) $row->body, true) ?: [], $this->emptyBody()),
+            'new_article_ratio' => $row->new_article_ratio !== null ? (int) $row->new_article_ratio : null,
+            'provenance' => $row->provenance ? (json_decode((string) $row->provenance, true) ?: null) : null,
+            'change_note' => $row->change_note,
+            'created_by' => $row->created_by !== null ? (int) $row->created_by : null,
+            'approved_by' => $row->approved_by !== null ? (int) $row->approved_by : null,
+            'approved_at' => $row->approved_at,
+            'created_at' => $row->created_at,
+        ];
+    }
+
+    /** @return array<string, mixed> */
+    private function emptyBody(): array
+    {
+        return array_fill_keys(self::TEXT_FIELDS, '') + array_fill_keys(self::LIST_FIELDS, []) + ['directions' => [], 'scope_counts' => null];
+    }
+
+    /**
+     * @param  array<string, mixed>  $in
+     * @param  array<string, mixed>  $base
+     * @return array<string, mixed>
+     */
+    private function normalizeBody(array $in, array $base): array
+    {
+        $out = [];
+        foreach (self::TEXT_FIELDS as $f) {
+            $v = array_key_exists($f, $in) ? $in[$f] : ($base[$f] ?? '');
+            $out[$f] = mb_substr(trim(is_array($v) ? implode("\n", array_map('strval', $v)) : (string) $v), 0, 6000);
+        }
+        foreach (self::LIST_FIELDS as $f) {
+            $v = array_key_exists($f, $in) ? $in[$f] : ($base[$f] ?? []);
+            $out[$f] = array_values(array_slice(array_filter(array_map(static fn ($x) => mb_substr(trim((string) $x), 0, 160), is_array($v) ? $v : [])), 0, 60));
+        }
+        $baseDirs = [];
+        foreach ((array) ($base['directions'] ?? []) as $d) {
+            if (is_array($d) && isset($d['id'])) {
+                $baseDirs[(string) $d['id']] = $d;
+            }
+        }
+        $dirs = [];
+        $names = [];
+        foreach (array_key_exists('directions', $in) ? (array) $in['directions'] : array_values($baseDirs) as $d) {
+            if (! is_array($d)) {
+                continue;
+            }
+            $prev = isset($d['id']) ? ($baseDirs[(string) $d['id']] ?? null) : null;
+            $dir = $this->direction($d, $prev, (int) ($prev['created_in'] ?? ($d['created_in'] ?? 0)));
+            $key = mb_strtolower($dir['name']);
+            if ($dir['name'] === '' || isset($names[$key])) {
+                continue;
+            }
+            $names[$key] = true;
+            $dirs[] = $dir;
+        }
+        // A direction removed from the input is kept as paused (history and Plan references stay valid).
+        $ids = array_column($dirs, 'id');
+        foreach ($baseDirs as $id => $d) {
+            if (array_key_exists('directions', $in) && ! in_array($id, $ids, true)) {
+                $dirs[] = ['status' => 'paused'] + $this->direction($d, $d, (int) ($d['created_in'] ?? 0));
+            }
+        }
+        $out['directions'] = array_slice($dirs, 0, 30);
+        $out['scope_counts'] = isset($in['scope_counts']) && is_array($in['scope_counts']) ? $in['scope_counts'] : ($base['scope_counts'] ?? null);
+
+        return $out;
+    }
+
+    /**
+     * @param  array<string, mixed>  $d
+     * @param  array<string, mixed>|null  $prev
+     * @return array<string, mixed>
+     */
+    private function direction(array $d, ?array $prev, int $createdIn): array
+    {
+        $out = ['id' => $prev['id'] ?? (isset($d['id']) && preg_match('/^dir_[a-z0-9]{6,26}$/', (string) $d['id']) === 1 ? (string) $d['id'] : 'dir_'.Str::lower((string) Str::ulid()))];
+        foreach (self::DIRECTION_FIELDS as $f) {
+            $v = $d[$f] ?? ($prev[$f] ?? '');
+            $out[$f] = $f === 'keywords_hint'
+                ? array_values(array_slice(array_filter(array_map(static fn ($x) => mb_substr(trim((string) $x), 0, 120), is_array($v) ? $v : preg_split('/[,\n]/', (string) $v))), 0, 40))
+                : mb_substr(trim((string) $v), 0, $f === 'name' ? 120 : 1500);
+        }
+        $status = (string) ($d['status'] ?? ($prev['status'] ?? 'active'));
+        $out['status'] = in_array($status, ['active', 'paused'], true) ? $status : 'active';
+        $out['created_in'] = $createdIn;
+        $out['origin'] = in_array((string) ($d['origin'] ?? ($prev['origin'] ?? 'manual')), ['initialization', 'generated', 'manual'], true) ? (string) ($d['origin'] ?? ($prev['origin'] ?? 'manual')) : 'manual';
+
+        return $out;
+    }
+
+    private function sameName(string $a, string $b): bool
+    {
+        return mb_strtolower(trim($a)) === mb_strtolower(trim($b));
+    }
+
+    private function ratio(mixed $v): ?int
+    {
+        if ($v === null || $v === '') {
+            return null;
+        }
+        if (! is_numeric($v) || (int) $v < 0 || (int) $v > 100) {
+            throw new InvalidArgumentException('new_article_ratio must be 0..100 or null.');
+        }
+
+        return (int) $v;
+    }
+
+    /** @param array<string, mixed> $p @return array<string, mixed> */
+    private function provenance(array $p): array
+    {
+        $research = [];
+        foreach (array_slice((array) ($p['research'] ?? []), 0, 30) as $r) {
+            if (is_array($r)) {
+                $research[] = ['source' => mb_substr((string) ($r['source'] ?? ''), 0, 500), 'title' => mb_substr((string) ($r['title'] ?? ''), 0, 300), 'at' => mb_substr((string) ($r['at'] ?? ''), 0, 40)];
+            }
+        }
+
+        return array_filter([
+            'source' => mb_substr((string) ($p['source'] ?? 'manual'), 0, 40),
+            'run_ref' => isset($p['run_ref']) ? mb_substr((string) $p['run_ref'], 0, 40) : null,
+            'provider' => isset($p['provider']) ? mb_substr((string) $p['provider'], 0, 60) : null,
+            'research' => $research ?: null,
+            'research_status' => isset($p['research_status']) ? mb_substr((string) $p['research_status'], 0, 200) : null,
+            'note' => isset($p['note']) ? mb_substr((string) $p['note'], 0, 1000) : null,
+        ], static fn ($v) => $v !== null);
+    }
+
+    /** Serializes strategy writes of one website (row lock on its foundation row, created on demand). */
+    private function lockSite(int $siteId): void
+    {
+        $db = DB::connection(self::C);
+        // insertOrIgnore: a concurrent insert never aborts the surrounding (PostgreSQL) transaction.
+        $db->table('seo_site_foundations')->insertOrIgnore(['site_id' => $siteId, 'state' => 'not_started', 'created_at' => now(), 'updated_at' => now()]);
+        $db->table('seo_site_foundations')->where('site_id', $siteId)->lockForUpdate()->first();
+    }
+}

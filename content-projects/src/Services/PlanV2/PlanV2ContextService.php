@@ -25,15 +25,26 @@ final class PlanV2ContextService
     public function bindings(int $siteId, ?string $language, string $scope = 'outside_projects'): array
     {
         $lang = $this->candidates->lang($language);
-        $keywords = app(KeywordUiInventoryQuery::class)->baseQuery($siteId, $lang !== null ? [$lang] : null)->count();
-        $articles = DB::connection('omi_seo_ai')->table('articles')->where('site_id', $siteId)->whereNull('deleted_at')
-            ->whereIn('status', SeoArticle::PUBLISHED_STATUSES)->when($lang !== null, static fn ($q) => $q->where('language', $lang))->count();
+        // V0.6 growth scope (D-125): populations exclude quarantined keywords and articles whose focus keyword is
+        // quarantined, exactly like the MCP reads that fill the ledger (same totals on both sides).
+        $growth = app(\Omnichannel\Addons\ContentProjects\Services\Foundation\GrowthScopeService::class);
+        $kq = app(KeywordUiInventoryQuery::class)->baseQuery($siteId, $lang !== null ? [$lang] : null);
+        foreach (array_chunk($growth->excludedKeywordIds($siteId), 1000) as $chunk) {
+            $kq->whereNotIn('keywords.id', $chunk);
+        }
+        $keywords = $kq->count();
+        $aq = DB::connection('omi_seo_ai')->table('articles')->where('site_id', $siteId)->whereNull('deleted_at')
+            ->whereIn('status', SeoArticle::PUBLISHED_STATUSES)->when($lang !== null, static fn ($q) => $q->where('language', $lang));
+        foreach (array_chunk($growth->excludedArticleIds($siteId, $lang), 1000) as $chunk) {
+            $aq->whereNotIn('id', $chunk);
+        }
+        $articles = $aq->count();
         $topics = DB::connection('omi_seo_ai')->table('seo_topics')->where('site_id', $siteId)->count();
         $stats = $this->candidates->stats($siteId, $lang, $scope);
 
         return [
-            'keywords.all' => ['label' => 'Từ khóa của website', 'item_type' => 'keyword', 'total' => $keywords, 'source' => 'keyword_inventory.summary.keyword_total'],
-            'articles.all' => ['label' => 'Bài đã xuất bản của website', 'item_type' => 'article', 'total' => $articles, 'source' => 'articles.published'],
+            'keywords.all' => ['label' => 'Từ khóa của website (phạm vi sạch)', 'item_type' => 'keyword', 'total' => $keywords, 'source' => 'keyword_inventory.summary.keyword_total'],
+            'articles.all' => ['label' => 'Bài đã xuất bản của website (phạm vi sạch)', 'item_type' => 'article', 'total' => $articles, 'source' => 'articles.published'],
             'topics.all' => ['label' => 'Chủ đề của website', 'item_type' => 'topic', 'total' => $topics, 'source' => 'seo_topics'],
             'content_plan.new_eligible' => ['label' => 'Từ khóa đủ điều kiện Bài mới', 'item_type' => 'keyword', 'total' => (int) $stats['new']['eligible'], 'source' => 'content_plans.stats.new.eligible'],
             'content_plan.rewrite_eligible' => ['label' => 'Bài đủ điều kiện Viết lại', 'item_type' => 'article', 'total' => (int) $stats['rewrite']['eligible'], 'source' => 'content_plans.stats.rewrite.eligible'],

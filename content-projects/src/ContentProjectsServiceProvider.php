@@ -32,6 +32,11 @@ final class ContentProjectsServiceProvider extends ServiceProvider
             // V0.4 feedback loop: approved Plan V2 assessments travel with the records the agent reads.
             $this->app->bind(\Omnichannel\Addons\AgentRuntime\Contracts\ApprovedAssessmentReader::class, \Omnichannel\Addons\ContentProjects\Services\PlanV2\PlanV2ApprovedAssessmentReader::class);
         }
+        if (interface_exists(\Omnichannel\Addons\SearchFoundation\Contracts\GrowthScopeProvider::class)) {
+            // V0.6 WP3: one Growth scope (quarantine-derived) for SEO Access reads, candidates and Plan V2 context.
+            // Not a singleton: queue workers are long-lived and the per-instance memo must not outlive one operation.
+            $this->app->bind(\Omnichannel\Addons\SearchFoundation\Contracts\GrowthScopeProvider::class, \Omnichannel\Addons\ContentProjects\Services\Foundation\GrowthScopeService::class);
+        }
         if (interface_exists(\App\Api\ExternalAgent\Contracts\ExternalAgentManagerWorkflowProvider::class)) {
             $this->app->bind(
                 \App\Api\ExternalAgent\Contracts\ExternalAgentManagerWorkflowProvider::class,

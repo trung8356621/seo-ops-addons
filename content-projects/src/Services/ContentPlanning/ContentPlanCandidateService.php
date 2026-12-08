@@ -83,6 +83,7 @@ final class ContentPlanCandidateService
                 'eligible' => $rewrite,
                 'in_scope' => (clone $base)->count(),
                 'quarantined' => (clone $base)->whereIn('a.id', $this->quarantine->idSubquery($siteId, SeoContentQuarantine::TYPE_ARTICLE))->count(),
+                'focus_keyword_quarantined' => count($this->focusExcluded($siteId)),
                 'reserved' => (clone $base)->whereIn('a.id', $this->reservedIds($siteId, 'article'))->count(),
                 'in_planning_work' => (clone $base)->whereIn('a.id', $this->articlesInOpenWork($siteId))->count(),
                 'wordpress_pages_excluded' => (clone $base)->whereExists($this->wordpressPageMeta())->count(),
@@ -276,12 +277,34 @@ final class ContentPlanCandidateService
         return $l === '' || $l === 'all' ? null : $l;
     }
 
+    /** @return list<int> articles excluded from growth only because their focus keyword is quarantined (V0.6). */
+    private function focusExcluded(int $siteId): array
+    {
+        if (! class_exists(\Omnichannel\Addons\ContentProjects\Services\Foundation\GrowthScopeService::class)) {
+            return [];
+        }
+        $out = [];
+        foreach (app(\Omnichannel\Addons\ContentProjects\Services\Foundation\GrowthScopeService::class)->articleReasons($siteId) as $id => $r) {
+            if (! in_array('quarantined', $r['reasons'], true)) {
+                $out[] = $id;
+            }
+        }
+
+        return $out;
+    }
+
     private function rewriteQuery(int $siteId, ?string $lang, string $scope): Builder
     {
         $q = $this->publishedArticles($siteId, $lang);
         $this->applyScope($q, $scope);
 
-        return $q->whereNotIn('a.id', $this->quarantine->idSubquery($siteId, SeoContentQuarantine::TYPE_ARTICLE))
+        $q->whereNotIn('a.id', $this->quarantine->idSubquery($siteId, SeoContentQuarantine::TYPE_ARTICLE));
+        // V0.6 growth scope: articles whose focus keyword is quarantined leave the growth candidates too.
+        foreach (array_chunk($this->focusExcluded($siteId), 1000) as $chunk) {
+            $q->whereNotIn('a.id', $chunk);
+        }
+
+        return $q
             ->whereNotIn('a.id', $this->reservedIds($siteId, 'article'))
             ->whereNotIn('a.id', $this->articlesInOpenWork($siteId))
             ->whereNotExists($this->wordpressPageMeta())

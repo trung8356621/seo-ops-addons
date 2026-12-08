@@ -56,6 +56,8 @@ final class NativeManagerContentPlanningWorkflowTest extends TestCase
     protected function setUp(): void
     {
         parent::setUp();
+        // V0.6: these suites predate the Keyword Foundation gate (D-127); covered in NativeManagerFoundationWorkflowTest.
+        config(['seo-ops.foundation_gate' => false]);
         $this->withoutMiddleware(EnsureApplicationInstalled::class);
         $this->bootCoreSchema();
         $this->bootSeoSchema();
