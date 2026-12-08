@@ -4,7 +4,9 @@ declare(strict_types=1);
 
 namespace Omnichannel\Addons\ContentProjects\Services\ContentPlanning;
 
+use Omnichannel\Addons\Content\Enums\ContentType;
 use Omnichannel\Addons\Content\Models\SeoArticle;
+use Omnichannel\Addons\Content\Support\ArticleContentClassification;
 use Illuminate\Database\Query\Builder;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Schema;
@@ -28,6 +30,11 @@ use Omnichannel\Addons\SearchIntelligence\Support\KeywordWorkspace\KeywordUiInve
  *   by definition of that flag).
  * Always excluded: persistent Quarantine, reservations of active Content Plans, and objects already in
  * conflicting planning work (an open task in a Draft or a not-finished Content Project task).
+ * Rewrite batches also exclude WordPress pages (B-89): the authoritative WordPress post type from sync
+ * (`content_type` / `wp_post_type` = page). That covers WooCommerce system pages (Shop, Cart, Checkout,
+ * My Account are always pages) and business pages (About, Contact, policies), which are reviewed separately.
+ * Posts, products and category terms stay eligible. Pages are only left out of selection: never quarantined,
+ * changed or deleted.
  * No is_improved flag; SEO Score is only one ordering signal.
  */
 final class ContentPlanCandidateService
@@ -78,6 +85,7 @@ final class ContentPlanCandidateService
                 'quarantined' => (clone $base)->whereIn('a.id', $this->quarantine->idSubquery($siteId, SeoContentQuarantine::TYPE_ARTICLE))->count(),
                 'reserved' => (clone $base)->whereIn('a.id', $this->reservedIds($siteId, 'article'))->count(),
                 'in_planning_work' => (clone $base)->whereIn('a.id', $this->articlesInOpenWork($siteId))->count(),
+                'wordpress_pages_excluded' => (clone $base)->whereExists($this->wordpressPageMeta())->count(),
             ],
             'new' => [
                 'eligible' => $new,
@@ -237,6 +245,9 @@ final class ContentPlanCandidateService
             if ($this->articlesInOpenWork($siteId)->where('t.article_id', $objectId)->exists()) {
                 return 'in_open_content_project_work';
             }
+            if ($this->publishedArticles($siteId, $lang)->where('a.id', $objectId)->whereExists($this->wordpressPageMeta())->exists()) {
+                return 'wordpress_page_not_in_rewrite_batches';
+            }
 
             return 'not_eligible';
         }
@@ -273,7 +284,19 @@ final class ContentPlanCandidateService
         return $q->whereNotIn('a.id', $this->quarantine->idSubquery($siteId, SeoContentQuarantine::TYPE_ARTICLE))
             ->whereNotIn('a.id', $this->reservedIds($siteId, 'article'))
             ->whereNotIn('a.id', $this->articlesInOpenWork($siteId))
+            ->whereNotExists($this->wordpressPageMeta())
             ->select([]);
+    }
+
+    /** Correlated subquery: the article is a WordPress page per its synced post type (B-89). */
+    private function wordpressPageMeta(): \Closure
+    {
+        return static function ($q): void {
+            $q->selectRaw('1')->from('article_meta as pm')
+                ->whereColumn('pm.article_id', 'a.id')
+                ->whereIn('pm.meta_key', [ArticleContentClassification::META_CONTENT_TYPE, ArticleContentClassification::META_WP_POST_TYPE])
+                ->where('pm.meta_value', ContentType::Page->value);
+        };
     }
 
     private function publishedArticles(int $siteId, ?string $lang): Builder

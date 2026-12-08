@@ -169,6 +169,31 @@ final class NativeManagerContentPlanningWorkflowTest extends TestCase
         self::assertSame(SeoContentPlan::SCOPE_OUTSIDE, $c->scope('garbage'), 'unknown scope falls back to the default');
     }
 
+    /** B-89: WordPress pages (WooCommerce system pages, business pages) never enter rewrite batches; nothing is quarantined. */
+    public function test_rewrite_candidates_exclude_wordpress_pages_by_synced_post_type_not_title(): void
+    {
+        $post = $this->article('Hướng dẫn chọn balo', meta: ['content_type' => 'post', 'wp_post_type' => 'post']);
+        $product = $this->article('Balo laptop', meta: ['content_type' => 'product', 'wp_post_type' => 'product']);
+        $category = $this->article('Danh mục balo', meta: ['content_type' => 'post', 'wp_is_term' => '1']);
+        $legacy = $this->article('Legacy without type meta');
+        $cart = $this->article('Shopping area', meta: ['content_type' => 'page', 'wp_post_type' => 'page']);
+        $about = $this->article('Company story', meta: ['content_type' => 'page']);
+        $account = $this->article('Members', meta: ['wp_post_type' => 'page']);
+
+        $c = app(ContentPlanCandidateService::class);
+        $ids = array_column($c->rewriteCandidates(self::SITE, 'vi', SeoContentPlan::SCOPE_OUTSIDE, 50), 'object_id');
+        sort($ids);
+        self::assertSame([$post, $product, $category, $legacy], $ids, 'posts, products, category terms and untyped legacy rows stay eligible');
+        $stats = $c->stats(self::SITE, 'vi', SeoContentPlan::SCOPE_OUTSIDE);
+        self::assertSame(4, $stats['rewrite']['eligible']);
+        self::assertSame(3, $stats['rewrite']['wordpress_pages_excluded']);
+        self::assertFalse($c->isEligible(self::SITE, 'vi', SeoContentPlan::SCOPE_OUTSIDE, 'article', $cart));
+        self::assertNull($c->candidateRow(self::SITE, 'vi', SeoContentPlan::SCOPE_OUTSIDE, 'article', $about), 'explicit Agent refs to a page are rejected, never substituted');
+        self::assertSame('wordpress_page_not_in_rewrite_batches', $c->ineligibilityReason(self::SITE, 'vi', 'article', $account));
+        self::assertSame(0, DB::connection('omi_seo_ai')->table('seo_content_quarantines')->count(), 'pages are excluded from selection, not quarantined');
+        self::assertSame(7, DB::connection('omi_seo_ai')->table('articles')->where('site_id', self::SITE)->count(), 'no article is deleted');
+    }
+
     public function test_new_content_candidates_exclude_focus_hidden_quarantined_and_open_keywords(): void
     {
         $focusArticle = $this->article('Focus article');
