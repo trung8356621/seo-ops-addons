@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace Omnichannel\Addons\Content;
 
 use App\Core\Capability\CapabilityRegistry;
+use Illuminate\Foundation\Http\Middleware\TrimStrings;
 use Illuminate\Support\ServiceProvider;
 
 /**
@@ -14,6 +15,20 @@ use Illuminate\Support\ServiceProvider;
 final class ContentServiceProvider extends ServiceProvider
 {
     public const SLUG = 'content';
+
+    /**
+     * Request keys whose nested strings are content, not form values.
+     *
+     * The global TrimStrings middleware trims every nested string of JSON input. In the TipTap/ProseMirror
+     * editor document each text node is a run between marks (" vải canvas" after a link), so trimming it
+     * deletes the spaces around every link / bold / italic. The body HTML is re-rendered from this JSON on save.
+     */
+    public const UNTRIMMED_INPUT_KEYS = ['editor_document', 'editor_document.*'];
+
+    public static function registerUntrimmedInputKeys(): void
+    {
+        TrimStrings::except(self::UNTRIMMED_INPUT_KEYS);
+    }
 
     public function register(): void
     {
@@ -32,6 +47,7 @@ final class ContentServiceProvider extends ServiceProvider
     public function boot(): void
     {
         $this->loadViewsFrom(dirname(__DIR__).'/resources/views', 'content');
+        self::registerUntrimmedInputKeys();
         if ($this->app->runningInConsole()) {
             $this->commands([
                 \Omnichannel\Addons\Content\Console\RescanArticleLanguageIssuesCommand::class,
