@@ -27,7 +27,7 @@ final class InlineMarkBoundaryWhitespace
             $html,
         ) ?: 0;
 
-        return $open + $close;
+        return $open + $close + (preg_match_all(self::adjacentPattern(), $html) ?: 0);
     }
 
     /**
@@ -52,7 +52,19 @@ final class InlineMarkBoundaryWhitespace
             $afterOpen,
         );
 
-        return is_string($step2) ? $step2 : $afterOpen;
+        $afterClose = is_string($step2) ? $step2 : $afterOpen;
+
+        $step3 = preg_replace(self::adjacentPattern(), '$1$2 $3', $afterClose);
+
+        return is_string($step3) ? $step3 : $afterClose;
+    }
+
+    /**
+     * Word glued across adjacent marks: Vải</strong><strong><em>canvas (lost trailing space of the first run).
+     */
+    private static function adjacentPattern(): string
+    {
+        return '/([\p{L}\p{N}])((?:<\/(?:'.self::MARK_CLOSE.')>)+)((?:<(?:'.self::MARK_OPEN.')\b[^>]*>)+)(?=[\p{L}\p{N}])/ui';
     }
 
     /**

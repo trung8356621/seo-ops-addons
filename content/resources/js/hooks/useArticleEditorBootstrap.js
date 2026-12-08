@@ -16,7 +16,7 @@ import {
     clearDocumentConflictRecovery,
     enterDocumentConflictBlocked,
 } from '../utils/editorDocumentConflictRecovery';
-import { countGluedInlineMarkBoundaries, plainTextFromHtmlLoose } from '../utils/inlineWhitespaceGuard';
+import { plainTextFromHtmlLoose, repairGluedInlineMarkBoundaryWhitespaceWithReport } from '../utils/inlineWhitespaceGuard';
 import { enrichBlocksWithPostImages, reconcileSupplementalImagesWithBlocks } from '@media-addon/utils/articleImagesUtils.js';
 import {
     createEmptyTextBlock,
@@ -40,28 +40,6 @@ import {
  * useArticleEditorBootstrap - extracted from SeoArticleEditor.jsx (Task 7 mechanical
  * extraction). Mechanical move - no behavior change.
  */
-/**
- * Informational warning when the loaded body has words glued to inline mark tags (possible whitespace
- * lost by the pre-fix save path). Never mutates content: the user decides and edits by hand.
- *
- * @param {string} html
- * @returns {number} glued boundary count
- */
-export function notifySuspectedInlineWhitespaceLoss(html) {
-    const glued = countGluedInlineMarkBoundaries(html);
-    if (glued > 0 && typeof window !== 'undefined') {
-        window.dispatchEvent(new CustomEvent('seo-article-editor-notify', {
-            detail: {
-                title: t('editor_inline_whitespace_suspect_title'),
-                body: t('editor_inline_whitespace_suspect_body', { count: glued }),
-                status: 'warning',
-            },
-        }));
-    }
-
-    return glued;
-}
-
 export default function useArticleEditorBootstrap({ analyzedBlocksRef, articleId, bootstrapBodyPlainRef, canRedo, canUndo, cancelLocalDraftSave, clearTempMerge, connectionHashRef, dismissedEditorImageMediaIdsRef, draftScope, expectedContentHash, expectedUpdatedAt, hasHydratedSeoFromServerRef, hydrateBaselineHtmlRef = null, initialEditorDocument, initialEditorDocumentHash, initialHtml, initialPostImages, initialSeo, lastAutosaveHashRef = null, loadedArticleIdRef, markSeoAnalysisReady = null, postImagesRef, redo, requestAnalyze, sessionReadOnly, setActiveBlockId, setAnalyzing, setBlocks, setExtractedLinks, setGlobalEditor, setImagesReloadKey, setSeoStale, setSuggestedExternalLinks, setSuggestedInternalLinks, siteDomainRef, skipNextAutosave, suggestionExternalCatalogRef, undo, whitespaceCorruptionLockedRef, withDraftSite }) {
     useEffect(() => {
         const isTypingTarget = (target) =>
@@ -171,10 +149,18 @@ export default function useArticleEditorBootstrap({ analyzedBlocksRef, articleId
         const scope = draftScope();
         const draft = loadDraft(articleId, connHash, scope);
 
-        // Detection only: content saved before the TrimStrings fix may have words glued to marks.
-        // Never rewrite it on load — intentional glue (Wi<strong>Fi</strong>) is valid content.
-        notifySuspectedInlineWhitespaceLoss(initialHtml);
-        let effectiveInitialHtml = initialHtml;
+        // Absolute recovery: DB may already have glued mark boundaries (saved after old bug).
+        const serverHtmlRepair = repairGluedInlineMarkBoundaryWhitespaceWithReport(initialHtml);
+        let effectiveInitialHtml = serverHtmlRepair.html;
+        if (serverHtmlRepair.repaired) {
+            window.dispatchEvent(new CustomEvent('seo-article-editor-notify', {
+                detail: {
+                    title: t('editor_inline_whitespace_repaired_title'),
+                    body: t('editor_inline_whitespace_repaired_body'),
+                    status: 'warning',
+                },
+            }));
+        }
         bootstrapBodyPlainRef.current = plainTextFromHtmlLoose(effectiveInitialHtml);
         // Always server body — Case C restores draft into blocks but baseline stays ACK/server
         // so TipTap remount of draft still autosaves, while A/B TipTap noise does not.
@@ -185,7 +171,10 @@ export default function useArticleEditorBootstrap({ analyzedBlocksRef, articleId
         // Canonical compare hash — strip CTA highlight spans (display-only).
         const serverBodyHash = hashContent(stripCtaBlankPlaceholderMarkup(effectiveInitialHtml));
         const serverContentHash = String(expectedContentHash ?? '').trim() || serverBodyHash;
-        const serverBlocksFromJson = blocksFromEditorDocumentEnvelope(initialEditorDocument, effectiveInitialHtml);
+        // Prefer HTML when server HTML was repaired — corrupted JSON must not win.
+        const serverBlocksFromJson = serverHtmlRepair.repaired
+            ? null
+            : blocksFromEditorDocumentEnvelope(initialEditorDocument, effectiveInitialHtml);
         let serverBlocks = enrichBlocksWithPostImages(
             serverBlocksFromJson
                 ?? parseHtmlToBlocks(stripLeadingH1FromHtml(effectiveInitialHtml)),
@@ -216,7 +205,7 @@ export default function useArticleEditorBootstrap({ analyzedBlocksRef, articleId
                 postImagesRef.current,
             );
         }
-        if (initialEditorDocumentHash) {
+        if (initialEditorDocumentHash && !serverHtmlRepair.repaired) {
             window.__SEO_EDITOR_DOCUMENT_HASH__ = String(initialEditorDocumentHash);
         }
 
@@ -284,9 +273,19 @@ export default function useArticleEditorBootstrap({ analyzedBlocksRef, articleId
 
         if (decision === 'restore_local' && draft) {
             const draftContentRaw = String(draft.content ?? '');
-            bootstrapBodyPlainRef.current = plainTextFromHtmlLoose(draftContentRaw);
+            const draftRepair = repairGluedInlineMarkBoundaryWhitespaceWithReport(draftContentRaw);
+            if (draftRepair.repaired) {
+                window.dispatchEvent(new CustomEvent('seo-article-editor-notify', {
+                    detail: {
+                        title: t('editor_inline_whitespace_repaired_title'),
+                        body: t('editor_inline_whitespace_repaired_body'),
+                        status: 'warning',
+                    },
+                }));
+            }
+            bootstrapBodyPlainRef.current = plainTextFromHtmlLoose(draftRepair.html);
             const restoredBlocks = enrichBlocksWithPostImages(
-                parseHtmlToBlocks(stripLeadingH1FromHtml(draftContentRaw)),
+                parseHtmlToBlocks(stripLeadingH1FromHtml(draftRepair.html)),
                 postImagesRef.current,
             );
             setBlocks(restoredBlocks);

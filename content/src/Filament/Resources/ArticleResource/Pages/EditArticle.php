@@ -4070,8 +4070,27 @@ class EditArticle extends SeoEditRecord
             $editorDocBoot['document'] = null;
             $editorDocBoot['hash'] = null;
             $editorDocBoot['source'] = 'ai_history_pending_content';
+            $editorDocBoot['inline_whitespace_repaired'] = false;
+        } elseif (
+            ($editorDocBoot['inline_whitespace_repaired'] ?? false) === true
+            && is_string($editorDocBoot['body_html'] ?? null)
+            && trim((string) $editorDocBoot['body_html']) !== ''
+        ) {
+            // Prefer repaired body from bootstrap resolver when inline mark spaces were glued in DB.
+            $this->bootstrapEditorHtml = app(ArticleCtaPlaceholderService::class)->highlightBlankPlaceholdersInHtml(
+                (string) $editorDocBoot['body_html'],
+                (int) ($this->record->site_id ?? 0) > 0 ? (int) $this->record->site_id : null,
+            );
+        } else {
+            $boundary = app(\Omnichannel\Addons\Content\Services\ArticleEditor\Document\InlineMarkBoundaryWhitespace::class);
+            $contentRepair = $boundary->repairWithReport($this->bootstrapEditorHtml);
+            if ($contentRepair['repaired'] === true) {
+                $this->bootstrapEditorHtml = $contentRepair['html'];
+                $editorDocBoot['document'] = null;
+                $editorDocBoot['source'] = 'body_html_repaired';
+                $editorDocBoot['inline_whitespace_repaired'] = true;
+            }
         }
-        // Words glued to inline marks are not rewritten on load (detection + client warning only).
         // Conflict hash MUST match articles.body / save ACK — not CTA highlight display HTML.
         // Hashing bootstrapEditorHtml (with seo-cta-blank-placeholder spans) made F5 classify
         // dirty TipTap drafts as Case D (document_conflict_blocked) with no real edits.
@@ -4124,7 +4143,7 @@ class EditArticle extends SeoEditRecord
             'editorDocumentHash' => $editorDocBoot['hash'] ?? null,
             'editorDocumentSchemaVersion' => $editorDocBoot['schema_version'] ?? null,
             'editorDocumentStatus' => $editorDocBoot['status'] ?? null,
-            'inlineWhitespaceRepaired' => false,
+            'inlineWhitespaceRepaired' => (bool) ($editorDocBoot['inline_whitespace_repaired'] ?? false),
             // Deprecated: exclusive lock UI ignores takeover; field retained for payload compat until product ACK.
             'canTakeoverEditorSession' => app(\Omnichannel\Addons\Content\Services\ArticleEditor\ArticleEditorSessionService::class)
                 ->userCanTakeover(auth()->user() instanceof \App\Models\User ? auth()->user() : null),
