@@ -559,13 +559,26 @@ export function resolveOccurrenceRangeInRoot(root, phrase, index = 0) {
     return mapped ? { ...mapped, matchedText: hit.matchedText } : null;
 }
 
+/**
+ * Content root of one editor block slot: the mounted TipTap root, else the block's marked content host
+ * ([data-seo-block-content], e.g. a static Table Block preview), else the slot. Badges / toolbars outside that
+ * root never count as article text.
+ */
+export function blockContentRoot(slot) {
+    if (!slot) {
+        return null;
+    }
+
+    return slot.querySelector('.ProseMirror') ?? slot.querySelector('[data-seo-block-content]') ?? slot;
+}
+
 function editorRootOf(blockId) {
     if (typeof document === 'undefined') {
         return null;
     }
     const slot = document.querySelector(`[data-seo-block-id="${CSS.escape(String(blockId))}"]`);
 
-    return slot ? (slot.querySelector('.ProseMirror') ?? slot) : null;
+    return blockContentRoot(slot);
 }
 
 /**
@@ -612,7 +625,7 @@ function selectionEditorContext() {
     if (!slot) {
         return null;
     }
-    const root = slot.querySelector('.ProseMirror') ?? slot;
+    const root = blockContentRoot(slot);
     if (!root.contains(el)) {
         return null;
     }
@@ -722,7 +735,7 @@ export function highlightPhraseOccurrence(blockId, phrase, index = 0) {
     if (!slot) {
         return false;
     }
-    const root = slot.querySelector('.ProseMirror') ?? slot;
+    const root = blockContentRoot(slot);
     const hit = resolveOccurrenceRangeInRoot(root, phrase, index);
     if (!hit) {
         return false;
@@ -757,7 +770,7 @@ export function collectLiveEditorBlocks() {
     document.querySelectorAll('[data-seo-block-id]').forEach((slot) => {
         const id = String(slot.getAttribute('data-seo-block-id') ?? '').trim();
         if (id !== '') {
-            const root = slot.querySelector('.ProseMirror') ?? slot;
+            const root = blockContentRoot(slot);
             blocks.push({ id, content: root.innerHTML ?? '' });
         }
     });

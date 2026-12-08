@@ -92,6 +92,79 @@ export function extractSingleTableHtml(html) {
     return table ? table.outerHTML : '';
 }
 
+function ownTableCells(tableEl) {
+    return Array.from(tableEl.querySelectorAll('th, td')).filter((cell) => cell.closest('table') === tableEl);
+}
+
+function collapseText(value) {
+    return String(value ?? '').replace(/\s+/g, ' ').trim();
+}
+
+/** Text + (href, anchor text) list of one cell: what a link edit can change. */
+function cellLinkSignature(cell) {
+    const links = Array.from(cell.querySelectorAll('a[href]'))
+        .map((a) => `${String(a.getAttribute('href') ?? '').trim()}\u0001${collapseText(a.textContent)}`);
+
+    return `${collapseText(cell.textContent)}\u0002${links.join('\u0003')}`;
+}
+
+function significantChildren(el) {
+    return Array.from(el.childNodes).filter((node) => !(node.nodeType === 3 && String(node.textContent ?? '').trim() === ''));
+}
+
+function isSingleParagraphCell(cell) {
+    const kids = significantChildren(cell);
+
+    return kids.length === 1 && kids[0].nodeType === 1 && kids[0].tagName.toLowerCase() === 'p';
+}
+
+/**
+ * Apply link edits made on the inline Table Block surface (TipTap) to the block's ORIGINAL HTML.
+ *
+ * The surface only allows link-mark changes, so both tables have the same cells in the same order. Only cells
+ * whose text/links signature changed take the edited content; every other cell, the table attributes,
+ * thead/tbody, colgroup and any wrapper (figure, caption) stay byte-identical. TipTap's `<p>` cell wrapper is
+ * dropped when the original cell had bare inline content. Cell count mismatch (should not happen) falls back to
+ * the edited table, like a Table Editor modal save.
+ *
+ * @param {string} originalHtml block content (may wrap the table)
+ * @param {string} editedHtml TipTap HTML from the surface
+ * @returns {string}
+ */
+export function mergeTableLinkEdits(originalHtml, editedHtml) {
+    const source = String(originalHtml ?? '');
+    const originalDoc = parseHtml(source);
+    const originalTable = Array.from(originalDoc.body.querySelectorAll('table')).find(isTopLevelTable);
+    const editedTable = Array.from(parseHtml(editedHtml).body.querySelectorAll('table')).find(isTopLevelTable);
+    if (!editedTable) {
+        return source;
+    }
+    if (!originalTable) {
+        return editedTable.outerHTML;
+    }
+    const originalCells = ownTableCells(originalTable);
+    const editedCells = ownTableCells(editedTable);
+    if (originalCells.length !== editedCells.length) {
+        return editedTable.outerHTML;
+    }
+
+    let changed = false;
+    originalCells.forEach((cell, index) => {
+        const edited = editedCells[index];
+        if (cellLinkSignature(cell) === cellLinkSignature(edited)) {
+            return;
+        }
+        if (!isSingleParagraphCell(cell) && isSingleParagraphCell(edited)) {
+            cell.innerHTML = significantChildren(edited)[0].innerHTML;
+        } else {
+            cell.innerHTML = edited.innerHTML;
+        }
+        changed = true;
+    });
+
+    return changed ? originalDoc.body.innerHTML : source;
+}
+
 export function tableBlockMetrics(html) {
     const doc = parseHtml(html);
     const table = Array.from(doc.body.querySelectorAll('table')).find(isTopLevelTable);

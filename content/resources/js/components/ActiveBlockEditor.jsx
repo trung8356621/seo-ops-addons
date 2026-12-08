@@ -4,9 +4,7 @@ import BlockFormatToolbar from './BlockFormatToolbar';
 import BlockEditorResizeHandle, { useBlockEditorHeight } from './BlockEditorResizeHandle';
 import { EditorInspectorBubbleHost } from '../editor/host/EditorInspectorBubbleHost';
 import ArticleHtmlInspectorModal from './ArticleHtmlInspectorModal';
-import { resolveLinkEditorAnchorRect } from '../utils/linkEditorAnchor';
-import { phraseOccurrenceKey } from '../utils/editorPhraseOccurrence';
-import { linkHrefKey } from '../utils/linkEditBubble';
+import useEditorLinkBubble from '../hooks/useEditorLinkBubble';
 import {
     normalizeInlineLinks,
     analyzeInlineLinks,
@@ -64,9 +62,6 @@ function ActiveBlockEditor({
     focusHeadingIndex = null,
     focusHeadingToken = 0,
 }) {
-    const [linkAnchor, setLinkAnchor] = useState(null);
-    // Link Assistant group candidates for THIS opening of the Link Picker (null = toolbar / click behaviour).
-    const [linkGroupContext, setLinkGroupContext] = useState(null);
     const [htmlInspectorOpen, setHtmlInspectorOpen] = useState(false);
     const [htmlInspectorSnapshot, setHtmlInspectorSnapshot] = useState('');
     const [blockStyleTick, setBlockStyleTick] = useState(0);
@@ -289,95 +284,8 @@ function ActiveBlockEditor({
         };
     }, [editor]);
 
-    const openLinkEditorAtSelection = useCallback((savedSelection = null, groupContext = null) => {
-        if (!editor) {
-            return;
-        }
-        setLinkGroupContext(groupContext);
-
-        if (
-            savedSelection &&
-            typeof savedSelection.from === 'number' &&
-            typeof savedSelection.to === 'number'
-        ) {
-            const docSize = editor.state.doc.content.size;
-            const from = Math.min(Math.max(0, savedSelection.from), docSize);
-            const to = Math.min(Math.max(from, savedSelection.to), docSize);
-            editor.chain().focus().setTextSelection({ from, to }).run();
-        }
-
-        // Chỉ extend khi caret nằm trong link (selection rỗng). Selection có vùng chọn
-        // phải giữ nguyên — tránh cắt cụm text+strong thành một phần link cũ.
-        if (editor.isActive('link') && editor.state.selection.empty) {
-            editor.chain().focus().extendMarkRange('link').run();
-        }
-
-        const rect = resolveLinkEditorAnchorRect(editor);
-        if (rect) {
-            setLinkAnchor(rect);
-        }
-    }, [editor]);
-
-    useEffect(() => {
-        if (!editor) return undefined;
-
-        const onLinkClick = (event) => {
-            const link = event.target?.closest?.('a');
-            if (!link || !editor.view.dom.contains(link)) return;
-
-            event.preventDefault();
-            event.stopPropagation();
-
-            const start = editor.view.posAtDOM(link, 0);
-            const end = editor.view.posAtDOM(link, link.childNodes.length);
-            editor.chain().focus().setTextSelection({ from: start, to: end }).run();
-            const rect = resolveLinkEditorAnchorRect(editor);
-            if (rect) {
-                setLinkGroupContext(null);
-                setLinkAnchor(rect);
-            }
-        };
-
-        editor.view.dom.addEventListener('click', onLinkClick, true);
-        return () => editor.view.dom.removeEventListener('click', onLinkClick, true);
-    }, [editor]);
-
-    // Internal Link panel: open THIS link editor bubble on one anchor (same path as clicking the link).
-    useEffect(() => {
-        if (!editor) return undefined;
-
-        const onOpenLinkBubble = (event) => {
-            const detail = event?.detail ?? {};
-            if (detail.handled || String(detail.blockId ?? '') !== String(block?.id ?? '') || editor.isDestroyed) return;
-            if (detail.mode === 'selection') {
-                // Link Assistant "Chèn link": the Link Picker links the user's real selection (located + widened).
-                if (editor.state.selection.empty) return;
-                detail.handled = true;
-                openLinkEditorAtSelection(null, detail.groupContext ?? null);
-                return;
-            }
-            const href = linkHrefKey(detail.href);
-            const textKey = phraseOccurrenceKey(String(detail.text ?? ''));
-            const anchors = Array.from(editor.view.dom.querySelectorAll('a[href]')).filter((a) => (
-                linkHrefKey(a.getAttribute('href')) === href && (textKey === '' || phraseOccurrenceKey(a.textContent ?? '') === textKey)
-            ));
-            const link = anchors[Math.max(0, Number(detail.index) || 0)] ?? anchors[0];
-            if (!link) return;
-
-            detail.handled = true;
-            const start = editor.view.posAtDOM(link, 0);
-            const end = editor.view.posAtDOM(link, link.childNodes.length);
-            editor.chain().focus().setTextSelection({ from: start, to: end }).run();
-            const rect = resolveLinkEditorAnchorRect(editor);
-            if (rect) {
-                setLinkGroupContext(detail.groupContext ?? null);
-                setLinkAnchor(rect);
-            }
-        };
-
-        window.addEventListener('seo-editor-open-link-bubble', onOpenLinkBubble);
-        return () => window.removeEventListener('seo-editor-open-link-bubble', onOpenLinkBubble);
-    }, [editor, block?.id, openLinkEditorAtSelection]);
+    // Link Edit Bubble (toolbar, link click, Internal Link panel event) — shared with the Table Block surface.
+    const { linkAnchor, linkGroupContext, openLinkEditorAtSelection, closeLinkBubble } = useEditorLinkBubble(editor, block?.id);
 
     useEffect(() => {
         if (!editor || editor.isDestroyed || focusHeadingIndex == null) {
@@ -504,7 +412,7 @@ function ActiveBlockEditor({
                     editor={editor}
                     anchorRect={linkAnchor}
                     containerRef={editorContainerRef}
-                    onClose={() => { setLinkAnchor(null); setLinkGroupContext(null); }}
+                    onClose={closeLinkBubble}
                     articleId={articleId}
                     siteId={siteId}
                     groupContext={linkGroupContext}

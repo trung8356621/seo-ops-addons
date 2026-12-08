@@ -1,12 +1,14 @@
-import React, { useCallback, useMemo, useState } from 'react';
+import React, { useCallback, useMemo, useRef, useState } from 'react';
 import {
     Copy,
+    Link2,
     Loader2,
     Maximize2,
     Pencil,
     Sparkles,
     Star,
     Trash2,
+    Unlink,
 } from 'lucide-react';
 import { t } from '../utils/i18n';
 import { callEditArticleLivewire } from '../utils/articleEditorLivewire';
@@ -18,6 +20,7 @@ import {
 import { resolveFeaturedSnippetTableScore } from '@seo-addon/utils/seoContentBonus.js';
 import { executeEditorCommand } from '../utils/editorCommands';
 import TableEditorModal from './TableEditorModal';
+import TableLinkSurface, { captureTablePreviewSelection } from './TableLinkSurface';
 
 function OptimizePreviewModal({ open, preview, generating, onClose, onApply }) {
     if (!open) {
@@ -109,9 +112,12 @@ function notify(title, body, status = 'info') {
 
 /**
  * Independent Table Block — read-only by default; floating toolbar when active.
+ * Active: links are inserted / edited / removed inline (TableLinkSurface, same Link Edit Bubble as paragraphs);
+ * the Table Editor modal edits text and structure only.
  */
 export default function TableBlockEditor({
     block,
+    sectionId = null,
     isActive,
     isHiddenInMerge,
     canShiftMerge,
@@ -125,8 +131,15 @@ export default function TableBlockEditor({
     canOptimize = false,
     featuredSnippetThresholds = null,
     onMarkSeoStale = null,
+    onRegisterEditor = null,
+    onRegisterFlush = null,
+    articleId = null,
+    siteId = null,
+    editable = true,
 }) {
     const [editing, setEditing] = useState(false);
+    const previewHostRef = useRef(null);
+    const pendingSelectionRef = useRef(null);
     const [expanded, setExpanded] = useState(false);
     const [optimizeOpen, setOptimizeOpen] = useState(false);
     const [optimizePreview, setOptimizePreview] = useState(null);
@@ -156,6 +169,8 @@ export default function TableBlockEditor({
             onShiftMerge(block.id);
             return;
         }
+        // Text dragged on the preview becomes the surface selection after activation (insert link right away).
+        pendingSelectionRef.current = captureTablePreviewSelection(previewHostRef.current);
         onArmOutsideClickGuard?.(360);
         onActivate();
     };
@@ -267,7 +282,7 @@ export default function TableBlockEditor({
                 title={t('table_block_click_to_select')}
             >
                 {statusBadges}
-                <div dangerouslySetInnerHTML={{ __html: tableHtml }} />
+                <div ref={previewHostRef} data-seo-block-content="" dangerouslySetInnerHTML={{ __html: tableHtml }} />
             </div>
         );
     }
@@ -295,69 +310,104 @@ export default function TableBlockEditor({
 
             <div className="seo-block-table-stage seo-wp-content tiptap-editor-content">
                 <div className="seo-block-table-edit-wrap">
-                    <div className="seo-image-toolbar seo-image-toolbar--inline seo-table-toolbar">
-                        <button
-                            type="button"
-                            className="seo-image-toolbar-btn"
-                            title={t('table_manager_edit')}
-                            onMouseDown={(e) => e.preventDefault()}
-                            onClick={() => setEditing(true)}
-                        >
-                            <Pencil size={18} strokeWidth={1.75} />
-                        </button>
-                        <button
-                            type="button"
-                            className={`seo-image-toolbar-btn${isPrimary ? ' is-active' : ''}`}
-                            title={isPrimary ? t('table_block_unset_primary') : t('table_manager_make_primary')}
-                            onMouseDown={(e) => e.preventDefault()}
-                            onClick={handleTogglePrimary}
-                        >
-                            <Star size={18} strokeWidth={1.75} />
-                        </button>
-                        <button
-                            type="button"
-                            className="seo-image-toolbar-btn"
-                            title={t('table_manager_optimize')}
-                            disabled={!canOptimize || optimizing}
-                            onMouseDown={(e) => e.preventDefault()}
-                            onClick={() => void handleOptimize()}
-                        >
-                            {optimizing ? <Loader2 size={18} className="animate-spin" /> : <Sparkles size={18} strokeWidth={1.75} />}
-                        </button>
-                        <button
-                            type="button"
-                            className="seo-image-toolbar-btn"
-                            title={t('table_block_expand_preview')}
-                            onMouseDown={(e) => e.preventDefault()}
-                            onClick={() => setExpanded(true)}
-                        >
-                            <Maximize2 size={18} strokeWidth={1.75} />
-                        </button>
-                        <span className="seo-image-toolbar-sep" />
-                        <button
-                            type="button"
-                            className="seo-image-toolbar-btn"
-                            title={t('table_block_duplicate')}
-                            onMouseDown={(e) => e.preventDefault()}
-                            onClick={handleDuplicate}
-                        >
-                            <Copy size={18} strokeWidth={1.75} />
-                        </button>
-                        <button
-                            type="button"
-                            className="seo-image-toolbar-btn is-danger"
-                            title={t('table_block_delete')}
-                            disabled={!canDeleteBlock}
-                            onMouseDown={(e) => e.preventDefault()}
-                            onClick={() => canDeleteBlock && onDelete?.()}
-                        >
-                            <Trash2 size={18} strokeWidth={1.75} />
-                        </button>
-                    </div>
-                    {statusBadges}
-                    <div
-                        className="seo-block-table-figure-host"
-                        dangerouslySetInnerHTML={{ __html: tableHtml }}
+                    <TableLinkSurface
+                        block={block}
+                        sectionId={sectionId}
+                        tableHtml={tableHtml}
+                        onUpdate={onUpdate}
+                        onRegisterEditor={onRegisterEditor}
+                        onRegisterFlush={onRegisterFlush}
+                        articleId={articleId}
+                        siteId={siteId}
+                        editable={editable}
+                        initialSelection={pendingSelectionRef.current}
+                        renderToolbar={(link) => (
+                            <>
+                                <div className="seo-image-toolbar seo-image-toolbar--inline seo-table-toolbar">
+                                    <button
+                                        type="button"
+                                        className="seo-image-toolbar-btn"
+                                        title={t('table_manager_edit')}
+                                        onMouseDown={(e) => e.preventDefault()}
+                                        onClick={() => setEditing(true)}
+                                    >
+                                        <Pencil size={18} strokeWidth={1.75} />
+                                    </button>
+                                    <button
+                                        type="button"
+                                        className={`seo-image-toolbar-btn${isPrimary ? ' is-active' : ''}`}
+                                        title={isPrimary ? t('table_block_unset_primary') : t('table_manager_make_primary')}
+                                        onMouseDown={(e) => e.preventDefault()}
+                                        onClick={handleTogglePrimary}
+                                    >
+                                        <Star size={18} strokeWidth={1.75} />
+                                    </button>
+                                    <button
+                                        type="button"
+                                        className="seo-image-toolbar-btn"
+                                        title={t('table_manager_optimize')}
+                                        disabled={!canOptimize || optimizing}
+                                        onMouseDown={(e) => e.preventDefault()}
+                                        onClick={() => void handleOptimize()}
+                                    >
+                                        {optimizing ? <Loader2 size={18} className="animate-spin" /> : <Sparkles size={18} strokeWidth={1.75} />}
+                                    </button>
+                                    <button
+                                        type="button"
+                                        className="seo-image-toolbar-btn"
+                                        title={t('table_block_expand_preview')}
+                                        onMouseDown={(e) => e.preventDefault()}
+                                        onClick={() => setExpanded(true)}
+                                    >
+                                        <Maximize2 size={18} strokeWidth={1.75} />
+                                    </button>
+                                    <span className="seo-image-toolbar-sep" />
+                                    <button
+                                        type="button"
+                                        className={`seo-image-toolbar-btn${link.isLinkActive ? ' is-active' : ''}`}
+                                        title={link.disabled ? t('editor_locked_mutation_tooltip') : t('toolbar_insert_edit_link')}
+                                        aria-label={t('toolbar_insert_edit_link')}
+                                        disabled={link.disabled}
+                                        onMouseDown={(e) => e.preventDefault()}
+                                        onClick={link.openLinkEditor}
+                                    >
+                                        <Link2 size={18} strokeWidth={1.75} />
+                                    </button>
+                                    <button
+                                        type="button"
+                                        className="seo-image-toolbar-btn"
+                                        title={link.disabled ? t('editor_locked_mutation_tooltip') : t('toolbar_unlink')}
+                                        aria-label={t('toolbar_unlink')}
+                                        disabled={link.disabled || !link.isLinkActive}
+                                        onMouseDown={(e) => e.preventDefault()}
+                                        onClick={link.unlink}
+                                    >
+                                        <Unlink size={18} strokeWidth={1.75} />
+                                    </button>
+                                    <span className="seo-image-toolbar-sep" />
+                                    <button
+                                        type="button"
+                                        className="seo-image-toolbar-btn"
+                                        title={t('table_block_duplicate')}
+                                        onMouseDown={(e) => e.preventDefault()}
+                                        onClick={handleDuplicate}
+                                    >
+                                        <Copy size={18} strokeWidth={1.75} />
+                                    </button>
+                                    <button
+                                        type="button"
+                                        className="seo-image-toolbar-btn is-danger"
+                                        title={t('table_block_delete')}
+                                        disabled={!canDeleteBlock}
+                                        onMouseDown={(e) => e.preventDefault()}
+                                        onClick={() => canDeleteBlock && onDelete?.()}
+                                    >
+                                        <Trash2 size={18} strokeWidth={1.75} />
+                                    </button>
+                                </div>
+                                {statusBadges}
+                            </>
+                        )}
                     />
                 </div>
             </div>

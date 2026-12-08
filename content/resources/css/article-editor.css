@@ -2640,6 +2640,21 @@ p.article-cta a.article-cta__value {
     overflow-x: auto;
 }
 
+/* Table Block link surface (active table, outside the Table Editor modal): read-only text, links only. */
+.seo-table-link-surface td > p,
+.seo-table-link-surface th > p {
+    margin: 0;
+}
+
+.seo-table-link-surface {
+    cursor: text;
+    caret-color: transparent;
+}
+
+.seo-table-link-surface a {
+    cursor: pointer;
+}
+
 .seo-table-block-status {
     display: flex;
     flex-wrap: wrap;
