@@ -143,7 +143,7 @@ final class ArticleEditorStabilizationFaqSeoLinksTest extends TestCase
 
     public function test_featured_snippet_prompt_modal_no_auto_insert(): void
     {
-        $source = $this->js('components/FeaturedSnippetPromptModal.jsx');
+        $source = (string) file_get_contents(dirname(__DIR__, 3).'/seo/resources/js/components/FeaturedSnippetPromptModal.jsx');
 
         self::assertStringContainsString('onConfirmInsert', $source);
         self::assertStringContainsString('featured_snippet_prompt_insert', $source);

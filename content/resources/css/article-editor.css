@@ -11139,6 +11139,69 @@ section[data-seo-section-id].is-outline-jump-highlight {
     padding: 0.25rem;
 }
 
+.seo-fs-prompt-modal__btn {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.375rem;
+    border-radius: 0.375rem;
+    border: 1px solid transparent;
+    background: transparent;
+    color: #374151;
+    padding: 0.375rem 0.75rem;
+    font-size: 0.875rem;
+    line-height: 1.25rem;
+}
+
+.seo-fs-prompt-modal__btn:disabled {
+    cursor: not-allowed;
+    opacity: 0.5;
+}
+
+.seo-fs-prompt-modal__btn--primary {
+    background: #059669;
+    border-color: #059669;
+    color: #fff;
+    font-weight: 600;
+}
+
+.seo-fs-prompt-modal__btn--primary:not(:disabled):hover {
+    background: #047857;
+}
+
+.seo-fs-prompt-modal__btn--secondary {
+    border-color: #d1d5db;
+    background: #fff;
+    color: #111827;
+}
+
+.dark .seo-fs-prompt-modal__btn {
+    color: #e2e8f0;
+}
+
+.dark .seo-fs-prompt-modal__btn--secondary {
+    border-color: rgb(75 85 99);
+    background: transparent;
+}
+
+.seo-fs-prompt-modal__status {
+    display: flex;
+    align-items: center;
+    gap: 0.5rem;
+    color: #4b5563;
+}
+
+.seo-fs-prompt-modal__error {
+    border-radius: 0.375rem;
+    background: #fef2f2;
+    padding: 0.5rem 0.75rem;
+    color: #b91c1c;
+}
+
+.dark .seo-fs-prompt-modal__error {
+    background: rgba(127, 29, 29, 0.35);
+    color: #fecaca;
+}
+
 .seo-assistant-score__all-passed {
     margin: 0.35rem 0 0;
     font-size: 13px;

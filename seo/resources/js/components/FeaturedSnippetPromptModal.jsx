@@ -1,10 +1,14 @@
-﻿import React, { useCallback, useEffect, useMemo, useState } from 'react';
-import { Loader2, Sparkles, X } from 'lucide-react';
+import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import { Loader2, RotateCcw, Sparkles, X } from 'lucide-react';
 import { t } from '@content-addon/utils/i18n.js';
 
 /**
- * Featured snippet prompt flow — collect context on open, generate on demand,
- * preview, then user confirms insert. No silent auto-insert.
+ * Featured snippet prompt flow:
+ *  1. idle      — context + [Hủy] [Chạy prompt]
+ *  2. generating — loading, no duplicate run, error shown on failure/timeout
+ *  3. preview   — preview + [Hủy] [Chạy lại] [Chèn vào bài viết]
+ * Generate / re-run only replace the preview. Only "Chèn vào bài viết" mutates the article.
+ * Buttons use editor-owned CSS classes (Filament app.css does not ship arbitrary Tailwind colours).
  */
 export default function FeaturedSnippetPromptModal({
     open = false,
@@ -21,7 +25,15 @@ export default function FeaturedSnippetPromptModal({
     useEffect(() => {
         if (!open) {
             setLocalError(null);
+            return undefined;
         }
+        const onFailed = (event) => {
+            const detail = event?.detail != null && typeof event.detail === 'object' ? event.detail : {};
+            setLocalError(String(detail.message ?? '').trim() || t('editor_featured_snippet_failed'));
+        };
+        window.addEventListener('article-featured-snippet-failed', onFailed);
+
+        return () => window.removeEventListener('article-featured-snippet-failed', onFailed);
     }, [open]);
 
     const outlinePreview = useMemo(() => {
@@ -32,14 +44,26 @@ export default function FeaturedSnippetPromptModal({
         return raw.length > 400 ? `${raw.slice(0, 400)}…` : raw;
     }, [context?.outline]);
 
+    const hasPreview = String(previewHtml || '').trim() !== '';
+
     const handleGenerate = useCallback(() => {
+        if (generating) {
+            return;
+        }
         setLocalError(null);
         if (!canGenerate) {
             setLocalError(t('editor_featured_snippet_no_prompt'));
             return;
         }
         onGenerate?.();
-    }, [canGenerate, onGenerate]);
+    }, [canGenerate, generating, onGenerate]);
+
+    const handleInsert = useCallback(() => {
+        if (!hasPreview || generating) {
+            return;
+        }
+        onConfirmInsert?.();
+    }, [generating, hasPreview, onConfirmInsert]);
 
     if (!open) {
         return null;
@@ -48,7 +72,7 @@ export default function FeaturedSnippetPromptModal({
     return (
         <div className="seo-fs-prompt-modal" role="dialog" aria-modal="true" aria-labelledby="seo-fs-prompt-title">
             <div className="seo-fs-prompt-modal__backdrop" onClick={onClose} />
-            <div className="seo-fs-prompt-modal__panel">
+            <div className="seo-fs-prompt-modal__panel" data-seo-fs-state={generating ? 'generating' : hasPreview ? 'preview' : 'idle'}>
                 <div className="seo-fs-prompt-modal__head">
                     <h2 id="seo-fs-prompt-title">{t('featured_snippet_prompt_title')}</h2>
                     <button type="button" className="seo-fs-prompt-modal__close" onClick={onClose} aria-label={t('close')}>
@@ -73,11 +97,18 @@ export default function FeaturedSnippetPromptModal({
                         </div>
                     </dl>
 
-                    {localError ? (
-                        <p className="text-rose-600 dark:text-rose-400">{localError}</p>
+                    {generating ? (
+                        <p className="seo-fs-prompt-modal__status" role="status">
+                            <Loader2 size={14} className="animate-spin" />
+                            {t('featured_snippet_prompt_generating_body')}
+                        </p>
                     ) : null}
 
-                    {previewHtml ? (
+                    {localError && !generating ? (
+                        <p className="seo-fs-prompt-modal__error" role="alert">{localError}</p>
+                    ) : null}
+
+                    {hasPreview ? (
                         <div className="seo-fs-prompt-modal__preview rounded border border-gray-200 p-3 dark:border-white/15">
                             <p className="mb-2 text-xs font-medium text-gray-500">{t('featured_snippet_prompt_preview')}</p>
                             <div
@@ -89,27 +120,34 @@ export default function FeaturedSnippetPromptModal({
                 </div>
 
                 <div className="seo-fs-prompt-modal__actions">
-                    <button type="button" className="rounded px-3 py-1.5 text-sm" onClick={onClose}>
+                    <button type="button" className="seo-fs-prompt-modal__btn" onClick={onClose}>
                         {t('cancel')}
                     </button>
                     <button
                         type="button"
-                        className="inline-flex items-center gap-1.5 rounded bg-primary-600 px-3 py-1.5 text-sm text-white disabled:opacity-50"
+                        className={`seo-fs-prompt-modal__btn ${hasPreview ? 'seo-fs-prompt-modal__btn--secondary' : 'seo-fs-prompt-modal__btn--primary'}`}
                         disabled={generating || !canGenerate}
                         onClick={handleGenerate}
+                        data-seo-fs-run="1"
                     >
-                        {generating ? <Loader2 size={14} className="animate-spin" /> : <Sparkles size={14} />}
-                        {generating ? t('editor_featured_snippet_generating') : t('featured_snippet_prompt_run')}
+                        {generating
+                            ? <Loader2 size={14} className="animate-spin" />
+                            : hasPreview ? <RotateCcw size={14} /> : <Sparkles size={14} />}
+                        {generating
+                            ? t('editor_featured_snippet_generating')
+                            : hasPreview ? t('featured_snippet_prompt_rerun') : t('featured_snippet_prompt_run')}
                     </button>
-                    <button
-                        type="button"
-                        className="rounded bg-emerald-600 px-3 py-1.5 text-sm text-white disabled:opacity-50"
-                        disabled={!previewHtml || generating}
-                        onClick={onConfirmInsert}
-                        data-seo-fs-insert="1"
-                    >
-                        {t('featured_snippet_prompt_insert')}
-                    </button>
+                    {hasPreview ? (
+                        <button
+                            type="button"
+                            className="seo-fs-prompt-modal__btn seo-fs-prompt-modal__btn--primary"
+                            disabled={generating}
+                            onClick={handleInsert}
+                            data-seo-fs-insert="1"
+                        >
+                            {t('featured_snippet_prompt_insert')}
+                        </button>
+                    ) : null}
                 </div>
             </div>
         </div>
