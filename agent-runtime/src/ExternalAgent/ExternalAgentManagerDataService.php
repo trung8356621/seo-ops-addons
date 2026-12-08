@@ -96,7 +96,8 @@ final class ExternalAgentManagerDataService implements ExternalAgentManagerDataP
 
     private function articles(int $siteId, ?string $dataLanguage): Builder
     {
-        $query = SeoArticle::query()->where('site_id', $siteId)->where('status', '!=', 'trash');
+        // Website articles only (D-96): drafts / unpublished Content Project work are not website inventory.
+        $query = SeoArticle::query()->where('site_id', $siteId)->whereIn('status', SeoArticle::PUBLISHED_STATUSES);
         if ($dataLanguage !== null && $dataLanguage !== '' && $dataLanguage !== 'all') {
             $query->where('language', $dataLanguage);
         }

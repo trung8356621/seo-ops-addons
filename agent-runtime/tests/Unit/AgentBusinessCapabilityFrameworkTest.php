@@ -173,6 +173,27 @@ final class AgentBusinessCapabilityFrameworkTest extends TestCase
     }
 
     #[Test]
+    public function multi_domain_count_questions_route_to_site_totals_not_a_list(): void
+    {
+        BusinessCapabilityRegistry::flush();
+        foreach ([
+            'Website này hiện có bao nhiêu bài viết, bao nhiêu từ khóa và bao nhiêu chủ đề?',
+            'Tổng số bài viết và từ khóa của site là bao nhiêu?',
+            'có bao nhiêu từ khoá và bao nhiêu chủ đề',
+            'How many articles and keywords does this site have?',
+        ] as $question) {
+            self::assertSame('biz.site.counts', BusinessCapabilityRegistry::match($question)?->key, $question);
+        }
+        foreach ([
+            'Website có bao nhiêu bài viết?',
+            'Liệt kê các bài viết và từ khóa chính',
+            'Nên viết lại bài nào trong số bao nhiêu bài viết và từ khóa đang có?',
+        ] as $question) {
+            self::assertNotSame('biz.site.counts', BusinessCapabilityRegistry::match($question)?->key, $question);
+        }
+    }
+
+    #[Test]
     public function every_registered_capability_is_well_formed(): void
     {
         BusinessCapabilityRegistry::flush();

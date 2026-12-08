@@ -55,8 +55,20 @@ final class ContentPlanCandidateService
 
         $base = $this->publishedArticles($siteId, $lang);
         $this->applyScope($base, $scope);
+        // Which ranking signal the candidate order can actually use (owner correction item 10): reported, not hidden.
+        $scored = Schema::connection('omi_seo_ai')->hasTable('seo_article_profiles')
+            ? (clone $this->rewriteQuery($siteId, $lang, $scope))->join('seo_article_profiles as osp', 'osp.article_id', '=', 'a.id')->whereNotNull('osp.seo_score')->count()
+            : 0;
+        $volumeKey = KeywordMetaKey::siteSearchVolume($siteId);
+        $withVolume = (clone $this->newQuery($siteId, $lang))->whereIn('keywords.id', DB::connection('omi_seo_ai')->table('keyword_meta')->select('keyword_id')->where('meta_key', $volumeKey)->whereNotNull('meta_value'))->count();
 
         return [
+            'ordering' => [
+                'rewrite' => $scored > 0 ? 'seo_score_asc_then_oldest_update' : 'oldest_update_first',
+                'rewrite_with_seo_score' => $scored,
+                'new' => $withVolume > 0 ? 'search_volume_desc' : 'keyword_id',
+                'new_with_search_volume' => $withVolume,
+            ],
             'site_ref' => 'site:'.$siteId,
             'data_language' => $lang ?? 'all',
             'article_scope' => $scope,
@@ -127,7 +139,9 @@ final class ContentPlanCandidateService
                 ->orderBy('sp.seo_score')
                 ->addSelect(['sp.seo_score', 'sp.internal_link_count']);
         }
-        $rows = $q->orderBy('a.id')->limit(max(1, min(500, $limit)))
+        // Without an SEO Score the old order fell back to article id (consecutive early IDs). Prefer the content
+        // that has gone longest without an update, then id for determinism (allocation() reports the signal used).
+        $rows = $q->orderBy('a.updated_at')->orderBy('a.id')->limit(max(1, min(500, $limit)))
             ->addSelect(['a.id', 'a.title', 'a.slug', 'a.language', 'a.updated_at'])->get();
         $ids = $rows->pluck('id')->map(static fn ($v): int => (int) $v)->all();
         $meta = $this->articleMeta($ids, ['wp_permalink', 'focus_keyword', 'meta_description']);

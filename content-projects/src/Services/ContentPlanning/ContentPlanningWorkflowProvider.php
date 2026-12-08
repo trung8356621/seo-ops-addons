@@ -32,7 +32,7 @@ final class ContentPlanningWorkflowProvider implements ExternalAgentManagerWorkf
 
     public function workflows(): array
     {
-        return ['content-plans', 'quarantine', 'link-pool', 'seo-audit', 'plan-v2'];
+        return ['content-plans', 'quarantine', 'link-pool', 'seo-audit', 'plan-v2', 'topic-groups'];
     }
 
     public function handle(string $workflow, string $action, string $method, array $input, ExternalAgentManagerActor $actor): array
@@ -50,6 +50,8 @@ final class ContentPlanningWorkflowProvider implements ExternalAgentManagerWorkf
             'seo-audit.remove' => true, 'seo-audit.publish' => true, 'seo-audit.publish-preview' => false,
             // V0.4 Plan V2: bindings + ledger, system hydration, registry apply, Quick Fix batches.
             'plan-v2.context' => false, 'plan-v2.hydrate' => true, 'plan-v2.apply' => true,
+            // V0.4 owner corrections: Topic Group readiness + idempotent preparation (existing analysis pipeline).
+            'topic-groups.status' => false, 'topic-groups.prepare' => true,
             'plan-v2.quick-fix-start' => true, 'plan-v2.quick-fix-status' => false, 'plan-v2.quick-fix-retry' => true, 'plan-v2.quick-fix-cancel' => true,
         ];
         if (! array_key_exists($key, $routes)) {
@@ -127,6 +129,8 @@ final class ContentPlanningWorkflowProvider implements ExternalAgentManagerWorkf
             'plan-v2.apply' => app(PlanV2ApplyService::class)->apply($siteId, $lang, $input, $uid),
             'plan-v2.quick-fix-start' => app(QuickFixBatchService::class)->start($siteId, $input, $uid),
             'plan-v2.quick-fix-status' => app(QuickFixBatchService::class)->status($siteIds, (string) ($input['run_ref'] ?? '')),
+            'topic-groups.status' => $this->ok(app(TopicGroupReadinessService::class)->status($siteId, isset($input['data_language']) ? (string) $input['data_language'] : null)),
+            'topic-groups.prepare' => app(TopicGroupReadinessService::class)->prepare($siteId, isset($input['data_language']) ? (string) $input['data_language'] : null, ($input['refresh'] ?? false) === true),
             'plan-v2.quick-fix-retry' => app(QuickFixBatchService::class)->retry($siteIds, (string) ($input['run_ref'] ?? ''), $uid),
             'plan-v2.quick-fix-cancel' => app(QuickFixBatchService::class)->cancel($siteIds, (string) ($input['run_ref'] ?? '')),
         };

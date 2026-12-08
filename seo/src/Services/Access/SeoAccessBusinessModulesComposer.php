@@ -107,10 +107,21 @@ final class SeoAccessBusinessModulesComposer
             $query->where('language', $language);
         }
         $status = trim((string) ($filters['status'] ?? ''));
-        if ($status !== '') {
-            $query->whereIn('status', ArticlePublicationStatus::storedValuesFor($status));
-        }
         $search = trim((string) ($filters['search'] ?? ''));
+        // Website inventory (D-96): without an explicit status the Agent reads the articles that are live on the
+        // website (SeoArticle::PUBLISHED_STATUSES). Drafts — mostly unpublished Content Project work — are reported
+        // as a count, never mixed into the website list or its SEO evaluation. A title lookup keeps every
+        // non-trash status so a named article still resolves; `status=draft|all` stays available explicitly.
+        $unpublished = null;
+        $websiteDefault = $status === '' && $search === '';
+        if ($status === 'all') {
+            $status = '';
+        } elseif ($status !== '') {
+            $query->whereIn('status', ArticlePublicationStatus::storedValuesFor($status));
+        } elseif ($websiteDefault) {
+            $unpublished = (clone $query)->whereNotIn('status', SeoArticle::PUBLISHED_STATUSES)->count();
+            $query->whereIn('status', SeoArticle::PUBLISHED_STATUSES);
+        }
         $exactTitleMatches = null;
         if ($search !== '') {
             \App\Support\Database\AccentInsensitiveLike::where($query, 'title', '%'.addcslashes($search, '%_\\').'%');
@@ -167,7 +178,7 @@ final class SeoAccessBusinessModulesComposer
         return [
             'schema' => 'seo.access.articles.v2',
             'site_ref' => 'site:'.$siteId,
-            'summary' => ['total' => $total, 'status_counts' => $statusCounts],
+            'summary' => ['total' => $total, 'status_counts' => $statusCounts, ...($unpublished !== null ? ['scope' => 'website_published', 'unpublished_excluded' => $unpublished] : [])],
             'articles' => $rows,
             ...($task === 'relationship_context' ? ['relationships' => $this->articleRelationships($siteId, $rows)] : []),
             'pagination' => [
@@ -180,7 +191,7 @@ final class SeoAccessBusinessModulesComposer
                 'complete' => $offset === 0 && count($rows) >= $total,
             ],
             'selection' => [
-                'status' => $status !== '' ? ArticlePublicationStatus::canonical($status) : 'not_trash',
+                'status' => $status !== '' ? ArticlePublicationStatus::canonical($status) : ($websiteDefault ? 'website_published' : 'not_trash'),
                 'stored_statuses' => $status !== '' ? ArticlePublicationStatus::storedValuesFor($status) : null,
                 'projection' => (string) ($filters['projection'] ?? 'full'),
                 'search' => $search !== '' ? $search : null,

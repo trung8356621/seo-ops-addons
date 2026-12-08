@@ -65,6 +65,7 @@ final class BusinessCapabilityRegistry
     public static function groups(): array
     {
         return [
+            Groups\SiteInventoryCapabilities::class,
             Groups\KeywordSemanticCapabilities::class,
             Groups\ContentTopicCapabilities::class,
             Groups\OnPageCapabilities::class,

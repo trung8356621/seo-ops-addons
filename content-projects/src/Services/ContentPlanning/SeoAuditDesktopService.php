@@ -7,6 +7,7 @@ namespace Omnichannel\Addons\ContentProjects\Services\ContentPlanning;
 use App\Models\Site;
 use App\Models\User;
 use Carbon\Carbon;
+use Omnichannel\Addons\ContentProjects\Enums\ContentProjectItemAction;
 use Illuminate\Support\Facades\Cache;
 use Omnichannel\Addons\ContentProjects\Models\SeoContentProjectItemOrigin;
 use Omnichannel\Addons\ContentProjects\Models\SeoProject;
@@ -24,6 +25,7 @@ use Omnichannel\Addons\ContentProjects\Services\ContentProject\Draft\SplitDraftC
 use Omnichannel\Addons\ContentProjects\Services\ContentProject\SitePlanning\SitePlanningReadModel;
 use Omnichannel\Addons\ContentProjects\Services\ContentProject\Statistics\UserStatisticsReadModel;
 use Omnichannel\Addons\ContentProjects\Services\ContentProjectWriterMonthlyCapacityService;
+use Omnichannel\Addons\ContentProjects\Support\ContentProject\ContentProjectItemActionGuard;
 use Omnichannel\Addons\ContentProjects\Support\ContentProject\ContentProjectMonthContext;
 use Omnichannel\Addons\Seo\Support\SeoAccessControl;
 
@@ -470,7 +472,45 @@ final class SeoAuditDesktopService
             return $this->notFound();
         }
 
-        return $this->result($this->bus->dispatch(new ArchiveProjectItemsCommand((int) $draft->id, $ids, $note, false, null, ArchiveProjectItemsCommand::REASON_USER_REJECT), ActorContext::user($actorId)));
+        // The archive command is all-or-nothing: one item the lifecycle guard refuses (e.g. a content-archived row,
+        // status=archived without archived_at) used to fail the whole selection with a bare HTTP 422. Pre-check each
+        // item with the same guard, archive the removable ones and report the others with a readable reason.
+        $skipped = [];
+        $removable = [];
+        $guard = new ContentProjectItemActionGuard;
+        foreach (SeoProjectTask::query()->where('project_id', $draft->id)->whereIn('id', $ids)->with('article')->get() as $task) {
+            try {
+                $guard->assertCan(ContentProjectItemAction::Archive, $task, $task->relationLoaded('article') ? $task->article : null);
+                $removable[] = (int) $task->id;
+            } catch (\RuntimeException $e) {
+                $skipped[] = ['task_id' => (int) $task->id, 'title' => (string) ($task->title ?? ''), 'reason' => self::removeReason($e->getMessage())];
+            }
+        }
+        if ($removable === []) {
+            return ['status' => 422, 'body' => ['error' => ['code' => 'nothing_removable',
+                'message' => sprintf('Không gỡ được %d mục đã chọn: %s', count($skipped), $skipped[0]['reason'] ?? 'không hợp lệ.')], 'skipped' => $skipped]];
+        }
+
+        $response = $this->result($this->bus->dispatch(new ArchiveProjectItemsCommand((int) $draft->id, $removable, $note, false, null, ArchiveProjectItemsCommand::REASON_USER_REJECT), ActorContext::user($actorId)));
+        if ($response['status'] !== 200) {
+            $message = (string) ($response['body']['result']['message'] ?? 'Gỡ khỏi Draft thất bại.');
+            $response['body']['error'] = ['code' => (string) ($response['body']['result']['code'] ?? 'remove_failed'), 'message' => self::removeReason($message)];
+        }
+        $response['body']['removed'] = $response['status'] === 200 ? count($removable) : 0;
+        $response['body']['skipped'] = $skipped;
+
+        return $response;
+    }
+
+    /** Readable Vietnamese reason for a lifecycle refusal (the guard speaks engineering English). */
+    private static function removeReason(string $message): string
+    {
+        return match (true) {
+            str_contains($message, 'content-archived') => 'mục đã ở trạng thái lưu trữ nội dung (archived) nên không thể gỡ thêm.',
+            str_contains($message, 'Generation is running') => 'mục đang được tạo nội dung.',
+            str_contains($message, 'Publish') || str_contains($message, 'publish') => 'mục đang trong hàng đợi Publish.',
+            default => $message,
+        };
     }
 
     /**

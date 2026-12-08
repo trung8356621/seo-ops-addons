@@ -49,6 +49,13 @@ final class ContentPlanService
             return $this->error(422, 'invalid_count', 'count must be between 1 and 200.');
         }
         $alloc = $this->candidates->allocation($siteId, $language, $scope, $count, $percent);
+        // Owner correction item 10: the client sends the counts it displayed; a mismatch means the preview and the
+        // request disagree (stale ratio) — refuse instead of persisting a plan the Manager did not see.
+        foreach (['expected_rewrite' => 'rewrite_wanted', 'expected_new' => 'new_wanted'] as $in => $key) {
+            if (array_key_exists($in, $input) && (int) $input[$in] !== (int) $alloc[$key]) {
+                return ['status' => 409, 'body' => ['error' => ['code' => 'ratio_mismatch', 'message' => sprintf('Số lượng hiển thị (%d rewrite / %d mới) không khớp với yêu cầu %d mục ở %d%% rewrite (%d / %d). Vui lòng kiểm tra lại.', (int) ($input['expected_rewrite'] ?? 0), (int) ($input['expected_new'] ?? 0), $count, $alloc['rewrite_percent'], $alloc['rewrite_wanted'], $alloc['new_wanted'])], 'allocation' => $alloc]];
+            }
+        }
         if (! $alloc['satisfiable'] && ($input['accept_shortage'] ?? false) !== true) {
             return ['status' => 409, 'body' => ['error' => ['code' => 'candidate_shortage', 'message' => 'Not enough eligible candidates for the requested ratio.'], 'allocation' => $alloc]];
         }
@@ -483,6 +490,8 @@ final class ContentPlanService
             'requested_count' => $plan->requested_count,
             'rewrite_percent' => $plan->rewrite_percent,
             'article_scope' => $plan->article_scope,
+            'mode' => $plan->meta['mode'] ?? 'parameters',
+            'origin' => $plan->meta['origin'] ?? null,
             'allocation' => $plan->meta['allocation'] ?? null,
             'reserved' => $plan->meta['reserved'] ?? null,
             'publish' => $plan->meta['publish'] ?? null,
