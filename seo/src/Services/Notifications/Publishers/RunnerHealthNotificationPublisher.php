@@ -33,12 +33,6 @@ final class RunnerHealthNotificationPublisher
             'warning_cycles' => 5,
             'critical_cycles' => 10,
         ],
-        'agent_automation_dispatch' => [
-            'label' => 'Agent automation dispatcher',
-            'interval_minutes' => 1,
-            'warning_cycles' => 5,
-            'critical_cycles' => 10,
-        ],
         'site_sync_reconciler' => [
             'label' => 'Site Sync reconciler',
             'interval_minutes' => 60,
@@ -46,6 +40,15 @@ final class RunnerHealthNotificationPublisher
             'critical_cycles' => 3,
         ],
     ];
+
+    /**
+     * Retired monitors: their runtime no longer exists, so open notifications are resolved (not deleted).
+     * agent_automation_dispatch watched heartbeat `agent_dispatch_due`, which nothing writes — the legacy
+     * `agent` addon is reference-only and `agent:automations:dispatch-due` is neither registered nor scheduled.
+     *
+     * @var list<string>
+     */
+    private const RETIRED_RUNNERS = ['agent_automation_dispatch'];
 
     public function __construct(
         private readonly OperationalNotificationService $notifications,
@@ -59,6 +62,8 @@ final class RunnerHealthNotificationPublisher
      */
     public function checkAll(?int $tenantOwnerId = null, ?int $connectionId = null, int $pendingPublishing = 0): array
     {
+        $this->resolveRetiredRunners($tenantOwnerId);
+
         $results = [];
         foreach (array_keys(self::RUNNERS) as $runner) {
             $results[] = $this->checkRunner($runner, $tenantOwnerId, $connectionId, $pendingPublishing);
@@ -152,12 +157,20 @@ final class RunnerHealthNotificationPublisher
         return ['runner' => $runnerName, 'status' => $severity->value];
     }
 
+    private function resolveRetiredRunners(?int $tenantOwnerId): void
+    {
+        $tenantId = $tenantOwnerId ?? $this->defaultTenantOwnerId();
+        foreach (self::RETIRED_RUNNERS as $runnerName) {
+            // Idempotent: only rows with resolved_at = null are touched; no recovery notification.
+            $this->notifications->resolve(dedupKey: sprintf('runner-health:%d:%s', max(0, $tenantId), $runnerName));
+        }
+    }
+
     private function lastBeatAt(string $runnerName, ?int $connectionId): ?Carbon
     {
         return match ($runnerName) {
             'publishing' => $this->publishingLastBeat($connectionId),
             'automation_dispatch' => $this->automationBeat('dispatch_scheduled'),
-            'agent_automation_dispatch' => $this->automationBeat('agent_dispatch_due'),
             'site_sync_reconciler' => $this->siteSyncBeat(),
             default => null,
         };
