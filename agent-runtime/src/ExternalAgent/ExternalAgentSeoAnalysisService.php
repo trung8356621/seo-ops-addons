@@ -109,6 +109,13 @@ final class ExternalAgentSeoAnalysisService implements ExternalAgentSeoAnalysisP
         }
 
         $contextOut = $this->routedContext($result['status'], $route, $prepared, $includeEvidence, $language, $question, $history);
+        if ($contextOut['policy'] === 'provider_with_context') {
+            // V0.4 feedback loop: the routed context carries approved assessments for the records it delivers too.
+            $contextOut['context'] += $this->approvedAssessments($siteId, ['keyword', 'topic', 'article'], [
+                $contextOut['context']['direct_response'] ?? null,
+                $contextOut['context']['evidence'] ?? null,
+            ]);
+        }
         $readMode = $this->readMode($result, $language);
         if ($readMode !== null && is_string($contextOut['context']['message'] ?? null)
             && ! str_starts_with($contextOut['context']['message'], $readMode['notice'])) {
@@ -355,6 +362,7 @@ final class ExternalAgentSeoAnalysisService implements ExternalAgentSeoAnalysisP
             'request' => $source instanceof RetrievalSource ? $source->request : null,
             'data' => $source instanceof RetrievalSource ? $source->data : null,
             ...($isList ? ['pagination' => $pagination] : []),
+            ...$this->approvedAssessments($siteId, $entityType !== null ? [$entityType] : [], $source instanceof RetrievalSource ? $source->data : null),
             'limitations' => $built->limitations,
             'context_budget' => $built->budget(),
             'runtime_metrics' => ['php_peak_memory_bytes' => memory_get_peak_usage(true)],
@@ -415,6 +423,7 @@ final class ExternalAgentSeoAnalysisService implements ExternalAgentSeoAnalysisP
             'site_ref' => 'site:'.$siteId,
             'data_language' => $dataLanguage,
             ...$result,
+            ...$this->approvedAssessments($siteId, ['keyword', 'topic', 'article'], $result['retrieved_evidence'] ?? null),
             'runtime_metrics' => ['php_peak_memory_bytes' => memory_get_peak_usage(true)],
         ]);
     }
@@ -615,6 +624,54 @@ final class ExternalAgentSeoAnalysisService implements ExternalAgentSeoAnalysisP
             }
         } catch (\Throwable $e) {
             report($e);
+        }
+    }
+
+    /**
+     * V0.4 feedback loop: Manager-approved assessments (Plan V2) for the records this read delivered, keyed by ref.
+     * Read-only; absent when the product binds no reader or nothing was approved. Failures never break the read.
+     *
+     * @param  list<string>  $types
+     * @return array<string, mixed>
+     */
+    private function approvedAssessments(int $siteId, array $types, mixed $data): array
+    {
+        if ($types === [] || $data === null || ! app()->bound(\Omnichannel\Addons\AgentRuntime\Contracts\ApprovedAssessmentReader::class)) {
+            return [];
+        }
+        try {
+            $json = json_encode($data, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES) ?: '';
+            $refs = [];
+            foreach ($types as $type) {
+                preg_match_all('/"'.$type.':([1-9]\d*)"/', $json, $m);
+                foreach ($m[1] as $id) {
+                    $refs[$type.':'.$id] = true;
+                }
+            }
+            if ($refs === []) {
+                return [];
+            }
+            $current = app(\Omnichannel\Addons\AgentRuntime\Contracts\ApprovedAssessmentReader::class)->current($siteId, array_slice(array_keys($refs), 0, 2000));
+            if ($current === []) {
+                return [];
+            }
+            $out = [];
+            foreach ($current as $ref => $fields) {
+                foreach ($fields as $field => $row) {
+                    $out[$ref][$field] = $row['value'];
+                }
+                $out[$ref]['_source'] = array_values(array_unique(array_map(static fn (array $r): string => $r['source'], $fields)));
+                $out[$ref]['_plan_ref'] = array_values(array_filter(array_unique(array_map(static fn (array $r): ?string => $r['plan_ref'], $fields))));
+            }
+
+            return ['approved_assessments' => [
+                'note' => 'Earlier Manager-approved classifications for these records (website-scoped). Reuse them as the starting point; change one only with a reason (reassessment). source "manual" values are Manager-set.',
+                'records' => $out,
+            ]];
+        } catch (\Throwable $e) {
+            report($e);
+
+            return [];
         }
     }
 

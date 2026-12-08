@@ -211,7 +211,7 @@ final class PlanV2HydrationService
             return [];
         }
         $meta = [];
-        foreach ($db->table('article_meta')->whereIn('article_id', $ids)->whereIn('meta_key', ['wp_permalink', 'focus_keyword', 'meta_description', 'meta_title'])
+        foreach ($db->table('article_meta')->whereIn('article_id', $ids)->whereIn('meta_key', ['wp_permalink', 'seo_focus_keyword', 'rank_math_focus_keyword', 'focus_keyword', 'seo_meta_description', 'meta_description', 'seo_title', 'meta_title'])
             ->get(['article_id', 'meta_key', 'meta_value']) as $m) {
             $meta[(int) $m->article_id][(string) $m->meta_key] = (string) $m->meta_value;
         }
@@ -268,9 +268,9 @@ final class PlanV2HydrationService
                     'url' => ($m['wp_permalink'] ?? '') ?: null,
                     'published_at' => $published[$id] ?? null,
                     'index_health' => $health[$id] ?? null,
-                    'focus_keyword' => ($m['focus_keyword'] ?? '') ?: null,
-                    'meta_title' => ($m['meta_title'] ?? '') ?: null,
-                    'meta_description' => ($m['meta_description'] ?? '') ?: null,
+                    'focus_keyword' => ($m['seo_focus_keyword'] ?? '') ?: (($m['rank_math_focus_keyword'] ?? '') ?: (($m['focus_keyword'] ?? '') ?: null)), // B-71: canonical key
+                    'meta_title' => ($m['seo_title'] ?? '') ?: (($m['meta_title'] ?? '') ?: null),
+                    'meta_description' => ($m['seo_meta_description'] ?? '') ?: (($m['meta_description'] ?? '') ?: null),
                     'seo_score' => $scores[$id] ?? null,
                     'inbound_sources' => $in,
                     'outbound_internal' => $outbound[$id] ?? 0,

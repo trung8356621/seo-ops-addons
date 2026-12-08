@@ -75,6 +75,9 @@ final class QuickFixBatchService
         if (count($planned) > self::MAX_ITEMS) {
             return $this->error(422, 'too_many_items', 'At most '.self::MAX_ITEMS.' article operations per batch.');
         }
+        // B-70: per article, metadata runs first — Featured Snippet / FAQ / CTA read the focus keyword it may set.
+        $order = array_flip(['meta', 'featured_snippet', 'faq', 'cta']);
+        uasort($planned, static fn (array $a, array $b): int => [$a['article_id'], $order[$a['operation']]] <=> [$b['article_id'], $order[$b['operation']]]);
         $articleIds = array_values(array_unique(array_column($planned, 'article_id')));
         $inSite = array_fill_keys(DB::connection(self::C)->table('articles')->where('site_id', $siteId)->whereIn('id', $articleIds)
             ->whereNull('deleted_at')->pluck('id')->map(static fn ($v): int => (int) $v)->all(), true);
@@ -235,8 +238,10 @@ final class QuickFixBatchService
     private function meta(SeoArticle $article, array $input): array
     {
         $article->loadMissing('articleMetas');
-        $currentFocus = (string) ($article->articleMetas->firstWhere('meta_key', 'focus_keyword')->meta_value ?? '');
-        $currentDesc = (string) ($article->articleMetas->firstWhere('meta_key', 'meta_description')->meta_value ?? '');
+        // B-71: the editor stores the canonical values in seo_focus_keyword / seo_meta_description (legacy keys as fallback).
+        $metaValue = static fn (string ...$keys): string => (string) (collect($keys)->map(fn (string $k) => trim((string) ($article->articleMetas->firstWhere('meta_key', $k)->meta_value ?? '')))->first(fn (string $v) => $v !== '') ?? '');
+        $currentFocus = $metaValue('seo_focus_keyword', 'focus_keyword');
+        $currentDesc = $metaValue('seo_meta_description', 'meta_description');
         $focus = trim((string) ($input['focus_keyword'] ?? '')) !== '' ? trim((string) $input['focus_keyword']) : $currentFocus;
         $desc = trim((string) ($input['meta_description'] ?? '')) !== '' ? trim((string) $input['meta_description']) : $currentDesc;
         if ($focus === $currentFocus && $desc === $currentDesc) {

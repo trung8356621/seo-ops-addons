@@ -28,6 +28,10 @@ final class ContentProjectsServiceProvider extends ServiceProvider
             \App\Api\ExternalAgent\Contracts\ExternalAgentResultWriteProvider::class,
             \Omnichannel\Addons\ContentProjects\Services\ExternalAgent\ExternalAgentResultWriteService::class,
         );
+        if (interface_exists(\Omnichannel\Addons\AgentRuntime\Contracts\ApprovedAssessmentReader::class)) {
+            // V0.4 feedback loop: approved Plan V2 assessments travel with the records the agent reads.
+            $this->app->bind(\Omnichannel\Addons\AgentRuntime\Contracts\ApprovedAssessmentReader::class, \Omnichannel\Addons\ContentProjects\Services\PlanV2\PlanV2ApprovedAssessmentReader::class);
+        }
         if (interface_exists(\App\Api\ExternalAgent\Contracts\ExternalAgentManagerWorkflowProvider::class)) {
             $this->app->bind(
                 \App\Api\ExternalAgent\Contracts\ExternalAgentManagerWorkflowProvider::class,

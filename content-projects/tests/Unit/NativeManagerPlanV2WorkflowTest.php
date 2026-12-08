@@ -139,7 +139,7 @@ final class NativeManagerPlanV2WorkflowTest extends TestCase
 
     public function test_hydration_uses_published_at_stored_index_health_and_inspectable_impact(): void
     {
-        $a = $this->article('Bài gốc', meta: ['wp_permalink' => 'https://shop.test/bai-goc/', 'focus_keyword' => 'balo']);
+        $a = $this->article('Bài gốc', meta: ['wp_permalink' => 'https://shop.test/bai-goc/', 'seo_focus_keyword' => 'balo', 'focus_keyword' => 'cũ', 'seo_meta_description' => 'Mô tả chuẩn', 'meta_description' => 'Mô tả cũ']);
         $src = $this->article('Bài nguồn');
         DB::connection('omi_seo_ai')->table('articles')->where('id', $a)->update(['created_at' => '2020-01-01 00:00:00']);
         DB::connection('omi_seo_ai')->table('publishing_article_states')->insert(['article_id' => $a, 'platform' => 'wordpress', 'published_at' => '2025-03-04 10:00:00']);
@@ -157,6 +157,8 @@ final class NativeManagerPlanV2WorkflowTest extends TestCase
         self::assertSame('https://shop.test/bai-goc/', $art['original']['url']);
         self::assertStringStartsWith('2025-03-04', $art['original']['published_at'], 'published_at, never created_at');
         self::assertSame(['status' => 'not_indexed', 'observed_at' => '2026-11-30 08:00:00', 'last_indexed_at' => null, 'source' => 'gsc_url_inspection'], $art['original']['index_health']);
+        self::assertSame('balo', $art['original']['focus_keyword'], 'B-71: canonical seo_focus_keyword');
+        self::assertSame('Mô tả chuẩn', $art['original']['meta_description'], 'B-71: canonical seo_meta_description');
         self::assertSame(1, $art['original']['inbound_sources']);
         self::assertSame('focus_keyword', $art['impact']['direct'][0]['kind']);
         self::assertSame(['keyword:'.$kw], $art['impact']['direct'][0]['refs']);
@@ -220,6 +222,37 @@ final class NativeManagerPlanV2WorkflowTest extends TestCase
         $hydrated = $this->api($key)->postJson($this->url('plan-v2', 'hydrate'), ['site_id' => self::SITE, 'refs' => ['keyword:'.$kw]])->assertOk();
         self::assertSame('limited', $hydrated->json('records')['keyword:'.$kw]['assessment']['relevance']['value'], 'readable by later reads');
         self::assertSame('thời trang', $hydrated->json('records')['keyword:'.$kw]['assessment']['industry']['value']);
+    }
+
+    public function test_approved_assessments_reach_agent_reads_reassessment_supersedes_and_manual_values_stay(): void
+    {
+        $kw = $this->keyword('phối đồ đi học');
+        $other = $this->keyword('không đánh giá');
+        $key = $this->desktopKey($this->manager);
+        DB::connection('omi_seo_ai')->table('seo_object_assessments')->insert(['site_id' => self::SITE, 'object_type' => 'keyword', 'object_id' => $kw, 'field' => 'audience',
+            'value' => json_encode('học sinh'), 'source' => 'manual', 'created_at' => now(), 'updated_at' => now()]);
+        $item = ['ref' => 'keyword:'.$kw, 'relevance' => 'limited', 'priority' => 3, 'reason' => 'Lân cận', 'enrichment' => ['audience' => 'sinh viên', 'search_intent' => 'informational']];
+        $this->api($key)->postJson($this->url('plan-v2', 'apply'), ['site_id' => self::SITE, 'action' => 'keyword.limit', 'plan_ref' => 'pv2_fb', 'group_key' => 'g1', 'items' => [$item]])->assertOk();
+
+        // The agent read path (seo.data_read / seo.context_prepare) attaches the approved values per delivered ref.
+        // Bound as ContentProjectsServiceProvider does (DB-gated providers are not booted under PHPUnit).
+        $this->app->bind(\Omnichannel\Addons\AgentRuntime\Contracts\ApprovedAssessmentReader::class, \Omnichannel\Addons\ContentProjects\Services\PlanV2\PlanV2ApprovedAssessmentReader::class);
+        $service = (new \ReflectionClass(\Omnichannel\Addons\AgentRuntime\ExternalAgent\ExternalAgentSeoAnalysisService::class))->newInstanceWithoutConstructor();
+        $attach = (new \ReflectionMethod($service, 'approvedAssessments'))->getClosure($service);
+        $data = ['rows' => [['ref' => 'keyword:'.$kw, 'phrase' => 'phối đồ đi học'], ['ref' => 'keyword:'.$other]]];
+        $out = $attach(self::SITE, ['keyword'], $data)['approved_assessments']['records'];
+        self::assertSame('limited', $out['keyword:'.$kw]['relevance']);
+        self::assertSame('học sinh', $out['keyword:'.$kw]['audience'], 'manual value kept, agent value not applied');
+        self::assertSame(['pv2_fb'], $out['keyword:'.$kw]['_plan_ref']);
+        self::assertArrayNotHasKey('keyword:'.$other, $out, 'records without approved assessments carry nothing');
+        self::assertSame([], $attach(self::OTHER_SITE, ['keyword'], $data), 'website-scoped');
+
+        // Reassessment: a later approved value supersedes the earlier agent value (history kept).
+        $item['relevance'] = 'adjacent';
+        $this->api($key)->postJson($this->url('plan-v2', 'apply'), ['site_id' => self::SITE, 'action' => 'keyword.keep', 'plan_ref' => 'pv2_fb2', 'group_key' => 'g1', 'items' => [$item]])->assertOk();
+        self::assertSame('adjacent', $attach(self::SITE, ['keyword'], $data)['approved_assessments']['records']['keyword:'.$kw]['relevance']);
+        self::assertSame(2, DB::connection('omi_seo_ai')->table('seo_object_assessments')->where('object_id', $kw)->where('field', 'relevance')->count());
+        self::assertSame(1, DB::connection('omi_seo_ai')->table('seo_object_assessments')->where('object_id', $kw)->where('field', 'relevance')->whereNotNull('superseded_at')->count());
     }
 
     public function test_topic_membership_respects_locks_and_runs_through_the_existing_move_service(): void
