@@ -16,7 +16,9 @@ use Illuminate\Support\Facades\Schema;
  */
 final class PlanV2AssessmentService
 {
-    public const FIELDS = ['industry', 'product_category', 'semantic_tags', 'relevance', 'search_intent', 'audience', 'priority', 'decision'];
+    public const FIELDS = ['industry', 'product_category', 'semantic_tags', 'relevance', 'search_intent', 'audience', 'priority', 'decision',
+        // V0.6 Keyword Foundation: approved Quality Tags (KeywordQualityCode set) and Strategy Direction ids.
+        'quality_tags', 'strategy_directions'];
 
     public const SOURCE_PLAN = 'native_manager_plan';
 

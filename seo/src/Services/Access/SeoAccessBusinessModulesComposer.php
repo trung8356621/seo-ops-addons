@@ -41,6 +41,7 @@ final class SeoAccessBusinessModulesComposer
             $highest = $task === 'high_score';
             $offset = max(0, (int) ($filters['offset'] ?? 0));
             $result = $this->audit->rankedPublishedPosts($context, $limit, $highest, $offset);
+            [$result['items'], $prunedRanked] = GrowthScopeFilter::prune($result['items'], $siteId, null, GrowthScopeFilter::scope($filters));
             $page = $result['page'] ?? ['offset' => $offset, 'returned' => count($result['items']), 'next_offset' => null, 'has_more' => false];
 
             return [
@@ -51,6 +52,7 @@ final class SeoAccessBusinessModulesComposer
                 'total' => $result['total'],
                 'audit_counts' => array_intersect_key($result, array_flip(['audited_count', 'unaudited_count', 'eligible_count'])),
                 'universe' => $result['universe'] ?? null,
+                'growth_scope' => GrowthScopeFilter::meta(GrowthScopeFilter::scope($filters), $prunedRanked),
                 'relationships' => $this->articleRelationships($siteId, $result['items']),
                 'pagination' => [
                     'requested' => $limit,
@@ -89,13 +91,15 @@ final class SeoAccessBusinessModulesComposer
                     'limit' => $candidatePoolLimit,
                 ]);
             }
-            $rows = array_slice($auditResult['items'], 0, $limit);
+            [$poolItems, $prunedImprove] = GrowthScopeFilter::prune($auditResult['items'], $siteId, null, GrowthScopeFilter::scope($filters));
+            $rows = array_slice($poolItems, 0, $limit);
 
             return [
                 'schema' => 'seo.access.articles.v1',
                 'site_ref' => 'site:'.$siteId,
                 'task' => 'improve',
                 'articles' => $rows,
+                'growth_scope' => GrowthScopeFilter::meta(GrowthScopeFilter::scope($filters), $prunedImprove),
             ];
         }
 
@@ -106,6 +110,9 @@ final class SeoAccessBusinessModulesComposer
         if ($language !== '' && $language !== 'all') {
             $query->where('language', $language);
         }
+        // V0.6 WP3: growth scope at query level (quarantined articles and articles whose focus keyword is quarantined).
+        $dataScope = GrowthScopeFilter::scope($filters);
+        GrowthScopeFilter::articles($query, $siteId, $language !== '' && $language !== 'all' ? $language : null, $dataScope);
         $status = trim((string) ($filters['status'] ?? ''));
         $search = trim((string) ($filters['search'] ?? ''));
         // Website inventory (D-96): without an explicit status the Agent reads the articles that are live on the
@@ -180,6 +187,7 @@ final class SeoAccessBusinessModulesComposer
             'site_ref' => 'site:'.$siteId,
             'summary' => ['total' => $total, 'status_counts' => $statusCounts, ...($unpublished !== null ? ['scope' => 'website_published', 'unpublished_excluded' => $unpublished] : [])],
             'articles' => $rows,
+            'growth_scope' => GrowthScopeFilter::meta($dataScope),
             ...($task === 'relationship_context' ? ['relationships' => $this->articleRelationships($siteId, $rows)] : []),
             'pagination' => [
                 'requested' => $limit,

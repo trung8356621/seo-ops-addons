@@ -326,6 +326,9 @@ final class ExternalAgentSeoAnalysisService implements ExternalAgentSeoAnalysisP
         [$capability, $entityType] = self::RESOURCES[$resource];
         $parameters = $this->parameters($resource, $entityType, $arguments);
         $parameters['data_language'] = $dataLanguage;
+        if (in_array($arguments['data_scope'] ?? null, ['growth', 'admin', 'remediation'], true)) {
+            $parameters['data_scope'] = $arguments['data_scope'];
+        }
         if ($resource === 'articles' && in_array($parameters['task'] ?? null, ['low_score', 'high_score'], true)) {
             $capability = 'seo_audit.worst_articles';
         }
@@ -347,8 +350,17 @@ final class ExternalAgentSeoAnalysisService implements ExternalAgentSeoAnalysisP
         $source = $built->bundle->sources[0] ?? null;
         unset($parameters['limit_explicit']);
         $pagination = $isList ? $this->listPagination($resource, $parameters, $requestedLimit, $source) : null;
+        $data = $source instanceof RetrievalSource ? $source->data : null;
+        // V0.6 WP3: reads not built from one scoped query (topics, landscape, links) drop growth-excluded refs here;
+        // keyword_inventory and articles are already scoped at query level by SEO Access.
+        $scopeMeta = null;
+        if (in_array($resource, ['topics', 'keywords', 'internal_links'], true) && class_exists(\Omnichannel\Addons\Seo\Services\Access\GrowthScopeFilter::class)) {
+            $scope = \Omnichannel\Addons\Seo\Services\Access\GrowthScopeFilter::scope($arguments);
+            [$data, $removed] = \Omnichannel\Addons\Seo\Services\Access\GrowthScopeFilter::prune($data, $siteId, $dataLanguage, $scope);
+            $scopeMeta = \Omnichannel\Addons\Seo\Services\Access\GrowthScopeFilter::meta($scope, $removed);
+        }
         if ($source instanceof RetrievalSource && $entityType !== null) {
-            $this->recordLedger($context, $arguments, $siteId, [$entityType], $source->data, 'mcp', $isList ? $resource : null, $pagination);
+            $this->recordLedger($context, $arguments, $siteId, [$entityType], $data, 'mcp', $isList ? $resource : null, $pagination);
         }
 
         return $this->sanitize([
@@ -360,9 +372,10 @@ final class ExternalAgentSeoAnalysisService implements ExternalAgentSeoAnalysisP
             'status' => $source instanceof RetrievalSource ? $source->status : 'unavailable',
             'reason' => $source instanceof RetrievalSource ? $source->reason : 'no_source_returned',
             'request' => $source instanceof RetrievalSource ? $source->request : null,
-            'data' => $source instanceof RetrievalSource ? $source->data : null,
+            'data' => $data,
+            ...($scopeMeta !== null ? ['growth_scope' => $scopeMeta] : []),
             ...($isList ? ['pagination' => $pagination] : []),
-            ...$this->approvedAssessments($siteId, $entityType !== null ? [$entityType] : [], $source instanceof RetrievalSource ? $source->data : null),
+            ...$this->approvedAssessments($siteId, $entityType !== null ? [$entityType] : [], $data),
             'limitations' => $built->limitations,
             'context_budget' => $built->budget(),
             'runtime_metrics' => ['php_peak_memory_bytes' => memory_get_peak_usage(true)],

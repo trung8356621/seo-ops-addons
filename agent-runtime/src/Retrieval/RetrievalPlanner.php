@@ -47,6 +47,10 @@ final class RetrievalPlanner
             && in_array($resource, ['articles', 'keyword_inventory', 'keywords', 'topics'], true)) {
             $query['language'] = $dataLanguage;
         }
+        // V0.6 WP3: explicit data scope (growth by default on the SEO Access side; admin / remediation on request).
+        if (in_array($decision->parameters['data_scope'] ?? null, ['growth', 'admin', 'remediation'], true)) {
+            $query['data_scope'] = $decision->parameters['data_scope'];
+        }
         if (in_array($resource, ['gsc', 'content_projects'], true)) {
             $period = $decision->parameters['period'] ?? '';
             if (preg_match('/^\d{4}-\d{2}$/', $period) === 1) {

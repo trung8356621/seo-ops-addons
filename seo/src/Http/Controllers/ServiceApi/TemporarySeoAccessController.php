@@ -100,6 +100,7 @@ final class TemporarySeoAccessController
             'search_mode' => $request->query('search_mode'),
             'mentioned_in' => $request->query('mentioned_in'),
             'language' => $request->query('language'),
+            'data_scope' => $request->query('data_scope'),
         ]));
     }
 
@@ -181,6 +182,7 @@ final class TemporarySeoAccessController
             'search' => $request->query('search'),
             'offset' => $request->query('offset'),
             'language' => $request->query('language'),
+            'data_scope' => $request->query('data_scope'),
         ];
 
         return $this->runReadSafely(fn (): array => $this->business->articles(
