@@ -1,0 +1,217 @@
+<?php
+
+declare(strict_types=1);
+
+namespace Omnichannel\Addons\ContentProjects\Tests\Unit;
+
+use Illuminate\Database\Schema\Blueprint;
+use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Schema;
+use Omnichannel\Addons\ContentProjects\Filament\Resources\SeoProjectResource;
+use Omnichannel\Addons\ContentProjects\Filament\Resources\SeoProjectResource\Pages\ListSeoProjects;
+use Omnichannel\Addons\ContentProjects\Models\SeoProjectTask;
+use Omnichannel\Addons\ContentProjects\Support\ContentProject\ContentProjectPublishingQueueListIndex;
+use ReflectionClass;
+use Tests\TestCase;
+
+/**
+ * Projects list "Publishing Queue" column vs working-set "Đã biên tập" (in-memory sqlite only).
+ * State changes mirror the columns written by ContentProjectPublishingQueueService
+ * (acceptHandoff / returnToContentProject / markPublished). Never touches a real database.
+ */
+final class ContentProjectPublishingQueueListIndexTest extends TestCase
+{
+    protected function setUp(): void
+    {
+        parent::setUp();
+
+        $conn = DB::connection('omi_seo_ai');
+        if ($conn->getDriverName() !== 'sqlite' || (string) $conn->getDatabaseName() !== ':memory:') {
+            $this->markTestSkipped('Requires in-memory sqlite for omi_seo_ai.');
+        }
+
+        $schema = Schema::connection('omi_seo_ai');
+        $schema->dropIfExists('seo_project_tasks');
+        $schema->create('seo_project_tasks', function (Blueprint $t): void {
+            $t->id();
+            $t->unsignedBigInteger('project_id');
+            $t->string('status')->default('completed');
+            $t->string('type')->default('create');
+            $t->unsignedBigInteger('article_id')->nullable();
+            $t->timestamp('publishing_queued_at')->nullable();
+            $t->string('publish_queue_status')->nullable();
+            $t->timestamp('publish_published_at')->nullable();
+            $t->timestamp('archived_at')->nullable();
+            $t->softDeletes();
+        });
+        $schema->dropIfExists('seo_content_project_publish_attempts');
+        $schema->create('seo_content_project_publish_attempts', function (Blueprint $t): void {
+            $t->id();
+            $t->unsignedBigInteger('task_id');
+            $t->string('status');
+        });
+    }
+
+    private function task(int $projectId, ?int $articleId, array $attrs = []): int
+    {
+        return (int) DB::connection('omi_seo_ai')->table('seo_project_tasks')->insertGetId(array_merge([
+            'project_id' => $projectId,
+            'article_id' => $articleId,
+            'publish_queue_status' => 'none',
+        ], $attrs));
+    }
+
+    private function handoff(int $taskId): void
+    {
+        DB::connection('omi_seo_ai')->table('seo_project_tasks')->where('id', $taskId)
+            ->update(['publishing_queued_at' => now(), 'publish_queue_status' => 'none']);
+    }
+
+    private function returnToProject(int $taskId): void
+    {
+        DB::connection('omi_seo_ai')->table('seo_project_tasks')->where('id', $taskId)
+            ->update(['publishing_queued_at' => null, 'publish_queue_status' => 'none']);
+    }
+
+    private function markPublished(int $taskId): void
+    {
+        DB::connection('omi_seo_ai')->table('seo_project_tasks')->where('id', $taskId)
+            ->update(['publish_queue_status' => 'published', 'publish_published_at' => now()]);
+    }
+
+    private function queue(int $projectId): int
+    {
+        return ContentProjectPublishingQueueListIndex::countsByProject([$projectId])[$projectId];
+    }
+
+    private function workingSet(int $projectId): int
+    {
+        return SeoProjectTask::query()->where('project_id', $projectId)->planned()->inContentProjectWorkingSet()->count();
+    }
+
+    public function test_empty_ids_return_empty_map(): void
+    {
+        self::assertSame([], ContentProjectPublishingQueueListIndex::countsByProject([]));
+        self::assertSame([], ContentProjectPublishingQueueListIndex::countsByProject([0, -3]));
+    }
+
+    public function test_handoff_moves_item_from_working_set_to_queue_and_return_moves_it_back(): void
+    {
+        $a = $this->task(1, 101);
+        $this->task(1, 102);
+        self::assertSame(0, $this->queue(1));
+        self::assertSame(2, $this->workingSet(1));
+
+        $this->handoff($a);
+        self::assertSame(1, $this->queue(1));
+        self::assertSame(1, $this->workingSet(1));
+
+        $this->returnToProject($a);
+        self::assertSame(0, $this->queue(1));
+        self::assertSame(2, $this->workingSet(1));
+    }
+
+    public function test_published_and_skipped_queue_items_stay_counted(): void
+    {
+        $a = $this->task(1, 101);
+        $b = $this->task(1, 102);
+        $this->handoff($a);
+        $this->handoff($b);
+        $this->markPublished($a);
+        DB::connection('omi_seo_ai')->table('seo_project_tasks')->where('id', $b)->update(['publish_queue_status' => 'skipped']);
+
+        self::assertSame(2, $this->queue(1));
+        self::assertSame(0, $this->workingSet(1));
+    }
+
+    public function test_legacy_publish_status_without_handoff_is_not_queue_membership(): void
+    {
+        // Legacy-import rows: publish_queue_status set, never handed to the queue.
+        $this->task(1, 101, ['publish_queue_status' => 'published']);
+        $this->task(1, 102, ['publish_queue_status' => 'skipped']);
+
+        self::assertSame(0, $this->queue(1));
+        self::assertSame(2, $this->workingSet(1));
+    }
+
+    public function test_multiple_queue_records_count_one_distinct_article(): void
+    {
+        $a = $this->task(1, 101);
+        $this->handoff($a);
+        foreach (['failed', 'retrying', 'published'] as $status) {
+            DB::connection('omi_seo_ai')->table('seo_content_project_publish_attempts')->insert(['task_id' => $a, 'status' => $status]);
+        }
+        // Same article on two queued items of the project counts once.
+        $dup = $this->task(1, 101);
+        $this->handoff($dup);
+
+        self::assertSame(1, $this->queue(1));
+    }
+
+    public function test_archived_cancelled_and_deleted_items_are_excluded(): void
+    {
+        $this->task(1, 101, ['publishing_queued_at' => now(), 'archived_at' => now()]);
+        $this->task(1, 102, ['publishing_queued_at' => now(), 'status' => 'cancelled']);
+        $this->task(1, 103, ['publishing_queued_at' => now(), 'deleted_at' => now()]);
+        $this->task(1, 104, ['publishing_queued_at' => now()]);
+
+        self::assertSame(1, $this->queue(1));
+    }
+
+    public function test_counts_are_disjoint_and_batched_in_one_query(): void
+    {
+        foreach ([1, 2, 3] as $projectId) {
+            for ($i = 1; $i <= 4; $i++) {
+                $id = $this->task($projectId, $projectId * 100 + $i);
+                if ($i <= $projectId) {
+                    $this->handoff($id);
+                }
+            }
+        }
+
+        // One data query for any number of projects (schema introspection of the existing
+        // scopes is constant per request, not per project).
+        $dataQueries = 0;
+        DB::connection('omi_seo_ai')->listen(static function ($query) use (&$dataQueries): void {
+            if (str_contains((string) $query->sql, 'from "seo_project_tasks"')) {
+                $dataQueries++;
+            }
+        });
+        $counts = ContentProjectPublishingQueueListIndex::countsByProject([1, 2, 3, 99]);
+        self::assertSame(1, $dataQueries);
+        self::assertSame([1 => 1, 2 => 2, 3 => 3, 99 => 0], $counts);
+
+        foreach ([1, 2, 3] as $projectId) {
+            $planned = SeoProjectTask::query()->where('project_id', $projectId)->planned()->count();
+            self::assertSame($planned, $this->workingSet($projectId) + $counts[$projectId]);
+        }
+    }
+
+    public function test_list_wires_sortable_column_after_edited_column(): void
+    {
+        $resource = (string) file_get_contents((string) (new ReflectionClass(SeoProjectResource::class))->getFileName());
+        $list = (string) file_get_contents((string) (new ReflectionClass(ListSeoProjects::class))->getFileName());
+
+        $edited = strpos($resource, "TextColumn::make('ops_reviewed_count')");
+        $queue = strpos($resource, "TextColumn::make('ops_publishing_queue_count')");
+        $status = strpos($resource, "TextColumn::make('status')");
+        self::assertNotFalse($edited);
+        self::assertNotFalse($queue);
+        self::assertTrue($edited < $queue && $queue < $status);
+        self::assertStringContainsString("'ops_publishing_queue_count',", $list);
+        self::assertStringContainsString('ContentProjectPublishingQueueListIndex::countsByProject($ids)', $list);
+
+        // Project detail badge uses the same definition (import must resolve at runtime).
+        $readModel = (string) file_get_contents((string) (new ReflectionClass(
+            \Omnichannel\Addons\ContentProjects\Services\ContentProject\ContentProjectItemOperationsReadModel::class,
+        ))->getFileName());
+        self::assertStringContainsString('use '.ContentProjectPublishingQueueListIndex::class.';', $readModel);
+        self::assertStringContainsString("\$stats['publishing_queue'] = ContentProjectPublishingQueueListIndex::countsByProject(", $readModel);
+
+        foreach (['vi', 'en'] as $locale) {
+            $lang = (string) file_get_contents(dirname(__DIR__, 3)."/seo-content-ai-compat/lang/{$locale}/filament.php");
+            self::assertStringContainsString("'ops_publishing_queue' =>", $lang);
+            self::assertStringContainsString("'ops_publishing_queue_hint' =>", $lang);
+        }
+    }
+}

@@ -45,10 +45,22 @@ export default function useArticleEditorSearch({ blockById, clearTempMerge, comm
             });
         };
 
+        // Terminal failure (server error, route exhaustion, client timeout): end loading, keep any
+        // existing preview, never touch article blocks. The modal shows the message.
+        const onFeaturedSnippetFailed = () => {
+            const pending = featuredSnippetTargetRef.current;
+            if (pending?.mode === 'prompt-preview' || pending?.mode === 'new-section-after') {
+                featuredSnippetTargetRef.current = null;
+                setFeaturedSnippetGenerating(false);
+            }
+        };
+
         window.addEventListener('article-featured-snippet-generated', onFeaturedSnippetGenerated);
+        window.addEventListener('article-featured-snippet-failed', onFeaturedSnippetFailed);
 
         return () => {
             window.removeEventListener('article-featured-snippet-generated', onFeaturedSnippetGenerated);
+            window.removeEventListener('article-featured-snippet-failed', onFeaturedSnippetFailed);
         };
     }, [insertFeaturedSnippetAsNewSectionAfter]);
 

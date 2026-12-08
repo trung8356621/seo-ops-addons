@@ -62,9 +62,7 @@ final class ContentProjectPublishingQueueUiParityContractTest extends TestCase
             ProjectRoot::addonsPath().'/publishing/src/Filament/Pages/PublishingQueueHub.php',
         );
         foreach ([
-            'bulkSchedule(?string $at = null)',
-            'bulkScheduleInMinutes(int $minutes)',
-            'bulkScheduleTomorrowMorning()',
+            'bulkScheduleCadence(string $mode)',
             'bulkUnschedule()',
             'bulkPublishNow()',
             'bulkRetryPublish()',

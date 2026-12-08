@@ -13,6 +13,7 @@ use Omnichannel\Addons\ContentProjects\Services\ContentProject\ContentProjectMon
 use Omnichannel\Addons\ContentProjects\Services\ContentProject\SitePlanning\SitePlanningReadModel;
 use Omnichannel\Addons\ContentProjects\Services\ContentProjectStaffAvailabilityService;
 use Omnichannel\Addons\ContentProjects\Support\ContentProject\ContentProjectEditorialListIndex;
+use Omnichannel\Addons\ContentProjects\Support\ContentProject\ContentProjectPublishingQueueListIndex;
 use Omnichannel\Addons\ContentProjects\Support\ContentProject\ContentProjectListBucket;
 use Omnichannel\Addons\ContentProjects\Support\ContentProject\ContentProjectMonthChartPresenter;
 use Omnichannel\Addons\ContentProjects\Support\ContentProject\ContentProjectMonthContext;
@@ -167,6 +168,7 @@ class ListSeoProjects extends ListRecords
             'ops_normal_count',
             'ops_needs_review_count',
             'ops_reviewed_count',
+            'ops_publishing_queue_count',
         ], true);
     }
 
@@ -212,12 +214,15 @@ class ListSeoProjects extends ListRecords
             (int) (auth()->id() ?? 0),
             SeoAccessControl::usesContentManagerOpsPresentation(),
         );
+        // Disjoint from the working-set counters above: items handed to Publishing Queue.
+        $queueCounts = ContentProjectPublishingQueueListIndex::countsByProject($ids);
         foreach ($projects as $project) {
             $projectId = (int) $project->getKey();
             $row = $counts[$projectId] ?? ['normal' => 0, 'needs_review' => 0, 'review' => 0];
             $project->setAttribute('ops_normal_count', (int) ($row['normal'] ?? 0));
             $project->setAttribute('ops_needs_review_count', (int) ($row['needs_review'] ?? 0));
             $project->setAttribute('ops_reviewed_count', (int) ($row['review'] ?? 0));
+            $project->setAttribute('ops_publishing_queue_count', (int) ($queueCounts[$projectId] ?? 0));
         }
     }
 

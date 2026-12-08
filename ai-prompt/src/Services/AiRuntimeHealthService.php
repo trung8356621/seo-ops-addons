@@ -29,10 +29,23 @@ final class AiRuntimeHealthService
 
     private const DEGRADED_THRESHOLD = 3;
 
+    /**
+     * Consecutive no-response timeouts on one connection (any model) before a bounded connection
+     * cooldown. Reset by any success on the connection; recovery via the shared half-open probe.
+     */
+    public const TRANSPORT_TIMEOUT_CONNECTION_THRESHOLD = 2;
+
     private const UNAVAILABLE_THRESHOLD = 5;
 
     /** @var array<int, \Illuminate\Support\Carbon> */
     private static array $runtimeSuppressedFreeLanes = [];
+
+    /**
+     * Half-open probes won by this process, keyed "{userId}:{connectionId}" → exclusive-until + route.
+     *
+     * @var array<string, array{until: string, route: string}>
+     */
+    private static array $heldConnectionProbes = [];
 
     /**
      * Request-/cooldown-scoped paid suppress keyed by "{connectionId}:{profile}".
@@ -45,6 +58,11 @@ final class AiRuntimeHealthService
     public static function clearSuppressedFreeLanes(): void
     {
         self::$runtimeSuppressedFreeLanes = [];
+    }
+
+    public static function clearHeldConnectionProbes(): void
+    {
+        self::$heldConnectionProbes = [];
     }
 
     public static function clearProfilePaidBudgetBlocks(): void
@@ -102,7 +120,7 @@ final class AiRuntimeHealthService
 
             // After cooldown expires: one shared probe across workers; others stay suppressed.
             if ($this->connectionNeedsHalfOpenProbe($connectionHealth)
-                && ! $this->claimConnectionProbe($userId, $connectionId, $connectionHealth)) {
+                && ! $this->claimConnectionProbe($userId, $connectionId, $connectionHealth, $candidate->physicalRouteKey())) {
                 return 'connection_cooldown';
             }
         }
@@ -146,6 +164,7 @@ final class AiRuntimeHealthService
             $counts = is_array($row->failure_counts) ? $row->failure_counts : [];
             $counts['consecutive_connection'] = 0;
             $counts['consecutive_paid_lane'] = 0;
+            $counts['consecutive_transport_timeout'] = 0;
             $row->failure_counts = $counts;
             if (! $row->manual_unlock_required && ! $row->paid_locked) {
                 $row->health_status = AiRuntimeHealthStatus::Healthy->value;
@@ -253,6 +272,21 @@ final class AiRuntimeHealthService
                 $row->cooldown_until = now()->addMinutes($minutes);
                 $row->health_status = $this->degradedOrExisting($row)->value;
                 $this->clearConnectionProbeState($row);
+            }
+
+            if ($decision->errorCode === AiProviderFailureClassifier::TRANSPORT_TIMEOUT_CODE && ! $decision->lockConnection) {
+                $this->clearConnectionProbeState($row);
+                $counts = is_array($row->failure_counts) ? $row->failure_counts : [];
+                $timeouts = (int) ($counts['consecutive_transport_timeout'] ?? 0) + 1;
+                $counts['consecutive_transport_timeout'] = $timeouts;
+                if ($timeouts >= self::TRANSPORT_TIMEOUT_CONNECTION_THRESHOLD) {
+                    // Escalate to a soft connection cooldown; last_scope=connection lets the
+                    // half-open probe reopen it after expiry. Never a hard lock / disable.
+                    $counts['last_scope'] = AiFailureScope::Connection->value;
+                    $row->cooldown_until = now()->addMinutes(self::COOLDOWN_MINUTES);
+                    $row->health_status = $this->degradedOrExisting($row)->value;
+                }
+                $row->failure_counts = $counts;
             }
 
             $this->maybeNotifyFailure($userId, $row, $previous, $decision);
@@ -1108,10 +1142,22 @@ final class AiRuntimeHealthService
      * Atomically claim the half-open probe window. Winner returns true (eligible);
      * other workers keep seeing connection_cooldown until probe resolves or window ends.
      */
-    private function claimConnectionProbe(int $userId, int $connectionId, AiRuntimeHealthState $row): bool
+    private function claimConnectionProbe(int $userId, int $connectionId, AiRuntimeHealthState $row, string $probeRoute): bool
     {
         $counts = is_array($row->failure_counts) ? $row->failure_counts : [];
         $exclusiveUntil = $counts['probe_exclusive_until'] ?? null;
+        // Re-entrant for the route that won the probe in this process: routing asks skipReason()
+        // several times per execution (planner, lookahead, attempt loop). Without this the planner's
+        // lookahead consumed the probe and the attempt loop skipped it → the connection never reopened.
+        $held = self::$heldConnectionProbes[$userId.':'.$connectionId] ?? null;
+        if (is_array($held) && is_string($exclusiveUntil) && $held['until'] === $exclusiveUntil && $held['route'] === $probeRoute) {
+            try {
+                if (\Illuminate\Support\Carbon::parse($exclusiveUntil)->isFuture()) {
+                    return true;
+                }
+            } catch (\Throwable) {
+            }
+        }
         if (is_string($exclusiveUntil) && $exclusiveUntil !== '') {
             try {
                 if (\Illuminate\Support\Carbon::parse($exclusiveUntil)->isFuture()) {
@@ -1146,6 +1192,14 @@ final class AiRuntimeHealthService
                 $claimed = true;
             },
         );
+        if ($claimed) {
+            $fresh = $this->findSubject($userId, AiRuntimeHealthState::SUBJECT_CONNECTION, $connectionId);
+            $freshCounts = is_array($fresh?->failure_counts) ? $fresh->failure_counts : [];
+            self::$heldConnectionProbes[$userId.':'.$connectionId] = [
+                'until' => (string) ($freshCounts['probe_exclusive_until'] ?? ''),
+                'route' => $probeRoute,
+            ];
+        }
 
         return $claimed;
     }

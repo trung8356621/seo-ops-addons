@@ -150,6 +150,8 @@ export const INLINE_WHITESPACE_CORRUPTION_CODE = 'inline_whitespace_corruption_d
 
 const MARK_OPEN_RE = /[\p{L}\p{N}]<(?:strong|b|em|i|a|u|s|code|mark)\b/giu;
 const MARK_CLOSE_RE = /<\/(?:strong|b|em|i|a|u|s|code|mark)>[\p{L}\p{N}]/giu;
+// Word glued across adjacent marks: Vải</strong><strong><em>canvas (lost trailing space of the first run).
+const MARK_ADJACENT_RE = /([\p{L}\p{N}])((?:<\/(?:strong|b|em|i|a|u|s|code|mark)>)+)((?:<(?:strong|b|em|i|a|u|s|code|mark)\b[^>]*>)+)(?=[\p{L}\p{N}])/giu;
 
 /**
  * Count word-char glued directly to inline mark open/close tags.
@@ -165,8 +167,9 @@ export function countGluedInlineMarkBoundaries(html) {
     }
     const open = source.match(MARK_OPEN_RE);
     const close = source.match(MARK_CLOSE_RE);
+    const adjacent = source.match(MARK_ADJACENT_RE);
 
-    return (open ? open.length : 0) + (close ? close.length : 0);
+    return (open ? open.length : 0) + (close ? close.length : 0) + (adjacent ? adjacent.length : 0);
 }
 
 /**
@@ -184,7 +187,8 @@ export function repairGluedInlineMarkBoundaryWhitespace(html) {
 
     return source
         .replace(/([\p{L}\p{N}])(<(?:strong|b|em|i|a|u|s|code|mark)\b)/giu, '$1 $2')
-        .replace(/(<\/(?:strong|b|em|i|a|u|s|code|mark)>)([\p{L}\p{N}])/giu, '$1 $2');
+        .replace(/(<\/(?:strong|b|em|i|a|u|s|code|mark)>)([\p{L}\p{N}])/giu, '$1 $2')
+        .replace(MARK_ADJACENT_RE, '$1$2 $3');
 }
 
 /**

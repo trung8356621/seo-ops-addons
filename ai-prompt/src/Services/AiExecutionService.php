@@ -80,7 +80,9 @@ final class AiExecutionService
 
         $client = Anthropic::factory()
             ->withApiKey($apiKey)
-            ->withHttpClient($this->createHttpClient())
+            ->withHttpClient($this->createHttpClient(
+                \Omnichannel\Addons\AiPrompt\Support\ShortPromptHookExecutionBounds::clientHttpTimeout($budgetOptions, self::HTTP_TIMEOUT_SECONDS),
+            ))
             ->make();
 
         $compiledPrompt = trim((string) $compiledPrompt);
@@ -221,10 +223,10 @@ final class AiExecutionService
         }
     }
 
-    private function createHttpClient(): Client
+    private function createHttpClient(?int $timeoutSeconds = null): Client
     {
         return new Client([
-            'timeout' => self::HTTP_TIMEOUT_SECONDS,
+            'timeout' => $timeoutSeconds ?? self::HTTP_TIMEOUT_SECONDS,
             'connect_timeout' => self::HTTP_CONNECT_TIMEOUT_SECONDS,
             // Lab safety: refuses non-allowlisted hosts when SEO-OPS lab mode is active (no-op otherwise).
             'handler' => \App\Support\LabSafety\ExternalEgressGuard::guzzleHandlerStack('ai-execution-guzzle'),

@@ -29,8 +29,17 @@
                 publishOpen: false,
                 scheduleOpen: false,
                 moreOpen: false,
-                customOpen: false,
-                customAt: '',
+                cadenceEta(mode) {
+                    {{-- Estimate only (no conflict skipping); exact times come back in the result notification. --}}
+                    const n = Math.max(1, $store.pqOpsUi?.selectedCount() || 0);
+                    const stepMs = mode === 'urgent' ? 5 * 60000 : 86400000;
+                    const at = new Date(Date.now() + 5 * 60000 + (n - 1) * stepMs);
+                    try {
+                        return at.toLocaleString('vi-VN', { timeZone: @js(\Omnichannel\Addons\Content\Support\SystemDateTime::timezone()), hour: '2-digit', minute: '2-digit', day: '2-digit', month: '2-digit', year: 'numeric' });
+                    } catch (e) {
+                        return at.toLocaleString();
+                    }
+                },
                 closeAll() { this.publishOpen = false; this.scheduleOpen = false; this.moreOpen = false; },
             }"
         @endif
@@ -114,10 +123,19 @@
                         role="menu"
                     >
                         <p class="px-3 py-1.5 text-[11px] text-gray-500">Timezone: {{ $tzNote }}</p>
-                        <button type="button" role="menuitem" class="block w-full px-3 py-2 text-left text-sm hover:bg-gray-50 dark:hover:bg-gray-800" @click="$store.pqOpsUi.runBulk('bulkScheduleInMinutes', 'publishing', null, [5]); scheduleOpen = false">Sau 5 phút</button>
-                        <button type="button" role="menuitem" class="block w-full px-3 py-2 text-left text-sm hover:bg-gray-50 dark:hover:bg-gray-800" @click="$store.pqOpsUi.runBulk('bulkScheduleInMinutes', 'publishing', null, [60]); scheduleOpen = false">Sau 1 giờ</button>
-                        <button type="button" role="menuitem" class="block w-full px-3 py-2 text-left text-sm hover:bg-gray-50 dark:hover:bg-gray-800" @click="$store.pqOpsUi.runBulk('bulkScheduleTomorrowMorning', 'publishing'); scheduleOpen = false">Ngày mai lúc 09:00</button>
-                        <button type="button" role="menuitem" class="block w-full px-3 py-2 text-left text-sm hover:bg-gray-50 dark:hover:bg-gray-800" @click="scheduleOpen = false; customOpen = true">Chọn ngày giờ…</button>
+                        @foreach (['urgent' => ['Đăng gấp', 'Mỗi 5 phút một bài'], 'normal' => ['Đăng bình thường', 'Mỗi ngày một bài']] as $cadenceMode => [$cadenceLabel, $cadenceHint])
+                            <button
+                                type="button"
+                                role="menuitem"
+                                class="block w-full px-3 py-2 text-left text-sm hover:bg-gray-50 dark:hover:bg-gray-800"
+                                @click="$store.pqOpsUi.runBulk('bulkScheduleCadence', 'publishing', null, ['{{ $cadenceMode }}']); scheduleOpen = false"
+                            >
+                                <span class="block font-medium">{{ $cadenceLabel }}</span>
+                                <span class="block text-[11px] text-gray-500">
+                                    {{ $cadenceHint }} · <span x-text="$store.pqOpsUi?.selectedCount() || 0"></span> bài · xong ≈ <span x-text="cadenceEta('{{ $cadenceMode }}')"></span>
+                                </span>
+                            </button>
+                        @endforeach
                         <div class="my-1 border-t border-gray-100 dark:border-gray-800"></div>
                         <button type="button" role="menuitem" class="block w-full px-3 py-2 text-left text-sm hover:bg-gray-50 dark:hover:bg-gray-800" @click="$store.pqOpsUi.runBulk('bulkUnschedule', 'publishing'); scheduleOpen = false">Hủy lịch</button>
                     </div>
@@ -157,26 +175,6 @@
                 </div>
             </div>
 
-            {{-- Custom datetime popover --}}
-            <div x-show="customOpen" x-cloak class="fixed inset-0 z-50 flex items-center justify-center bg-black/40 p-4">
-                <div class="w-full max-w-sm rounded-xl bg-white p-4 shadow-xl dark:bg-gray-900" @click.outside="customOpen = false">
-                    <h3 class="mb-1 text-sm font-semibold">Chọn ngày giờ</h3>
-                    <p class="mb-3 text-xs text-gray-500">Timezone: {{ $tzNote }}</p>
-                    <input
-                        type="datetime-local"
-                        x-model="customAt"
-                        class="mb-3 w-full rounded-lg border border-gray-300 px-3 py-2 text-sm dark:border-gray-600 dark:bg-gray-800"
-                    />
-                    <div class="flex justify-end gap-2">
-                        <button type="button" class="text-sm" @click="customOpen = false">Đóng</button>
-                        <button
-                            type="button"
-                            class="fi-btn fi-btn-color-primary fi-size-sm"
-                            @click="if (customAt) { $store.pqOpsUi.runBulk('bulkSchedule', 'publishing', null, [customAt]); customOpen = false; }"
-                        >Áp dụng</button>
-                    </div>
-                </div>
-            </div>
         @else
             {{-- Canonical bulk methods (ContentProjectItemActionCatalog): generateSelected, bulkRegenOutline, bulkRegenArticle, skipGenerationSelected, startReviewSelected, approveSelected, bulkSendToPublishingQueue, archiveSelected. Confirm: archive_selected_confirm --}}
             @php

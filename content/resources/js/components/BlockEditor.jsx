@@ -103,6 +103,7 @@ function BlockEditor({
         return (
             <TableBlockEditor
                 block={block}
+                sectionId={sectionId}
                 isActive={isActive}
                 isHiddenInMerge={isHiddenInMerge}
                 canShiftMerge={canShiftMerge}
@@ -116,6 +117,11 @@ function BlockEditor({
                 canOptimize={canOptimizeTable}
                 featuredSnippetThresholds={featuredSnippetThresholds}
                 onMarkSeoStale={onMarkSeoStale}
+                onRegisterEditor={onRegisterEditor}
+                onRegisterFlush={onRegisterFlush}
+                articleId={articleId}
+                siteId={siteId}
+                editable={editable}
             />
         );
     }

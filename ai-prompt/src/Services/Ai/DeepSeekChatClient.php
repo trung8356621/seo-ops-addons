@@ -89,7 +89,7 @@ final class DeepSeekChatClient
 
         $this->applyThinkingMode($payload, $modelName, $options);
 
-        $response = Http::timeout(self::HTTP_TIMEOUT_SECONDS)
+        $response = Http::timeout(\Omnichannel\Addons\AiPrompt\Support\ShortPromptHookExecutionBounds::clientHttpTimeout($options, self::HTTP_TIMEOUT_SECONDS))
             ->acceptJson()
             ->withToken((string) $connection->api_key)
             ->post($url, $payload);

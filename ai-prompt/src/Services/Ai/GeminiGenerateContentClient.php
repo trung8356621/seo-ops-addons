@@ -123,7 +123,7 @@ final class GeminiGenerateContentClient
             $user,
         );
 
-        $response = Http::timeout(180)
+        $response = Http::timeout(\Omnichannel\Addons\AiPrompt\Support\ShortPromptHookExecutionBounds::clientHttpTimeout($options, 180))
             ->acceptJson()
             ->withQueryParameters(['key' => $connection->api_key])
             ->post($url, [

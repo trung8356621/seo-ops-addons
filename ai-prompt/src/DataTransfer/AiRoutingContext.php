@@ -51,7 +51,25 @@ final class AiRoutingContext
         public readonly ?AiRoutingPolicy $routingPolicyEffective = null,
         public readonly ?AiExecutionTransport $executionTransport = null,
         public readonly ?int $explicitConnectionId = null,
+        /**
+         * Interactive execution bounds key (wall clock / per-attempt HTTP / attempt caps) for callers
+         * whose prompt carries no hook_key. Bounds only — does not change routing policy, output budget
+         * or validation contract (those stay keyed by {@see $hookKey}).
+         */
+        public readonly ?string $executionBoundsKey = null,
     ) {}
+
+    /**
+     * Key that selects {@see \Omnichannel\Addons\AiPrompt\Support\ShortPromptHookExecutionBounds}.
+     */
+    public function boundsKey(): ?string
+    {
+        if ($this->hookKey !== null && \Omnichannel\Addons\AiPrompt\Support\ShortPromptHookExecutionBounds::matches($this->hookKey)) {
+            return $this->hookKey;
+        }
+
+        return $this->executionBoundsKey ?? $this->hookKey;
+    }
 
     public function costPolicy(): AiCostPolicy
     {
@@ -113,6 +131,7 @@ final class AiRoutingContext
             routingPolicyEffective: array_key_exists('routingPolicyEffective', $overrides) ? $overrides['routingPolicyEffective'] : $this->routingPolicyEffective,
             executionTransport: array_key_exists('executionTransport', $overrides) ? $overrides['executionTransport'] : $this->executionTransport,
             explicitConnectionId: array_key_exists('explicitConnectionId', $overrides) ? $overrides['explicitConnectionId'] : $this->explicitConnectionId,
+            executionBoundsKey: array_key_exists('executionBoundsKey', $overrides) ? $overrides['executionBoundsKey'] : $this->executionBoundsKey,
         );
     }
 

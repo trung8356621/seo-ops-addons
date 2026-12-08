@@ -15,6 +15,8 @@ use Omnichannel\Addons\ContentProjects\Services\ContentProject\Application\Suppo
 use Omnichannel\Addons\ContentProjects\Services\ContentProject\Application\Support\ContentProjectTenantGuard;
 use Omnichannel\Addons\ContentProjects\Services\ContentProject\ContentProjectAutoScheduleService;
 use Omnichannel\Addons\ContentProjects\Services\ContentProject\ContentProjectDraftExecutionGuard;
+use Omnichannel\Addons\ContentProjects\Services\ContentProject\Publishing\PublishingCadencePolicy;
+use Omnichannel\Addons\Content\Support\SystemDateTime;
 use InvalidArgumentException;
 
 final class AutoScheduleProjectItemsHandler extends AbstractPublishingHandler
@@ -149,15 +151,32 @@ final class AutoScheduleProjectItemsHandler extends AbstractPublishingHandler
             if ($mode === 'monthly_even' && $siteId > 0 && $monthYm !== '') {
                 $lockKeys[] = $this->businessLock->siteSchedule($siteId, $monthYm);
             }
+            if (PublishingCadencePolicy::isCadenceMode($mode)) {
+                // Cross-project: same-site slots are recomputed inside this lock.
+                $cadenceSites = array_map('intval', (array) ($distributionMeta['site_ids'] ?? []));
+                sort($cadenceSites);
+                foreach ($cadenceSites as $cadenceSiteId) {
+                    $lockKeys[] = $this->businessLock->siteSchedule($cadenceSiteId, 'cadence');
+                }
+            }
 
             return $this->withScheduleLocks(
                 $lockKeys,
                 function () use ($project, $projectId, $resolvedItemIds, $command, $preview, $distributionMeta, $preservedCount, $newlyScheduledCount): ContentProjectActionResult {
                     $result = $this->autoScheduleService->schedule($project, $resolvedItemIds, $command->options);
+                    $cadenceMode = (string) ($command->options['mode'] ?? '');
+                    $message = PublishingCadencePolicy::isCadenceMode($cadenceMode)
+                        ? sprintf(
+                            'Đã lên lịch %d bài (%s). Dự kiến hoàn thành: %s.',
+                            (int) $result['scheduled'],
+                            $cadenceMode === PublishingCadencePolicy::URGENT ? 'Đăng gấp' : 'Đăng bình thường',
+                            $result['last_publish_at'] ? (string) SystemDateTime::formatDateTime($result['last_publish_at']) : '—',
+                        )
+                        : "{$result['scheduled']} item(s) auto-scheduled.";
 
                     return ContentProjectActionResult::ok(
                         ContentProjectActionCodes::ITEMS_SCHEDULED,
-                        "{$result['scheduled']} item(s) auto-scheduled.",
+                        $message,
                         $projectId,
                         $resolvedItemIds,
                         metadata: [

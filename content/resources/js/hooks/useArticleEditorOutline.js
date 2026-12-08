@@ -48,6 +48,9 @@ import { t } from '../utils/i18n';
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { flushSync } from 'react-dom';
 
+/** UI backstop above the server's ~100s interactive AI wall clock. */
+const FEATURED_SNIPPET_CLIENT_TIMEOUT_MS = 150_000;
+
 /**
  * useArticleEditorOutline - extracted from SeoArticleEditor.jsx (Task 7 mechanical
  * extraction). Mechanical move - no behavior change.
@@ -1259,6 +1262,8 @@ export default function useArticleEditorOutline({ activeBlockId, activateBlock =
         ],
     );
 
+    const featuredSnippetInsertingRef = useRef(false);
+
     const runFeaturedSnippetPromptGenerate = useCallback(async () => {
         if (!canGenerateFeaturedSnippet || featuredSnippetGenerating) {
             return;
@@ -1286,13 +1291,29 @@ export default function useArticleEditorOutline({ activeBlockId, activateBlock =
             return;
         }
 
+        // Generate only fills the modal preview (never mutates blocks). A previous preview stays
+        // visible until the new result replaces it. requestId lets late / timed-out results be ignored.
+        const requestId = `fs-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
         featuredSnippetTargetRef.current = {
             mode: 'prompt-preview',
+            requestId,
             anchorSectionId: anchorSection?.id ?? null,
             anchorLastBlockId,
         };
         setFeaturedSnippetGenerating(true);
         setArticleAutosaveLock('generate-featured-snippet', true);
+
+        const failIfStillPending = (message) => {
+            if (featuredSnippetTargetRef.current?.requestId !== requestId) {
+                return;
+            }
+            window.dispatchEvent(new CustomEvent('article-featured-snippet-failed', { detail: { message } }));
+        };
+        // Server bounds the AI call (~100s wall clock); this is the UI backstop so loading always ends.
+        const clientTimeout = window.setTimeout(
+            () => failIfStillPending(t('featured_snippet_prompt_timeout')),
+            FEATURED_SNIPPET_CLIENT_TIMEOUT_MS,
+        );
 
         try {
             await callEditArticleLivewire(
@@ -1300,24 +1321,20 @@ export default function useArticleEditorOutline({ activeBlockId, activateBlock =
                 anchorLastBlockId,
                 'after',
             );
+            // Livewire resolved without dispatching an outcome (e.g. stale server code) → end loading.
+            window.setTimeout(() => failIfStillPending(t('editor_featured_snippet_failed')), 1500);
         } catch (error) {
-            featuredSnippetTargetRef.current = null;
-            setFeaturedSnippetGenerating(false);
-            window.dispatchEvent(
-                new CustomEvent('seo-article-editor-notify', {
-                    detail: {
-                        title: t('editor_generate_featured_snippet'),
-                        body: error?.message ?? t('editor_featured_snippet_failed'),
-                        status: 'danger',
-                    },
-                }),
-            );
+            failIfStillPending(error?.message ?? t('editor_featured_snippet_failed'));
         } finally {
+            window.clearTimeout(clientTimeout);
             setArticleAutosaveLock('generate-featured-snippet', false);
         }
     }, [articleTitle, canGenerateFeaturedSnippet, featuredSnippetGenerating, focusKeyword]);
 
     const confirmFeaturedSnippetPromptInsert = useCallback(() => {
+        if (featuredSnippetInsertingRef.current || featuredSnippetGenerating) {
+            return;
+        }
         const pending = featuredSnippetTargetRef.current;
         const html = String(featuredSnippetPreviewHtml || pending?.previewHtml || '').trim();
         if (!html) {
@@ -1338,6 +1355,7 @@ export default function useArticleEditorOutline({ activeBlockId, activateBlock =
             return;
         }
 
+        featuredSnippetInsertingRef.current = true;
         featuredSnippetTargetRef.current = null;
         setFeaturedSnippetPromptOpen(false);
         setFeaturedSnippetGenerating(true);
@@ -1349,11 +1367,12 @@ export default function useArticleEditorOutline({ activeBlockId, activateBlock =
             },
             html,
         ).finally(() => {
+            featuredSnippetInsertingRef.current = false;
             setFeaturedSnippetGenerating(false);
             setFeaturedSnippetPreviewHtml('');
             markSeoStale();
         });
-    }, [featuredSnippetPreviewHtml, insertFeaturedSnippetAsNewSectionAfter, markSeoStale]);
+    }, [featuredSnippetGenerating, featuredSnippetPreviewHtml, insertFeaturedSnippetAsNewSectionAfter, markSeoStale]);
 
     const requestGenerateFeaturedSnippetAfterSection = useCallback(
         async (section) => {

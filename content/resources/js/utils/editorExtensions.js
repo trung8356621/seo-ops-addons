@@ -127,7 +127,7 @@ const SeoEditorImage = Image.extend({
  * Link mark: priority cao (outermost), spanning, attrs parse về default thống nhất
  * để text node liền kề (thường + bold) không bị serializer tách thành nhiều <a>.
  */
-const SeoEditorLink = Link.extend({
+export const SeoEditorLink = Link.extend({
     priority: 1000,
 
     spanning: true,

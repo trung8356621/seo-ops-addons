@@ -97,8 +97,8 @@ final class AiRoutingContextResolver
 
         // Short Prompt Hooks (Meta Description, Title, …): bound attempts even when
         // transport defaults to Background (sync HTTP Prompt Hook path).
-        $maxAiAttempts = ShortPromptHookExecutionBounds::capMaxAiAttempts($maxAiAttempts, $context->hookKey);
-        $maxFreeAttempts = ShortPromptHookExecutionBounds::capMaxFreeAttempts($maxFreeAttempts, $context->hookKey);
+        $maxAiAttempts = ShortPromptHookExecutionBounds::capMaxAiAttempts($maxAiAttempts, $context->boundsKey());
+        $maxFreeAttempts = ShortPromptHookExecutionBounds::capMaxFreeAttempts($maxFreeAttempts, $context->boundsKey());
 
         $policyCap = $effectivePolicy->freeAttemptCap();
         if ($policyCap !== null) {

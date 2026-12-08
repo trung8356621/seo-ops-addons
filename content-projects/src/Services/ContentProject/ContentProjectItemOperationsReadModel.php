@@ -26,6 +26,7 @@ use Omnichannel\Addons\ContentProjects\Support\ContentProject\ContentProjectInRe
 use Omnichannel\Addons\ContentProjects\Support\ContentProject\ContentProjectLifecycle;
 use Omnichannel\Addons\ContentProjects\Support\ContentProject\ContentProjectEditorialEvidenceLoader;
 use Omnichannel\Addons\ContentProjects\Support\ContentProject\ContentProjectEditorialStatus;
+use Omnichannel\Addons\ContentProjects\Support\ContentProject\ContentProjectPublishingQueueListIndex;
 use Omnichannel\Addons\ContentProjects\Support\ContentProject\ContentProjectOpsStateClassifier;
 use Omnichannel\Addons\ContentProjects\Support\ContentProject\ContentProjectPublishedEvidence;
 use Omnichannel\Addons\ContentProjects\Support\ContentProject\ContentProjectRecentlyCompletedDefinition;
@@ -251,7 +252,8 @@ final class ContentProjectItemOperationsReadModel
             ->inPublishingQueue()
             ->count();
         $stats['working_set'] = $workingSetCount;
-        $stats['publishing_queue'] = $publishingQueueCount;
+        // Same definition as the Projects list "Publishing Queue" column (distinct articles).
+        $stats['publishing_queue'] = ContentProjectPublishingQueueListIndex::countsByProject([$projectId])[$projectId] ?? 0;
         $stats['total_items'] = $workingSetCount + $publishingQueueCount;
 
         // Editorial counters: one status per item over the list scope (working set; Content

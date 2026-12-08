@@ -6,7 +6,6 @@ import {
     AlignRight,
     Bold,
     Italic,
-    Link as LinkIcon,
     Plus,
     Minus,
     Rows3,
@@ -66,6 +65,8 @@ function safeSetTableContent(editor, html) {
 
 /**
  * Dedicated TipTap Table Editor — Save/Cancel only; does not mutate parent until Save.
+ * Table content / format / structure only: links are inserted, edited and removed on the Table Block itself
+ * (outside this modal). Existing links stay in the schema so open → Save never drops them.
  */
 export default function TableEditorModal({ open, html, onClose, onSave }) {
     const initialHtml = useMemo(() => normalizeTableEditorHtml(html), [html]);
@@ -129,23 +130,6 @@ export default function TableEditorModal({ open, html, onClose, onSave }) {
         onSave?.(withPrimaryTableAttr(table, wasPrimary));
     };
 
-    const setLink = () => {
-        if (!editor) {
-            return;
-        }
-        const previous = editor.getAttributes('link').href || '';
-        const url = window.prompt(t('table_editor_link_prompt'), previous);
-        if (url === null) {
-            return;
-        }
-        const trimmed = String(url).trim();
-        if (trimmed === '') {
-            editor.chain().focus().extendMarkRange('link').unsetLink().run();
-            return;
-        }
-        editor.chain().focus().extendMarkRange('link').setLink({ href: trimmed }).run();
-    };
-
     return (
         <div className="seo-table-manager-modal" role="dialog" aria-modal="true">
             <div className="seo-table-manager-modal__backdrop" onClick={onClose} />
@@ -169,9 +153,6 @@ export default function TableEditorModal({ open, html, onClose, onSave }) {
                         onClick={() => editor?.chain().focus().toggleItalic().run()}
                     >
                         <Italic size={15} />
-                    </ToolbarButton>
-                    <ToolbarButton title={t('table_editor_link_prompt')} active={editor?.isActive('link')} onClick={setLink}>
-                        <LinkIcon size={15} />
                     </ToolbarButton>
                     <span className="seo-table-editor-toolbar__sep" />
                     <ToolbarButton

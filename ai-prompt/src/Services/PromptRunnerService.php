@@ -2266,7 +2266,9 @@ class PromptRunnerService
             'hook_key' => $hookKey,
             'structured_output' => filter_var($routeVariables['_structured_output'] ?? false, FILTER_VALIDATE_BOOL),
             'structured_strategy' => (string) ($routeVariables['_structured_strategy'] ?? ''),
-        ], \Omnichannel\Addons\AiPrompt\Support\ShortPromptHookExecutionBounds::providerOptions($hookKey));
+        ], \Omnichannel\Addons\AiPrompt\Support\ShortPromptHookExecutionBounds::providerOptions(
+            $this->executionBoundsKey($hookKey, $routeVariables) ?? $hookKey,
+        ));
         $callOptions = $this->withProviderChatOptions($callOptions, $routeVariables, $compiled);
 
         [$output, $usage] = $this->callProvider(
@@ -2645,7 +2647,8 @@ PROMPT;
             variables: $variables,
         );
 
-        $isShortHook = ShortPromptHookExecutionBounds::matches($hookKey !== '' ? $hookKey : null);
+        $boundsKey = $this->executionBoundsKey($hookKey, $variables);
+        $isShortHook = $boundsKey !== null;
 
         return new AiRoutingContext(
             userId: app(AiRoutingOwnerResolver::class)->resolve(
@@ -2691,7 +2694,25 @@ PROMPT;
                 : (isset($variables['attempt']) && is_numeric($variables['attempt']) ? (int) $variables['attempt'] : null),
             executionTransport: $isShortHook ? AiExecutionTransport::Interactive : null,
             explicitConnectionId: $explicitConnectionId > 0 ? $explicitConnectionId : null,
+            executionBoundsKey: $boundsKey,
         );
+    }
+
+    /**
+     * Short interactive bounds key: the prompt hook when it is a short hook, else an explicit
+     * `_execution_bounds_key` (editor callers whose Settings-bound prompt has no hook_key).
+     * Bounds only — hook-keyed output budget / validation stay on the real hook key.
+     *
+     * @param  array<string, mixed>  $variables
+     */
+    private function executionBoundsKey(string $hookKey, array $variables): ?string
+    {
+        if ($hookKey !== '' && ShortPromptHookExecutionBounds::matches($hookKey)) {
+            return $hookKey;
+        }
+        $explicit = trim((string) ($variables['_execution_bounds_key'] ?? ''));
+
+        return $explicit !== '' && ShortPromptHookExecutionBounds::matches($explicit) ? $explicit : null;
     }
 
     /**
