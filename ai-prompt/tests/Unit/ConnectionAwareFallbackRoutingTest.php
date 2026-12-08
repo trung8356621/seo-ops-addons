@@ -34,6 +34,7 @@ use Omnichannel\Addons\AiPrompt\Support\AiModelArea;
 use Omnichannel\Addons\AiPrompt\Support\AiModelCapability;
 use Omnichannel\Addons\AiPrompt\Support\AiRuntimeHealthStatus;
 use Omnichannel\Addons\AiPrompt\Support\ApiConnectionProviders;
+use Omnichannel\Addons\AiPrompt\Support\ShortPromptHookExecutionBounds;
 use Omnichannel\Addons\Seo\Support\AiModelCategory;
 use Tests\TestCase;
 
@@ -151,6 +152,12 @@ final class ConnectionAwareFallbackRoutingTest extends TestCase
             $table->timestamps();
         });
         WpOption::clearRequestCache();
+        // Process-static per-connection state is keyed by connection id, which restarts at 1 per test.
+        AiRuntimeHealthService::clearSuppressedFreeLanes();
+        AiRuntimeHealthService::clearProfilePaidBudgetBlocks();
+        AiRuntimeHealthService::clearHeldConnectionProbes();
+        \Omnichannel\Addons\AiPrompt\Services\RouteCapacity\AiProviderBalanceSnapshotCache::clear();
+        \Omnichannel\Addons\AiPrompt\Services\OpenRouterFreePoolHealthService::clearProbeOwners();
 
         $this->priorities = new AiModelPriorityService();
         $registry = new ModelCapabilityRegistry();
@@ -720,6 +727,238 @@ final class ConnectionAwareFallbackRoutingTest extends TestCase
     /**
      * @param  list<array{0: string, 1: string, 2: list<string>}>  $providers
      */
+    // --- Transport timeout / connect failover (SEO-OPS AI Provider Failover 2026-12-08) ---
+
+    public function test_openrouter_timeout_fails_over_to_other_connection_without_same_connection_retry(): void
+    {
+        $this->seedTwoOpenRouterConnections(90, ['or/a', 'or/b', 'or/c'], ['or2/x']);
+        $calls = [];
+        [$output, , , , , $attempts] = $this->router->executeWithProfile(
+            AiExecutionProfile::TextReasoning->value,
+            new AiRoutingContext(userId: 90, hookKey: 'article.outline.structure.generate'),
+            function ($candidate) use (&$calls): array {
+                $calls[] = $candidate->model;
+                if (str_starts_with($candidate->model, 'or/')) {
+                    throw new PromptRunException('cURL error 28: Operation timed out after 70001 milliseconds with 0 bytes received');
+                }
+
+                return ['ok-'.$candidate->model, null];
+            },
+        );
+        $this->assertSame('ok-or2/x', $output);
+        // One provider call on the timed-out connection, then failover — no or/b, or/c HTTP waits.
+        $this->assertSame(['or/a', 'or2/x'], $calls);
+        $skips = array_values(array_filter(
+            $attempts,
+            static fn (array $row): bool => ($row['skip_reason'] ?? '') === 'connection_transport_timeout',
+        ));
+        $this->assertCount(2, $skips);
+    }
+
+    public function test_timeout_on_only_connection_still_tries_sibling_models(): void
+    {
+        $this->seedTwoOpenRouterConnections(91, ['or/a', 'or/b'], []);
+        $calls = [];
+        [$output] = $this->router->executeWithProfile(
+            AiExecutionProfile::TextReasoning->value,
+            new AiRoutingContext(userId: 91, hookKey: 'article.outline.structure.generate'),
+            function ($candidate) use (&$calls): array {
+                $calls[] = $candidate->model;
+                if ($candidate->model === 'or/a') {
+                    throw new PromptRunException('cURL error 28: Operation timed out after 70001 milliseconds with 0 bytes received');
+                }
+
+                return ['ok', null];
+            },
+        );
+        $this->assertSame('ok', $output);
+        $this->assertSame(['or/a', 'or/b'], $calls);
+    }
+
+    public function test_connect_failure_cools_connection_and_recovers_after_cooldown(): void
+    {
+        $this->seedTwoOpenRouterConnections(92, ['or/a', 'or/b'], ['or2/x']);
+        $calls = [];
+        [$output] = $this->router->executeWithProfile(
+            AiExecutionProfile::TextReasoning->value,
+            new AiRoutingContext(userId: 92, hookKey: 'article.outline.structure.generate'),
+            function ($candidate) use (&$calls): array {
+                $calls[] = $candidate->model;
+                if (str_starts_with($candidate->model, 'or/')) {
+                    throw new PromptRunException('cURL error 7: Failed to connect to openrouter.ai port 443: Connection refused');
+                }
+
+                return ['ok', null];
+            },
+        );
+        $this->assertSame('ok', $output);
+        $this->assertSame(['or/a', 'or2/x'], $calls);
+
+        $orConnectionId = $this->connectionIdFor(92, 'or/a');
+        $row = $this->connectionHealthRow(92, $orConnectionId);
+        $this->assertNotNull($row);
+        $this->assertNotSame(AiRuntimeHealthStatus::ConnectionLocked->value, $row->health_status);
+        $this->assertFalse((bool) $row->manual_unlock_required);
+        $this->assertTrue($row->cooldown_until !== null && $row->cooldown_until->isFuture());
+
+        // While cooling: no provider call to OpenRouter at all.
+        $calls = [];
+        $this->router->executeWithProfile(
+            AiExecutionProfile::TextReasoning->value,
+            new AiRoutingContext(userId: 92, hookKey: 'article.outline.structure.generate'),
+            function ($candidate) use (&$calls): array {
+                $calls[] = $candidate->model;
+
+                return ['ok', null];
+            },
+        );
+        $this->assertSame(['or2/x'], $calls);
+
+        // After cooldown expiry: half-open probe reopens OpenRouter; success heals it (no permanent disable).
+        $row->cooldown_until = now()->subSecond();
+        $row->save();
+        $calls = [];
+        $this->router->executeWithProfile(
+            AiExecutionProfile::TextReasoning->value,
+            new AiRoutingContext(userId: 92, hookKey: 'article.outline.structure.generate'),
+            function ($candidate) use (&$calls): array {
+                $calls[] = $candidate->model;
+
+                return ['ok', null];
+            },
+        );
+        $this->assertSame(['or/a'], $calls);
+        $this->assertSame(AiRuntimeHealthStatus::Healthy->value, $this->connectionHealthRow(92, $orConnectionId)?->health_status);
+    }
+
+    public function test_repeated_timeouts_escalate_to_bounded_connection_cooldown(): void
+    {
+        $this->seedTwoOpenRouterConnections(93, ['or/a', 'or/b', 'or/c'], ['or2/x']);
+        $timeoutExecutor = function (array &$calls): \Closure {
+            return function ($candidate) use (&$calls): array {
+                $calls[] = $candidate->model;
+                if (str_starts_with($candidate->model, 'or/')) {
+                    throw new PromptRunException('cURL error 28: Operation timed out after 70001 milliseconds with 0 bytes received');
+                }
+
+                return ['ok', null];
+            };
+        };
+        $context = new AiRoutingContext(userId: 93, hookKey: 'article.outline.structure.generate');
+
+        $calls1 = [];
+        $this->router->executeWithProfile(AiExecutionProfile::TextReasoning->value, $context, $timeoutExecutor($calls1));
+        $this->assertSame(['or/a', 'or2/x'], $calls1);
+
+        // 2nd execution: or/a on model cooldown, or/b times out → connection threshold reached.
+        $calls2 = [];
+        $this->router->executeWithProfile(AiExecutionProfile::TextReasoning->value, $context, $timeoutExecutor($calls2));
+        $this->assertSame(['or/b', 'or2/x'], $calls2);
+
+        $row = $this->connectionHealthRow(93, $this->connectionIdFor(93, 'or/a'));
+        $this->assertTrue($row?->cooldown_until !== null && $row->cooldown_until->isFuture());
+        $this->assertLessThanOrEqual(
+            AiRuntimeHealthService::COOLDOWN_MINUTES * 60 + 5,
+            now()->diffInSeconds($row->cooldown_until),
+        );
+        $this->assertNotSame(AiRuntimeHealthStatus::ConnectionLocked->value, $row->health_status);
+
+        // 3rd execution: OpenRouter is not selected again while cooling — straight to the alternative.
+        $calls3 = [];
+        $this->router->executeWithProfile(AiExecutionProfile::TextReasoning->value, $context, $timeoutExecutor($calls3));
+        $this->assertSame(['or2/x'], $calls3);
+    }
+
+    public function test_all_connections_failing_ends_with_bounded_attempts_and_user_message(): void
+    {
+        $this->seedTwoOpenRouterConnections(94, ['or/a', 'or/b', 'or/c'], ['or2/x', 'or2/y']);
+        $calls = [];
+        try {
+            $this->router->executeWithProfile(
+                AiExecutionProfile::TextReasoning->value,
+                new AiRoutingContext(userId: 94, hookKey: 'article.outline.structure.generate'),
+                function ($candidate) use (&$calls): array {
+                    $calls[] = $candidate->model;
+                    throw new PromptRunException('cURL error 28: Operation timed out after 70001 milliseconds with 0 bytes received');
+                },
+            );
+            $this->fail('Expected AiRoutesExhaustedException');
+        } catch (AiRoutesExhaustedException $exception) {
+            $this->assertNotSame('', trim($exception->userMessage()));
+        }
+        // or/a once, then OpenRouter B; the timed-out OpenRouter B is the last connection so its sibling is still tried.
+        $this->assertSame(['or/a', 'or2/x', 'or2/y'], $calls);
+        $this->assertSame(count($calls), count(array_unique($calls)), 'no physical route retried twice');
+    }
+
+    public function test_execution_bounds_key_caps_attempts_and_binds_wall_clock(): void
+    {
+        $this->seedTwoOpenRouterConnections(95, ['or/a', 'or/b', 'or/c', 'or/d', 'or/e'], []);
+        $calls = [];
+        $timeouts = [];
+        $deadlines = [];
+        $started = microtime(true);
+        try {
+            $this->router->executeWithProfile(
+                AiExecutionProfile::TextReasoning->value,
+                // Same bounded context PromptRunnerService builds for `_execution_bounds_key`.
+                new AiRoutingContext(
+                    userId: 95,
+                    maxAiAttempts: ShortPromptHookExecutionBounds::MAX_AI_ATTEMPTS,
+                    maxFreeAttempts: ShortPromptHookExecutionBounds::MAX_FREE_ATTEMPTS,
+                    executionBoundsKey: 'article.featured_snippet.generate',
+                ),
+                function ($candidate) use (&$calls, &$timeouts): array {
+                    $calls[] = $candidate->model;
+                    $timeouts[] = ShortPromptHookExecutionBounds::providerOptions('article.featured_snippet.generate')['http_timeout_seconds'] ?? null;
+                    $deadlines[] = ShortPromptHookExecutionBounds::activeDeadline();
+                    throw new PromptRunException('Provider API error (503): temporarily unavailable', 503);
+                },
+            );
+            $this->fail('Expected AiRoutesExhaustedException');
+        } catch (AiRoutesExhaustedException) {
+        }
+        $this->assertLessThanOrEqual(ShortPromptHookExecutionBounds::MAX_AI_ATTEMPTS, count($calls));
+        foreach ($timeouts as $timeout) {
+            $this->assertNotNull($timeout);
+            $this->assertLessThanOrEqual(ShortPromptHookExecutionBounds::HTTP_TIMEOUT_SECONDS, $timeout);
+        }
+        foreach ($deadlines as $deadline) {
+            $this->assertNotNull($deadline, 'wall clock bound via executionBoundsKey');
+            $this->assertLessThanOrEqual($started + ShortPromptHookExecutionBounds::TOTAL_WALL_CLOCK_SECONDS + 1, $deadline);
+        }
+        $this->assertNull(ShortPromptHookExecutionBounds::activeDeadline(), 'deadline cleared after execution');
+    }
+
+    public function test_runner_execution_bounds_key_only_for_short_hooks(): void
+    {
+        $runner = (new \ReflectionClass(\Omnichannel\Addons\AiPrompt\Services\PromptRunnerService::class))->newInstanceWithoutConstructor();
+        $method = new \ReflectionMethod($runner, 'executionBoundsKey');
+        $this->assertSame('article.featured_snippet.generate', $method->invoke($runner, '', ['_execution_bounds_key' => 'article.featured_snippet.generate']));
+        $this->assertSame('article.faq.generate', $method->invoke($runner, 'article.faq.generate', []));
+        $this->assertNull($method->invoke($runner, '', []));
+        $this->assertNull($method->invoke($runner, '', ['_execution_bounds_key' => 'article.content.generate']));
+    }
+
+    private function connectionIdFor(int $userId, string $model): int
+    {
+        foreach ($this->targets->eligibleCandidates($userId, AiExecutionProfile::TextReasoning, new AiRoutingContext(userId: $userId)) as $cand) {
+            if ($cand->model === $model) {
+                return (int) $cand->connection->id;
+            }
+        }
+        $this->fail('No candidate for '.$model);
+    }
+
+    private function connectionHealthRow(int $userId, int $connectionId): ?AiRuntimeHealthState
+    {
+        return AiRuntimeHealthState::query()
+            ->where('user_id', $userId)
+            ->where('subject_type', AiRuntimeHealthState::SUBJECT_CONNECTION)
+            ->where('subject_id', $connectionId)
+            ->first();
+    }
+
     private function seedPriorityProviders(int $userId, array $providers): void
     {
         $ids = [];

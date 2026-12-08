@@ -183,6 +183,43 @@ final class AiProviderFailureClassifierTest extends TestCase
         $this->assertSame('transport', $decision->failureStage);
     }
 
+    public function test_response_timeout_is_model_scoped_transport_timeout(): void
+    {
+        $decision = $this->classifier->classify(new PromptRunException(
+            'cURL error 28: Operation timed out after 70001 milliseconds with 0 bytes received',
+        ));
+        $this->assertSame(AiFailureClass::TransientProvider, $decision->category);
+        $this->assertSame(\Omnichannel\Addons\AiPrompt\Support\AiFailureScope::Model, $decision->scope);
+        $this->assertSame(AiProviderFailureClassifier::TRANSPORT_TIMEOUT_CODE, $decision->errorCode);
+        $this->assertFalse($decision->lockConnection);
+        $this->assertTrue($decision->fallbackAllowed());
+    }
+
+    public function test_connect_failure_is_connection_scoped_soft_cooldown(): void
+    {
+        foreach ([
+            'cURL error 7: Failed to connect to openrouter.ai port 443: Connection refused',
+            'cURL error 6: Could not resolve host: openrouter.ai',
+            'cURL error 28: Connection timed out after 10001 milliseconds',
+            'cURL error 35: OpenSSL SSL_connect: SSL_ERROR_SYSCALL',
+        ] as $message) {
+            $decision = $this->classifier->classify(new PromptRunException($message));
+            $this->assertSame(\Omnichannel\Addons\AiPrompt\Support\AiFailureScope::Connection, $decision->scope, $message);
+            $this->assertSame('transport_connect', $decision->errorCode, $message);
+            $this->assertTrue($decision->applyCooldown, $message);
+            $this->assertFalse($decision->lockConnection, $message);
+            $this->assertFalse($decision->manualUnlockRequired, $message);
+            $this->assertTrue($decision->fallbackAllowed(), $message);
+        }
+    }
+
+    public function test_http_503_with_response_stays_model_scoped(): void
+    {
+        $decision = $this->classifier->classify(new PromptRunException('Provider API error (503): timeout upstream', 503));
+        $this->assertSame(\Omnichannel\Addons\AiPrompt\Support\AiFailureScope::Model, $decision->scope);
+        $this->assertNotSame(AiProviderFailureClassifier::TRANSPORT_TIMEOUT_CODE, $decision->errorCode);
+    }
+
     public function test_system_error_stops_immediately(): void
     {
         $decision = $this->classifier->classify(new TypeError('Cannot access offset'));

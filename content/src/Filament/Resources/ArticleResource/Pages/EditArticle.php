@@ -5637,11 +5637,10 @@ class EditArticle extends SeoEditRecord
     public function generateFeaturedSnippetFromEditor(string $refBlockId, string $position = 'after'): void
     {
         if (! $this->canGenerateFeaturedSnippet()) {
-            Notification::make()
-                ->title(__('seo-content-ai::filament.article_edit.featured_snippet_generate_failed'))
-                ->body(__('seo-content-ai::filament.article_edit.featured_snippet_generate_no_prompt'))
-                ->warning()
-                ->send();
+            $this->failFeaturedSnippetGeneration(
+                __('seo-content-ai::filament.article_edit.featured_snippet_generate_no_prompt'),
+                warning: true,
+            );
 
             return;
         }
@@ -5649,11 +5648,15 @@ class EditArticle extends SeoEditRecord
         try {
             $html = app(ArticleFeaturedSnippetGeneratorService::class)->generate($this->record);
         } catch (\InvalidArgumentException $exception) {
-            Notification::make()
-                ->title(__('seo-content-ai::filament.article_edit.featured_snippet_generate_failed'))
-                ->body($exception->getMessage())
-                ->danger()
-                ->send();
+            $this->failFeaturedSnippetGeneration($exception->getMessage());
+
+            return;
+        } catch (\Throwable $exception) {
+            // Never leave the editor modal waiting: every exit dispatches a terminal event.
+            report($exception);
+            $this->failFeaturedSnippetGeneration(
+                __('seo-content-ai::filament.article_edit.featured_snippet_generate_failed'),
+            );
 
             return;
         }
@@ -5669,6 +5672,19 @@ class EditArticle extends SeoEditRecord
             ->title(__('seo-content-ai::filament.article_edit.featured_snippet_generate_success'))
             ->success()
             ->send();
+    }
+
+    /**
+     * Terminal failure for the editor Featured Snippet generate call (modal leaves loading state).
+     */
+    private function failFeaturedSnippetGeneration(string $message, bool $warning = false): void
+    {
+        $this->dispatch('article-featured-snippet-failed', message: $message);
+
+        $notification = Notification::make()
+            ->title(__('seo-content-ai::filament.article_edit.featured_snippet_generate_failed'))
+            ->body($message);
+        ($warning ? $notification->warning() : $notification->danger())->send();
     }
 
     /**

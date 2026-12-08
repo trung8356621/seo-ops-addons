@@ -33,6 +33,8 @@ use Throwable;
  */
 final class AiProviderFailureClassifier
 {
+    public const TRANSPORT_TIMEOUT_CODE = 'transport_timeout';
+
     /**
      * @param  array<string, mixed>  $context
      */
@@ -359,6 +361,44 @@ final class AiProviderFailureClassifier
                 requestSent: true,
                 responseReceived: true,
             );
+        }
+
+        // Transport failure with NO HTTP response. Connect-phase failures (DNS / refused / TLS /
+        // connect timeout) mean the connection endpoint itself is unreachable → connection-scoped
+        // bounded cooldown (half-open probe recovery, never a hard lock). A response timeout stays
+        // model-scoped (one slow upstream model on a relay must not cool the whole key), but carries
+        // errorCode transport_timeout so the router can prefer another connection in-execution and
+        // health can escalate repeated timeouts to a bounded connection cooldown.
+        if ($httpStatus === 0) {
+            $transport = $this->transportFailureKind($exception, $lower);
+            if ($transport === 'connect') {
+                return $this->allow(
+                    category: AiFailureClass::TransientProvider,
+                    scope: AiFailureScope::Connection,
+                    safeMessage: 'Provider connection unreachable (network / DNS / TLS).',
+                    errorCode: 'transport_connect',
+                    healthStatus: AiRuntimeHealthStatus::Degraded,
+                    applyCooldown: true,
+                    failureStage: 'transport',
+                    providerErrorCode: $providerCode,
+                    requestSent: false,
+                    responseReceived: false,
+                );
+            }
+            if ($transport === 'timeout') {
+                return $this->allow(
+                    category: AiFailureClass::TransientProvider,
+                    scope: AiFailureScope::Model,
+                    safeMessage: 'Provider request timed out without a response.',
+                    errorCode: self::TRANSPORT_TIMEOUT_CODE,
+                    healthStatus: AiRuntimeHealthStatus::Degraded,
+                    applyCooldown: true,
+                    failureStage: 'transport',
+                    providerErrorCode: $providerCode,
+                    requestSent: true,
+                    responseReceived: false,
+                );
+            }
         }
 
         if ($this->matchesTransientProvider($httpStatus, $lower, $providerCode)
@@ -724,6 +764,47 @@ final class AiProviderFailureClassifier
         }
 
         return false;
+    }
+
+    /**
+     * 'connect' | 'timeout' | null for a failure that produced no HTTP response.
+     */
+    private function transportFailureKind(Throwable $exception, string $lower): ?string
+    {
+        $isTransportException = $exception instanceof \Illuminate\Http\Client\ConnectionException
+            || $exception->getPrevious() instanceof \Illuminate\Http\Client\ConnectionException
+            || str_contains($lower, 'curl error');
+
+        foreach ([
+            'could not resolve host',
+            'resolving timed out',
+            'connection refused',
+            'failed to connect',
+            "couldn't connect",
+            'connection timed out',
+            'network is unreachable',
+            'no route to host',
+            'ssl connect error',
+            'ssl certificate problem',
+            'tls handshake',
+            'curl error 6:',
+            'curl error 7:',
+            'curl error 35:',
+            'curl error 60:',
+        ] as $needle) {
+            if (str_contains($lower, $needle)) {
+                return 'connect';
+            }
+        }
+
+        if (str_contains($lower, 'operation timed out')
+            || str_contains($lower, 'curl error 28')
+            || ($isTransportException && (str_contains($lower, 'timed out') || str_contains($lower, 'timeout')))
+        ) {
+            return 'timeout';
+        }
+
+        return null;
     }
 
     private function matchesTransientProvider(int $httpStatus, string $lower, ?string $providerCode): bool

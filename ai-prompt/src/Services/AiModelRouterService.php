@@ -501,9 +501,7 @@ final class AiModelRouterService implements \Omnichannel\Addons\AiPrompt\Contrac
         $candidatesTried = 0;
         $candidatesSkipped = 0;
         $lastException = null;
-        $shortHookDeadline = ShortPromptHookExecutionBounds::wallClockDeadline(
-            $enrichedContext->hookKey !== null ? (string) $enrichedContext->hookKey : null,
-        );
+        $shortHookDeadline = ShortPromptHookExecutionBounds::wallClockDeadline($enrichedContext->boundsKey());
         // Cap each provider HTTP call by remaining short-hook wall budget (not only between attempts).
         ShortPromptHookExecutionBounds::bindDeadline($shortHookDeadline);
         try {
@@ -540,6 +538,9 @@ final class AiModelRouterService implements \Omnichannel\Addons\AiPrompt\Contrac
         $suppressedFreeLanes = [];
         /** @var array<string, true> physical routes already attempted this execution */
         $attemptedPhysicalRoutes = [];
+        /** @var array<int, true> connections that timed out without a response this execution —
+         *  their remaining routes are skipped while another connection still has an attemptable route */
+        $transportTimedOutConnections = [];
         /** After OUTPUT_TRUNCATED, skip remaining free candidates and prefer paid physical routes.
          *  Invalid in FreeOnly — remaining free candidates must still be attempted. */
         $preferPaidAfterOutputTruncation = false;
@@ -643,6 +644,33 @@ final class AiModelRouterService implements \Omnichannel\Addons\AiPrompt\Contrac
                     $candidateIndex,
                     'skipped',
                     'free_lane_suppressed',
+                    null,
+                    array_merge(
+                        $laneMeta(),
+                        array_filter($budgetMeta(), static fn (mixed $v): bool => $v !== null && $v !== ''),
+                        $this->siblingRouteMeta($candidates, $index, $suppressedConnections, $suppressedPaidLanes, $attemptedPhysicalRoutes, $suppressedFreeLanes),
+                    ),
+                );
+                continue;
+            }
+
+            if (isset($transportTimedOutConnections[$connectionId])
+                && $this->hasLaterAttemptableOtherConnection(
+                    $userId,
+                    $candidates,
+                    $index,
+                    $health,
+                    $suppressedConnections + $transportTimedOutConnections,
+                    $suppressedPaidLanes,
+                    $suppressedFreeLanes,
+                )
+            ) {
+                $candidatesSkipped++;
+                $routingAttempts[] = $this->attemptLog(
+                    $candidate,
+                    $candidateIndex,
+                    'skipped',
+                    'connection_transport_timeout',
                     null,
                     array_merge(
                         $laneMeta(),
@@ -994,6 +1022,9 @@ final class AiModelRouterService implements \Omnichannel\Addons\AiPrompt\Contrac
                     $healthMutation = 'request_invalid';
                 } elseif ($decision->applyCooldown && $decision->scope === AiFailureScope::Model) {
                     $healthMutation = 'model_cooldown';
+                }
+                if ($decision->errorCode === AiProviderFailureClassifier::TRANSPORT_TIMEOUT_CODE) {
+                    $transportTimedOutConnections[$connectionId] = true;
                 }
 
                 if ($exception instanceof \Omnichannel\Addons\AiPrompt\PromptHooks\Exceptions\OutputTruncated
@@ -1360,6 +1391,44 @@ final class AiModelRouterService implements \Omnichannel\Addons\AiPrompt\Contrac
      * @param  array<int, true>  $suppressedConnections
      * @param  array<int, true>  $suppressedPaidLanes
      */
+    /**
+     * True when a later candidate on a connection not in $excludedConnections is still attemptable.
+     *
+     * @param  list<RoutedAiCandidate>  $candidates
+     * @param  array<int, true>  $excludedConnections
+     * @param  array<int, true>  $suppressedPaidLanes
+     * @param  array<int, true>  $suppressedFreeLanes
+     */
+    private function hasLaterAttemptableOtherConnection(
+        int $userId,
+        array $candidates,
+        int $currentIndex,
+        AiRuntimeHealthService $health,
+        array $excludedConnections,
+        array $suppressedPaidLanes,
+        array $suppressedFreeLanes,
+    ): bool {
+        foreach ($candidates as $index => $candidate) {
+            if ($index <= $currentIndex) {
+                continue;
+            }
+            $connectionId = (int) $candidate->connection->id;
+            if (isset($excludedConnections[$connectionId])) {
+                continue;
+            }
+            if ($candidate->isFree ? isset($suppressedFreeLanes[$connectionId]) : isset($suppressedPaidLanes[$connectionId])) {
+                continue;
+            }
+            if ($health->skipReason($userId, $candidate) !== null) {
+                continue;
+            }
+
+            return true;
+        }
+
+        return false;
+    }
+
     private function hasRemainingAttemptableNonFree(
         int $userId,
         array $candidates,

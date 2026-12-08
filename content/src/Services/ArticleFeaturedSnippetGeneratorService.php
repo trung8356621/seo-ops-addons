@@ -30,6 +30,8 @@ use Illuminate\Support\Str;
  */
 final class ArticleFeaturedSnippetGeneratorService
 {
+    public const EXECUTION_BOUNDS_KEY = 'article.featured_snippet.generate';
+
     public function __construct(
         private readonly SeoCreateArticleSettingsService $workflowSettings,
         private readonly SeoPromptSettingsService $promptSettings,
@@ -44,11 +46,17 @@ final class ArticleFeaturedSnippetGeneratorService
     {
         $prompt = $this->resolvePrompt();
         $variables = $this->buildPromptVariables($article);
+        // Interactive editor call: bounded wall clock / per-attempt timeout / attempts (same bounds as
+        // the article.featured_snippet.generate hook). Bounds only — the Settings-bound prompt's own
+        // hook key, output budget and validation are unchanged.
+        $variables['_execution_bounds_key'] = self::EXECUTION_BOUNDS_KEY;
 
         try {
             $result = $this->promptRunner->run($prompt, $variables);
         } catch (PromptRunException $exception) {
-            throw new \InvalidArgumentException($exception->getMessage(), 0, $exception);
+            $this->linkFailedPromptResult($article, $prompt, $exception);
+
+            throw new \InvalidArgumentException($exception->userMessage(), 0, $exception);
         }
 
         $this->linkPromptResultToArticle($article, $prompt, $result);
@@ -146,6 +154,18 @@ final class ArticleFeaturedSnippetGeneratorService
         }
 
         return $prompt;
+    }
+
+    private function linkFailedPromptResult(SeoArticle $article, SeoPrompt $prompt, PromptRunException $exception): void
+    {
+        $resultId = (int) ($exception->context['prompt_result_id'] ?? 0);
+        if ($resultId <= 0) {
+            return;
+        }
+        $result = PromptResult::query()->find($resultId);
+        if ($result instanceof PromptResult) {
+            $this->linkPromptResultToArticle($article, $prompt, $result);
+        }
     }
 
     private function linkPromptResultToArticle(SeoArticle $article, SeoPrompt $prompt, PromptResult $result): void
