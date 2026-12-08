@@ -142,7 +142,9 @@ final class ArticleEditorInlineWhitespaceRoundTripRegressionTest extends TestCas
             (string) (new ReflectionClass(ArticleEditorDocumentWriter::class))->getFileName(),
         );
         self::assertStringContainsString('hasInlineWhitespaceCorruption', $writerSource);
-        self::assertStringContainsString('body_html_repaired', $writerSource);
+        // Load never rewrites glued boundaries any more (owner decision 2026-12-08): detection + log only.
+        self::assertStringNotContainsString('body_html_repaired', $writerSource);
+        self::assertStringContainsString('bootstrap_inline_whitespace_suspect', $writerSource);
         self::assertStringContainsString('InlineMarkBoundaryWhitespace', $writerSource);
 
         $method = new ReflectionMethod(ArticleEditorDocumentWriter::class, 'hasInlineWhitespaceCorruption');

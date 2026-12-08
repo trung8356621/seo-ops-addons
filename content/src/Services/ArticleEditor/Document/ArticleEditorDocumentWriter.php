@@ -365,34 +365,22 @@ final class ArticleEditorDocumentWriter
     }
 
     /**
-     * @return array{source: string, document: array<string, mixed>|null, body_html: string, hash: string|null, schema_version: int|null, status: string|null, inline_whitespace_repaired?: bool}
+     * Never rewrites the stored body: words glued to inline marks are only detected and logged (the client
+     * shows an informational warning). Intentional glue such as Wi<strong>Fi</strong> is valid content.
+     *
+     * @return array{source: string, document: array<string, mixed>|null, body_html: string, hash: string|null, schema_version: int|null, status: string|null}
      */
     public function resolveForBootstrap(SeoArticle $article): array
     {
-        $rawBodyHtml = (string) ($article->body ?? '');
-        $boundary = new InlineMarkBoundaryWhitespace;
-        $bodyRepair = $boundary->repairWithReport($rawBodyHtml);
-        $bodyHtml = $bodyRepair['html'];
-        $bodyWasRepaired = $bodyRepair['repaired'] === true;
+        $bodyHtml = (string) ($article->body ?? '');
         $status = $article->editor_document_status ?? null;
 
-        // Already-persisted glue in body: force HTML path with repaired markup so client can recover.
-        if ($bodyWasRepaired) {
-            RuntimeLogger::info('seo.editor.bootstrap_inline_whitespace_repaired', [
+        $glued = (new InlineMarkBoundaryWhitespace)->countGluedBoundaries($bodyHtml);
+        if ($glued > 0) {
+            RuntimeLogger::info('seo.editor.bootstrap_inline_whitespace_suspect', [
                 'article_id' => (int) $article->getKey(),
-                'glued_before' => $bodyRepair['glued_before'],
-                'glued_after' => $bodyRepair['glued_after'],
+                'glued_boundaries' => $glued,
             ]);
-
-            return [
-                'source' => 'body_html_repaired',
-                'document' => null,
-                'body_html' => $bodyHtml,
-                'hash' => null,
-                'schema_version' => null,
-                'status' => is_string($status) ? $status : ArticleEditorDocumentSchema::STATUS_PENDING,
-                'inline_whitespace_repaired' => true,
-            ];
         }
 
         // Empty body: never prefer stale editor_document as content SoT.
