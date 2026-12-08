@@ -30,6 +30,7 @@ final class PlanV2HydrationService
     public function __construct(
         private readonly ArticleInboundLinkGraphService $inbound,
         private readonly PlanV2AssessmentService $assessments,
+        private readonly ?PlanV2DependencyAnalysisService $dependencies = null,
     ) {}
 
     /**
@@ -56,6 +57,20 @@ final class PlanV2HydrationService
         $assessed = $this->assessments->current($siteId, array_keys($records));
         foreach ($assessed as $ref => $fields) {
             $records[$ref]['assessment'] = $fields;
+        }
+        // V0.5 WP7: authoritative dependency analysis (member keywords, articles, links, CP work, reservations).
+        $depRefs = array_values(array_filter(array_keys($records), static fn (string $r): bool => preg_match('/^(keyword|topic|article):/', $r) === 1));
+        if ($depRefs !== []) {
+            try {
+                $deps = ($this->dependencies ?? app(PlanV2DependencyAnalysisService::class))->analyze($siteId, $language, $depRefs);
+                foreach ($deps as $ref => $d) {
+                    $records[$ref]['dependencies'] = $d;
+                }
+            } catch (\Throwable $e) {
+                foreach ($depRefs as $ref) {
+                    $records[$ref]['dependencies'] = ['status' => 'unavailable', 'unknown' => ['all'], 'error' => mb_substr($e->getMessage(), 0, 200)];
+                }
+            }
         }
         foreach ($byType as $type => $ids) {
             foreach ($ids as $id) {

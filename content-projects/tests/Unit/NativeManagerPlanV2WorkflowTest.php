@@ -171,6 +171,57 @@ final class NativeManagerPlanV2WorkflowTest extends TestCase
         self::assertSame('invalid_ref', $missing['bogus']['reason']);
     }
 
+    /**
+     * V0.5 WP7: a Topic with zero directly linked articles still reports the article and internal-link dependencies
+     * of its member keywords (owner "May ba lô" case). Deduplicated, website-scoped, operation effects separate what
+     * changes from what is preserved; the complete list is available through plan-v2.dependencies.
+     */
+    public function test_v05_dependency_analysis_walks_member_keywords_and_never_reports_unknown_as_zero(): void
+    {
+        $k1 = $this->keyword('may ba lô');
+        $k2 = $this->keyword('may ba lô giá rẻ');
+        $k3 = $this->keyword('xưởng may ba lô');
+        $topic = $this->topic('May ba lô', [$k1, $k2]);
+        DB::connection('omi_seo_ai')->table('seo_topic_keywords')->insert(['site_id' => self::SITE, 'topic_id' => $topic, 'keyword_id' => $k3, 'source' => 'semantic', 'is_locked' => true, 'created_at' => now(), 'updated_at' => now()]);
+        $focus = $this->article('Bài trọng tâm', meta: ['wp_permalink' => 'https://shop.test/a/']);
+        $this->keywordMeta($k1, 'site.'.self::SITE.'.main_article_id', (string) $focus);
+        $byPhrase = $this->article('Bài dùng từ khóa', meta: ['seo_focus_keyword' => 'May Ba Lô Giá Rẻ']);
+        $linker = $this->article('Bài có link');
+        DB::connection('omi_seo_ai')->table('seo_link_maps')->insert([
+            ['source_article_id' => $linker, 'target_article_id' => $focus, 'keyword_id' => $k1, 'anchor_text' => 'may ba lô', 'link_type' => 'internal', 'created_at' => now(), 'updated_at' => now()],
+            ['source_article_id' => $linker, 'target_article_id' => $byPhrase, 'keyword_id' => $k3, 'anchor_text' => 'xưởng may ba lô', 'link_type' => 'internal', 'created_at' => now(), 'updated_at' => now()],
+        ]);
+        DB::connection('omi_seo_ai')->table('seo_article_profiles')->insert(['article_id' => $byPhrase, 'seo_score' => 41.5, 'created_at' => now(), 'updated_at' => now()]);
+        $foreign = $this->article('Khác site', site: self::OTHER_SITE, meta: ['seo_focus_keyword' => 'may ba lô']);
+
+        $key = $this->desktopKey($this->manager);
+        $r = $this->api($key)->postJson($this->url('plan-v2', 'hydrate'), ['site_id' => self::SITE, 'refs' => ['topic:'.$topic, 'keyword:'.$k1]])->assertOk();
+        $t = $r->json('records')['topic:'.$topic];
+        self::assertSame(1, $t['original']['article_count'], 'legacy count only sees the focus article');
+        $d = $t['dependencies'];
+        self::assertSame('complete', $d['status'], json_encode($d['unknown']));
+        self::assertSame(3, $d['counts']['keywords']);
+        self::assertSame(3, $d['counts']['articles'], 'focus + focus-keyword match + link source, foreign site excluded');
+        self::assertSame(2, $d['counts']['internal_links_anchor']);
+        self::assertSame(1, $d['counts']['locked_memberships']);
+        self::assertSame(1, $d['counts']['articles_with_score']);
+        $refs = array_column($d['articles'], 'ref');
+        self::assertNotContains('article:'.$foreign, $refs);
+        $rel = collect($d['articles'])->keyBy('ref');
+        self::assertContains('focus_keyword_match', $rel['article:'.$byPhrase]['relations']);
+        self::assertContains('link_target', $rel['article:'.$byPhrase]['relations']);
+        self::assertSame(41.5, $rel['article:'.$byPhrase]['seo_score']);
+        self::assertNull($rel['article:'.$linker]['seo_score'], 'missing score stays null (unavailable), never 0');
+        self::assertFalse($d['operation_effects']['topic.exclude']['content_change']);
+        self::assertSame(3, $d['operation_effects']['topic.normalize_content']['changes']['articles_needing_content_review']);
+        $k = $r->json('records')['keyword:'.$k1]['dependencies'];
+        self::assertSame(2, $k['counts']['articles']);
+        self::assertSame('topic:'.$topic, $k['keywords'][0]['membership']['topic_ref']);
+
+        $full = $this->api($key)->getJson($this->url('plan-v2', 'dependencies', ['site_id' => self::SITE, 'refs' => ['topic:'.$topic]]))->assertOk();
+        self::assertCount(3, $full->json('records')['topic:'.$topic]['articles']);
+    }
+
     // ---------------------------------------------------------------- WP7 + WP8 apply
 
     public function test_keyword_exclusion_is_website_scoped_preserves_identity_and_is_not_enriched(): void
@@ -565,6 +616,7 @@ final class NativeManagerPlanV2WorkflowTest extends TestCase
             $t->unsignedBigInteger('target_article_id')->nullable();
             $t->string('target_external_url', 2000)->nullable();
             $t->unsignedBigInteger('keyword_id')->nullable();
+            $t->string('anchor_text', 500)->nullable();
             $t->string('link_type', 32)->nullable();
             $t->string('status', 32)->nullable();
             $t->timestamps();

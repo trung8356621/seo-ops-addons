@@ -479,6 +479,11 @@ final class SeoAuditDesktopService
         $removable = [];
         $guard = new ContentProjectItemActionGuard;
         foreach (SeoProjectTask::query()->where('project_id', $draft->id)->whereIn('id', $ids)->with('article')->get() as $task) {
+            if (\Omnichannel\Addons\ContentProjects\Services\SeoProjectTaskLifecycleService::isStaleArchivedDraftRow($task)) {
+                $removable[] = (int) $task->id; // V0.5 WP2: completed by the shared archive handler (Web parity)
+
+                continue;
+            }
             try {
                 $guard->assertCan(ContentProjectItemAction::Archive, $task, $task->relationLoaded('article') ? $task->article : null);
                 $removable[] = (int) $task->id;

@@ -49,7 +49,7 @@ final class ContentPlanningWorkflowProvider implements ExternalAgentManagerWorkf
             'seo-audit.overview' => false, 'seo-audit.drafts' => false, 'seo-audit.edit' => true, 'seo-audit.review' => true,
             'seo-audit.remove' => true, 'seo-audit.publish' => true, 'seo-audit.publish-preview' => false,
             // V0.4 Plan V2: bindings + ledger, system hydration, registry apply, Quick Fix batches.
-            'plan-v2.context' => false, 'plan-v2.hydrate' => true, 'plan-v2.apply' => true,
+            'plan-v2.context' => false, 'plan-v2.dependencies' => false, 'plan-v2.hydrate' => true, 'plan-v2.apply' => true,
             // V0.4 owner corrections: Topic Group readiness + idempotent preparation (existing analysis pipeline).
             'topic-groups.status' => false, 'topic-groups.prepare' => true,
             'plan-v2.quick-fix-start' => true, 'plan-v2.quick-fix-status' => false, 'plan-v2.quick-fix-retry' => true, 'plan-v2.quick-fix-cancel' => true,
@@ -126,6 +126,9 @@ final class ContentPlanningWorkflowProvider implements ExternalAgentManagerWorkf
                 'ledger' => isset($input['ledger_key']) ? app(PlanV2ContextService::class)->ledger((int) $actor->connectionId, (string) $input['ledger_key'], $siteId) : null,
             ]),
             'plan-v2.hydrate' => $this->ok(app(PlanV2HydrationService::class)->hydrate($siteId, $lang, array_values((array) ($input['refs'] ?? [])))),
+            // V0.5 WP7: complete affected-resource list for one record (Manager inspection; same aggregation).
+            'plan-v2.dependencies' => $this->ok(['records' => app(\Omnichannel\Addons\ContentProjects\Services\PlanV2\PlanV2DependencyAnalysisService::class)
+                ->analyze($siteId, $lang, array_slice(array_values(array_map('strval', (array) ($input['refs'] ?? []))), 0, 5), 5000)]),
             'plan-v2.apply' => app(PlanV2ApplyService::class)->apply($siteId, $lang, $input, $uid),
             'plan-v2.quick-fix-start' => app(QuickFixBatchService::class)->start($siteId, $input, $uid),
             'plan-v2.quick-fix-status' => app(QuickFixBatchService::class)->status($siteIds, (string) ($input['run_ref'] ?? '')),

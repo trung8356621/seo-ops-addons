@@ -544,6 +544,49 @@ final class NativeManagerContentPlanningWorkflowTest extends TestCase
         $this->api($key)->getJson($this->url('seo-audit', 'drafts', ['domain' => (string) self::OTHER_SITE]))->assertJsonPath('total', 0);
     }
 
+    /**
+     * V0.5 WP2: removing 50+ selected Draft proposals (old rewrites without description, creates, and rows that were
+     * already archived by status but never stamped) removes all of them from the list in one Manager action, through
+     * the shared Web archive handler. Articles are never deleted; nothing outside the selection changes.
+     */
+    public function test_v05_bulk_draft_removal_clears_previously_archived_rows_and_keeps_articles(): void
+    {
+        $shared = new SeoProject;
+        $shared->forceFill(['user_id' => $this->owner->id, 'site_id' => null, 'name' => 'Draft', 'status' => SeoProject::STATUS_DRAFT, 'month' => '2026-12-01'])->save();
+        $db = DB::connection('omi_seo_ai');
+        $ids = [];
+        $articles = [];
+        for ($i = 1; $i <= 52; $i++) {
+            $article = $i % 4 === 0 ? $this->article('Rewrite source '.$i) : null;
+            if ($article) {
+                $articles[] = $article;
+            }
+            $ids[] = (int) $db->table('seo_project_tasks')->insertGetId([
+                'project_id' => $shared->id, 'site_id' => self::SITE, 'article_id' => $article, 'type' => $article ? 'rewrite' : 'create',
+                'status' => $i <= 7 ? 'archived' : 'pending', 'description' => null, 'keyword' => 'kw '.$i, 'source_key' => 'w'.$i,
+                'created_at' => now(), 'updated_at' => now()->subSeconds($i),
+            ]);
+        }
+        $keep = (int) $db->table('seo_project_tasks')->insertGetId(['project_id' => $shared->id, 'site_id' => self::SITE, 'type' => 'create', 'status' => 'pending', 'keyword' => 'not selected', 'source_key' => 'keep', 'created_at' => now(), 'updated_at' => now()]);
+
+        $key = $this->desktopKey($this->manager, [self::OTHER_SITE]);
+        $this->api($key)->getJson($this->url('seo-audit', 'drafts', ['per_page' => 100]))->assertOk()->assertJsonPath('total', 53);
+        $res = $this->api($key)->postJson($this->url('seo-audit', 'remove'), ['task_ids' => $ids]);
+        self::assertSame(200, $res->status(), json_encode($res->json(), JSON_UNESCAPED_UNICODE));
+        self::assertSame(52, $res->json('removed'), json_encode($res->json()));
+        self::assertSame([], $res->json('skipped'));
+        $after = $this->api($key)->getJson($this->url('seo-audit', 'drafts', ['per_page' => 100]))->assertOk();
+        $after->assertJsonPath('total', 1)->assertJsonPath('counts.all', 1);
+        self::assertSame($keep, (int) $after->json('rows.0.id'));
+        self::assertSame(52, (int) $db->table('seo_project_tasks')->whereIn('id', $ids)->whereNotNull('archived_at')->count());
+        self::assertSame('archived', (string) $db->table('seo_project_tasks')->where('id', $ids[0])->value('status'), 'previously archived row keeps its status');
+        foreach ($articles as $a) {
+            self::assertNotNull($db->table('articles')->where('id', $a)->whereNull('deleted_at')->first(), 'underlying article kept');
+        }
+        // Retry is harmless: nothing left to remove in the selection.
+        $this->api($key)->postJson($this->url('seo-audit', 'remove'), ['task_ids' => array_slice($ids, 0, 3)])->assertStatus(404);
+    }
+
     public function test_seo_audit_publish_preview_follows_smart_publish_and_publish_moves_exactly_the_plan(): void
     {
         $shared = new SeoProject;
@@ -868,6 +911,7 @@ final class NativeManagerContentPlanningWorkflowTest extends TestCase
             $t->unsignedBigInteger('archived_from_project_id')->nullable();
             $t->timestamp('completed_at')->nullable();
             $t->timestamp('archived_at')->nullable();
+            $t->string('status_before_archive')->nullable();
             $t->text('meta')->nullable();
             $t->timestamps();
             $t->softDeletes();
@@ -896,6 +940,18 @@ final class NativeManagerContentPlanningWorkflowTest extends TestCase
             $t->string('execution_ref', 191)->nullable();
             $t->unsignedBigInteger('created_by')->nullable();
             $t->timestamps();
+        });
+        $s->create('seo_project_task_events', function (Blueprint $t): void {
+            $t->id();
+            $t->unsignedBigInteger('project_id')->nullable();
+            $t->unsignedBigInteger('task_id')->nullable();
+            $t->unsignedBigInteger('run_id')->nullable();
+            $t->string('event', 64);
+            $t->string('from_status', 32)->nullable();
+            $t->string('to_status', 32)->nullable();
+            $t->json('payload')->nullable();
+            $t->unsignedBigInteger('created_by')->nullable();
+            $t->timestamp('created_at')->nullable();
         });
         foreach (['2026_07_13_100000_create_seo_project_archives_tables.php', '2026_07_24_140000_extend_seo_project_archives_for_project_unit.php'] as $m) {
             (require dirname(__DIR__, 2).'/database/migrations/'.$m)->up();

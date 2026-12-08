@@ -15,6 +15,7 @@ use Omnichannel\Addons\ContentProjects\Services\ContentProject\Application\Suppo
 use Omnichannel\Addons\ContentProjects\Services\ContentProject\Application\Support\ContentProjectPreviewToken;
 use Omnichannel\Addons\ContentProjects\Services\ContentProject\Application\Support\ContentProjectTenantGuard;
 use Omnichannel\Addons\ContentProjects\Services\SeoProjectArchiveService;
+use Omnichannel\Addons\ContentProjects\Services\SeoProjectTaskLifecycleService;
 use Omnichannel\Addons\ContentProjects\Services\ContentProject\SeoAudit\SeoAuditSuggestionDecisionService;
 use Omnichannel\Addons\ContentProjects\Support\ContentProject\ContentProjectItemActionGuard;
 use InvalidArgumentException;
@@ -31,6 +32,7 @@ final class ArchiveProjectItemsHandler extends AbstractPublishingHandler
         private readonly SeoProjectArchiveService $archiveService,
         private readonly SeoAuditSuggestionDecisionService $suggestionDecisions,
         private readonly ContentProjectItemActionGuard $actionGuard = new ContentProjectItemActionGuard,
+        private readonly ?SeoProjectTaskLifecycleService $lifecycle = null,
     ) {
         parent::__construct($tenantGuard, $businessLock, $previewToken);
     }
@@ -64,7 +66,10 @@ final class ArchiveProjectItemsHandler extends AbstractPublishingHandler
             }
 
             $this->tenantGuard->assertTasksBelongToProject($project, $itemIds);
-            $this->assertItemsArchivable($projectId, $itemIds);
+            // V0.5 WP2: Shared Draft rows already archived by status but never stamped (archived_at NULL) are completed
+            // instead of refused, so a Manager selection can always clear them (Web and Desktop share this handler).
+            $staleIds = $project->isDraftPlanning() ? $this->staleArchivedDraftIds($projectId, $itemIds) : [];
+            $this->assertItemsArchivable($projectId, array_values(array_diff($itemIds, $staleIds)));
 
             $fingerprint = $this->buildFingerprint($command->name(), $projectId, [
                 'item_ids' => $itemIds,
@@ -108,7 +113,7 @@ final class ArchiveProjectItemsHandler extends AbstractPublishingHandler
 
             $result = $this->businessLock->withLock(
                 $this->businessLock->projectArchive($projectId),
-                function () use ($project, $projectId, $itemIds, $command, $userId, $actor): ContentProjectActionResult {
+                function () use ($project, $projectId, $itemIds, $staleIds, $command, $userId, $actor): ContentProjectActionResult {
                     $rejectArticleIds = [];
                     $rejectFingerprints = [];
                     $recordDismissal = $command->shouldRecordSuggestionDismissal();
@@ -151,12 +156,21 @@ final class ArchiveProjectItemsHandler extends AbstractPublishingHandler
 
                     // Soft-archive planning item: sets archived_at + TaskArchived event.
                     // Without article_id there is no article workspace / WP mirror cleanup.
-                    $archiveResult = $this->archiveService->archiveTasks(
+                    $normalIds = array_values(array_diff($itemIds, $staleIds));
+                    $archiveResult = $normalIds === [] ? ['archived' => 0] : $this->archiveService->archiveTasks(
                         $project,
-                        $itemIds,
+                        $normalIds,
                         $userId,
                         $command->note,
                     );
+                    if ($staleIds !== []) {
+                        $lifecycle = $this->lifecycle ?? app(SeoProjectTaskLifecycleService::class);
+                        foreach (SeoProjectTask::query()->where('project_id', $projectId)->whereIn('id', $staleIds)->get() as $stale) {
+                            $lifecycle->completeStaleDraftArchive($stale, $userId, ['from_project_id' => $projectId]);
+                            $archiveResult['archived'] = (int) ($archiveResult['archived'] ?? 0) + 1;
+                        }
+                        $project->syncTotalTasksCounter();
+                    }
 
                     // Project-scoped rejection only — never skip_seo_audit.
                     // Global Skip archives without dismissal so Restore can Fill again.
@@ -184,6 +198,7 @@ final class ArchiveProjectItemsHandler extends AbstractPublishingHandler
                             'affected_count' => (int) ($archiveResult['archived'] ?? 0),
                             'wordpress_post_deleted' => false,
                             'remove_reason' => $command->removeReason,
+                            'completed_stale_archived' => count($staleIds),
                             'rejected_article_ids' => $rejectArticleIds,
                             'rejected_fingerprints' => array_column($rejectFingerprints, 'fingerprint'),
                         ],
@@ -197,6 +212,26 @@ final class ArchiveProjectItemsHandler extends AbstractPublishingHandler
 
             return $result;
         });
+    }
+
+    /**
+     * @param  list<int>  $itemIds
+     * @return list<int>
+     */
+    private function staleArchivedDraftIds(int $projectId, array $itemIds): array
+    {
+        if ($itemIds === []) {
+            return [];
+        }
+
+        return SeoProjectTask::query()
+            ->where('project_id', $projectId)
+            ->whereIn('id', $itemIds)
+            ->get()
+            ->filter(static fn (SeoProjectTask $t): bool => SeoProjectTaskLifecycleService::isStaleArchivedDraftRow($t))
+            ->map(static fn (SeoProjectTask $t): int => (int) $t->id)
+            ->values()
+            ->all();
     }
 
     /**

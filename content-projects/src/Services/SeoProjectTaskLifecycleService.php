@@ -43,6 +43,49 @@ final class SeoProjectTaskLifecycleService
     /**
      * @param  array<string, mixed>  $context
      */
+    /**
+     * V0.5 WP2: a Shared Draft planning row can be content-archived by status (status=archived) while archived_at
+     * was never stamped, so archive() is a no-op and the Draft list (planned() = archived_at NULL) keeps showing it.
+     * When the Manager explicitly removes such a row from the Draft, stamp archived_at to complete the existing archive.
+     * Nothing else changes: status, status_before_archive, the article and any archive mirror stay as they are.
+     */
+    public static function isStaleArchivedDraftRow(SeoProjectTask $task): bool
+    {
+        return $task->archived_at === null
+            && $task->deleted_at === null
+            && (string) $task->status === SeoProjectTaskStatus::Archived->value;
+    }
+
+    public function completeStaleDraftArchive(SeoProjectTask $task, ?int $userId = null, array $context = []): SeoProjectTask
+    {
+        return DB::connection('omi_seo_ai')->transaction(function () use ($task, $userId, $context): SeoProjectTask {
+            /** @var SeoProjectTask|null $locked */
+            $locked = SeoProjectTask::query()->whereKey((int) $task->id)->lockForUpdate()->first();
+            if (! $locked instanceof SeoProjectTask || ! self::isStaleArchivedDraftRow($locked)) {
+                return $locked ?? $task;
+            }
+            $locked->forceFill(['archived_at' => now()])->save();
+            $this->eventRecorder->record(
+                $locked,
+                SeoProjectTaskEventType::TaskArchived,
+                SeoProjectTaskStatus::Archived->value,
+                SeoProjectTaskStatus::Archived->value,
+                [
+                    'task_id' => (int) $locked->id,
+                    'article_id' => $locked->article_id !== null ? (int) $locked->article_id : null,
+                    'previous_status' => SeoProjectTaskStatus::Archived->value,
+                    'completed_stale_draft_archive' => true,
+                    'from_project_id' => isset($context['from_project_id']) ? (int) $context['from_project_id'] : null,
+                    'actor_id' => $userId,
+                ],
+                null,
+                $userId,
+            );
+
+            return $locked->fresh() ?? $locked;
+        });
+    }
+
     public function archive(
         SeoProjectTask $task,
         ?int $userId = null,
