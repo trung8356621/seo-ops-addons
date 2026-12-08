@@ -32,7 +32,7 @@ final class ContentPlanningWorkflowProvider implements ExternalAgentManagerWorkf
 
     public function workflows(): array
     {
-        return ['content-plans', 'quarantine', 'link-pool', 'seo-audit', 'plan-v2', 'topic-groups'];
+        return ['content-plans', 'quarantine', 'link-pool', 'seo-audit', 'plan-v2', 'topic-groups', 'generation'];
     }
 
     public function handle(string $workflow, string $action, string $method, array $input, ExternalAgentManagerActor $actor): array
@@ -52,6 +52,9 @@ final class ContentPlanningWorkflowProvider implements ExternalAgentManagerWorkf
             'plan-v2.context' => false, 'plan-v2.dependencies' => false, 'plan-v2.hydrate' => true, 'plan-v2.apply' => true,
             // V0.4 owner corrections: Topic Group readiness + idempotent preparation (existing analysis pipeline).
             'topic-groups.status' => false, 'topic-groups.prepare' => true,
+            // V0.5 WP9: native content execution via the External Agent article services (step-input is a read-only
+            // dry compile sent as POST because it carries the outline/vocabulary/body of the running item).
+            'generation.queue' => false, 'generation.item' => false, 'generation.step-input' => true, 'generation.submit' => true,
             'plan-v2.quick-fix-start' => true, 'plan-v2.quick-fix-status' => false, 'plan-v2.quick-fix-retry' => true, 'plan-v2.quick-fix-cancel' => true,
         ];
         if (! array_key_exists($key, $routes)) {
@@ -80,6 +83,10 @@ final class ContentPlanningWorkflowProvider implements ExternalAgentManagerWorkf
             if (! $plan instanceof SeoContentPlan) {
                 return $this->error(404, 'plan_not_found', 'Content Plan not found in your websites.');
             }
+        }
+
+        if (str_starts_with($key, 'generation.')) {
+            return $this->generation($action, $input, $actor, (int) $siteId);
         }
 
         return match ($key) {
@@ -137,6 +144,33 @@ final class ContentPlanningWorkflowProvider implements ExternalAgentManagerWorkf
             'plan-v2.quick-fix-retry' => app(QuickFixBatchService::class)->retry($siteIds, (string) ($input['run_ref'] ?? ''), $uid),
             'plan-v2.quick-fix-cancel' => app(QuickFixBatchService::class)->cancel($siteIds, (string) ($input['run_ref'] ?? '')),
         };
+    }
+
+    /**
+     * @param  array<string, mixed>  $input
+     * @return array{status: int, body: array<string, mixed>}
+     */
+    private function generation(string $action, array $input, ExternalAgentManagerActor $actor, int $siteId): array
+    {
+        $svc = app(\Omnichannel\Addons\ContentProjects\Services\ExternalAgent\NativeManagerGenerationService::class);
+        try {
+            return match ($action) {
+                'queue' => $this->ok($svc->queue($siteId, isset($input['month']) ? (string) $input['month'] : null, array_map('intval', (array) ($input['task_ids'] ?? [])), (int) ($input['limit'] ?? 200))),
+                'item' => $this->ok($svc->item($siteId, (int) ($input['task_id'] ?? 0))),
+                'step-input' => $this->ok($svc->stepInput($svc->context($actor, $siteId), $siteId, $input)),
+                'submit' => $this->ok($svc->submit($svc->context($actor, $siteId), $siteId, $input, $actor->userId)),
+            };
+        } catch (\InvalidArgumentException $e) {
+            return $this->error(422, 'validation_failed', $e->getMessage());
+        } catch (\Illuminate\Database\QueryException $e) {
+            throw $e; // infrastructure failure: not a business refusal
+        } catch (\RuntimeException $e) {
+            $code = (int) $e->getCode();
+            $msg = $e->getMessage();
+            $errorCode = preg_match('/^([A-Z_]{6,}):/', $msg, $m) === 1 ? strtolower($m[1]) : 'generation_refused';
+
+            return $this->error(in_array($code, [403, 404, 409, 422], true) ? $code : 409, $errorCode, $msg);
+        }
     }
 
     private function user(int $id): User

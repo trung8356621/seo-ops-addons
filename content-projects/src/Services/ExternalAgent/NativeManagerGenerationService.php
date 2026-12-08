@@ -1,0 +1,259 @@
+<?php
+
+declare(strict_types=1);
+
+namespace Omnichannel\Addons\ContentProjects\Services\ExternalAgent;
+
+use App\Api\ExternalAgent\Contracts\ExternalAgentManagerActor;
+use App\Api\ExternalAgent\ExternalAgentContext;
+use App\Models\ExternalAgentConnection;
+use Illuminate\Support\Facades\DB;
+use InvalidArgumentException;
+use Omnichannel\Addons\ContentProjects\Enums\SeoProjectTaskStatus;
+use Omnichannel\Addons\ContentProjects\Models\SeoProjectTask;
+use Omnichannel\Addons\Content\Models\SeoArticle;
+use RuntimeException;
+
+/**
+ * V0.5 WP9 — Native Manager content execution through the SAME External Agent article services
+ * (no second generation implementation):
+ *   queue        → Content Project items of a website/month with a business content state
+ *   step-input   → ExternalAgentObjectDataService::getStepInput (outline, vocabulary, paid_writing, FS, post snippet:
+ *                  canonical values + dry-compiled prompt; vocabulary/internal links/H1/FAQ/CTA rules unchanged)
+ *   submit       → ExternalAgentResultWriteService::writeResult (receipt/idempotency, eligibility, length validator,
+ *                  vocabulary merge, H1→title, document_version, FS/FAQ/Meta/CTA, Task completed, AI History)
+ *
+ * Authorization: the Core re-verified Manager-or-above and the effective website scope for this request; every
+ * call is pinned to one website of that scope and to a Content Project Task (never a free article write).
+ * No duplicate generation: an already generated / blocked / in-progress item is refused (no regenerate path here).
+ * Nothing here publishes or syncs to WordPress: written content waits for human review and the normal sync.
+ */
+final class NativeManagerGenerationService
+{
+    private const C = 'omi_seo_ai';
+
+    public const STEPS = ['outline', 'vocabulary', 'paid_writing', 'featured_snippet', 'post_snippet'];
+
+    /** Generation services are resolved on use: listing the queue or refusing a request never builds the write stack. */
+    private function objects(): ExternalAgentObjectDataService
+    {
+        return app(ExternalAgentObjectDataService::class);
+    }
+
+    private function writer(): ExternalAgentResultWriteService
+    {
+        return app(ExternalAgentResultWriteService::class);
+    }
+
+    public function context(ExternalAgentManagerActor $actor, int $siteId): ExternalAgentContext
+    {
+        $connection = ExternalAgentConnection::query()->find($actor->connectionId);
+        if (! $connection instanceof ExternalAgentConnection) {
+            throw new RuntimeException('Connection not found.', 403);
+        }
+
+        return new ExternalAgentContext($connection, $siteId);
+    }
+
+    /**
+     * Content Project items for one website (current month by default) with their business content state.
+     *
+     * @param  list<int>  $taskIds
+     * @return array<string, mixed>
+     */
+    public function queue(int $siteId, ?string $month, array $taskIds = [], int $limit = 200): array
+    {
+        $month = $month !== null && preg_match('/^\d{4}-\d{2}$/', $month) === 1 ? $month : now()->format('Y-m');
+        $q = DB::connection(self::C)->table('seo_project_tasks as t')
+            ->join('seo_projects as p', 'p.id', '=', 't.project_id')
+            ->whereNull('t.archived_at')->whereNull('t.deleted_at')
+            ->whereNotIn('t.status', [SeoProjectTaskStatus::Cancelled->value, SeoProjectTaskStatus::Archived->value])
+            ->where(static fn ($w) => $w->where('t.site_id', $siteId)->orWhere(static fn ($l) => $l->whereNull('t.site_id')->where('p.site_id', $siteId)));
+        if ($taskIds !== []) {
+            $q->whereIn('t.id', array_slice(array_map('intval', $taskIds), 0, 500));
+        } else {
+            $start = $month.'-01';
+            $q->whereBetween('p.month', [$start, date('Y-m-t', (int) strtotime($start))]); // portable (MySQL/PostgreSQL date column)
+        }
+        $rows = $q->orderBy('p.id')->orderBy('t.id')->limit(max(1, min(500, $limit)))
+            ->get(['t.id', 't.project_id', 't.article_id', 't.type', 't.status', 't.keyword', 't.title', 'p.name as project']);
+
+        $ids = $rows->pluck('id')->map(static fn ($v) => (int) $v)->all();
+        $eligibility = ExternalAgentItemEligibility::classifyMany($ids);
+        $articleIds = $rows->pluck('article_id')->filter()->map(static fn ($v) => (int) $v)->unique()->values()->all();
+        $articles = $articleIds === [] ? collect() : SeoArticle::query()->with(['wordpressLink', 'seoProfile'])->whereIn('id', $articleIds)->get()->keyBy('id');
+
+        $items = [];
+        $counts = [];
+        foreach ($rows as $r) {
+            $article = $r->article_id ? $articles->get((int) $r->article_id) : null;
+            $el = $eligibility[(int) $r->id] ?? ['state' => ExternalAgentItemEligibility::NOT_ELIGIBLE, 'reason' => 'unknown'];
+            $state = $this->contentState((string) $r->status, $el, $article instanceof SeoArticle ? $article : null);
+            $counts[$state] = ($counts[$state] ?? 0) + 1;
+            $items[] = [
+                'task_id' => (int) $r->id,
+                'project_id' => (int) $r->project_id,
+                'project' => (string) $r->project,
+                'type' => (string) $r->type,
+                'keyword' => (string) ($r->keyword ?? ''),
+                'title' => (string) (($article?->title ?: $r->title) ?? ''),
+                'article_id' => $r->article_id ? (int) $r->article_id : null,
+                'seo_score' => $article?->seoProfile?->seo_score !== null ? (float) $article->seoProfile->seo_score : null,
+                'state' => $state,
+                'eligibility' => $el['state'],
+                'eligibility_reason' => $el['reason'],
+                'review_status' => $article instanceof SeoArticle ? (string) ($article->review_status ?? '') : null,
+                'sync_status' => $article instanceof SeoArticle ? $this->syncStatus($article) : null,
+            ];
+        }
+
+        return ['site_id' => $siteId, 'month' => $month, 'counts' => $counts, 'items' => $items];
+    }
+
+    /**
+     * Business content state (WP9): awaiting → writing → ready_for_review → approved/awaiting_sync → synced, or failed.
+     * Read-only interpretation of the existing Task status, generation eligibility, Article review and WordPress link.
+     *
+     * @param  array{state: string, reason?: string}  $el
+     */
+    public function contentState(string $taskStatus, array $el, ?SeoArticle $article): string
+    {
+        if ($taskStatus === SeoProjectTaskStatus::Failed->value) {
+            return 'failed';
+        }
+        if ($el['state'] === ExternalAgentItemEligibility::IN_PROGRESS || in_array($taskStatus, [SeoProjectTaskStatus::Writing->value, SeoProjectTaskStatus::Processing->value], true)) {
+            return 'writing';
+        }
+        if ($el['state'] === ExternalAgentItemEligibility::GENERATED || $taskStatus === SeoProjectTaskStatus::Completed->value || $taskStatus === SeoProjectTaskStatus::Reviewing->value) {
+            if (! $article instanceof SeoArticle) {
+                return 'ready_for_review';
+            }
+            $review = (string) ($article->review_status ?? '');
+            if ($review !== 'approved') {
+                return 'ready_for_review';
+            }
+
+            return $this->syncStatus($article) === 'synced' ? 'synced' : 'awaiting_sync';
+        }
+        if ($el['state'] === ExternalAgentItemEligibility::BLOCKED) {
+            return 'blocked';
+        }
+        if ($el['state'] === ExternalAgentItemEligibility::VARIABLES_INCOMPLETE) {
+            return 'needs_input';
+        }
+
+        return $el['state'] === ExternalAgentItemEligibility::ELIGIBLE ? 'awaiting' : 'not_eligible';
+    }
+
+    private function syncStatus(SeoArticle $article): string
+    {
+        $link = $article->wordpressLink;
+        $status = trim((string) ($link?->sync_status ?? ''));
+        if ($status === '') {
+            $status = (int) ($link?->wp_post_id ?? 0) > 0 ? 'synced' : 'unsynced';
+        }
+
+        return $status;
+    }
+
+    /**
+     * Item read for one Task: eligibility (strict, no regenerate) and the specialized steps SEO-OPS requires
+     * (FAQ / Featured Snippet / Meta / CTA decided by the workflow configuration, same view as External Agent).
+     *
+     * @return array<string, mixed>
+     */
+    public function item(int $siteId, int $taskId): array
+    {
+        $task = $this->task($siteId, $taskId);
+        $article = $task->article_id ? SeoArticle::query()->find((int) $task->article_id) : null;
+        $el = ExternalAgentItemEligibility::classify((int) $task->id);
+        try {
+            $svc = app(ExternalAgentSpecializedFeatureService::class);
+            $specialized = $svc->publicView($svc->resolve($task, $article instanceof SeoArticle ? $article : null));
+        } catch (\Throwable $e) {
+            $specialized = ['source' => 'error', 'error' => $e->getMessage(), 'any_required' => null];
+        }
+
+        return [
+            'task_id' => (int) $task->id, 'project_id' => (int) $task->project_id, 'type' => (string) $task->type,
+            'keyword' => (string) ($task->keyword ?? ''), 'title' => (string) (($article?->title ?: $task->title) ?? ''),
+            'article_id' => $article instanceof SeoArticle ? (int) $article->id : null,
+            'document_version' => $article instanceof SeoArticle ? (int) ($article->document_version ?? 0) : null,
+            'eligibility' => $el, 'specialized_features' => $specialized,
+        ];
+    }
+
+    /**
+     * One generation step for a Content Project Task (read-only dry compile with the internal builders).
+     *
+     * @param  array<string, mixed>  $input
+     * @return array<string, mixed>
+     */
+    public function stepInput(ExternalAgentContext $context, int $siteId, array $input): array
+    {
+        $task = $this->task($siteId, (int) ($input['task_id'] ?? 0));
+        $step = strtolower(trim((string) ($input['step'] ?? '')));
+        if (! in_array($step, self::STEPS, true)) {
+            throw new InvalidArgumentException('step must be one of: '.implode(', ', self::STEPS).'.');
+        }
+        $args = ['step' => $step, 'task_id' => (int) $task->id, 'include_compiled_prompt' => true, 'regenerate_existing' => false];
+        foreach (['outline', 'vocabulary', 'article_body', 'featured_snippet', 'internal_vocabulary_snapshot'] as $k) {
+            if (isset($input[$k]) && is_string($input[$k])) {
+                $args[$k] = $input[$k];
+            }
+        }
+
+        return $this->objects()->getStepInput($context, $args);
+    }
+
+    /**
+     * Writes the Agent's article for one Content Project Task through the External Agent result service.
+     *
+     * @param  array<string, mixed>  $input
+     * @return array<string, mixed>
+     */
+    public function submit(ExternalAgentContext $context, int $siteId, array $input, ?int $userId): array
+    {
+        $task = $this->task($siteId, (int) ($input['task_id'] ?? 0));
+        // Strict guard first: never regenerate an item that is already generated / blocked / not eligible.
+        ExternalAgentItemEligibility::assertGenerationAllowed((int) $task->id, bulk: true, regenerateExisting: false);
+        $requestId = trim((string) ($input['request_id'] ?? ''));
+        if (preg_match('/^[A-Za-z0-9._:-]{8,120}$/', $requestId) !== 1) {
+            throw new InvalidArgumentException('request_id is required (8–120 chars, letters/digits/._:-).');
+        }
+        $payload = [
+            'request_id' => $requestId,
+            'result_target' => array_filter(['task_id' => (int) $task->id, 'project_id' => (int) $task->project_id, 'site_id' => $siteId]),
+            'outline' => (string) ($input['outline'] ?? ''),
+            'vocabulary' => (string) ($input['vocabulary'] ?? ''),
+            'article_body' => (string) ($input['article_body'] ?? ''),
+            'regenerate_existing' => false,
+        ];
+        foreach (['specialized', 'specialized_features_fingerprint', 'prompt_bundle_sha256', 'prompt_bundle_version', 'expected_document_version'] as $k) {
+            if (array_key_exists($k, $input)) {
+                $payload[$k] = $input[$k];
+            }
+        }
+
+        $result = $this->writer()->writeResult($context, $payload);
+
+        return $result + ['native_manager' => ['actor_id' => $userId, 'task_id' => (int) $task->id, 'delivery' => 'content_project_review']];
+    }
+
+    private function task(int $siteId, int $taskId): SeoProjectTask
+    {
+        if ($taskId <= 0) {
+            throw new InvalidArgumentException('task_id is required.');
+        }
+        $task = SeoProjectTask::query()->with('project')->find($taskId);
+        if (! $task instanceof SeoProjectTask || $task->archived_at !== null) {
+            throw new RuntimeException("Task {$taskId} was not found.", 404);
+        }
+        $taskSite = (int) ($task->site_id ?? $task->project?->site_id ?? 0);
+        if ($taskSite !== $siteId) {
+            throw new RuntimeException("Task {$taskId} is outside the selected website.", 403);
+        }
+
+        return $task;
+    }
+}

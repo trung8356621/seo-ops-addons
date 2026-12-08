@@ -587,6 +587,45 @@ final class NativeManagerContentPlanningWorkflowTest extends TestCase
         $this->api($key)->postJson($this->url('seo-audit', 'remove'), ['task_ids' => array_slice($ids, 0, 3)])->assertStatus(404);
     }
 
+    public function test_v05_native_generation_queue_states_and_submit_never_regenerates_or_leaves_the_website(): void
+    {
+        $project = new SeoProject;
+        $project->forceFill(['user_id' => $this->owner->id, 'site_id' => self::SITE, 'name' => 'CP 2026-12', 'status' => 'active', 'month' => now()->startOfMonth()->toDateString()])->save();
+        $db = DB::connection('omi_seo_ai');
+        $pending = (int) $db->table('seo_project_tasks')->insertGetId(['project_id' => $project->id, 'site_id' => self::SITE, 'type' => 'create', 'status' => 'pending', 'keyword' => 'may balo', 'source_key' => 'g1', 'created_at' => now(), 'updated_at' => now()]);
+        $done = (int) $db->table('seo_project_tasks')->insertGetId(['project_id' => $project->id, 'site_id' => self::SITE, 'article_id' => $this->article('Bài đã viết'), 'type' => 'rewrite', 'status' => 'completed', 'keyword' => 'balo', 'source_key' => 'g2', 'created_at' => now(), 'updated_at' => now()]);
+        $failed = (int) $db->table('seo_project_tasks')->insertGetId(['project_id' => $project->id, 'site_id' => self::SITE, 'type' => 'create', 'status' => 'failed', 'keyword' => 'x', 'source_key' => 'g3', 'created_at' => now(), 'updated_at' => now()]);
+        $other = new SeoProject;
+        $other->forceFill(['user_id' => $this->owner->id, 'site_id' => self::OTHER_SITE, 'name' => 'Other', 'status' => 'active', 'month' => now()->startOfMonth()->toDateString()])->save();
+        $foreign = (int) $db->table('seo_project_tasks')->insertGetId(['project_id' => $other->id, 'site_id' => self::OTHER_SITE, 'type' => 'create', 'status' => 'pending', 'keyword' => 'y', 'source_key' => 'g4', 'created_at' => now(), 'updated_at' => now()]);
+
+        $key = $this->desktopKey($this->manager);
+        $q = $this->api($key)->getJson($this->url('generation', 'queue', ['site_id' => self::SITE]));
+        self::assertSame(200, $q->status(), json_encode($q->json(), JSON_UNESCAPED_UNICODE));
+        $states = collect($q->json('items'))->pluck('state', 'task_id')->all();
+        self::assertSame('awaiting', $states[$pending]);
+        self::assertSame('ready_for_review', $states[$done]);
+        self::assertSame('failed', $states[$failed]);
+        self::assertArrayNotHasKey($foreign, $states, 'other website never listed');
+
+        $item = $this->api($key)->getJson($this->url('generation', 'item', ['site_id' => self::SITE, 'task_id' => $pending]))->assertOk();
+        self::assertSame('eligible', $item->json('eligibility.state'));
+        self::assertArrayHasKey('specialized_features', $item->json());
+        $this->api($key)->getJson($this->url('generation', 'item', ['site_id' => self::SITE, 'task_id' => $foreign]))->assertStatus(403);
+        $body = ['site_id' => self::SITE, 'outline' => '# O', 'vocabulary' => 'v', 'article_body' => '# Body', 'request_id' => 'nm-test-0001'];
+        // already generated → refused, nothing rewritten (no regenerate path for the Native Manager)
+        $r = $this->api($key)->postJson($this->url('generation', 'submit', ['site_id' => self::SITE]), $body + ['task_id' => $done]);
+        self::assertSame(409, $r->status(), json_encode($r->json(), JSON_UNESCAPED_UNICODE));
+        self::assertSame('item_already_generated', $r->json('error.code'));
+        // task of another website (even one in the connection scope) → refused for the selected website
+        $this->api($key)->postJson($this->url('generation', 'submit', ['site_id' => self::SITE]), $body + ['task_id' => $foreign])->assertStatus(403);
+        // unknown step → validation error, no compile
+        $this->api($key)->postJson($this->url('generation', 'step-input', ['site_id' => self::SITE]), ['site_id' => self::SITE, 'task_id' => $pending, 'step' => 'publish'])->assertStatus(422);
+        // GET is read-only: submit via GET refused
+        $this->api($key)->getJson($this->url('generation', 'submit', ['site_id' => self::SITE, 'task_id' => $pending]))->assertStatus(405);
+        self::assertSame('completed', (string) $db->table('seo_project_tasks')->where('id', $done)->value('status'));
+    }
+
     public function test_seo_audit_publish_preview_follows_smart_publish_and_publish_moves_exactly_the_plan(): void
     {
         $shared = new SeoProject;
@@ -864,6 +903,13 @@ final class NativeManagerContentPlanningWorkflowTest extends TestCase
             $t->unsignedBigInteger('keyword_id')->nullable();
             $t->string('link_type', 32)->nullable();
             $t->string('status', 32)->nullable();
+            $t->timestamps();
+        });
+        $s->create('wordpress_article_links', function (Blueprint $t): void {
+            $t->id();
+            $t->unsignedBigInteger('article_id');
+            $t->unsignedBigInteger('wp_post_id')->nullable();
+            $t->string('sync_status', 32)->nullable();
             $t->timestamps();
         });
         $s->create('seo_projects', function (Blueprint $t): void {
