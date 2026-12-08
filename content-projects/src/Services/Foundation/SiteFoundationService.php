@@ -500,6 +500,106 @@ final class SiteFoundationService
         return ['run_ref' => $runRef, 'counts' => $counts, 'remaining' => $remaining, 'verification' => $verify, 'status' => $this->status($siteId)];
     }
 
+    /**
+     * Returns a website to "waiting for Manager review" after decisions that must not count as the owner's
+     * (e.g. acceptance testing), keeping the whole survey (proposals are reused, no provider call).
+     *
+     * - Ledger: rejected / approved rows → proposed; an applied quarantine row whose quarantine no longer exists →
+     *   proposed, and the side effects written by that apply are withdrawn (its Foundation assessments superseded,
+     *   the quality tags / suppressions created by the apply removed). Applied rows whose effect is still live
+     *   stay applied (the Manager restores them from Quarantine). Every previous decision is kept in
+     *   `result.decision_history`.
+     * - Website: state review, unlock cleared (growth locked again by the gate); history in `apply_report`.
+     * - Master Strategy (optional): every active/superseded revision approved before the reopen becomes
+     *   `withdrawn` (kept, with provenance), and the latest body is offered again as a new unapproved draft.
+     *
+     * @return array<string, mixed>
+     */
+    public function reopenReview(int $siteId, string $note, ?int $actorId = null, bool $withdrawStrategy = true): array
+    {
+        $db = DB::connection(self::C);
+        $row = $db->table('seo_site_foundations')->where('site_id', $siteId)->first();
+        if ($row === null || ! $row->run_ref) {
+            throw new InvalidArgumentException('Website has no Foundation survey to reopen.');
+        }
+        $runRef = (string) $row->run_ref;
+        $now = now();
+        $at = $now->toIso8601String();
+        $out = ['site_ref' => 'site:'.$siteId, 'run_ref' => $runRef, 'ledger' => ['reopened' => 0, 'kept_applied' => 0], 'withdrawn_assessments' => 0, 'removed_quality_tags' => 0, 'removed_suppressions' => 0, 'strategy' => null];
+
+        $db->transaction(function () use ($db, $siteId, $runRef, $row, $note, $actorId, $now, $at, $withdrawStrategy, &$out): void {
+            $live = array_fill_keys($db->table('seo_content_quarantines')->where('site_id', $siteId)->where('object_type', SeoContentQuarantine::TYPE_KEYWORD)
+                ->pluck('object_id')->map(static fn ($v): int => (int) $v)->all(), true);
+            $rows = $db->table('seo_foundation_ledger')->where('run_ref', $runRef)->where('site_id', $siteId)
+                ->whereIn('state', ['approved', 'rejected', 'applied'])->lockForUpdate()->get();
+            foreach ($rows as $r) {
+                $kid = (int) $r->keyword_id;
+                $result = json_decode((string) $r->result, true) ?: [];
+                if ($r->state === 'applied' && ($r->decision !== 'quarantine' || isset($live[$kid]))) {
+                    $out['ledger']['kept_applied']++;
+
+                    continue;
+                }
+                $entry = ['state' => (string) $r->state, 'decision' => $r->decision, 'decided_by' => $r->decided_by !== null ? (int) $r->decided_by : null,
+                    'decided_at' => $r->decided_at ? (string) $r->decided_at : null, 'applied_at' => $r->applied_at ? (string) $r->applied_at : null,
+                    'reopened_at' => $at, 'reopened_by' => $actorId, 'note' => mb_substr($note, 0, 300)];
+                if ($r->state === 'applied') {
+                    $entry['apply_result'] = array_diff_key($result, ['decision_history' => true]);
+                    $out['withdrawn_assessments'] += $db->table('seo_object_assessments')->where('site_id', $siteId)->where('object_type', 'keyword')->where('object_id', $kid)
+                        ->where('plan_ref', 'foundation:'.$runRef)->whereNull('superseded_at')->update(['superseded_at' => $now, 'updated_at' => $now]);
+                    if (! empty($result['quality_tags']) && $r->applied_at && Schema::connection(self::C)->hasTable('seo_keyword_quality_tags')) {
+                        // syncManual wrote these rows at apply time: remove only rows created by that apply.
+                        $since = \Illuminate\Support\Carbon::parse((string) $r->applied_at)->subSeconds(60);
+                        $out['removed_quality_tags'] += $db->table('seo_keyword_quality_tags')->where('site_id', $siteId)->where('keyword_id', $kid)->where('created_at', '>=', $since)->delete();
+                        if (Schema::connection(self::C)->hasTable('seo_keyword_quality_suppressions')) {
+                            $out['removed_suppressions'] += $db->table('seo_keyword_quality_suppressions')->where('site_id', $siteId)->where('keyword_id', $kid)->where('created_at', '>=', $since)->delete();
+                        }
+                    }
+                }
+                $result['decision_history'] = array_merge($result['decision_history'] ?? [], [$entry]);
+                unset($result['quarantine'], $result['decision'], $result['quality_tags'], $result['enrichment'], $result['topic']);
+                $db->table('seo_foundation_ledger')->where('id', $r->id)->update(['state' => 'proposed', 'decided_by' => null, 'decided_at' => null, 'applied_at' => null,
+                    'error' => null, 'result' => json_encode($result, JSON_UNESCAPED_UNICODE), 'updated_at' => $now]);
+                $out['ledger']['reopened']++;
+            }
+
+            if ($withdrawStrategy) {
+                $approved = $db->table('seo_master_strategies')->where('site_id', $siteId)->whereIn('status', ['active', 'superseded'])->orderBy('version')->lockForUpdate()->get();
+                $draft = $db->table('seo_master_strategies')->where('site_id', $siteId)->where('status', 'draft')->exists();
+                $latest = $approved->last();
+                foreach ($approved as $s) {
+                    $prov = json_decode((string) $s->provenance, true) ?: [];
+                    $prov['withdrawn'] = ['at' => $at, 'by' => $actorId, 'previous_status' => (string) $s->status, 'note' => mb_substr($note, 0, 300)];
+                    $db->table('seo_master_strategies')->where('id', $s->id)->update(['status' => 'withdrawn', 'provenance' => json_encode($prov, JSON_UNESCAPED_UNICODE), 'updated_at' => $now]);
+                }
+                $newVersion = null;
+                if ($latest !== null && ! $draft) {
+                    $newVersion = (int) $db->table('seo_master_strategies')->where('site_id', $siteId)->max('version') + 1;
+                    $db->table('seo_master_strategies')->insert([
+                        'site_id' => $siteId, 'version' => $newVersion, 'status' => 'draft', 'body' => $latest->body, 'new_article_ratio' => $latest->new_article_ratio,
+                        'provenance' => json_encode(['source' => 'reopen_review', 'copied_from_version' => (int) $latest->version, 'run_ref' => $runRef, 'note' => mb_substr($note, 0, 300)], JSON_UNESCAPED_UNICODE),
+                        'change_note' => mb_substr('Bản nháp chờ Manager duyệt (mở lại từ v'.(int) $latest->version.' chưa được Owner xác nhận)', 0, 500),
+                        'created_by' => $actorId, 'created_at' => $now, 'updated_at' => $now,
+                    ]);
+                }
+                $out['strategy'] = ['withdrawn' => $approved->pluck('version')->map(static fn ($v): int => (int) $v)->all(), 'draft_version' => $newVersion];
+            }
+
+            $report = json_decode((string) $row->apply_report, true) ?: [];
+            $report['reopen_history'] = array_merge($report['reopen_history'] ?? [], [[
+                'at' => $at, 'by' => $actorId, 'note' => mb_substr($note, 0, 300),
+                'previous' => ['state' => (string) $row->state, 'unlocked_at' => $row->unlocked_at ? (string) $row->unlocked_at : null, 'unlocked_by' => $row->unlocked_by !== null ? (int) $row->unlocked_by : null,
+                    'verified_at' => $row->verified_at ? (string) $row->verified_at : null, 'checks' => $report['checks'] ?? null],
+                'ledger' => $out['ledger'], 'strategy' => $out['strategy'],
+            ]]);
+            $db->table('seo_site_foundations')->where('id', $row->id)->update(['state' => 'review', 'unlocked_at' => null, 'unlocked_by' => null, 'verified_at' => null,
+                'apply_report' => json_encode($report, JSON_UNESCAPED_UNICODE), 'updated_at' => $now]);
+        });
+        $this->scope->forget($siteId);
+
+        return $out + ['coverage' => $this->coverage($siteId, $runRef), 'status' => $this->status($siteId)];
+    }
+
     /** Re-queues failed rows for apply (approved again) and stale rows for re-survey. @return array<string, mixed> */
     public function retry(int $siteId, string $runRef): array
     {

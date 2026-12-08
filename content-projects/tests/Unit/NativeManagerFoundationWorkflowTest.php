@@ -250,6 +250,65 @@ final class NativeManagerFoundationWorkflowTest extends TestCase
         $this->api($key)->postJson($this->url('foundation', 'batch'), ['site_id' => self::SITE, 'run_ref' => 'fnd_other'])->assertStatus(409);
     }
 
+    public function test_reopen_review_restores_manager_review_keeps_survey_and_history(): void
+    {
+        if (! Schema::connection('omi_seo_ai')->hasTable('seo_keyword_quality_tags')) {
+            (require __DIR__.'/../../../search-intelligence/database/migrations/2026_10_15_120000_create_seo_keyword_quality_tables.php')->up();
+        }
+        $restored = $this->keyword('Nhận tư vấn ngay', 10); // site meta ⇒ keyword belongs to the website for Keyword Quality
+        $stillQuarantined = $this->keyword('Andy Warhol');
+        $rejected = $this->keyword('balo laptop');
+        $key = $this->desktopKey($this->manager);
+        // Another website with its own approved strategy must stay untouched.
+        $this->api($key)->postJson($this->url('foundation', 'strategy-save'), ['site_id' => self::OTHER_SITE, 'body' => ['business_profile' => 'Blog', 'directions' => [['name' => 'Blog', 'goal' => 'Traffic']]]])->assertOk();
+        $this->api($key)->postJson($this->url('foundation', 'strategy-activate'), ['site_id' => self::OTHER_SITE, 'version' => 1])->assertOk();
+
+        $run = (string) $this->api($key)->postJson($this->url('foundation', 'start'), ['site_id' => self::SITE])->json('run_ref');
+        $this->api($key)->postJson($this->url('foundation', 'batch'), ['site_id' => self::SITE, 'run_ref' => $run]);
+        $this->api($key)->postJson($this->url('foundation', 'propose'), ['site_id' => self::SITE, 'run_ref' => $run, 'items' => [
+            ['ref' => 'keyword:'.$restored, 'decision' => 'quarantine', 'reason' => 'CTA', 'quality_tags' => ['CTA_ANCHOR']],
+            ['ref' => 'keyword:'.$stillQuarantined, 'decision' => 'quarantine', 'reason' => 'Tên người'],
+            ['ref' => 'keyword:'.$rejected, 'decision' => 'keep', 'semantic_tags' => ['balo']],
+        ]])->assertJsonPath('counts.proposed', 3);
+        $this->api($key)->postJson($this->url('foundation', 'decide'), ['site_id' => self::SITE, 'run_ref' => $run, 'category' => 'quarantine', 'approve' => true])->assertJsonPath('changed', 2);
+        $this->api($key)->postJson($this->url('foundation', 'decide'), ['site_id' => self::SITE, 'run_ref' => $run, 'refs' => ['keyword:'.$rejected], 'approve' => false])->assertJsonPath('changed', 1);
+        $this->api($key)->postJson($this->url('foundation', 'strategy-save'), ['site_id' => self::SITE, 'body' => ['business_profile' => 'Xưởng may balo', 'directions' => [['name' => 'Sản phẩm', 'goal' => 'Traffic']]]])->assertOk();
+        $this->api($key)->postJson($this->url('foundation', 'strategy-activate'), ['site_id' => self::SITE, 'version' => 1])->assertOk();
+        $this->api($key)->postJson($this->url('foundation', 'apply'), ['site_id' => self::SITE, 'run_ref' => $run])->assertJsonPath('counts.applied', 2)->assertJsonPath('status.unlocked', true);
+        self::assertSame(1, DB::connection('omi_seo_ai')->table('seo_keyword_quality_tags')->where('keyword_id', $restored)->count());
+        app(ContentQuarantineService::class)->restore(self::SITE, 'keyword', [$restored]); // acceptance restored one, the other stays quarantined
+
+        $r = app(\Omnichannel\Addons\ContentProjects\Services\Foundation\SiteFoundationService::class)->reopenReview(self::SITE, 'acceptance cleanup');
+
+        self::assertSame(['reopened' => 2, 'kept_applied' => 1], $r['ledger'], 'rejected + applied-but-restored reopened; live quarantine kept');
+        self::assertSame(['withdrawn' => [1], 'draft_version' => 2], $r['strategy']);
+        self::assertSame(2, $r['withdrawn_assessments'], 'decision + quality_tags assessments of the restored keyword');
+        self::assertSame(1, $r['removed_quality_tags']);
+        self::assertGreaterThan(0, $r['removed_suppressions']);
+        self::assertSame(0, DB::connection('omi_seo_ai')->table('seo_keyword_quality_tags')->where('keyword_id', $restored)->count());
+        $this->api($key)->getJson($this->url('foundation', 'status', ['site_id' => self::SITE]))->assertJsonPath('unlocked', false)->assertJsonPath('state', 'review');
+        $this->api($key)->getJson($this->url('plan-v2', 'context', ['site_id' => self::SITE]))->assertStatus(423)->assertJsonPath('error.code', 'foundation_required');
+        $ledger = DB::connection('omi_seo_ai')->table('seo_foundation_ledger')->where('run_ref', $run)->pluck('state', 'keyword_id')->all();
+        self::assertSame(['proposed', 'applied', 'proposed'], [$ledger[$restored], $ledger[$stillQuarantined], $ledger[$rejected]]);
+        $row = DB::connection('omi_seo_ai')->table('seo_foundation_ledger')->where('run_ref', $run)->where('keyword_id', $restored)->first();
+        $hist = json_decode((string) $row->result, true)['decision_history'];
+        self::assertSame('applied', $hist[0]['state']);
+        self::assertNotNull(json_decode((string) $row->proposal, true), 'proposal reused (no provider call)');
+        self::assertNull($row->decided_at);
+        self::assertSame(3, $this->api($key)->getJson($this->url('foundation', 'review', ['site_id' => self::SITE, 'run_ref' => $run]))->json('coverage.inventory_total'));
+        // Strategy: approved revision withdrawn (kept), new unapproved draft; no active strategy.
+        $s = $this->api($key)->getJson($this->url('foundation', 'strategy', ['site_id' => self::SITE]))->json();
+        self::assertNull($s['active']);
+        self::assertSame(2, $s['draft']['version']);
+        self::assertSame('withdrawn', DB::connection('omi_seo_ai')->table('seo_master_strategies')->where('site_id', self::SITE)->where('version', 1)->value('status'));
+        self::assertNotNull(json_decode((string) DB::connection('omi_seo_ai')->table('seo_site_foundations')->where('site_id', self::SITE)->value('apply_report'), true)['reopen_history'][0]['previous']['unlocked_at']);
+        self::assertSame('active', DB::connection('omi_seo_ai')->table('seo_master_strategies')->where('site_id', self::OTHER_SITE)->value('status'), 'other website untouched');
+        // Idempotent: a second reopen changes nothing in the ledger and creates no second draft.
+        $again = app(\Omnichannel\Addons\ContentProjects\Services\Foundation\SiteFoundationService::class)->reopenReview(self::SITE, 'again');
+        self::assertSame(['reopened' => 0, 'kept_applied' => 1], $again['ledger']);
+        self::assertSame(['withdrawn' => [], 'draft_version' => null], $again['strategy']);
+    }
+
     // ---------------------------------------------------------------- WP2 / WP6 Master Strategy
 
     public function test_master_strategy_revisions_directions_ratio_and_website_isolation(): void
