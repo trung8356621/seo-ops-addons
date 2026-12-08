@@ -41,6 +41,19 @@ final class QuickFixLinkService
     /** @return array<string, mixed> */
     public function preview(int $siteId, int $linkId, ?string $runRef = null): array
     {
+        if ($runRef !== null && ! $this->linkExists($siteId, $linkId)) {
+            // The save pipeline rebuilds the article's link map after an apply, so the original link id is gone:
+            // follow the Quick Fix to the rebuilt link element it produced (same article, new anchor/url).
+            $item = $this->item($siteId, $runRef);
+            $maps = $item ? (json_decode((string) $item->result, true)['link_maps'] ?? []) : [];
+            $next = isset($maps[0]['id']) ? (int) $maps[0]['id'] : 0;
+            if ($next > 0 && $next !== $linkId && $this->linkExists($siteId, $next)) {
+                return $this->preview($siteId, $next, $runRef);
+            }
+            if ($item !== null) {
+                return ['link' => null, 'article' => null, 'occurrences' => [], 'scope' => 'one_link_element', 'blockers' => [], 'tracking' => $this->tracking($siteId, $runRef)];
+            }
+        }
         $link = $this->link($siteId, $linkId);
         $article = SeoArticle::query()->whereKey((int) $link->source_article_id)->where('site_id', $siteId)->whereNull('deleted_at')->first();
         if (! $article instanceof SeoArticle) {
@@ -237,6 +250,12 @@ final class QuickFixLinkService
         return DB::connection(self::C)->table('seo_quick_fix_items as i')->join('seo_quick_fix_runs as r', 'r.id', '=', 'i.run_id')
             ->where('r.run_ref', $runRef)->where('r.site_id', $siteId)->whereIn('i.operation', ['link_anchor', 'link_url'])
             ->first(['i.id', 'i.article_id', 'i.operation', 'i.state', 'i.input', 'i.result', 'i.attempts', 'i.error_code', 'i.active_key']);
+    }
+
+    private function linkExists(int $siteId, int $linkId): bool
+    {
+        return DB::connection(self::C)->table('seo_link_maps as l')->join('articles as a', 'a.id', '=', 'l.source_article_id')
+            ->where('l.id', $linkId)->where('a.site_id', $siteId)->exists();
     }
 
     private function link(int $siteId, int $linkId): object
