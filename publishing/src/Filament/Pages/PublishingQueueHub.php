@@ -13,15 +13,14 @@ use Omnichannel\Addons\ContentProjects\Models\SeoProjectTask;
 use Omnichannel\Addons\ContentProjects\Services\ContentProject\Application\Commands\AutoScheduleProjectItemsCommand;
 use Omnichannel\Addons\ContentProjects\Services\ContentProject\Application\Commands\RecoverStuckPublishingCommand;
 use Omnichannel\Addons\ContentProjects\Services\ContentProject\Application\Commands\ReturnToContentProjectCommand;
-use Omnichannel\Addons\ContentProjects\Services\ContentProject\Application\Commands\ScheduleProjectItemsCommand;
 use Omnichannel\Addons\ContentProjects\Services\ContentProject\Application\Commands\UnscheduleProjectItemsCommand;
 use Omnichannel\Addons\ContentProjects\Services\ContentProject\ContentProjectAutoScheduleService;
 use Omnichannel\Addons\ContentProjects\Services\ContentProject\ContentProjectPublishingQueueReadModel;
 use Omnichannel\Addons\ContentProjects\Services\ContentProject\ContentProjectQueueHealthService;
+use Omnichannel\Addons\ContentProjects\Services\ContentProject\Publishing\PublishingCadencePolicy;
 use Omnichannel\Addons\Publishing\Support\PublishingQueue\PublishingQueueStuckPublishingDefinition;
 use Omnichannel\Addons\Seo\Support\SeoAccessControl;
 use Omnichannel\Addons\Content\Support\SystemDateTime;
-use Carbon\Carbon;
 use Filament\Actions;
 use Filament\Notifications\Notification;
 use Filament\Support\Exceptions\Halt;
@@ -81,29 +80,6 @@ final class PublishingQueueHub extends SeoPanelPage
 
     public bool $selectAllMatching = false;
 
-    public string $autoMode = 'monthly_even';
-
-    public string $autoStartAt = '';
-
-    public int $autoIntervalMinutes = 15;
-
-    public int $autoPerDay = 3;
-
-    public int $autoMinSpacingMinutes = 5;
-
-    public string $autoDayStart = '09:00';
-
-    public string $autoDayEnd = '17:00';
-
-    public int $quickDays = 3;
-
-    public string $quickStartTime = '08:00';
-
-    /** quick submode: in_day | n_days */
-    public string $quickSubmode = 'n_days';
-
-    public int $inDayIntervalMinutes = 15;
-
     public string $recoverTarget = 'scheduled';
 
     public static function getNavigationLabel(): string
@@ -121,11 +97,6 @@ final class PublishingQueueHub extends SeoPanelPage
         abort_unless(SeoAccessControl::canManageContentProjectWorkflow(), 403);
         $this->resolveProject();
         $this->searchInput = $this->search;
-        if ($this->autoStartAt === '') {
-            $this->autoStartAt = SystemDateTime::formatForInput(
-                SystemDateTime::currentSystemTime()->addHour()
-            ) ?? '';
-        }
     }
 
     public function getTitle(): string|Htmlable
@@ -242,68 +213,28 @@ final class PublishingQueueHub extends SeoPanelPage
     }
 
     /**
-     * @return array<string, mixed>
+     * Eligible (unscheduled) count + estimated completion per cadence — project scope.
+     *
+     * @return array<string, array{eligible: int, first_publish_at: string|null, last_publish_at: string|null}>
      */
-    public function getAutoPreviewProperty(): array
+    public function getCadencePreviewProperty(): array
     {
-        if (! $this->project instanceof SeoProject) {
-            return [
-                'eligible_ids' => [],
-                'excluded' => [],
-                'slots' => [],
-                'first_publish_at' => null,
-                'last_publish_at' => null,
-                'timezone' => SystemDateTime::timezone(),
-                'blocked' => null,
+        $out = [];
+        foreach (PublishingCadencePolicy::modes() as $mode) {
+            $preview = $this->project instanceof SeoProject
+                ? app(ContentProjectAutoScheduleService::class)->preview($this->project, [], [
+                    'mode' => $mode,
+                    'allow_reschedule' => false,
+                ])
+                : [];
+            $out[$mode] = [
+                'eligible' => count($preview['eligible_ids'] ?? []),
+                'first_publish_at' => $preview['first_publish_at'] ?? null,
+                'last_publish_at' => $preview['last_publish_at'] ?? null,
             ];
         }
 
-        return app(ContentProjectAutoScheduleService::class)->preview(
-            $this->project,
-            [],
-            [
-                'mode' => 'monthly_even',
-                'min_spacing_minutes' => max(1, min(1440, $this->autoMinSpacingMinutes)),
-                'day_start' => $this->autoDayStart,
-                'day_end' => $this->autoDayEnd,
-                'allow_reschedule' => false,
-            ],
-        );
-    }
-
-    /**
-     * @return array<string, mixed>
-     */
-    public function getQuickPreviewProperty(): array
-    {
-        if (! $this->project instanceof SeoProject) {
-            return [
-                'eligible_ids' => [],
-                'excluded' => [],
-                'slots' => [],
-                'first_publish_at' => null,
-                'last_publish_at' => null,
-                'timezone' => SystemDateTime::timezone(),
-                'blocked' => null,
-                'suggested_max_interval' => null,
-            ];
-        }
-
-        $options = $this->quickSubmode === 'in_day'
-            ? [
-                'mode' => 'in_day',
-                'interval_minutes' => max(5, $this->inDayIntervalMinutes),
-                'allow_reschedule' => true,
-            ]
-            : [
-                'mode' => 'quick',
-                'days' => max(1, $this->quickDays),
-                'start_time' => $this->quickStartTime,
-                'end_time' => $this->autoDayEnd,
-                'allow_reschedule' => true,
-            ];
-
-        return app(ContentProjectAutoScheduleService::class)->preview($this->project, [], $options);
+        return $out;
     }
 
     public function getStuckPublishingIdsProperty(): array
@@ -439,47 +370,28 @@ final class PublishingQueueHub extends SeoPanelPage
         });
     }
 
+    /**
+     * Bulk cadence schedule (urgent | normal). Selected items may be rescheduled.
+     */
+    public function bulkScheduleCadence(string $mode): void
+    {
+        if (! $this->assertCadenceMode($mode)) {
+            return;
+        }
+
+        $this->withProjectFromItems($this->selectedItemIds(), function () use ($mode): void {
+            $this->dispatchPublishingCommand(new AutoScheduleProjectItemsCommand(
+                (int) $this->requireProject()->getKey(),
+                $this->selectedItemIds(),
+                ['mode' => $mode, 'allow_reschedule' => true],
+            ), 'auto_schedule');
+        });
+    }
+
+    /** Legacy entry point — no user-chosen time; maps to Normal cadence. */
     public function bulkSchedule(?string $at = null): void
     {
-        $this->withProjectFromItems($this->selectedItemIds(), function () use ($at): void {
-            $when = $at !== null && $at !== ''
-                ? SystemDateTime::parseSystemInputToUtc($at)
-                : SystemDateTime::currentSystemTime()->addHour()->utc();
-
-            $this->dispatchPublishingCommand(new ScheduleProjectItemsCommand(
-                (int) $this->requireProject()->getKey(),
-                $this->selectedItemIds(),
-                $when,
-            ), 'schedule');
-        });
-    }
-
-    public function bulkScheduleInMinutes(int $minutes): void
-    {
-        $this->withProjectFromItems($this->selectedItemIds(), function () use ($minutes): void {
-            $minutes = max(1, min(24 * 60, $minutes));
-            $this->dispatchPublishingCommand(new ScheduleProjectItemsCommand(
-                (int) $this->requireProject()->getKey(),
-                $this->selectedItemIds(),
-                SystemDateTime::currentSystemTime()->addMinutes($minutes)->utc(),
-            ), 'schedule');
-        });
-    }
-
-    public function bulkScheduleTomorrowMorning(): void
-    {
-        $this->withProjectFromItems($this->selectedItemIds(), function (): void {
-            $when = SystemDateTime::currentSystemTime()
-                ->addDay()
-                ->setTime(9, 0, 0)
-                ->utc();
-
-            $this->dispatchPublishingCommand(new ScheduleProjectItemsCommand(
-                (int) $this->requireProject()->getKey(),
-                $this->selectedItemIds(),
-                $when,
-            ), 'schedule');
-        });
+        $this->bulkScheduleCadence(PublishingCadencePolicy::NORMAL);
     }
 
     public function bulkUnschedule(): void
@@ -555,48 +467,28 @@ final class PublishingQueueHub extends SeoPanelPage
         });
     }
 
-    public function scheduleOneAt(int $taskId, string $at): void
+    /**
+     * Individual cadence schedule (urgent | normal) — same policy as bulk.
+     */
+    public function scheduleOneCadence(int $taskId, string $mode): void
     {
-        $this->withProjectFromTask($taskId, function () use ($taskId, $at): void {
-            $this->dispatchPublishingCommand(new ScheduleProjectItemsCommand(
+        if (! $this->assertCadenceMode($mode)) {
+            return;
+        }
+
+        $this->withProjectFromTask($taskId, function () use ($taskId, $mode): void {
+            $this->dispatchPublishingCommand(new AutoScheduleProjectItemsCommand(
                 (int) $this->requireProject()->getKey(),
                 [$taskId],
-                Carbon::parse($at, SystemDateTime::timezone())->utc(),
-            ), 'schedule');
+                ['mode' => $mode, 'allow_reschedule' => true],
+            ), 'auto_schedule');
         });
     }
 
+    /** Legacy entry point — maps to Normal cadence. */
     public function scheduleOne(int $taskId): void
     {
-        $this->scheduleOneInMinutes($taskId, 60);
-    }
-
-    public function scheduleOneInMinutes(int $taskId, int $minutes = 60): void
-    {
-        $this->withProjectFromTask($taskId, function () use ($taskId, $minutes): void {
-            $minutes = max(1, min(24 * 60, $minutes));
-            $this->dispatchPublishingCommand(new ScheduleProjectItemsCommand(
-                (int) $this->requireProject()->getKey(),
-                [$taskId],
-                SystemDateTime::currentSystemTime()->addMinutes($minutes)->utc(),
-            ), 'schedule');
-        });
-    }
-
-    public function scheduleOneTomorrowMorning(int $taskId): void
-    {
-        $this->withProjectFromTask($taskId, function () use ($taskId): void {
-            $when = SystemDateTime::currentSystemTime()
-                ->addDay()
-                ->setTime(9, 0, 0)
-                ->utc();
-
-            $this->dispatchPublishingCommand(new ScheduleProjectItemsCommand(
-                (int) $this->requireProject()->getKey(),
-                [$taskId],
-                $when,
-            ), 'schedule');
-        });
+        $this->scheduleOneCadence($taskId, PublishingCadencePolicy::NORMAL);
     }
 
     public function unscheduleOne(int $taskId): void
@@ -639,42 +531,52 @@ final class PublishingQueueHub extends SeoPanelPage
         });
     }
 
-    public function runProjectMonthAutoSchedule(): void
+    /**
+     * Project-level cadence: every eligible unscheduled item; existing schedules are kept.
+     */
+    public function scheduleProjectCadence(string $mode): void
     {
+        if (! $this->assertCadenceMode($mode)) {
+            return;
+        }
+
         $this->dispatchPublishingCommand(new AutoScheduleProjectItemsCommand(
             (int) $this->requireProject()->getKey(),
             [],
-            [
-                'mode' => 'monthly_even',
-                'min_spacing_minutes' => max(1, min(1440, $this->autoMinSpacingMinutes)),
-                'day_start' => $this->autoDayStart,
-                'day_end' => $this->autoDayEnd,
-                'allow_reschedule' => false,
-            ],
+            ['mode' => $mode, 'allow_reschedule' => false],
         ), 'auto_schedule');
     }
 
-    public function runQuickSchedule(): void
+    /** Legacy entry point (trait) — maps to Normal cadence, project scope. */
+    public function runAutoSchedule(): void
     {
-        $options = $this->quickSubmode === 'in_day'
-            ? [
-                'mode' => 'in_day',
-                'interval_minutes' => max(5, $this->inDayIntervalMinutes),
-                'allow_reschedule' => true,
-            ]
-            : [
-                'mode' => 'quick',
-                'days' => max(1, $this->quickDays),
-                'start_time' => $this->quickStartTime,
-                'end_time' => $this->autoDayEnd,
-                'allow_reschedule' => true,
-            ];
+        $this->scheduleProjectCadence(PublishingCadencePolicy::NORMAL);
+    }
 
-        $this->dispatchPublishingCommand(new AutoScheduleProjectItemsCommand(
-            (int) $this->requireProject()->getKey(),
-            [],
-            $options,
-        ), 'auto_schedule');
+    /**
+     * Trait hook: cadence apply reports count + estimated completion (trait sends no success toast).
+     *
+     * @param  list<int>  $embedded
+     */
+    protected function afterPublishingCommandSuccess(string $op, array $embedded, object $result): void
+    {
+        $message = (string) ($result->message ?? '');
+        if ($op !== 'auto_schedule' || ! str_starts_with($message, 'Đã lên lịch')) {
+            return;
+        }
+
+        Notification::make()->success()->title('Đã lên lịch xuất bản')->body($message)->send();
+    }
+
+    private function assertCadenceMode(string $mode): bool
+    {
+        if (PublishingCadencePolicy::isCadenceMode($mode)) {
+            return true;
+        }
+
+        Notification::make()->warning()->title('Chế độ xuất bản không hợp lệ.')->send();
+
+        return false;
     }
 
     public function recoverStuckSelected(): void

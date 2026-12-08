@@ -19,12 +19,7 @@
     $hasActiveFilters = trim((string) $this->search) !== '' || trim((string) $this->stateFilter) !== '';
     $health = $this->queueHealth;
     $tz = $this->timezoneLabel;
-    $autoPreview = $this->autoPreview;
-    $quickPreview = $this->quickPreview;
-    $autoEligible = count($autoPreview['eligible_ids'] ?? []);
-    $autoExcluded = count($autoPreview['excluded'] ?? []);
-    $quickEligible = count($quickPreview['eligible_ids'] ?? []);
-    $quickExcluded = count($quickPreview['excluded'] ?? []);
+    $cadencePreview = $hasProject ? $this->cadencePreview : [];
     $stuckCount = (int) ($health['stuck_publishing'] ?? 0);
     $recoverableStuck = max($stuckCount, count($this->stuckPublishingIds));
     $kpiCards = [
@@ -52,9 +47,6 @@
         class="space-y-4"
         data-pq-page-ids="@js($pageIds)"
         x-data="{
-            autoOpen: false,
-            quickOpen: false,
-            mode: 'auto',
             openNeedsReviewArticle(taskId, isNeedsReview, url) {
                 // No-op navigate — real anchors open Edit Article in a new tab.
             },
@@ -325,32 +317,37 @@
             <x-seo-content-ai::content-project-filter-toolbar variant="publishing_queue" />
 
             @if ($hasProject)
-                <div class="mt-3 flex flex-wrap items-center gap-2">
-                    <div class="inline-flex overflow-hidden rounded-lg border border-gray-200 dark:border-gray-700">
-                        <button
-                            type="button"
-                            @click="mode = 'auto'; autoOpen = true"
-                            class="inline-flex items-center gap-1.5 px-3 py-2 text-sm font-semibold transition
-                                border-r border-gray-200 dark:border-gray-700
-                                hover:bg-primary-50 dark:hover:bg-primary-500/10"
-                            :class="mode === 'auto' && autoOpen ? 'bg-primary-50 text-primary-800 border-primary-300 dark:bg-primary-500/15 dark:text-primary-200' : 'bg-white text-gray-700 dark:bg-gray-900 dark:text-gray-200'"
-                        >
-                            <x-filament::icon icon="heroicon-o-calendar-days" class="h-4 w-4" />
-                            Auto Schedule
-                        </button>
-                        <button
-                            type="button"
-                            @click="mode = 'quick'; quickOpen = true"
-                            class="inline-flex items-center gap-1.5 px-3 py-2 text-sm font-semibold transition
-                                hover:bg-primary-50 dark:hover:bg-primary-500/10"
-                            :class="mode === 'quick' && quickOpen ? 'bg-primary-50 text-primary-800 dark:bg-primary-500/15 dark:text-primary-200' : 'bg-white text-gray-700 dark:bg-gray-900 dark:text-gray-200'"
-                        >
-                            <x-filament::icon icon="heroicon-o-bolt" class="h-4 w-4" />
-                            Quick Mode
-                        </button>
-                    </div>
+                {{-- Publishing cadence — system policy: Urgent = 1 bài / 5 phút, Normal = 1 bài / ngày. No config form. --}}
+                <div class="mt-3 flex flex-wrap items-stretch gap-2" data-pq-cadence-panel>
+                    @foreach ([
+                        'urgent' => ['label' => 'Đăng gấp', 'hint' => 'Mỗi 5 phút một bài', 'icon' => 'heroicon-o-bolt'],
+                        'normal' => ['label' => 'Đăng bình thường', 'hint' => 'Mỗi ngày một bài', 'icon' => 'heroicon-o-calendar-days'],
+                    ] as $cadenceMode => $cadence)
+                        @php
+                            $cp = $cadencePreview[$cadenceMode] ?? ['eligible' => 0, 'last_publish_at' => null];
+                            $cpEligible = (int) ($cp['eligible'] ?? 0);
+                            $cpEta = ! empty($cp['last_publish_at']) ? \Omnichannel\Addons\Content\Support\SystemDateTime::formatDateTime($cp['last_publish_at']) : '—';
+                        @endphp
+                        <div class="flex min-w-[16rem] flex-1 items-center gap-3 rounded-lg border border-gray-200 bg-white px-3 py-2 dark:border-gray-700 dark:bg-gray-900">
+                            <x-filament::icon :icon="$cadence['icon']" class="h-5 w-5 shrink-0 text-primary-600 dark:text-primary-400" />
+                            <div class="min-w-0 flex-1 text-xs">
+                                <p class="text-sm font-semibold text-gray-800 dark:text-gray-100">{{ $cadence['label'] }} <span class="font-normal text-gray-500">· {{ $cadence['hint'] }}</span></p>
+                                <p class="text-gray-600 dark:text-gray-300">
+                                    Đủ điều kiện: <strong>{{ $cpEligible }}</strong> bài chưa lên lịch · Dự kiến hoàn thành: <strong>{{ $cpEta }}</strong>
+                                </p>
+                            </div>
+                            <button
+                                type="button"
+                                class="fi-btn fi-btn-color-primary fi-size-sm shrink-0"
+                                wire:click="scheduleProjectCadence('{{ $cadenceMode }}')"
+                                wire:confirm="{{ $cadence['label'] }} {{ $cpEligible }} bài chưa lên lịch ({{ mb_strtolower($cadence['hint']) }}). Dự kiến hoàn thành: {{ $cpEta }} ({{ $tz }}). Tiếp tục?"
+                                wire:loading.attr="disabled"
+                                wire:target="scheduleProjectCadence"
+                                @disabled($cpEligible === 0)
+                            >Áp dụng</button>
+                        </div>
+                    @endforeach
                 </div>
-
             @endif
 
             <div
@@ -382,150 +379,6 @@
             :pending-phase="$this->pendingPhase"
         />
 
-        @if ($hasProject)
-            {{-- Auto Schedule modal --}}
-            <div x-show="autoOpen" x-cloak class="fixed inset-0 z-50 flex items-center justify-center bg-black/40 p-4">
-                <div class="w-full max-w-lg rounded-xl bg-white p-4 shadow-xl dark:bg-gray-900" @click.outside="autoOpen = false">
-                    <h3 class="mb-1 text-sm font-semibold">{{ __('seo-content-ai::filament.projects.auto_schedule') }}</h3>
-                    <p class="mb-3 text-xs text-gray-500">{{ __('seo-content-ai::filament.projects.evenly_across_month') }} — {{ __('seo-content-ai::filament.projects.publishing_window_label') }}: <strong>{{ $this->project?->month?->format('F Y') ?? '—' }}</strong></p>
-                    <p class="mb-3 text-xs font-medium text-gray-700 dark:text-gray-200">
-                        {{ __('seo-content-ai::filament.projects.publishing_queue_all_times_use', ['tz' => $tz]) }}
-                    </p>
-                    <div class="mb-3 grid grid-cols-2 gap-2 text-xs">
-                        <div class="rounded border border-gray-200 p-2 dark:border-gray-700">Eligible: <strong>{{ $autoEligible }}</strong></div>
-                        <div class="rounded border border-gray-200 p-2 dark:border-gray-700">Excluded: <strong>{{ $autoExcluded }}</strong></div>
-                        <div class="rounded border border-gray-200 p-2 dark:border-gray-700">First: <strong>{{ $autoPreview['first_publish_at'] ? \Omnichannel\Addons\Content\Support\SystemDateTime::formatDateTime($autoPreview['first_publish_at']) : '—' }}</strong></div>
-                        <div class="rounded border border-gray-200 p-2 dark:border-gray-700">Last: <strong>{{ $autoPreview['last_publish_at'] ? \Omnichannel\Addons\Content\Support\SystemDateTime::formatDateTime($autoPreview['last_publish_at']) : '—' }}</strong></div>
-                    </div>
-                    @php
-                        $distMeta = is_array($autoPreview['distribution_meta'] ?? null) ? $autoPreview['distribution_meta'] : [];
-                        $density = (float) ($distMeta['density_approx'] ?? 0);
-                    @endphp
-                    @if (($distMeta['available_days'] ?? 0) > 0)
-                        <p class="mb-3 text-xs text-gray-600 dark:text-gray-300">
-                            ~{{ $density }} / day · {{ __('seo-content-ai::filament.projects.min_spacing_minutes') }}: {{ (int) ($distMeta['min_spacing_minutes'] ?? $this->autoMinSpacingMinutes) }}
-                            @if ($density >= 10)
-                                · High publishing density (informational)
-                            @endif
-                        </p>
-                    @endif
-                    <label class="mb-3 block text-xs">
-                        <span class="mb-1 block text-gray-600">{{ __('seo-content-ai::filament.projects.min_spacing_minutes') }}</span>
-                        <input type="number" min="1" max="1440" wire:model.live="autoMinSpacingMinutes" class="fi-input block w-full rounded-lg border-gray-300 dark:border-gray-600 dark:bg-gray-800" />
-                    </label>
-                    <div class="mb-3 grid grid-cols-2 gap-2">
-                        <x-select wire:model.live="autoDayStart" class="!w-full">
-                            @foreach (['08:00','09:00','10:00','11:00'] as $t)
-                                <option value="{{ $t }}">Day start {{ $t }}</option>
-                            @endforeach
-                        </x-select>
-                        <x-select wire:model.live="autoDayEnd" class="!w-full">
-                            @foreach (['16:00','17:00','18:00','19:00'] as $t)
-                                <option value="{{ $t }}">Day end {{ $t }}</option>
-                            @endforeach
-                        </x-select>
-                    </div>
-                    @if (! empty($autoPreview['blocked']))
-                        <p class="mb-3 text-xs text-warning-700 dark:text-warning-400">{{ $autoPreview['blocked'] }}</p>
-                        <p class="mb-3 text-xs text-gray-600 dark:text-gray-300">Dùng Quick Mode (In Day / N days) thay cho Auto Schedule.</p>
-                    @elseif ($autoEligible === 0)
-                        <p class="mb-3 text-xs text-warning-700">Không có bài chưa lên lịch phù hợp</p>
-                    @endif
-                    <div class="flex justify-end gap-2">
-                        <button type="button" class="text-sm" @click="autoOpen = false">Đóng</button>
-                        <button
-                            type="button"
-                            class="fi-btn fi-btn-color-primary fi-size-sm"
-                            wire:click="runProjectMonthAutoSchedule"
-                            @click="autoOpen = false"
-                            @disabled($autoEligible === 0 || ! empty($autoPreview['blocked']))
-                        >{{ __('seo-content-ai::filament.projects.auto_schedule') }}</button>
-                    </div>
-                </div>
-            </div>
-
-            {{-- Quick Mode modal --}}
-            <div x-show="quickOpen" x-cloak class="fixed inset-0 z-50 flex items-center justify-center bg-black/40 p-4">
-                <div class="w-full max-w-lg rounded-xl bg-white p-4 shadow-xl dark:bg-gray-900" @click.outside="quickOpen = false">
-                    <h3 class="mb-1 text-sm font-semibold">Quick Mode</h3>
-                    <p class="mb-3 text-xs text-gray-500">Deadline recovery — toàn bộ eligible items. Không cần selection.</p>
-                    <p class="mb-3 text-xs font-medium text-gray-700 dark:text-gray-200">
-                        {{ __('seo-content-ai::filament.projects.publishing_queue_all_times_use', ['tz' => $tz]) }}
-                    </p>
-
-                    <div class="mb-3">
-                        <x-select wire:model.live="quickSubmode" class="!w-full">
-                            <option value="in_day">In Day — Đăng trong ngày</option>
-                            <option value="n_days">N days</option>
-                        </x-select>
-                    </div>
-
-                    @if ($this->quickSubmode === 'in_day')
-                        <div class="mb-3 space-y-2">
-                            <label class="mb-1 block text-xs font-medium text-gray-600">Interval between articles</label>
-                            <x-select wire:model.live="inDayIntervalMinutes" class="!w-full">
-                                @foreach ([5,10,15,20,30,45,60] as $m)
-                                    <option value="{{ $m }}">{{ $m }} minutes</option>
-                                @endforeach
-                            </x-select>
-                            <input
-                                type="number"
-                                min="5"
-                                max="180"
-                                wire:model.live="inDayIntervalMinutes"
-                                class="fi-input w-full text-sm"
-                                aria-label="Custom interval minutes"
-                                placeholder="Custom minutes (≥5)"
-                            />
-                        </div>
-                    @else
-                        <div class="mb-3 space-y-2">
-                            <x-select wire:model.live="quickDays" class="!w-full">
-                                @foreach ([1,2,3,5,7] as $d)
-                                    <option value="{{ $d }}">{{ $d }} day{{ $d > 1 ? 's' : '' }}</option>
-                                @endforeach
-                            </x-select>
-                            <x-select wire:model.live="quickStartTime" class="!w-full">
-                                @foreach (['08:00','09:00','10:00','11:00','12:00'] as $t)
-                                    <option value="{{ $t }}">Start {{ $t }}</option>
-                                @endforeach
-                            </x-select>
-                        </div>
-                    @endif
-
-                    <div class="mb-3 grid grid-cols-2 gap-2 text-xs">
-                        <div class="rounded border border-gray-200 p-2 dark:border-gray-700">Eligible: <strong>{{ $quickEligible }}</strong></div>
-                        <div class="rounded border border-gray-200 p-2 dark:border-gray-700">Excluded: <strong>{{ $quickExcluded }}</strong></div>
-                        <div class="rounded border border-gray-200 p-2 dark:border-gray-700">First: <strong>{{ $quickPreview['first_publish_at'] ? \Omnichannel\Addons\Content\Support\SystemDateTime::formatDateTime($quickPreview['first_publish_at']) : '—' }}</strong></div>
-                        <div class="rounded border border-gray-200 p-2 dark:border-gray-700">Last: <strong>{{ $quickPreview['last_publish_at'] ? \Omnichannel\Addons\Content\Support\SystemDateTime::formatDateTime($quickPreview['last_publish_at']) : '—' }}</strong></div>
-                    </div>
-
-                    @if (! empty($quickPreview['blocked']))
-                        <p class="mb-3 text-xs text-danger-700">{{ $quickPreview['blocked'] }}</p>
-                        @if (! empty($quickPreview['suggested_max_interval']))
-                            <p class="mb-3 text-xs text-gray-600">Gợi ý interval tối đa: {{ (int) $quickPreview['suggested_max_interval'] }} phút</p>
-                        @endif
-                    @endif
-
-                    @if ($quickEligible === 0)
-                        <p class="mb-3 text-xs text-warning-700">Không có bài chưa lên lịch phù hợp</p>
-                    @endif
-
-                    <div class="flex justify-end gap-2">
-                        <button type="button" class="text-sm" @click="quickOpen = false">Đóng</button>
-                        <button
-                            type="button"
-                            class="fi-btn fi-btn-color-primary fi-size-sm"
-                            wire:click="runQuickSchedule"
-                            @click="quickOpen = false"
-                            @disabled($quickEligible === 0 || ! empty($quickPreview['blocked']))
-                        >Apply</button>
-                    </div>
-                </div>
-            </div>
-
-            {{-- Advanced recover modal removed from normal PQ UX; inline row recover only. --}}
-        @endif
     </div>
 
     <x-seo-content-ai::content-project-ops-styles />

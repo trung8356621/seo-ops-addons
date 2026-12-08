@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace Omnichannel\Addons\ContentProjects\Services\ContentProject;
 
 use Omnichannel\Addons\ContentProjects\Services\ContentProject\Publishing\MonthlyPublishDistributionService;
+use Omnichannel\Addons\ContentProjects\Services\ContentProject\Publishing\PublishingCadencePolicy;
 use Omnichannel\Addons\ContentProjects\Models\SeoProject;
 use Omnichannel\Addons\ContentProjects\Models\SeoProjectTask;
 use Omnichannel\Addons\Publishing\Services\Publishing\ContentPublishingStrategyResolver;
@@ -32,6 +33,7 @@ final class ContentProjectAutoScheduleService
         private readonly ContentProjectPublishingQueueService $queue,
         private readonly ContentPublishingStrategyResolver $strategyResolver = new ContentPublishingStrategyResolver,
         private readonly MonthlyPublishDistributionService $monthlyDistribution = new MonthlyPublishDistributionService,
+        private readonly PublishingCadencePolicy $cadencePolicy = new PublishingCadencePolicy,
     ) {}
 
     /**
@@ -105,6 +107,10 @@ final class ContentProjectAutoScheduleService
         }
 
         $mode = (string) ($options['mode'] ?? 'interval');
+
+        if (PublishingCadencePolicy::isCadenceMode($mode)) {
+            return $this->buildCadencePlan($mode, $ids, $resolved['excluded'], $tz);
+        }
 
         try {
             $monthlyMeta = null;
@@ -205,6 +211,88 @@ final class ContentProjectAutoScheduleService
     }
 
     /**
+     * Urgent / Normal cadence: slots per site, after now, skipping instants (urgent)
+     * or days (normal) already taken by other scheduled articles of that site.
+     * No Content Project month bound.
+     *
+     * @param  list<int>  $ids  eligible, ordered
+     * @param  list<array{id: int, reason: string}>  $excluded
+     */
+    private function buildCadencePlan(string $mode, array $ids, array $excluded, string $tz): PublishingSchedulePlan
+    {
+        $siteByTask = SeoProjectTask::query()
+            ->whereIn('id', $ids)
+            ->pluck('site_id', 'id')
+            ->map(static fn (mixed $sid): int => (int) $sid)
+            ->all();
+
+        $groups = [];
+        foreach ($ids as $id) {
+            $groups[(int) ($siteByTask[$id] ?? 0)][] = $id;
+        }
+
+        $now = Carbon::now();
+        // Normal blocks whole days, so look back to start of today (system tz).
+        $occupiedFrom = $now->copy()->timezone($tz)->startOfDay()->utc();
+        $policy = $this->cadencePolicy;
+        $pairs = [];
+
+        foreach ($groups as $siteId => $groupIds) {
+            $occupied = $siteId > 0 ? $this->occupiedSlotsForSite($siteId, $groupIds, $occupiedFrom) : [];
+            $slots = $policy->allocate($mode, count($groupIds), $occupied, $tz, $now);
+            foreach ($groupIds as $i => $id) {
+                $pairs[] = [$id, $slots[$i]];
+            }
+        }
+
+        usort($pairs, static fn (array $a, array $b): int => [$a[1]->getTimestamp(), $a[0]] <=> [$b[1]->getTimestamp(), $b[0]]);
+
+        return PublishingSchedulePlan::fromSlots(
+            array_map(static fn (array $p): int => $p[0], $pairs),
+            array_map(static fn (array $p): Carbon => $p[1], $pairs),
+            $excluded,
+            $tz,
+            distributionMeta: [
+                'mode' => $mode,
+                'site_ids' => array_values(array_filter(array_keys($groups), static fn (int $sid): bool => $sid > 0)),
+                'interval_minutes' => $mode === PublishingCadencePolicy::URGENT
+                    ? PublishingCadencePolicy::URGENT_INTERVAL_MINUTES
+                    : 1440,
+            ],
+        );
+    }
+
+    /**
+     * Scheduled instants of other articles on the same site that are still to publish.
+     *
+     * @param  list<int>  $excludeIds  items being (re)scheduled now
+     * @return list<string>
+     */
+    private function occupiedSlotsForSite(int $siteId, array $excludeIds, Carbon $fromUtc): array
+    {
+        return SeoProjectTask::query()
+            ->where('site_id', $siteId)
+            ->whereNull('archived_at')
+            ->whereNull('publish_published_at')
+            ->whereNotIn('id', $excludeIds)
+            ->whereNotNull('scheduled_publish_at')
+            ->where('scheduled_publish_at', '>=', $fromUtc)
+            ->where(static function ($q): void {
+                $q->whereNull('publish_queue_status')->orWhereNotIn('publish_queue_status', [
+                    ContentProjectPublishQueueStatus::Published->value,
+                    ContentProjectPublishQueueStatus::Failed->value,
+                    ContentProjectPublishQueueStatus::Skipped->value,
+                    ContentProjectPublishQueueStatus::Cancelled->value,
+                ]);
+            })
+            ->orderBy('scheduled_publish_at')
+            ->pluck('scheduled_publish_at')
+            ->map(static fn ($at): string => ($at instanceof Carbon ? $at->copy() : Carbon::parse((string) $at, 'UTC'))->utc()->toIso8601String())
+            ->values()
+            ->all();
+    }
+
+    /**
      * @param  list<int>  $requestedIds
      * @return array{eligible_ids: list<int>, excluded: list<array{id: int, reason: string}>}
      */
@@ -215,10 +303,13 @@ final class ContentProjectAutoScheduleService
             static fn (int $id): bool => $id > 0,
         )));
 
+        // Load article + WP link so update-existing (immediate) items are excluded here,
+        // matching the schedulePlan guard (otherwise one rewrite item fails the whole batch).
         $q = SeoProjectTask::query()
             ->where('project_id', (int) $project->getKey())
             ->active()
             ->where('article_id', '>', 0)
+            ->with(['article.wordpressLink'])
             ->orderBy('id');
 
         if (Schema::connection('omi_seo_ai')->hasColumn('seo_project_tasks', 'publishing_queued_at')) {

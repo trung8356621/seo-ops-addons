@@ -122,18 +122,25 @@ final class PublishingQueueCanonicalStateMachineTest extends TestCase
         self::assertStringContainsString('Loáº¡i Publishing/Published', $src);
     }
 
-    public function test_hub_auto_quick_no_selection_required(): void
+    public function test_hub_cadence_urgent_normal_no_selection_required(): void
     {
         $hub = (string) file_get_contents(
             (string) (new ReflectionClass(PublishingQueueHub::class))->getFileName(),
         );
-        self::assertStringContainsString("'mode' => 'monthly_even'", $hub);
-        self::assertStringContainsString('autoMinSpacingMinutes', $hub);
+        // Two system cadences only — no Auto Schedule / Quick Mode / manual time config.
+        self::assertStringContainsString('function scheduleProjectCadence(string $mode)', $hub);
+        self::assertStringContainsString('function bulkScheduleCadence(string $mode)', $hub);
+        self::assertStringContainsString('function scheduleOneCadence(int $taskId, string $mode)', $hub);
+        self::assertStringContainsString('PublishingCadencePolicy::isCadenceMode', $hub);
+        self::assertStringNotContainsString("'monthly_even'", $hub);
+        self::assertStringNotContainsString("'in_day'", $hub);
+        self::assertStringNotContainsString('autoMinSpacingMinutes', $hub);
+        self::assertStringNotContainsString('quickSubmode', $hub);
+        self::assertStringNotContainsString('new ScheduleProjectItemsCommand(', $hub);
         self::assertStringContainsString('selectAllMatchingResults', $hub);
         self::assertStringContainsString('togglePageSelection', $hub);
         self::assertStringContainsString('RecoverStuckPublishingCommand', $hub);
         self::assertStringContainsString('forceRecoverStuckSelected', $hub);
-        self::assertStringContainsString('in_day', $hub);
 
         $trait = (string) file_get_contents(
             (string) (new ReflectionClass(InteractsWithContentProjectPublishingActions::class))->getFileName(),
@@ -144,16 +151,16 @@ final class PublishingQueueCanonicalStateMachineTest extends TestCase
         $view = (string) file_get_contents(
             LegacyAddonPath::resolve('resources/views/filament/pages/publishing-queue-hub.blade.php'),
         );
-        self::assertStringContainsString('Auto Schedule', $view);
-        self::assertStringContainsString('evenly_across_month', $view);
-        self::assertStringContainsString('min_spacing_minutes', $view);
-        self::assertStringContainsString('Quick Mode', $view);
-        self::assertStringContainsString('In Day', $view);
+        self::assertStringNotContainsString('Auto Schedule', $view);
+        self::assertStringNotContainsString('Quick Mode', $view);
+        self::assertStringNotContainsString('min_spacing_minutes', $view);
+        self::assertStringNotContainsString('datetime-local', $view);
+        self::assertStringContainsString('scheduleProjectCadence(\'{{ $cadenceMode }}\')', $view);
+        self::assertStringContainsString('Đăng gấp', $view);
+        self::assertStringContainsString('Đăng bình thường', $view);
+        self::assertStringContainsString('Dự kiến hoàn thành', $view);
         self::assertStringContainsString('publishing_queue_timezone', $view);
-        self::assertStringContainsString('Recover stuck', $view);
-        self::assertStringContainsString('Force stop', $view);
         self::assertStringContainsString('Runner healthy', $view);
-        self::assertStringContainsString('KhÃ´ng cáº§n tick checkbox', $view);
     }
 
     public function test_process_handler_dispatches_before_publisher_worker_starts(): void

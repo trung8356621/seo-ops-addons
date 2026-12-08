@@ -21,8 +21,6 @@
     x-data="{
         open: false,
         scheduleOpen: false,
-        customOpen: false,
-        customAt: '',
         place: 'bottom-end',
         style: '',
         toggle() {
@@ -59,7 +57,7 @@
             this.style = 'position:fixed;top:' + top + 'px;left:' + left + 'px;right:auto;bottom:auto;z-index:80;';
         },
     }"
-    @keydown.escape.window="open = false; customOpen = false"
+    @keydown.escape.window="open = false"
     @resize.window="open && reposition()"
     @scroll.window="open && reposition()"
 >
@@ -135,10 +133,8 @@
                         <div x-show="scheduleOpen" x-cloak class="border-t border-gray-100 py-1 dark:border-gray-800">
                             <p class="cp-ops-menu__note">Timezone: {{ $tz }}</p>
                             @if (! empty($a['schedule']))
-                                <button role="menuitem" type="button" wire:click="scheduleOneInMinutes({{ $tid }}, 5)" @click="open = false" class="{{ $itemClass }}"><span class="cp-ops-menu__label">Sau 5 phút</span></button>
-                                <button role="menuitem" type="button" wire:click="scheduleOneInMinutes({{ $tid }}, 60)" @click="open = false" class="{{ $itemClass }}"><span class="cp-ops-menu__label">Sau 1 giờ</span></button>
-                                <button role="menuitem" type="button" wire:click="scheduleOneTomorrowMorning({{ $tid }})" @click="open = false" class="{{ $itemClass }}"><span class="cp-ops-menu__label">Ngày mai lúc 09:00</span></button>
-                                <button role="menuitem" type="button" class="{{ $itemClass }}" @click="open = false; customOpen = true"><span class="cp-ops-menu__label">Chọn ngày giờ…</span></button>
+                                <button role="menuitem" type="button" wire:click="scheduleOneCadence({{ $tid }}, 'urgent')" @click="open = false" class="{{ $itemClass }}"><span class="cp-ops-menu__label">Đăng gấp <span class="text-[11px] text-gray-500">· mỗi 5 phút</span></span></button>
+                                <button role="menuitem" type="button" wire:click="scheduleOneCadence({{ $tid }}, 'normal')" @click="open = false" class="{{ $itemClass }}"><span class="cp-ops-menu__label">Đăng bình thường <span class="text-[11px] text-gray-500">· mỗi ngày</span></span></button>
                             @endif
                             @if (! empty($a['unschedule']))
                                 <button role="menuitem" type="button" wire:click="unscheduleOne({{ $tid }})" @click="open = false" class="{{ $itemClass }}"><span class="cp-ops-menu__label">Hủy lịch</span></button>
@@ -249,22 +245,4 @@
             </div>
         </template>
     </div>
-
-    <template x-teleport="body">
-        <div x-show="customOpen" x-cloak class="fixed inset-0 z-50 flex items-center justify-center bg-black/40 p-4">
-            <div class="w-full max-w-sm rounded-xl bg-white p-4 shadow-xl dark:bg-gray-900" @click.outside="customOpen = false">
-                <h3 class="mb-1 text-sm font-semibold">Chọn ngày giờ</h3>
-                <p class="mb-3 text-xs text-gray-500">Timezone: {{ $tz }}</p>
-                <input type="datetime-local" x-model="customAt" class="mb-3 w-full rounded-lg border border-gray-300 px-3 py-2 text-sm dark:border-gray-600 dark:bg-gray-800" />
-                <div class="flex justify-end gap-2">
-                    <button type="button" class="text-sm" @click="customOpen = false">Đóng</button>
-                    <button
-                        type="button"
-                        class="fi-btn fi-btn-color-primary fi-size-sm"
-                        @click="if (customAt) { $wire.scheduleOneAt({{ $tid }}, customAt); customOpen = false; }"
-                    >Áp dụng</button>
-                </div>
-            </div>
-        </div>
-    </template>
 </div>
