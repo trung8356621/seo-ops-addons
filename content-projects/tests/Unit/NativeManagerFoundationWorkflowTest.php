@@ -89,13 +89,7 @@ final class NativeManagerFoundationWorkflowTest extends TestCase
             return $bus;
         });
         // Keyword inventory itself is covered by search-intelligence tests; here every keyword row is the inventory.
-        $this->app->instance(\Omnichannel\Addons\SearchIntelligence\Support\KeywordWorkspace\KeywordUiInventoryQuery::class, new class
-        {
-            public function baseQuery(?int $siteId, ?array $languageVariants = null): \Illuminate\Database\Eloquent\Builder
-            {
-                return Keyword::query()->where('keywords.inventory_site_id', $siteId);
-            }
-        });
+        $this->app->instance(\Omnichannel\Addons\SearchIntelligence\Support\KeywordWorkspace\KeywordUiInventoryQuery::class, $this->dictionaryInventoryStub(static fn (): \Illuminate\Database\Eloquent\Builder => Keyword::query()->where('keywords.inventory_site_id', self::SITE)));
 
         $this->owner = $this->user('Owner', User::ROLE_OWNER);
         $this->manager = $this->user('Manager', User::ROLE_STAFF, (int) $this->owner->id);
@@ -188,7 +182,7 @@ final class NativeManagerFoundationWorkflowTest extends TestCase
             ['ref' => 'keyword:'.$junk, 'decision' => 'quarantine', 'reason' => 'Ngoài ngành'],
             ['ref' => 'keyword:'.$good, 'decision' => 'keep', 'semantic_tags' => ['balo', 'laptop']],
             ['ref' => 'keyword:'.$other, 'decision' => 'keep'],
-        ]])->assertJsonPath('counts.proposed', 2)->assertJsonPath('counts.evaluated', 1);
+        ]])->assertJsonPath('counts.proposed', 1)->assertJsonPath('counts.evaluated', 2);
         $this->api($key)->postJson($this->url('foundation', 'decide'), ['site_id' => self::SITE, 'run_ref' => $run, 'category' => 'quarantine', 'approve' => true])->assertJsonPath('changed', 1);
         $this->api($key)->postJson($this->url('foundation', 'decide'), ['site_id' => self::SITE, 'run_ref' => $run, 'refs' => ['keyword:'.$good], 'approve' => true])->assertJsonPath('changed', 1);
 
@@ -236,10 +230,14 @@ final class NativeManagerFoundationWorkflowTest extends TestCase
         DB::connection('omi_seo_ai')->table('keywords')->where('id', $b)->update(['phrase' => 'balo mới 2027']); // changed during the audit
 
         $r = $this->api($key)->postJson($this->url('foundation', 'apply'), ['site_id' => self::SITE, 'run_ref' => $run])->json();
-        self::assertSame(['applied' => 1, 'stale' => 1, 'failed' => 0], $r['counts']);
+        self::assertSame(1, $r['counts']['applied']);
+        self::assertSame(1, $r['counts']['stale']);
+        self::assertSame(0, $r['counts']['failed']);
         self::assertFalse(SeoContentQuarantine::query()->where('object_id', $b)->exists(), 'drifted keyword never applied');
         $again = $this->api($key)->postJson($this->url('foundation', 'apply'), ['site_id' => self::SITE, 'run_ref' => $run])->json();
-        self::assertSame(['applied' => 0, 'stale' => 0, 'failed' => 0], $again['counts'], 'idempotent');
+        self::assertSame(0, $again['counts']['applied'], 'idempotent');
+        self::assertSame(0, $again['counts']['stale']);
+        self::assertSame(0, $again['counts']['failed']);
         self::assertSame(1, SeoContentQuarantine::query()->where('object_type', 'keyword')->count());
         $this->api($key)->getJson($this->url('foundation', 'status', ['site_id' => self::SITE]))->assertJsonPath('unlocked', false);
 
@@ -269,7 +267,7 @@ final class NativeManagerFoundationWorkflowTest extends TestCase
             ['ref' => 'keyword:'.$restored, 'decision' => 'quarantine', 'reason' => 'CTA', 'quality_tags' => ['CTA_ANCHOR']],
             ['ref' => 'keyword:'.$stillQuarantined, 'decision' => 'quarantine', 'reason' => 'Tên người'],
             ['ref' => 'keyword:'.$rejected, 'decision' => 'keep', 'semantic_tags' => ['balo']],
-        ]])->assertJsonPath('counts.proposed', 3);
+        ]])->assertJsonPath('counts.proposed', 2);
         $this->api($key)->postJson($this->url('foundation', 'decide'), ['site_id' => self::SITE, 'run_ref' => $run, 'category' => 'quarantine', 'approve' => true])->assertJsonPath('changed', 2);
         $this->api($key)->postJson($this->url('foundation', 'decide'), ['site_id' => self::SITE, 'run_ref' => $run, 'refs' => ['keyword:'.$rejected], 'approve' => false])->assertJsonPath('changed', 1);
         $this->api($key)->postJson($this->url('foundation', 'strategy-save'), ['site_id' => self::SITE, 'body' => ['business_profile' => 'Xưởng may balo', 'directions' => [['name' => 'Sản phẩm', 'goal' => 'Traffic']]]])->assertOk();
@@ -734,5 +732,134 @@ final class NativeManagerFoundationWorkflowTest extends TestCase
             $s->dropIfExists($t);
         }
         (require dirname(__DIR__, 2).'/database/migrations/2026_12_09_100000_create_native_manager_foundation_tables.php')->up();
+        (require dirname(__DIR__, 2).'/database/migrations/2026_12_08_200000_foundation_rc2_methodology.php')->up();
+    }
+
+    public function test_rc2_focus_only_keyword_without_link_maps_is_in_foundation_batch(): void
+    {
+        $this->app->instance(
+            \Omnichannel\Addons\SearchIntelligence\Support\KeywordWorkspace\KeywordUiInventoryQuery::class,
+            $this->dictionaryInventoryStub(static fn (): \Illuminate\Database\Eloquent\Builder => Keyword::query()
+                ->where('keywords.inventory_site_id', self::SITE)
+                ->whereHas('linkMaps', static fn ($q) => $q->whereNotNull('source_article_id'))),
+        );
+        $linked = $this->keyword('balo có link');
+        $source = $this->article('Nguồn link');
+        DB::connection('omi_seo_ai')->table('seo_link_maps')->insert(['source_article_id' => $source, 'keyword_id' => $linked, 'link_type' => 'internal', 'status' => 'active']);
+        $focusOnly = $this->keyword('focus không link');
+        $focusArticle = $this->article('Trang focus');
+        $this->keywordMeta($focusOnly, 'site.'.self::SITE.'.main_article_id', (string) $focusArticle);
+
+        $key = $this->desktopKey($this->manager);
+        $run = (string) $this->api($key)->postJson($this->url('foundation', 'start'), ['site_id' => self::SITE])->json('run_ref');
+        $refs = array_column($this->api($key)->postJson($this->url('foundation', 'batch'), ['site_id' => self::SITE, 'run_ref' => $run, 'size' => 10])->json('items'), 'ref');
+        self::assertContains('keyword:'.$focusOnly, $refs);
+        self::assertContains('keyword:'.$linked, $refs);
+    }
+
+    public function test_rc2_tag_only_keep_is_evaluated_and_does_not_block_verify_decisions(): void
+    {
+        $kw = $this->keyword('balo tag only');
+        $key = $this->desktopKey($this->manager);
+        $run = (string) $this->api($key)->postJson($this->url('foundation', 'start'), ['site_id' => self::SITE])->json('run_ref');
+        $this->api($key)->postJson($this->url('foundation', 'batch'), ['site_id' => self::SITE, 'run_ref' => $run]);
+        $this->api($key)->postJson($this->url('foundation', 'propose'), ['site_id' => self::SITE, 'run_ref' => $run, 'items' => [
+            ['ref' => 'keyword:'.$kw, 'decision' => 'keep', 'semantic_tags' => ['balo']],
+        ]])->assertJsonPath('results.0.state', 'evaluated');
+        $this->api($key)->postJson($this->url('foundation', 'strategy-save'), ['site_id' => self::SITE, 'body' => ['business_profile' => 'X', 'directions' => [['name' => 'A', 'goal' => 'B']]]]);
+        $this->api($key)->postJson($this->url('foundation', 'strategy-activate'), ['site_id' => self::SITE, 'version' => 1]);
+        $this->api($key)->postJson($this->url('foundation', 'apply'), ['site_id' => self::SITE, 'run_ref' => $run]);
+        $v = $this->api($key)->postJson($this->url('foundation', 'verify'), ['site_id' => self::SITE, 'run_ref' => $run])->json();
+        self::assertTrue($v['checks']['decisions_made']);
+    }
+
+    public function test_rc2_directions_only_do_not_create_actionable_proposed_blocker(): void
+    {
+        $this->api($this->desktopKey($this->manager))->postJson($this->url('foundation', 'strategy-save'), ['site_id' => self::SITE, 'body' => [
+            'business_profile' => 'X', 'directions' => [['name' => 'Sản phẩm', 'goal' => 'T']],
+        ]]);
+        $kw = $this->keyword('kw hướng');
+        $key = $this->desktopKey($this->manager);
+        $run = (string) $this->api($key)->postJson($this->url('foundation', 'start'), ['site_id' => self::SITE])->json('run_ref');
+        $this->api($key)->postJson($this->url('foundation', 'batch'), ['site_id' => self::SITE, 'run_ref' => $run]);
+        $dir = (string) $this->api($key)->getJson($this->url('foundation', 'strategy', ['site_id' => self::SITE]))->json('draft.body.directions.0.id');
+        $this->api($key)->postJson($this->url('foundation', 'propose'), ['site_id' => self::SITE, 'run_ref' => $run, 'items' => [
+            ['ref' => 'keyword:'.$kw, 'decision' => 'keep', 'directions' => [$dir]],
+        ]])->assertJsonPath('results.0.state', 'evaluated');
+        self::assertSame(0, app(\Omnichannel\Addons\ContentProjects\Services\Foundation\SiteFoundationService::class)->status(self::SITE)['coverage']['by_state']['proposed'] ?? 0);
+    }
+
+    public function test_rc2_new_topic_apply_creates_topic_via_manual_create(): void
+    {
+        $this->app->instance(\Omnichannel\Addons\SearchIntelligence\Services\Topic\TopicManualCreateService::class, new class
+        {
+            public function create(int $siteId, string $phrase): array
+            {
+                $name = \Omnichannel\Addons\SearchIntelligence\Services\Topic\TopicNaming::canonicalName($phrase);
+                $existing = DB::connection('omi_seo_ai')->table('seo_topics')->where('site_id', $siteId)->whereRaw('LOWER(name) = ?', [mb_strtolower($name)])->value('id');
+                if ($existing) {
+                    return ['ok' => true, 'topic_id' => (int) $existing, 'topic_name' => $name, 'reused' => true, 'reconcile' => null, 'error' => null];
+                }
+                $id = (int) DB::connection('omi_seo_ai')->table('seo_topics')->insertGetId([
+                    'site_id' => $siteId, 'name' => $name, 'source' => 'manual', 'status' => 'active', 'is_locked' => false, 'created_at' => now(), 'updated_at' => now(),
+                ]);
+
+                return ['ok' => true, 'topic_id' => $id, 'topic_name' => $name, 'reused' => false, 'reconcile' => null, 'error' => null];
+            }
+        });
+        $kw = $this->keyword('từ khóa chủ đề mới');
+        $key = $this->desktopKey($this->manager);
+        $run = (string) $this->api($key)->postJson($this->url('foundation', 'start'), ['site_id' => self::SITE])->json('run_ref');
+        $this->api($key)->postJson($this->url('foundation', 'batch'), ['site_id' => self::SITE, 'run_ref' => $run]);
+        $this->api($key)->postJson($this->url('foundation', 'propose'), ['site_id' => self::SITE, 'run_ref' => $run, 'items' => [
+            ['ref' => 'keyword:'.$kw, 'decision' => 'keep', 'new_topic' => 'Balo du lịch'],
+        ]])->assertJsonPath('results.0.state', 'proposed');
+        $this->api($key)->postJson($this->url('foundation', 'decide'), ['site_id' => self::SITE, 'run_ref' => $run, 'category' => 'new_topic', 'approve' => true]);
+        $this->api($key)->postJson($this->url('foundation', 'apply'), ['site_id' => self::SITE, 'run_ref' => $run])->assertOk();
+        $topicName = \Omnichannel\Addons\SearchIntelligence\Services\Topic\TopicNaming::canonicalName('Balo du lịch');
+        $topicId = DB::connection('omi_seo_ai')->table('seo_topics')->where('site_id', self::SITE)->where('name', $topicName)->value('id');
+        self::assertNotNull($topicId);
+        self::assertSame((int) $topicId, (int) DB::connection('omi_seo_ai')->table('seo_topic_keywords')->where('keyword_id', $kw)->value('topic_id'));
+    }
+
+    public function test_dictionary_keyword_ui_inventory_query_file_unchanged_smoke(): void
+    {
+        $src = (string) (new \ReflectionClass(\Omnichannel\Addons\SearchIntelligence\Support\KeywordWorkspace\KeywordUiInventoryQuery::class))->getFileName();
+        self::assertStringContainsString('KeywordUiInventoryQuery.php', $src);
+        self::assertStringContainsString('applyMinimumKeywordWordCount', file_get_contents($src) ?: '');
+        self::assertStringNotContainsString('FoundationInventoryQuery', file_get_contents($src) ?: '');
+    }
+
+    /** @param  callable(): \Illuminate\Database\Eloquent\Builder  $base */
+    private function dictionaryInventoryStub(callable $base): object
+    {
+        return new class($base)
+        {
+            /** @param callable(): \Illuminate\Database\Eloquent\Builder $base */
+            public function __construct(private $base) {}
+
+            public function baseQuery(?int $siteId, ?array $languageVariants = null): \Illuminate\Database\Eloquent\Builder
+            {
+                return ($this->base)()->where('keywords.inventory_site_id', $siteId);
+            }
+
+            public function keywordIds(?int $siteId, ?array $languageVariants = null): array
+            {
+                if ($siteId === null || $siteId <= 0) {
+                    return [];
+                }
+
+                return $this->baseQuery($siteId, $languageVariants)->pluck('keywords.id')->map(static fn ($id): int => (int) $id)->all();
+            }
+
+            public function count(?int $siteId, ?array $languageVariants = null): int
+            {
+                if ($siteId === null || $siteId <= 0) {
+                    return 0;
+                }
+
+                return (int) $this->baseQuery($siteId, $languageVariants)->count();
+            }
+        };
     }
 }

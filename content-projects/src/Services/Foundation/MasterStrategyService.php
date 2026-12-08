@@ -252,8 +252,11 @@ final class MasterStrategyService
             }
         }
 
+        $officialSite = $this->compactOfficialSite($siteId);
+
         return [
             'site_ref' => 'site:'.$siteId,
+            'official_site' => $officialSite,
             'strategy_version' => $s['version'],
             'approved_at' => $s['approved_at'],
             'business_profile' => mb_substr((string) $b['business_profile'], 0, 2000),
@@ -270,6 +273,28 @@ final class MasterStrategyService
             'new_article_ratio' => $s['new_article_ratio'],
             'new_article_ratio_note' => $s['new_article_ratio'] === null ? 'not configured by the owner: do not apply a fixed new/existing ratio; create-first methodology still applies' : null,
         ];
+    }
+
+    /** @return array<string, mixed> */
+    private function compactOfficialSite(int $siteId): array
+    {
+        try {
+            $ctx = app(FoundationSiteContextService::class)->compose($siteId);
+        } catch (\Throwable) {
+            return [];
+        }
+        $identity = is_array($ctx['identity'] ?? null) ? $ctx['identity'] : [];
+        $pages = is_array($ctx['important_pages'] ?? null) ? $ctx['important_pages'] : [];
+
+        return array_filter([
+            'website_type' => $ctx['website_type_label'] ?? ($identity['website_type'] ?? null),
+            'company' => $identity['company_short_identity'] ?? null,
+            'short_description' => $identity['short_description'] ?? null,
+            'important_pages' => [
+                'total' => $pages['total'] ?? null,
+                'sample' => array_slice(is_array($pages['sample'] ?? null) ? $pages['sample'] : [], 0, 5),
+            ],
+        ], static fn ($v) => $v !== null);
     }
 
     /** @return array<string, mixed> */

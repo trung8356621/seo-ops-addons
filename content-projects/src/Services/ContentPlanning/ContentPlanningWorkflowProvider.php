@@ -61,6 +61,7 @@ final class ContentPlanningWorkflowProvider implements ExternalAgentManagerWorkf
             'foundation.start' => true, 'foundation.batch' => true, 'foundation.propose' => true, 'foundation.decide' => true, 'foundation.apply' => true,
             'foundation.retry' => true, 'foundation.verify' => true, 'foundation.strategy-save' => true, 'foundation.strategy-activate' => true,
             'foundation.direction' => true, 'foundation.ratio' => true, 'foundation.link-apply' => true, 'foundation.link-sync' => true,
+            'foundation.site-context' => false, 'foundation.topic-proposals' => false, 'foundation.synthesize' => true,
             'plan-v2.quick-fix-start' => true, 'plan-v2.quick-fix-status' => false, 'plan-v2.quick-fix-retry' => true, 'plan-v2.quick-fix-cancel' => true,
         ];
         if (! array_key_exists($key, $routes)) {
@@ -205,9 +206,12 @@ final class ContentPlanningWorkflowProvider implements ExternalAgentManagerWorkf
         try {
             return match ($action) {
                 'status' => $this->ok($f->status($siteId)),
-                'overview' => $this->ok($f->overview($siteId, (int) ($input['topic_limit'] ?? 300))),
+                'overview' => $this->ok($f->overview($siteId, (int) ($input['topic_limit'] ?? 300), \Omnichannel\Addons\ContentProjects\Services\Foundation\SiteFoundationService::languageVariants($lang))),
                 'start' => $this->ok($f->start($siteId, $uid, ($input['restart'] ?? false) === true)),
-                'batch' => $this->ok($f->batch($siteId, $run, (int) ($input['size'] ?? 100))),
+                'batch' => $this->ok($f->batch($siteId, $run, (int) ($input['size'] ?? 100), \Omnichannel\Addons\ContentProjects\Services\Foundation\SiteFoundationService::languageVariants($lang))),
+                'site-context' => $this->ok(app(\Omnichannel\Addons\ContentProjects\Services\Foundation\FoundationSiteContextService::class)->compose($siteId)),
+                'topic-proposals' => $this->ok($f->topicProposals($siteId, $run)),
+                'synthesize' => $this->ok($f->synthesize($siteId, $run)),
                 'propose' => $this->ok($f->propose($siteId, $run, array_values(array_filter((array) ($input['items'] ?? []), 'is_array')), (array) ($input['meta'] ?? []))),
                 'review' => $this->ok($f->review($siteId, $run, $input)),
                 'decide' => $this->ok($f->decide($siteId, $run, $input, $uid)),
