@@ -58,6 +58,7 @@ final class ContentPlanningWorkflowProvider implements ExternalAgentManagerWorkf
             // V0.6 Keyword Foundation, Master Strategy, Growth scope, Quick Fix Anchor/Link.
             'foundation.status' => false, 'foundation.overview' => false, 'foundation.review' => false, 'foundation.scope' => false,
             'foundation.remediation' => false, 'foundation.strategy' => false, 'foundation.agent-context' => false, 'foundation.link-preview' => false,
+            'foundation.metrics' => false,
             'foundation.start' => true, 'foundation.batch' => true, 'foundation.propose' => true, 'foundation.decide' => true, 'foundation.apply' => true,
             'foundation.retry' => true, 'foundation.verify' => true, 'foundation.strategy-save' => true, 'foundation.strategy-activate' => true,
             'foundation.direction' => true, 'foundation.ratio' => true, 'foundation.link-apply' => true, 'foundation.link-sync' => true,
@@ -66,9 +67,11 @@ final class ContentPlanningWorkflowProvider implements ExternalAgentManagerWorkf
             'industry.overview' => false, 'industry.site-summaries' => false, 'industry.workspace' => false,
             'industry.group-proposal' => false, 'industry.site-status' => false, 'industry.payload' => false,
             'industry.prepare-seed' => false,
+            'industry.skill-catalog' => false, 'industry.skill-catalog-scaffold' => false,
             'industry.group-proposal-save' => true, 'industry.group-proposal-confirm' => true,
             'industry.bind-site' => true, 'industry.confirm-site' => true, 'industry.persist' => true,
             'industry.activate' => true, 'industry.compile-prompt' => true, 'industry.generate' => true,
+            'industry.skill-catalog-save' => true, 'industry.skill-catalog-activate' => true,
             'plan-v2.quick-fix-start' => true, 'plan-v2.quick-fix-status' => false, 'plan-v2.quick-fix-retry' => true, 'plan-v2.quick-fix-cancel' => true,
         ];
         if (! array_key_exists($key, $routes)) {
@@ -86,8 +89,9 @@ final class ContentPlanningWorkflowProvider implements ExternalAgentManagerWorkf
             'seo-audit.overview', 'seo-audit.drafts', 'seo-audit.edit', 'seo-audit.review', 'seo-audit.remove', 'seo-audit.publish', 'seo-audit.publish-preview',
             'plan-v2.quick-fix-status', 'plan-v2.quick-fix-retry', 'plan-v2.quick-fix-cancel',
             'industry.overview', 'industry.site-summaries', 'industry.workspace', 'industry.group-proposal',
-            'industry.prepare-seed',
+            'industry.prepare-seed', 'industry.skill-catalog', 'industry.skill-catalog-scaffold',
             'industry.group-proposal-save', 'industry.group-proposal-confirm', 'industry.persist', 'industry.activate', 'industry.compile-prompt', 'industry.generate',
+            'industry.skill-catalog-save', 'industry.skill-catalog-activate',
         ], true);
         if ($siteId !== null && ! in_array($siteId, $siteIds, true)) {
             return $this->error(403, 'external_agent_site_scope_denied', 'Requested site is outside this connection scope.');
@@ -260,6 +264,23 @@ final class ContentPlanningWorkflowProvider implements ExternalAgentManagerWorkf
                 'link-preview' => $this->ok(app(\Omnichannel\Addons\ContentProjects\Services\Foundation\QuickFixLinkService::class)->preview($siteId, (int) ($input['link_id'] ?? 0), isset($input['run_ref']) && $input['run_ref'] !== '' ? (string) $input['run_ref'] : null)),
                 'link-apply' => app(\Omnichannel\Addons\ContentProjects\Services\Foundation\QuickFixLinkService::class)->apply($siteId, $input, $uid),
                 'link-sync' => app(\Omnichannel\Addons\ContentProjects\Services\Foundation\QuickFixLinkService::class)->sync($siteId, $input, $uid),
+                'metrics' => $this->ok((static function () use ($siteId, $actor): array {
+                    $industry = app(\Omnichannel\Addons\ContentProjects\Services\Foundation\IndustryContextNativeService::class)->siteStatus($siteId);
+                    $key = (string) ($industry['industry_context_key'] ?? '');
+                    $ownerId = (int) ($actor->accountOwnerId ?? 0);
+                    if ($key === '' || $ownerId <= 0) {
+                        return [
+                            'available' => false,
+                            'reason' => 'industry_or_owner_missing',
+                            'industry_coverage' => ['available' => false],
+                            'node_coverage' => ['available' => false],
+                        ];
+                    }
+                    $metrics = app(\Omnichannel\Addons\ContentProjects\Services\Foundation\IndustryAlignmentMetricsService::class)
+                        ->forSite($siteId, $key, $ownerId);
+
+                    return ['available' => true] + $metrics;
+                })()),
             };
         } catch (\InvalidArgumentException $e) {
             $msg = $e->getMessage();
@@ -343,6 +364,33 @@ final class ContentPlanningWorkflowProvider implements ExternalAgentManagerWorkf
                     ($input['activate'] ?? false) === true,
                     $ownerId,
                 )),
+                'skill-catalog' => $this->ok((static function () use ($svc, $input, $ownerId, $scopeSites): array {
+                    $key = (string) ($input['key'] ?? '');
+                    $ws = $svc->getWorkspace($key, $ownerId, $scopeSites);
+
+                    return is_array($ws['skill_catalog'] ?? null) ? $ws['skill_catalog'] : ['available' => false];
+                })()),
+                'skill-catalog-scaffold' => $this->ok([
+                    'catalog' => app(\Omnichannel\Addons\ContentProjects\Services\Foundation\IndustrySkillCatalogService::class)
+                        ->scaffoldFromIndustry((string) ($input['key'] ?? ''), (int) $ownerId),
+                ]),
+                'skill-catalog-save' => $this->ok([
+                    'draft' => app(\Omnichannel\Addons\ContentProjects\Services\Foundation\IndustrySkillCatalogService::class)->saveDraft(
+                        (string) ($input['key'] ?? ''),
+                        (int) $ownerId,
+                        (array) ($input['catalog'] ?? $input['nodes_payload'] ?? []),
+                        $actor->userId,
+                        is_array($input['provenance'] ?? null) ? $input['provenance'] : [],
+                    ),
+                ]),
+                'skill-catalog-activate' => $this->ok([
+                    'active' => app(\Omnichannel\Addons\ContentProjects\Services\Foundation\IndustrySkillCatalogService::class)->activate(
+                        (string) ($input['key'] ?? ''),
+                        (int) ($input['catalog_revision'] ?? 0),
+                        (int) $ownerId,
+                        $actor->userId,
+                    ),
+                ]),
                 default => $this->error(404, 'unknown_action', 'Unknown industry action.'),
             };
         } catch (\InvalidArgumentException $e) {

@@ -340,7 +340,12 @@ final class MasterStrategyService
     /** @return array<string, mixed> */
     private function emptyBody(): array
     {
-        return array_fill_keys(self::TEXT_FIELDS, '') + array_fill_keys(self::LIST_FIELDS, []) + ['directions' => [], 'scope_counts' => null];
+        return array_fill_keys(self::TEXT_FIELDS, '') + array_fill_keys(self::LIST_FIELDS, []) + [
+            'directions' => [],
+            'scope_counts' => null,
+            'skill_node_ids' => [],
+            'skill_node_reasons' => [],
+        ];
     }
 
     /**
@@ -389,6 +394,27 @@ final class MasterStrategyService
         }
         $out['directions'] = array_slice($dirs, 0, 30);
         $out['scope_counts'] = isset($in['scope_counts']) && is_array($in['scope_counts']) ? $in['scope_counts'] : ($base['scope_counts'] ?? null);
+        // WP4 — strategic Skill Node scope (not equal to Directions; not Radar targets).
+        $nodeIds = array_key_exists('skill_node_ids', $in) ? $in['skill_node_ids'] : ($base['skill_node_ids'] ?? []);
+        $out['skill_node_ids'] = array_values(array_unique(array_filter(array_map(
+            static fn ($x) => mb_substr(trim((string) $x), 0, 80),
+            is_array($nodeIds) ? $nodeIds : []
+        ), static fn ($x) => $x !== '')));
+        $reasons = array_key_exists('skill_node_reasons', $in) ? $in['skill_node_reasons'] : ($base['skill_node_reasons'] ?? []);
+        $out['skill_node_reasons'] = [];
+        if (is_array($reasons)) {
+            foreach (array_slice($reasons, 0, 40) as $row) {
+                if (! is_array($row)) {
+                    continue;
+                }
+                $nid = mb_substr(trim((string) ($row['node_id'] ?? '')), 0, 80);
+                $why = mb_substr(trim((string) ($row['reason'] ?? '')), 0, 500);
+                if ($nid === '' || $why === '') {
+                    continue;
+                }
+                $out['skill_node_reasons'][] = ['node_id' => $nid, 'reason' => $why];
+            }
+        }
 
         return $out;
     }
@@ -416,6 +442,11 @@ final class MasterStrategyService
         $out['status'] = in_array($status, ['active', 'paused'], true) ? $status : 'active';
         $out['created_in'] = $createdIn;
         $out['origin'] = in_array((string) ($d['origin'] ?? ($prev['origin'] ?? 'manual')), ['initialization', 'generated', 'manual'], true) ? (string) ($d['origin'] ?? ($prev['origin'] ?? 'manual')) : 'manual';
+        $nodeIds = $d['skill_node_ids'] ?? ($prev['skill_node_ids'] ?? []);
+        $out['skill_node_ids'] = array_values(array_unique(array_filter(array_map(
+            static fn ($x) => mb_substr(trim((string) $x), 0, 80),
+            is_array($nodeIds) ? array_slice($nodeIds, 0, 20) : []
+        ), static fn ($x) => $x !== '')));
 
         return $out;
     }

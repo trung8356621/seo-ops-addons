@@ -528,6 +528,12 @@ final class IndustryContextNativeService
         }
         $seedSites = $boundSiteIds !== [] ? $boundSiteIds : (($pending['site_ids'] ?? []) ?: $allowedSiteIds);
 
+        $catalog = app(IndustrySkillCatalogService::class)->workspaceSummary(
+            $key,
+            (int) $accountOwnerId,
+            (bool) ($completeness['complete'] ?? false),
+        );
+
         return [
             'key' => $key,
             'name' => (string) ($core->name ?: ($pending['name'] ?? $key)),
@@ -536,6 +542,7 @@ final class IndustryContextNativeService
             'account_owner_id' => $accountOwnerId,
             'completeness' => $completeness,
             'ready_for_step0_confirm' => (bool) ($completeness['complete'] ?? false),
+            'skill_catalog' => $catalog,
             'core_groups' => IndustryContextSchema::TOP_LEVEL_KEYS,
             'match_research' => $matchPresentation,
             'membership_site_ids' => array_values(array_unique(array_map('intval', (array) ($pending['site_ids'] ?? $boundSiteIds)))),
@@ -995,6 +1002,7 @@ final class IndustryContextNativeService
                 'active_ids' => ['core' => null, 'discovery' => null, 'breakout' => null, 'match' => null],
             ],
             'ready_for_step0_confirm' => false,
+            'skill_catalog' => app(IndustrySkillCatalogService::class)->workspaceSummary($key, $accountOwnerId, false),
             'core_groups' => IndustryContextSchema::TOP_LEVEL_KEYS,
             'match_research' => ['groups' => [], 'secondary' => []],
             'membership_site_ids' => $siteIds,

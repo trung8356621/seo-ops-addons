@@ -1,0 +1,496 @@
+<?php
+
+declare(strict_types=1);
+
+namespace Omnichannel\Addons\ContentProjects\Services\Foundation;
+
+use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Schema;
+
+/**
+ * WP6 — Deterministic Coverage / Alignment metrics from stored Foundation mappings + Skill Catalog.
+ * Does not invent scores; unavailable stays unavailable (never coerced to 0%).
+ */
+final class IndustryAlignmentMetricsService
+{
+    private const C = 'omi_seo_ai';
+
+    public const EXPANSION_THRESHOLD = 0.90;
+
+    public function __construct(
+        private readonly IndustrySkillCatalogService $catalogs,
+        private readonly MasterStrategyService $strategies,
+    ) {}
+
+    /**
+     * @param  list<string>|null  $strategyNodeIds  confirmed strategic scope; null = unavailable
+     * @return array<string, mixed>
+     */
+    public function forSite(int $siteId, string $industryKey, int $accountOwnerId, ?array $strategyNodeIds = null): array
+    {
+        $catalog = $this->catalogs->active($industryKey, $accountOwnerId);
+        $mappings = $this->loadMappings($siteId);
+        $strategy = null;
+        try {
+            if (Schema::connection(self::C)->hasTable('seo_master_strategies')) {
+                $strategy = $this->strategies->active($siteId);
+            }
+        } catch (\Throwable) {
+            $strategy = null;
+        }
+        if ($strategyNodeIds === null && $strategy !== null) {
+            $strategyNodeIds = $this->nodeIdsFromStrategy($strategy['body'] ?? []);
+        }
+
+        $alignment = $this->industryAlignment($mappings);
+        $distribution = $this->contentDistribution($mappings, $catalog);
+        $nodeCoverage = $this->nodeCoverage($mappings, $catalog, $strategyNodeIds);
+        $industryCoverage = $this->industryCoverage($nodeCoverage, $catalog, $strategyNodeIds);
+        $strategyAlignment = $this->strategyAlignment($mappings);
+        $expansion = $this->expansionReadiness($industryCoverage);
+
+        return [
+            'site_id' => $siteId,
+            'industry_context_key' => $industryKey,
+            'catalog_revision' => $catalog['catalog_revision'] ?? null,
+            'strategy_version' => $strategy['version'] ?? null,
+            'data_completeness' => $this->completeness($mappings, $catalog),
+            'industry_alignment' => $alignment,
+            'strategy_alignment' => $strategyAlignment,
+            'content_distribution' => $distribution,
+            'node_coverage' => $nodeCoverage,
+            'industry_coverage' => $industryCoverage,
+            'expansion' => $expansion,
+            'assumptions' => [
+                'radial_distance' => 'zone_bands_only',
+                'radial_distance_note' => 'Owner chưa chốt công thức khoảng cách liên tục; Alignment Map dùng vùng Core/Discovery/Breakout/Outside.',
+                'weights' => 'none',
+                'target_percentages' => 'none',
+            ],
+        ];
+    }
+
+    /**
+     * Visual band for Alignment Map — not a continuous score.
+     *
+     * @param  array<string, mixed>  $industryAlignment
+     * @return array{band: string, available: bool}
+     */
+    public function alignmentBand(array $industryAlignment): array
+    {
+        if (($industryAlignment['available'] ?? false) !== true) {
+            return ['band' => 'unsurveyed', 'available' => false];
+        }
+        $counts = $industryAlignment['counts'] ?? [];
+        $classified = (int) ($industryAlignment['classified'] ?? 0);
+        if ($classified <= 0) {
+            return ['band' => 'unsurveyed', 'available' => false];
+        }
+        $outside = (int) ($counts['outside'] ?? 0);
+        $breakout = (int) ($counts['breakout'] ?? 0);
+        $discovery = (int) ($counts['discovery'] ?? 0);
+        $core = (int) ($counts['core'] ?? 0);
+        if ($outside > $classified * 0.5) {
+            return ['band' => 'outside', 'available' => true];
+        }
+        if ($breakout >= $discovery && $breakout >= $core) {
+            return ['band' => 'breakout', 'available' => true];
+        }
+        if ($discovery >= $core) {
+            return ['band' => 'discovery', 'available' => true];
+        }
+
+        return ['band' => 'core', 'available' => true];
+    }
+
+    /**
+     * @return list<array<string, mixed>>
+     */
+    private function loadMappings(int $siteId): array
+    {
+        if (! Schema::connection(self::C)->hasTable('seo_foundation_ledger')) {
+            return [];
+        }
+        $rows = DB::connection(self::C)->table('seo_foundation_ledger')
+            ->where('site_id', $siteId)
+            ->whereIn('state', ['evaluated', 'proposed', 'approved', 'applied'])
+            ->orderBy('id')
+            ->get(['keyword_id', 'proposal', 'state']);
+        $out = [];
+        foreach ($rows as $row) {
+            $proposal = json_decode((string) $row->proposal, true) ?: [];
+            $mapping = is_array($proposal['skill_mapping'] ?? null) ? $proposal['skill_mapping'] : null;
+            if ($mapping === null) {
+                $out[] = [
+                    'keyword_id' => (int) $row->keyword_id,
+                    'industry_zone' => 'unclassified',
+                    'skill_node_id' => null,
+                    'secondary_node_ids' => [],
+                    'strategy_fit' => 'unknown',
+                    'evidence_status' => 'unavailable',
+                    'expansion_candidate' => false,
+                    'dedupe_key' => 'kw:'.(int) $row->keyword_id,
+                ];
+
+                continue;
+            }
+            $articleRef = is_array($mapping['evidence'] ?? null) ? ($mapping['evidence']['article_ref'] ?? null) : null;
+            $ideaRef = $mapping['topic_idea_ref'] ?? null;
+            $dedupe = $ideaRef ? 'idea:'.$ideaRef : ($articleRef ? 'article:'.$articleRef : 'kw:'.(int) $row->keyword_id);
+            $out[] = [
+                'keyword_id' => (int) $row->keyword_id,
+                'industry_zone' => (string) ($mapping['industry_zone'] ?? 'unclassified'),
+                'skill_node_id' => isset($mapping['skill_node_id']) ? (string) $mapping['skill_node_id'] : null,
+                'secondary_node_ids' => array_values(array_filter(array_map('strval', (array) ($mapping['secondary_node_ids'] ?? [])))),
+                'strategy_fit' => (string) ($mapping['strategy_fit'] ?? 'unknown'),
+                'evidence_status' => (string) ($mapping['evidence_status'] ?? 'unavailable'),
+                'expansion_candidate' => ! empty($mapping['expansion_candidate']),
+                'topic_idea_ref' => $ideaRef,
+                'evidence' => $mapping['evidence'] ?? null,
+                'dedupe_key' => $dedupe,
+            ];
+        }
+
+        return $out;
+    }
+
+    /**
+     * @param  list<array<string, mixed>>  $mappings
+     * @return array<string, mixed>
+     */
+    private function industryAlignment(array $mappings): array
+    {
+        $counts = ['core' => 0, 'discovery' => 0, 'breakout' => 0, 'outside' => 0, 'unclassified' => 0];
+        $seen = [];
+        foreach ($mappings as $m) {
+            $key = $m['dedupe_key'];
+            if (isset($seen[$key])) {
+                continue;
+            }
+            $seen[$key] = true;
+            $zone = $m['industry_zone'];
+            if (! isset($counts[$zone])) {
+                $zone = 'unclassified';
+            }
+            $counts[$zone]++;
+        }
+        $total = array_sum($counts);
+        $classified = $total - $counts['unclassified'];
+
+        return [
+            'available' => $total > 0,
+            'counts' => $counts,
+            'total_evaluated' => $total,
+            'classified' => $classified,
+            'denominator' => $total,
+            'note' => 'Unclassified is not counted as Outside.',
+        ];
+    }
+
+    /**
+     * @param  list<array<string, mixed>>  $mappings
+     * @param  array<string, mixed>|null  $catalog
+     * @return array<string, mixed>
+     */
+    private function contentDistribution(array $mappings, ?array $catalog): array
+    {
+        $byNode = [];
+        $seen = [];
+        foreach ($mappings as $m) {
+            $nodeId = $m['skill_node_id'];
+            if ($nodeId === null || $nodeId === '') {
+                continue;
+            }
+            $key = $nodeId.'|'.$m['dedupe_key'];
+            if (isset($seen[$key])) {
+                continue;
+            }
+            $seen[$key] = true;
+            $byNode[$nodeId] = ($byNode[$nodeId] ?? 0) + 1;
+        }
+        $labels = [];
+        foreach (is_array($catalog['nodes'] ?? null) ? $catalog['nodes'] : [] as $n) {
+            if (is_array($n) && isset($n['id'])) {
+                $labels[(string) $n['id']] = (string) ($n['name'] ?? $n['id']);
+            }
+        }
+
+        $items = [];
+        foreach ($byNode as $id => $count) {
+            $items[] = [
+                'node_id' => (string) $id,
+                'name' => $labels[(string) $id] ?? (string) $id,
+                'count' => (int) $count,
+            ];
+        }
+
+        return [
+            'available' => $items !== [],
+            'unit' => 'unique_article_or_idea_or_keyword',
+            'by_node' => $items,
+            'note' => 'Distribution is not Coverage — volume ≠ exhaustion of a node.',
+        ];
+    }
+
+    /**
+     * @param  list<array<string, mixed>>  $mappings
+     * @param  array<string, mixed>|null  $catalog
+     * @param  list<string>|null  $strategyNodeIds
+     * @return array<string, mixed>
+     */
+    private function nodeCoverage(array $mappings, ?array $catalog, ?array $strategyNodeIds): array
+    {
+        if ($catalog === null) {
+            return ['available' => false, 'reason' => 'catalog_missing', 'nodes' => []];
+        }
+        $scope = $strategyNodeIds !== null
+            ? array_fill_keys(array_map('strval', $strategyNodeIds), true)
+            : null;
+        $exploited = [];
+        foreach ($mappings as $m) {
+            if (($m['evidence_status'] ?? '') === 'insufficient' || ($m['evidence_status'] ?? '') === 'unavailable') {
+                continue;
+            }
+            $idea = $m['topic_idea_ref'] ?? null;
+            $nodeId = $m['skill_node_id'] ?? null;
+            if ($nodeId === null) {
+                continue;
+            }
+            if ($idea) {
+                $exploited[$nodeId][$idea] = true;
+            } else {
+                // Keyword-only evidence does not prove idea exploitation.
+                $exploited[$nodeId]['_kw_evidence_only'] = true;
+            }
+        }
+
+        $nodes = [];
+        foreach ($catalog['nodes'] as $node) {
+            if (! is_array($node)) {
+                continue;
+            }
+            $id = (string) ($node['id'] ?? '');
+            if ($id === '') {
+                continue;
+            }
+            $inScope = $scope === null ? null : isset($scope[$id]);
+            if ($inScope === false) {
+                $nodes[] = [
+                    'node_id' => $id,
+                    'name' => (string) ($node['name'] ?? $id),
+                    'applicable' => false,
+                    'coverage' => null,
+                    'numerator' => null,
+                    'denominator' => null,
+                    'status' => 'out_of_scope',
+                ];
+
+                continue;
+            }
+            $ideaIds = [];
+            foreach (is_array($node['topics'] ?? null) ? $node['topics'] : [] as $topic) {
+                if (! is_array($topic)) {
+                    continue;
+                }
+                foreach (is_array($topic['ideas'] ?? null) ? $topic['ideas'] : [] as $idea) {
+                    if (is_array($idea) && ($idea['status'] ?? 'active') !== 'retired' && isset($idea['id'])) {
+                        $ideaIds[] = (string) $idea['id'];
+                    }
+                }
+            }
+            $denom = count(array_unique($ideaIds));
+            if ($denom === 0) {
+                $nodes[] = [
+                    'node_id' => $id,
+                    'name' => (string) ($node['name'] ?? $id),
+                    'applicable' => true,
+                    'coverage' => null,
+                    'numerator' => null,
+                    'denominator' => 0,
+                    'status' => 'unavailable',
+                    'note' => 'No idea units in catalog node — not treated as 0%.',
+                ];
+
+                continue;
+            }
+            $hit = 0;
+            foreach ($ideaIds as $ideaId) {
+                if (! empty($exploited[$id][$ideaId])) {
+                    $hit++;
+                }
+            }
+            $nodes[] = [
+                'node_id' => $id,
+                'name' => (string) ($node['name'] ?? $id),
+                'applicable' => true,
+                'coverage' => $hit / $denom,
+                'numerator' => $hit,
+                'denominator' => $denom,
+                'status' => 'ok',
+                'catalog_revision' => $catalog['catalog_revision'] ?? null,
+            ];
+        }
+
+        return ['available' => true, 'nodes' => $nodes, 'scope' => $scope === null ? 'all_catalog_nodes' : 'strategy_nodes'];
+    }
+
+    /**
+     * @param  array<string, mixed>  $nodeCoverage
+     * @param  array<string, mixed>|null  $catalog
+     * @param  list<string>|null  $strategyNodeIds
+     * @return array<string, mixed>
+     */
+    private function industryCoverage(array $nodeCoverage, ?array $catalog, ?array $strategyNodeIds): array
+    {
+        if (($nodeCoverage['available'] ?? false) !== true || $catalog === null) {
+            return [
+                'available' => false,
+                'reason' => $catalog === null ? 'catalog_missing' : 'node_coverage_unavailable',
+                'numerator' => null,
+                'denominator' => null,
+                'ratio' => null,
+            ];
+        }
+        $num = 0;
+        $den = 0;
+        foreach ($nodeCoverage['nodes'] as $n) {
+            if (($n['applicable'] ?? false) !== true || ($n['status'] ?? '') !== 'ok') {
+                continue;
+            }
+            if ($strategyNodeIds !== null && ! in_array($n['node_id'], $strategyNodeIds, true)) {
+                continue;
+            }
+            $num += (int) ($n['numerator'] ?? 0);
+            $den += (int) ($n['denominator'] ?? 0);
+        }
+        if ($den <= 0) {
+            return [
+                'available' => false,
+                'reason' => 'denominator_invalid',
+                'numerator' => $num,
+                'denominator' => $den,
+                'ratio' => null,
+                'catalog_revision' => $catalog['catalog_revision'] ?? null,
+                'note' => 'Do not treat as 0% Coverage.',
+            ];
+        }
+
+        return [
+            'available' => true,
+            'numerator' => $num,
+            'denominator' => $den,
+            'ratio' => $num / $den,
+            'catalog_revision' => $catalog['catalog_revision'] ?? null,
+            'scope' => $strategyNodeIds === null ? 'all_applicable_nodes' : 'strategy_nodes',
+        ];
+    }
+
+    /**
+     * @param  list<array<string, mixed>>  $mappings
+     * @return array<string, mixed>
+     */
+    private function strategyAlignment(array $mappings): array
+    {
+        $counts = ['aligned' => 0, 'partial' => 0, 'off' => 0, 'unknown' => 0];
+        $seen = [];
+        foreach ($mappings as $m) {
+            $key = $m['dedupe_key'];
+            if (isset($seen[$key])) {
+                continue;
+            }
+            $seen[$key] = true;
+            $fit = $m['strategy_fit'] ?? 'unknown';
+            if (! isset($counts[$fit])) {
+                $fit = 'unknown';
+            }
+            $counts[$fit]++;
+        }
+        $total = array_sum($counts);
+
+        return [
+            'available' => $total > 0,
+            'counts' => $counts,
+            'total_evaluated' => $total,
+            'note' => 'Industry-aligned content may still be off Strategy; not an auto-quarantine signal.',
+        ];
+    }
+
+    /**
+     * @param  array<string, mixed>  $industryCoverage
+     * @return array<string, mixed>
+     */
+    private function expansionReadiness(array $industryCoverage): array
+    {
+        $ready = ($industryCoverage['available'] ?? false) === true
+            && isset($industryCoverage['ratio'])
+            && is_numeric($industryCoverage['ratio'])
+            && (int) ($industryCoverage['denominator'] ?? 0) >= 5
+            && (float) $industryCoverage['ratio'] >= self::EXPANSION_THRESHOLD;
+
+        return [
+            'threshold' => self::EXPANSION_THRESHOLD,
+            'triggered' => $ready,
+            'auto_generate' => false,
+            'ratio' => $industryCoverage['ratio'] ?? null,
+            'denominator' => $industryCoverage['denominator'] ?? null,
+            'note' => $ready
+                ? 'Manager may request Industry Knowledge Expansion — Provider is not auto-invoked.'
+                : 'Expansion suggestion hidden until Coverage denominator is trustworthy and ratio ≥ 90%.',
+        ];
+    }
+
+    /**
+     * @param  list<array<string, mixed>>  $mappings
+     * @param  array<string, mixed>|null  $catalog
+     * @return array<string, mixed>
+     */
+    private function completeness(array $mappings, ?array $catalog): array
+    {
+        $withMapping = 0;
+        $insufficient = 0;
+        foreach ($mappings as $m) {
+            if (($m['industry_zone'] ?? 'unclassified') !== 'unclassified' || $m['skill_node_id']) {
+                $withMapping++;
+            }
+            if (($m['evidence_status'] ?? '') === 'insufficient' || ($m['evidence_status'] ?? '') === 'unavailable') {
+                $insufficient++;
+            }
+        }
+
+        return [
+            'catalog' => $catalog !== null,
+            'mapped_rows' => $withMapping,
+            'total_rows' => count($mappings),
+            'insufficient_evidence_rows' => $insufficient,
+            'trustworthy' => $catalog !== null && count($mappings) > 0 && $insufficient < max(1, (int) floor(count($mappings) * 0.8)),
+        ];
+    }
+
+    /**
+     * @param  array<string, mixed>  $body
+     * @return list<string>
+     */
+    private function nodeIdsFromStrategy(array $body): array
+    {
+        $ids = [];
+        foreach (is_array($body['skill_node_ids'] ?? null) ? $body['skill_node_ids'] : [] as $id) {
+            $s = trim((string) $id);
+            if ($s !== '') {
+                $ids[] = $s;
+            }
+        }
+        foreach (is_array($body['directions'] ?? null) ? $body['directions'] : [] as $dir) {
+            if (! is_array($dir) || ($dir['status'] ?? 'active') !== 'active') {
+                continue;
+            }
+            foreach (is_array($dir['skill_node_ids'] ?? null) ? $dir['skill_node_ids'] : [] as $id) {
+                $s = trim((string) $id);
+                if ($s !== '') {
+                    $ids[] = $s;
+                }
+            }
+        }
+
+        return array_values(array_unique($ids));
+    }
+}

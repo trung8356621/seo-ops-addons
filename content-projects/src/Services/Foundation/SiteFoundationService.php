@@ -361,6 +361,7 @@ final class SiteFoundationService
             $qualityTags = array_values(array_unique(array_filter(array_map('strval', (array) ($it['quality_tags'] ?? [])), static fn ($c) => KeywordQualityCode::isKnown($c))));
             $semantic = array_values(array_slice(array_unique(array_filter(array_map(static fn ($t) => mb_substr(trim((string) $t), 0, 60), (array) ($it['semantic_tags'] ?? [])))), 0, 8));
             $dirs = array_values(array_unique(array_filter(array_map('strval', (array) ($it['directions'] ?? [])), static fn ($d) => $directionKeys === null || isset($directionKeys[$d]))));
+            $skillMapping = $this->normalizeSkillMapping(is_array($it) ? $it : []);
             $proposal = array_filter([
                 'decision' => $decision,
                 'reason' => mb_substr(trim((string) ($it['reason'] ?? '')), 0, 600) ?: null,
@@ -373,6 +374,7 @@ final class SiteFoundationService
                 'confidence' => isset($it['confidence']) && is_numeric($it['confidence']) ? max(0, min(1, (float) $it['confidence'])) : null,
                 'provider' => isset($meta['provider']) ? mb_substr((string) $meta['provider'], 0, 60) : null,
                 'skill' => isset($meta['skill']) ? mb_substr((string) $meta['skill'], 0, 120) : null,
+                'skill_mapping' => $skillMapping,
             ], static fn ($v) => $v !== null);
             if ($topicRef !== null && $decision === 'keep') {
                 $current = $db->table('seo_topic_keywords')->where('site_id', $siteId)->where('keyword_id', $kid)->value('topic_id');
@@ -981,6 +983,66 @@ final class SiteFoundationService
         }
 
         return $decision === 'keep' && (isset($proposal['topic_ref']) || isset($proposal['new_topic']));
+    }
+
+    /**
+     * WP5 reverse-mapping fields stored inside ledger proposal JSON.
+     * Agent must not invent catalog nodes here — unknown node ids become expansion candidates.
+     *
+     * @param  array<string, mixed>  $it
+     * @return array<string, mixed>|null
+     */
+    private function normalizeSkillMapping(array $it): ?array
+    {
+        $raw = is_array($it['skill_mapping'] ?? null) ? $it['skill_mapping'] : $it;
+        $zone = strtolower(trim((string) ($raw['industry_zone'] ?? $raw['zone'] ?? '')));
+        $allowedZones = ['core', 'discovery', 'breakout', 'outside', 'unclassified'];
+        if (! in_array($zone, $allowedZones, true)) {
+            $zone = isset($raw['industry_zone']) || isset($raw['zone']) || isset($raw['skill_node_id']) || isset($raw['primary_node_id'])
+                ? 'unclassified'
+                : '';
+        }
+        $primary = trim((string) ($raw['skill_node_id'] ?? $raw['primary_node_id'] ?? ''));
+        $primary = $primary !== '' ? mb_substr($primary, 0, 80) : null;
+        $secondary = [];
+        foreach (array_slice((array) ($raw['secondary_node_ids'] ?? $raw['skill_node_ids_secondary'] ?? []), 0, 8) as $nid) {
+            $s = mb_substr(trim((string) $nid), 0, 80);
+            if ($s !== '' && $s !== $primary) {
+                $secondary[] = $s;
+            }
+        }
+        $fit = strtolower(trim((string) ($raw['strategy_fit'] ?? '')));
+        if (! in_array($fit, ['aligned', 'partial', 'off', 'unknown'], true)) {
+            $fit = $zone !== '' ? 'unknown' : '';
+        }
+        $evidenceStatus = strtolower(trim((string) ($raw['evidence_status'] ?? '')));
+        if (! in_array($evidenceStatus, ['sufficient', 'insufficient', 'unavailable'], true)) {
+            $evidenceStatus = $zone !== '' ? 'unavailable' : '';
+        }
+        if ($zone === '' && $primary === null && $fit === '') {
+            return null;
+        }
+        $evidence = is_array($raw['evidence'] ?? null) ? $raw['evidence'] : [];
+
+        return array_filter([
+            'industry_zone' => $zone !== '' ? $zone : null,
+            'skill_node_id' => $primary,
+            'secondary_node_ids' => $secondary !== [] ? array_values(array_unique($secondary)) : null,
+            'topic_idea_ref' => ($r = trim((string) ($raw['topic_idea_ref'] ?? ''))) !== '' ? mb_substr($r, 0, 120) : null,
+            'strategy_fit' => $fit !== '' ? $fit : null,
+            'mapping_confidence' => isset($raw['mapping_confidence']) && is_numeric($raw['mapping_confidence'])
+                ? max(0, min(1, (float) $raw['mapping_confidence']))
+                : (isset($raw['confidence']) && is_numeric($raw['confidence']) ? max(0, min(1, (float) $raw['confidence'])) : null),
+            'evidence_status' => $evidenceStatus !== '' ? $evidenceStatus : null,
+            'expansion_candidate' => ! empty($raw['expansion_candidate']) || ! empty($raw['candidate_expansion']) ? true : null,
+            'evidence' => $evidence !== [] ? [
+                'keyword_ref' => isset($evidence['keyword_ref']) ? mb_substr((string) $evidence['keyword_ref'], 0, 40) : null,
+                'article_ref' => isset($evidence['article_ref']) ? mb_substr((string) $evidence['article_ref'], 0, 40) : null,
+                'topic_ref' => isset($evidence['topic_ref']) ? mb_substr((string) $evidence['topic_ref'], 0, 40) : null,
+                'seo_target_ref' => isset($evidence['seo_target_ref']) ? mb_substr((string) $evidence['seo_target_ref'], 0, 40) : null,
+                'note' => isset($evidence['note']) ? mb_substr(trim((string) $evidence['note']), 0, 300) : null,
+            ] : null,
+        ], static fn ($v) => $v !== null);
     }
 
     /** @return array<string, true>|null direction ids of the active or draft strategy (null = none yet, accept any key) */

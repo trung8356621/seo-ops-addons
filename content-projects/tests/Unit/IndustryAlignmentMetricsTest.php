@@ -1,0 +1,169 @@
+<?php
+
+declare(strict_types=1);
+
+namespace Omnichannel\Addons\ContentProjects\Tests\Unit;
+
+use Illuminate\Database\Schema\Blueprint;
+use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Schema;
+use Omnichannel\Addons\ContentProjects\Services\Foundation\IndustryAlignmentMetricsService;
+use Omnichannel\Addons\ContentProjects\Services\Foundation\IndustrySkillCatalogSchema;
+use Omnichannel\Addons\ContentProjects\Services\Foundation\IndustrySkillCatalogService;
+use Tests\TestCase;
+
+final class IndustryAlignmentMetricsTest extends TestCase
+{
+    protected function setUp(): void
+    {
+        parent::setUp();
+        $this->bootSchemas();
+    }
+
+    public function test_coverage_uses_numerator_denominator_and_skips_insufficient_evidence(): void
+    {
+        $catalogSvc = app(IndustrySkillCatalogService::class);
+        $payload = [
+            'schema_version' => IndustrySkillCatalogSchema::VERSION,
+            'nodes' => [
+                [
+                    'id' => 'node_a',
+                    'name' => 'Node A',
+                    'topics' => [
+                        [
+                            'id' => 't1',
+                            'name' => 'Topic 1',
+                            'ideas' => [
+                                ['id' => 'idea_1', 'name' => 'Idea 1'],
+                                ['id' => 'idea_2', 'name' => 'Idea 2'],
+                            ],
+                        ],
+                    ],
+                ],
+                [
+                    'id' => 'node_b',
+                    'name' => 'Node B',
+                    'topics' => [
+                        [
+                            'id' => 't2',
+                            'name' => 'Topic 2',
+                            'ideas' => [
+                                ['id' => 'idea_3', 'name' => 'Idea 3'],
+                            ],
+                        ],
+                    ],
+                ],
+            ],
+        ];
+        $catalogSvc->saveDraft('bags-m', 7, $payload, 1);
+        $catalogSvc->activate('bags-m', 1, 7, 1);
+
+        DB::connection('omi_seo_ai')->table('seo_foundation_ledger')->insert([
+            [
+                'site_id' => 4,
+                'run_ref' => 'run_1',
+                'keyword_id' => 11,
+                'batch_no' => 1,
+                'state' => 'evaluated',
+                'decision' => 'keep',
+                'proposal' => json_encode([
+                    'skill_mapping' => [
+                        'industry_zone' => 'core',
+                        'skill_node_id' => 'node_a',
+                        'topic_idea_ref' => 'idea_1',
+                        'strategy_fit' => 'aligned',
+                        'evidence_status' => 'sufficient',
+                        'evidence' => ['article_ref' => 'article:100'],
+                    ],
+                ], JSON_UNESCAPED_UNICODE),
+                'created_at' => now(),
+                'updated_at' => now(),
+            ],
+            [
+                'site_id' => 4,
+                'run_ref' => 'run_1',
+                'keyword_id' => 12,
+                'batch_no' => 1,
+                'state' => 'evaluated',
+                'decision' => 'keep',
+                'proposal' => json_encode([
+                    'skill_mapping' => [
+                        'industry_zone' => 'breakout',
+                        'skill_node_id' => 'node_a',
+                        'topic_idea_ref' => 'idea_2',
+                        'strategy_fit' => 'partial',
+                        'evidence_status' => 'insufficient',
+                    ],
+                ], JSON_UNESCAPED_UNICODE),
+                'created_at' => now(),
+                'updated_at' => now(),
+            ],
+            [
+                'site_id' => 4,
+                'run_ref' => 'run_1',
+                'keyword_id' => 13,
+                'batch_no' => 1,
+                'state' => 'evaluated',
+                'decision' => 'keep',
+                'proposal' => json_encode([
+                    'skill_mapping' => [
+                        'industry_zone' => 'discovery',
+                        'skill_node_id' => 'node_b',
+                        'topic_idea_ref' => 'idea_3',
+                        'strategy_fit' => 'aligned',
+                        'evidence_status' => 'sufficient',
+                    ],
+                ], JSON_UNESCAPED_UNICODE),
+                'created_at' => now(),
+                'updated_at' => now(),
+            ],
+        ]);
+
+        $metrics = app(IndustryAlignmentMetricsService::class)->forSite(4, 'bags-m', 7, ['node_a', 'node_b']);
+        self::assertTrue($metrics['industry_coverage']['available']);
+        self::assertSame(2, $metrics['industry_coverage']['numerator']); // idea_1 + idea_3; idea_2 skipped (insufficient)
+        self::assertSame(3, $metrics['industry_coverage']['denominator']);
+        self::assertSame('breakout', $metrics['industry_alignment']['counts']['breakout'] > 0 ? 'breakout' : 'x');
+        self::assertGreaterThan(0, $metrics['industry_alignment']['counts']['breakout']);
+        self::assertSame(0, $metrics['industry_alignment']['counts']['outside']);
+
+        $band = app(IndustryAlignmentMetricsService::class)->alignmentBand($metrics['industry_alignment']);
+        self::assertTrue($band['available']);
+        self::assertNotSame('unsurveyed', $band['band']);
+
+        // Focus on node_a only → expansion not auto-fired at low coverage
+        $partial = app(IndustryAlignmentMetricsService::class)->forSite(4, 'bags-m', 7, ['node_a']);
+        self::assertFalse($partial['expansion']['triggered']);
+        self::assertFalse($partial['expansion']['auto_generate']);
+        self::assertNull(
+            collect($partial['node_coverage']['nodes'])->firstWhere('node_id', 'node_b')['coverage'] ?? null
+        );
+    }
+
+    public function test_missing_catalog_does_not_report_zero_coverage(): void
+    {
+        $metrics = app(IndustryAlignmentMetricsService::class)->forSite(4, 'absent', 7);
+        self::assertFalse($metrics['industry_coverage']['available']);
+        self::assertNull($metrics['industry_coverage']['ratio']);
+        self::assertFalse($metrics['expansion']['triggered']);
+    }
+
+    private function bootSchemas(): void
+    {
+        $s = Schema::connection('omi_seo_ai');
+        $s->dropIfExists('seo_industry_skill_catalogs');
+        $s->dropIfExists('seo_foundation_ledger');
+        (require dirname(__DIR__, 2).'/database/migrations/2026_12_09_180000_industry_skill_catalog.php')->up();
+        $s->create('seo_foundation_ledger', function (Blueprint $t): void {
+            $t->id();
+            $t->unsignedBigInteger('site_id');
+            $t->string('run_ref', 64);
+            $t->unsignedBigInteger('keyword_id');
+            $t->unsignedInteger('batch_no')->default(1);
+            $t->string('state', 32);
+            $t->string('decision', 32)->nullable();
+            $t->json('proposal')->nullable();
+            $t->timestamps();
+        });
+    }
+}
