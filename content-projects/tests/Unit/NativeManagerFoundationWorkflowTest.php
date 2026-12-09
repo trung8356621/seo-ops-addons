@@ -1098,6 +1098,15 @@ final class NativeManagerFoundationWorkflowTest extends TestCase
         foreach (array_diff(\App\IndustryContext\IndustryContextSchema::TOP_LEVEL_KEYS, ['schema_version', 'audiences', 'demand_drivers']) as $field) {
             $context[$field] = ['fixture' => null];
         }
+        $draftFirst = $this->api($key)->postJson($this->url('industry', 'persist'), [
+            'type' => 'core',
+            'key' => 'textile-draft',
+            'name' => 'Textile Draft',
+            'context' => $context,
+            'activate' => false,
+        ])->assertOk();
+        self::assertFalse((bool) $draftFirst->json('is_active'), 'First Core persist with activate=false must stay draft');
+
         $created = $this->api($key)->postJson($this->url('industry', 'persist'), [
             'type' => 'core',
             'key' => 'textile',

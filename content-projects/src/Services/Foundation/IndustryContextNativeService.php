@@ -674,6 +674,11 @@ final class IndustryContextNativeService
                         $expiresAt,
                     )
                     : $this->manager->createInitial($key, $name, $context, $expiresAt, $accountOwnerId);
+                // createInitial historically marks first Core active — honor activate=false for Agent drafts.
+                if (! $activate && (bool) $profile->is_active) {
+                    $profile->forceFill(['is_active' => false])->save();
+                    $profile = $profile->refresh();
+                }
             } else {
                 // Server-side schema + Core dependency (createAuxiliaryRevision) — JSON parse alone is not enough.
                 IndustryAuxiliarySchema::validatedOutput($type, $context);
@@ -684,7 +689,7 @@ final class IndustryContextNativeService
         }
 
         // Never auto-activate unless Manager explicitly requested activate=true.
-        if ($activate) {
+        if ($activate && ! (bool) $profile->is_active) {
             $profile = $this->manager->activate($profile);
         }
 
