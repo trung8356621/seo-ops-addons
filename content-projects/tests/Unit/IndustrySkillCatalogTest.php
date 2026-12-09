@@ -56,14 +56,17 @@ final class IndustrySkillCatalogTest extends TestCase
             ],
         ];
 
-        $draft = $svc->saveDraft('bags-test', 7, $payload, 1, ['generator' => 'test']);
+        $payload['synthesis_mode'] = 'semantic';
+        $draft = $svc->saveDraft('bags-test', 7, $payload, 1, ['generator' => 'native_semantic', 'synthesis_mode' => 'semantic']);
         self::assertSame('draft', $draft['status']);
         self::assertSame(1, $draft['catalog_revision']);
+        self::assertSame('semantic', $draft['synthesis_mode']);
         self::assertSame('node_fashion', $draft['nodes'][0]['id']);
         self::assertCount(2, $draft['nodes']);
 
         $active = $svc->activate('bags-test', 1, 7, 1);
         self::assertSame('active', $active['status']);
+        self::assertTrue($svc->isSemanticCatalog($active));
 
         $expanded = $payload;
         $expanded['nodes'][] = [
@@ -75,7 +78,7 @@ final class IndustrySkillCatalogTest extends TestCase
         ];
         // Rename-preserving: same name keeps prior id even if agent omits id.
         $expanded['nodes'][0]['id'] = '';
-        $draft2 = $svc->saveDraft('bags-test', 7, $expanded, 1, ['generator' => 'test-expand']);
+        $draft2 = $svc->saveDraft('bags-test', 7, $expanded, 1, ['generator' => 'native_semantic', 'synthesis_mode' => 'semantic']);
         self::assertSame(2, $draft2['catalog_revision']);
         self::assertSame('node_fashion', $draft2['nodes'][0]['id'], 'Stable id preserved by name');
         self::assertTrue(collect($draft2['nodes'])->contains(fn ($n) => $n['name'] === 'Phong cách sống'));
@@ -90,6 +93,41 @@ final class IndustrySkillCatalogTest extends TestCase
         // Industry profile table untouched by catalog writes.
         self::assertFalse(Schema::connection('omi_seo_ai')->hasTable('industry_context_profiles')
             && DB::connection('omi_seo_ai')->table('industry_context_profiles')->where('key', 'bags-test')->exists());
+    }
+
+    public function test_scaffold_cannot_be_activated_as_semantic(): void
+    {
+        $svc = app(IndustrySkillCatalogService::class);
+        $payload = [
+            'schema_version' => IndustrySkillCatalogSchema::VERSION,
+            'synthesis_mode' => 'scaffold',
+            'nodes' => [
+                [
+                    'id' => 'node_scaffold',
+                    'name' => 'Scaffold node',
+                    'description' => 'Deterministic only',
+                    'topics' => [],
+                    'provenance' => ['sources' => ['core'], 'classification' => ['core']],
+                ],
+            ],
+        ];
+        $draft = $svc->saveDraft('bags-scaffold', 7, $payload, 1, ['generator' => 'scaffold', 'synthesis_mode' => 'scaffold']);
+        self::assertSame('scaffold', $draft['synthesis_mode']);
+        $this->expectException(\InvalidArgumentException::class);
+        $svc->activate('bags-scaffold', (int) $draft['catalog_revision'], 7, 1);
+    }
+
+    public function test_schema_rejects_circular_hierarchy(): void
+    {
+        $this->expectException(\InvalidArgumentException::class);
+        IndustrySkillCatalogSchema::validated([
+            'schema_version' => IndustrySkillCatalogSchema::VERSION,
+            'synthesis_mode' => 'semantic',
+            'nodes' => [
+                ['id' => 'a', 'name' => 'A', 'parent_id' => 'b', 'topics' => []],
+                ['id' => 'b', 'name' => 'B', 'parent_id' => 'a', 'topics' => []],
+            ],
+        ]);
     }
 
     public function test_missing_evidence_style_unavailable_not_forced_zero_in_summary(): void

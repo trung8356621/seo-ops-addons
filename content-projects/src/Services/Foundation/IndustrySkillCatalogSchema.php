@@ -73,11 +73,57 @@ final class IndustrySkillCatalogSchema
                 throw new InvalidArgumentException("SKILL_CATALOG_SCHEMA: parent_id [{$node['parent_id']}] not found.");
             }
         }
+        self::assertNoCircularParents($nodes);
 
-        return [
+        $synthesisMode = strtolower(trim((string) ($payload['synthesis_mode'] ?? '')));
+        if ($synthesisMode !== '' && ! in_array($synthesisMode, ['scaffold', 'semantic'], true)) {
+            throw new InvalidArgumentException('SKILL_CATALOG_SCHEMA: synthesis_mode must be scaffold|semantic when set.');
+        }
+
+        $out = [
             'schema_version' => self::VERSION,
             'nodes' => array_values($nodes),
         ];
+        if ($synthesisMode !== '') {
+            $out['synthesis_mode'] = $synthesisMode;
+        }
+
+        return $out;
+    }
+
+    /** @param list<array<string, mixed>> $nodes */
+    public static function assertNoCircularParents(array $nodes): void
+    {
+        $parentOf = [];
+        foreach ($nodes as $node) {
+            $parentOf[(string) $node['id']] = $node['parent_id'] !== null ? (string) $node['parent_id'] : null;
+        }
+        foreach (array_keys($parentOf) as $start) {
+            $seen = [];
+            $cur = $start;
+            while ($cur !== null) {
+                if (isset($seen[$cur])) {
+                    throw new InvalidArgumentException("SKILL_CATALOG_SCHEMA: circular hierarchy at [{$start}].");
+                }
+                $seen[$cur] = true;
+                $cur = $parentOf[$cur] ?? null;
+            }
+        }
+    }
+
+    /** @param array<string, mixed>|null $provenance */
+    public static function isSemanticProvenance(?array $provenance): bool
+    {
+        if (! is_array($provenance)) {
+            return false;
+        }
+        $mode = strtolower(trim((string) ($provenance['synthesis_mode'] ?? '')));
+        if ($mode === 'semantic') {
+            return true;
+        }
+        $gen = strtolower(trim((string) ($provenance['generator'] ?? '')));
+
+        return in_array($gen, ['semantic', 'agent_semantic', 'native_semantic', 'api_semantic'], true);
     }
 
     /**

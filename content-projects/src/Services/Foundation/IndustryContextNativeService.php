@@ -255,16 +255,34 @@ final class IndustryContextNativeService
             'core_name' => $active?->name,
             'confirmed_at' => $row->industry_confirmed_at ?? null,
             'completeness' => $completeness,
-            'can_start_strategy' => $ready,
-            'reasons' => $ready ? [] : array_values(array_filter([
+            'skill_catalog' => ($key !== '' && $ownerId > 0)
+                ? app(IndustrySkillCatalogService::class)->workspaceSummary($key, $ownerId, (bool) ($completeness['complete'] ?? false))
+                : ['available' => false, 'semantic_ready' => false],
+            'can_start_strategy' => $ready && $this->semanticCatalogReady($key, $ownerId),
+            'reasons' => ($ready && $this->semanticCatalogReady($key, $ownerId)) ? [] : array_values(array_filter([
                 $key === '' ? 'industry_binding_required' : null,
                 $key !== '' && $active === null ? 'industry_core_inactive' : null,
                 $key !== '' && $active !== null && ! $confirmed ? 'industry_manager_confirm_required' : null,
                 $key !== '' && $active !== null && $confirmed && ! ($completeness['discovery'] ?? false) ? 'industry_discovery_required' : null,
                 $key !== '' && $active !== null && $confirmed && ! ($completeness['breakout'] ?? false) ? 'industry_breakout_required' : null,
                 $key !== '' && $active !== null && $confirmed && ! ($completeness['match'] ?? false) ? 'industry_match_required' : null,
+                $ready && ! $this->semanticCatalogReady($key, $ownerId) ? 'skill_catalog_semantic_required' : null,
             ])),
         ];
+    }
+
+    private function semanticCatalogReady(string $key, int $ownerId): bool
+    {
+        if ($key === '' || $ownerId <= 0) {
+            return false;
+        }
+        try {
+            app(IndustrySkillCatalogService::class)->assertSemanticReady($key, $ownerId);
+
+            return true;
+        } catch (\Throwable) {
+            return false;
+        }
     }
 
     public function assertReadyForStrategy(int $siteId): void
@@ -276,6 +294,15 @@ final class IndustryContextNativeService
                 423,
             );
         }
+        $key = (string) ($status['industry_context_key'] ?? '');
+        $ownerId = $this->accountOwnerIdForSite($siteId);
+        if ($key === '' || $ownerId <= 0) {
+            throw new RuntimeException(
+                'SKILL_CATALOG_SEMANTIC_REQUIRED: Thiếu Industry binding/owner để kiểm tra Skill Map ngành.',
+                423,
+            );
+        }
+        app(IndustrySkillCatalogService::class)->assertSemanticReady($key, $ownerId);
     }
 
     /**

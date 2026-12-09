@@ -47,14 +47,15 @@ final class IndustryAlignmentMetricsService
         $nodeCoverage = $this->nodeCoverage($mappings, $catalog, $strategyNodeIds);
         $industryCoverage = $this->industryCoverage($nodeCoverage, $catalog, $strategyNodeIds);
         $strategyAlignment = $this->strategyAlignment($mappings);
-        $expansion = $this->expansionReadiness($industryCoverage);
+        $completeness = $this->completeness($mappings, $catalog);
+        $expansion = $this->expansionReadiness($industryCoverage, $completeness);
 
         return [
             'site_id' => $siteId,
             'industry_context_key' => $industryKey,
             'catalog_revision' => $catalog['catalog_revision'] ?? null,
             'strategy_version' => $strategy['version'] ?? null,
-            'data_completeness' => $this->completeness($mappings, $catalog),
+            'data_completeness' => $completeness,
             'industry_alignment' => $alignment,
             'strategy_alignment' => $strategyAlignment,
             'content_distribution' => $distribution,
@@ -195,18 +196,29 @@ final class IndustryAlignmentMetricsService
     private function contentDistribution(array $mappings, ?array $catalog): array
     {
         $byNode = [];
-        $seen = [];
+        $seenArticle = [];
+        $articleCount = 0;
+        $keywordOnly = 0;
         foreach ($mappings as $m) {
             $nodeId = $m['skill_node_id'];
             if ($nodeId === null || $nodeId === '') {
                 continue;
             }
-            $key = $nodeId.'|'.$m['dedupe_key'];
-            if (isset($seen[$key])) {
+            $evidence = is_array($m['evidence'] ?? null) ? $m['evidence'] : [];
+            $articleRef = isset($evidence['article_ref']) ? (string) $evidence['article_ref'] : '';
+            if ($articleRef === '') {
+                $keywordOnly++;
+
                 continue;
             }
-            $seen[$key] = true;
+            // Primary node only — secondary must not multiply article totals.
+            $key = $nodeId.'|'.$articleRef;
+            if (isset($seenArticle[$key])) {
+                continue;
+            }
+            $seenArticle[$key] = true;
             $byNode[$nodeId] = ($byNode[$nodeId] ?? 0) + 1;
+            $articleCount++;
         }
         $labels = [];
         foreach (is_array($catalog['nodes'] ?? null) ? $catalog['nodes'] : [] as $n) {
@@ -224,11 +236,22 @@ final class IndustryAlignmentMetricsService
             ];
         }
 
+        if ($items === [] && $keywordOnly > 0) {
+            return [
+                'available' => false,
+                'unit' => 'article',
+                'by_node' => [],
+                'keyword_mapped_without_article' => $keywordOnly,
+                'note' => 'keyword-based mapping present but not article distribution — Anchor-only / Focus-only without article_ref is not counted as Article.',
+            ];
+        }
+
         return [
             'available' => $items !== [],
-            'unit' => 'unique_article_or_idea_or_keyword',
+            'unit' => 'article',
+            'article_total' => $articleCount,
             'by_node' => $items,
-            'note' => 'Distribution is not Coverage — volume ≠ exhaustion of a node.',
+            'note' => 'Content Distribution uses unique primary-node Articles. Secondary mappings and Keyword counts are excluded from totals.',
         ];
     }
 
@@ -417,22 +440,31 @@ final class IndustryAlignmentMetricsService
 
     /**
      * @param  array<string, mixed>  $industryCoverage
+     * @param  array<string, mixed>  $completeness
      * @return array<string, mixed>
      */
-    private function expansionReadiness(array $industryCoverage): array
+    private function expansionReadiness(array $industryCoverage, array $completeness = []): array
     {
         $ready = ($industryCoverage['available'] ?? false) === true
             && isset($industryCoverage['ratio'])
             && is_numeric($industryCoverage['ratio'])
             && (int) ($industryCoverage['denominator'] ?? 0) >= 5
-            && (float) $industryCoverage['ratio'] >= self::EXPANSION_THRESHOLD;
+            && (float) $industryCoverage['ratio'] >= self::EXPANSION_THRESHOLD
+            && ($completeness['trustworthy'] ?? false) === true
+            && ($completeness['catalog_present'] ?? true) === true;
 
         return [
             'threshold' => self::EXPANSION_THRESHOLD,
             'triggered' => $ready,
             'auto_generate' => false,
+            'propose_only' => true,
             'ratio' => $industryCoverage['ratio'] ?? null,
             'denominator' => $industryCoverage['denominator'] ?? null,
+            'data_contract' => [
+                'reads' => ['industry_context', 'skill_catalog', 'site_coverage', 'underexploited_territories'],
+                'writes' => ['expansion_proposal_draft'],
+                'forbidden' => ['auto_activate', 'cron', 'provider_invoke'],
+            ],
             'note' => $ready
                 ? 'Manager may request Industry Knowledge Expansion — Provider is not auto-invoked.'
                 : 'Expansion suggestion hidden until Coverage denominator is trustworthy and ratio ≥ 90%.',
@@ -459,6 +491,7 @@ final class IndustryAlignmentMetricsService
 
         return [
             'catalog' => $catalog !== null,
+            'catalog_present' => $catalog !== null,
             'mapped_rows' => $withMapping,
             'total_rows' => count($mappings),
             'insufficient_evidence_rows' => $insufficient,

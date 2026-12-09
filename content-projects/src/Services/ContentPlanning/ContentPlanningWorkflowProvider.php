@@ -68,6 +68,7 @@ final class ContentPlanningWorkflowProvider implements ExternalAgentManagerWorkf
             'industry.group-proposal' => false, 'industry.site-status' => false, 'industry.payload' => false,
             'industry.prepare-seed' => false,
             'industry.skill-catalog' => false, 'industry.skill-catalog-scaffold' => false,
+            'industry.skill-catalog-compile-prompt' => false,
             'industry.group-proposal-save' => true, 'industry.group-proposal-confirm' => true,
             'industry.bind-site' => true, 'industry.confirm-site' => true, 'industry.persist' => true,
             'industry.activate' => true, 'industry.compile-prompt' => true, 'industry.generate' => true,
@@ -90,6 +91,7 @@ final class ContentPlanningWorkflowProvider implements ExternalAgentManagerWorkf
             'plan-v2.quick-fix-status', 'plan-v2.quick-fix-retry', 'plan-v2.quick-fix-cancel',
             'industry.overview', 'industry.site-summaries', 'industry.workspace', 'industry.group-proposal',
             'industry.prepare-seed', 'industry.skill-catalog', 'industry.skill-catalog-scaffold',
+            'industry.skill-catalog-compile-prompt',
             'industry.group-proposal-save', 'industry.group-proposal-confirm', 'industry.persist', 'industry.activate', 'industry.compile-prompt', 'industry.generate',
             'industry.skill-catalog-save', 'industry.skill-catalog-activate',
         ], true);
@@ -374,6 +376,15 @@ final class ContentPlanningWorkflowProvider implements ExternalAgentManagerWorkf
                     'catalog' => app(\Omnichannel\Addons\ContentProjects\Services\Foundation\IndustrySkillCatalogService::class)
                         ->scaffoldFromIndustry((string) ($input['key'] ?? ''), (int) $ownerId),
                 ]),
+                'skill-catalog-compile-prompt' => $this->ok(
+                    app(\Omnichannel\Addons\ContentProjects\Services\Foundation\IndustrySkillCatalogService::class)
+                        ->compileSemanticPrompt(
+                            (string) ($input['key'] ?? ''),
+                            (int) $ownerId,
+                            isset($input['notes']) ? (string) $input['notes'] : null,
+                            isset($input['language']) ? (string) $input['language'] : 'vi',
+                        )
+                ),
                 'skill-catalog-save' => $this->ok([
                     'draft' => app(\Omnichannel\Addons\ContentProjects\Services\Foundation\IndustrySkillCatalogService::class)->saveDraft(
                         (string) ($input['key'] ?? ''),

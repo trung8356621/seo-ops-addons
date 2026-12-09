@@ -55,7 +55,8 @@ final class IndustryAlignmentMetricsTest extends TestCase
                 ],
             ],
         ];
-        $catalogSvc->saveDraft('bags-m', 7, $payload, 1);
+        $payload['synthesis_mode'] = 'semantic';
+        $catalogSvc->saveDraft('bags-m', 7, $payload, 1, ['generator' => 'native_semantic', 'synthesis_mode' => 'semantic']);
         $catalogSvc->activate('bags-m', 1, 7, 1);
 
         DB::connection('omi_seo_ai')->table('seo_foundation_ledger')->insert([

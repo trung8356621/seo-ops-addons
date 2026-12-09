@@ -155,7 +155,9 @@ final class SiteFoundationService
                 'confirmed_at' => $row->strategy_confirmed_at ?? null,
                 'audit_strategy_version' => $auditVersion,
                 'draft' => $orientationDraft,
-                'can_start_orientations' => (bool) ($industry['ready'] ?? false),
+                'can_start_orientations' => (bool) (($industry['can_start_strategy'] ?? false)
+                    || (($industry['ready'] ?? false) && ($industry['skill_catalog']['semantic_ready'] ?? false))),
+                'skill_catalog' => $industry['skill_catalog'] ?? null,
                 'can_start_keyword_audit' => $orientationConfirmed && ! $requiresReinit && ($auditVersion === null || $auditVersion === $confirmedVersion),
             ],
             'growth_opportunities' => $growthOpportunities,
@@ -362,6 +364,7 @@ final class SiteFoundationService
             $semantic = array_values(array_slice(array_unique(array_filter(array_map(static fn ($t) => mb_substr(trim((string) $t), 0, 60), (array) ($it['semantic_tags'] ?? [])))), 0, 8));
             $dirs = array_values(array_unique(array_filter(array_map('strval', (array) ($it['directions'] ?? [])), static fn ($d) => $directionKeys === null || isset($directionKeys[$d]))));
             $skillMapping = $this->normalizeSkillMapping(is_array($it) ? $it : []);
+            $opportunity = $this->normalizeOpportunity(is_array($it) ? $it : []);
             $proposal = array_filter([
                 'decision' => $decision,
                 'reason' => mb_substr(trim((string) ($it['reason'] ?? '')), 0, 600) ?: null,
@@ -370,11 +373,14 @@ final class SiteFoundationService
                 'semantic_tags' => $decision === 'keep' && $semantic !== [] ? $semantic : null,
                 'quality_tags' => $qualityTags !== [] ? $qualityTags : null,
                 'directions' => $decision === 'keep' && $dirs !== [] ? $dirs : null,
-                'relevance' => in_array($it['relevance'] ?? null, ['core', 'support', 'peripheral', 'off_strategy'], true) ? $it['relevance'] : null,
+                'relevance' => in_array($it['relevance'] ?? null, ['core', 'support', 'peripheral', 'off_strategy', 'support_expertise', 'support_traffic', 'peripheral_valuable', 'junk'], true) ? $it['relevance'] : null,
                 'confidence' => isset($it['confidence']) && is_numeric($it['confidence']) ? max(0, min(1, (float) $it['confidence'])) : null,
                 'provider' => isset($meta['provider']) ? mb_substr((string) $meta['provider'], 0, 60) : null,
                 'skill' => isset($meta['skill']) ? mb_substr((string) $meta['skill'], 0, 120) : null,
+                'catalog_revision' => isset($meta['catalog_revision']) && is_numeric($meta['catalog_revision']) ? (int) $meta['catalog_revision'] : null,
+                'strategy_version' => isset($meta['strategy_version']) && is_numeric($meta['strategy_version']) ? (int) $meta['strategy_version'] : null,
                 'skill_mapping' => $skillMapping,
+                'opportunity' => $opportunity,
             ], static fn ($v) => $v !== null);
             if ($topicRef !== null && $decision === 'keep') {
                 $current = $db->table('seo_topic_keywords')->where('site_id', $siteId)->where('keyword_id', $kid)->value('topic_id');
@@ -852,7 +858,32 @@ final class SiteFoundationService
                 'ledger_ids' => [],
                 'keywords' => [],
                 'pending' => 0,
+                'skill_node_id' => null,
+                'direction_id' => null,
+                'direction_name' => null,
+                'knowledge_gap' => null,
+                'article_ideas' => [],
+                'evidence' => null,
+                'existing_content_note' => null,
             ];
+            $opp = is_array($p['opportunity'] ?? null) ? $p['opportunity'] : null;
+            $sm = is_array($p['skill_mapping'] ?? null) ? $p['skill_mapping'] : null;
+            if ($groups[$key]['skill_node_id'] === null) {
+                $groups[$key]['skill_node_id'] = $opp['skill_node_id'] ?? ($sm['skill_node_id'] ?? null);
+            }
+            if ($groups[$key]['direction_id'] === null && is_array($opp)) {
+                $groups[$key]['direction_id'] = $opp['direction_id'] ?? null;
+                $groups[$key]['direction_name'] = $opp['direction_name'] ?? null;
+            }
+            if ($groups[$key]['knowledge_gap'] === null && is_array($opp) && ! empty($opp['gap'])) {
+                $groups[$key]['knowledge_gap'] = (string) $opp['gap'];
+            }
+            if (is_array($opp) && ! empty($opp['idea'])) {
+                $groups[$key]['article_ideas'][] = (string) $opp['idea'];
+            }
+            if ($groups[$key]['evidence'] === null && is_array($opp) && ! empty($opp['evidence_note'])) {
+                $groups[$key]['evidence'] = (string) $opp['evidence_note'];
+            }
             $groups[$key]['keywords'][] = [
                 'ledger_id' => (int) $row->id,
                 'ref' => 'keyword:'.(int) $row->keyword_id,
@@ -864,6 +895,10 @@ final class SiteFoundationService
                 $groups[$key]['pending']++;
             }
         }
+        foreach ($groups as &$g) {
+            $g['article_ideas'] = array_values(array_unique(array_slice($g['article_ideas'], 0, 8)));
+        }
+        unset($g);
 
         return ['run_ref' => $runRef, 'groups' => array_values($groups)];
     }
@@ -983,6 +1018,37 @@ final class SiteFoundationService
         }
 
         return $decision === 'keep' && (isset($proposal['topic_ref']) || isset($proposal['new_topic']));
+    }
+
+    /**
+     * Topic/article opportunity attached to a proposal (Manager reviews; no auto Article create).
+     *
+     * @param  array<string, mixed>  $it
+     * @return array<string, mixed>|null
+     */
+    private function normalizeOpportunity(array $it): ?array
+    {
+        $raw = is_array($it['opportunity'] ?? null)
+            ? $it['opportunity']
+            : (is_array($it['article_opportunity'] ?? null) ? $it['article_opportunity'] : null);
+        if ($raw === null && is_array($it['content_opportunities'] ?? null) && isset($it['content_opportunities'][0]) && is_array($it['content_opportunities'][0])) {
+            $raw = $it['content_opportunities'][0];
+        }
+        if (! is_array($raw)) {
+            return null;
+        }
+        $out = array_filter([
+            'topic' => ($t = mb_substr(trim((string) ($raw['topic'] ?? $raw['topic_name'] ?? '')), 0, 160)) !== '' ? $t : null,
+            'skill_node_id' => ($n = mb_substr(trim((string) ($raw['skill_node_id'] ?? '')), 0, 80)) !== '' ? $n : null,
+            'direction_id' => ($d = mb_substr(trim((string) ($raw['direction_id'] ?? $raw['direction'] ?? '')), 0, 80)) !== '' ? $d : null,
+            'direction_name' => ($dn = mb_substr(trim((string) ($raw['direction_name'] ?? '')), 0, 120)) !== '' ? $dn : null,
+            'idea' => ($i = mb_substr(trim((string) ($raw['idea'] ?? '')), 0, 240)) !== '' ? $i : null,
+            'gap' => ($g = mb_substr(trim((string) ($raw['gap'] ?? $raw['knowledge_gap'] ?? '')), 0, 300)) !== '' ? $g : null,
+            'evidence_note' => ($e = mb_substr(trim((string) ($raw['evidence_note'] ?? $raw['evidence'] ?? '')), 0, 300)) !== '' ? $e : null,
+            'cannibalization_risk' => ! empty($raw['cannibalization_risk']) ? true : null,
+        ], static fn ($v) => $v !== null);
+
+        return $out !== [] ? $out : null;
     }
 
     /**
@@ -1269,8 +1335,19 @@ final class SiteFoundationService
         if ($dirs === []) {
             throw new InvalidArgumentException('ORIENTATION_EMPTY: Cần ít nhất một Direction trong bản nháp định hướng.');
         }
+        $nodeIds = $this->normalizeNodeIdList($draft['skill_node_ids'] ?? null);
+        if ($nodeIds === []) {
+            foreach ($dirs as $d) {
+                foreach ($d['skill_node_ids'] ?? [] as $nid) {
+                    $nodeIds[] = (string) $nid;
+                }
+            }
+            $nodeIds = array_values(array_unique($nodeIds));
+        }
         $payload = [
             'directions' => $dirs,
+            'skill_node_ids' => $nodeIds,
+            'skill_node_reasons' => $this->normalizeNodeReasons($draft['skill_node_reasons'] ?? null),
             'updated_at' => now()->toIso8601String(),
             'updated_by' => $actorId,
             'provenance' => is_array($draft['provenance'] ?? null) ? $draft['provenance'] : null,
@@ -1354,10 +1431,34 @@ final class SiteFoundationService
                     'limits' => $d['limits'] ?? '',
                     'keywords_hint' => $d['keywords_hint'] ?? [],
                     'content_ideas' => $d['content_ideas'] ?? [],
+                    'skill_node_ids' => $d['skill_node_ids'] ?? [],
                     'status' => 'active',
                     'origin' => 'initialization',
                 ];
             }, $dirs),
+            'skill_node_ids' => (static function () use ($raw, $dirs): array {
+                $fromDraft = [];
+                if (is_array($raw['skill_node_ids'] ?? null)) {
+                    foreach ($raw['skill_node_ids'] as $id) {
+                        $s = mb_substr(trim((string) $id), 0, 80);
+                        if ($s !== '') {
+                            $fromDraft[] = $s;
+                        }
+                    }
+                }
+                if ($fromDraft !== []) {
+                    return array_values(array_unique($fromDraft));
+                }
+                $union = [];
+                foreach ($dirs as $d) {
+                    foreach ($d['skill_node_ids'] ?? [] as $nid) {
+                        $union[] = (string) $nid;
+                    }
+                }
+
+                return array_values(array_unique($union));
+            })(),
+            'skill_node_reasons' => $this->normalizeNodeReasons($raw['skill_node_reasons'] ?? null),
         ];
         $saved = $this->strategies->saveDraft($siteId, [
             'body' => $body,
@@ -1534,10 +1635,52 @@ final class SiteFoundationService
                 'focus' => mb_substr(trim((string) ($d['focus'] ?? '')), 0, 1500),
                 'limits' => mb_substr(trim((string) ($d['limits'] ?? '')), 0, 1500),
                 'content_ideas' => $ideas,
+                'skill_node_ids' => $this->normalizeNodeIdList($d['skill_node_ids'] ?? null),
                 'selected' => ($d['selected'] ?? true) !== false,
             ];
         }
 
         return array_slice($out, 0, 20);
+    }
+
+    /** @return list<string> */
+    private function normalizeNodeIdList(mixed $raw): array
+    {
+        if (! is_array($raw)) {
+            return [];
+        }
+        $out = [];
+        foreach (array_slice($raw, 0, 40) as $id) {
+            $s = mb_substr(trim((string) $id), 0, 80);
+            if ($s !== '') {
+                $out[] = $s;
+            }
+        }
+
+        return array_values(array_unique($out));
+    }
+
+    /**
+     * @return list<array{node_id: string, reason: string}>
+     */
+    private function normalizeNodeReasons(mixed $raw): array
+    {
+        if (! is_array($raw)) {
+            return [];
+        }
+        $out = [];
+        foreach (array_slice($raw, 0, 40) as $row) {
+            if (! is_array($row)) {
+                continue;
+            }
+            $nid = mb_substr(trim((string) ($row['node_id'] ?? '')), 0, 80);
+            $why = mb_substr(trim((string) ($row['reason'] ?? '')), 0, 500);
+            if ($nid === '' || $why === '') {
+                continue;
+            }
+            $out[] = ['node_id' => $nid, 'reason' => $why];
+        }
+
+        return $out;
     }
 }

@@ -73,16 +73,58 @@ final class IndustrySkillCatalogService
         }
         $active = $this->active($industryKey, $accountOwnerId);
         $draft = $this->draft($industryKey, $accountOwnerId);
+        $activeSemantic = $active !== null && $this->isSemanticCatalog($active);
+        $draftSemantic = $draft !== null && $this->isSemanticCatalog($draft);
+        $draftScaffold = $draft !== null && ! $draftSemantic;
+        $status = 'waiting_branches';
+        if ($activeSemantic) {
+            $status = 'semantic_active';
+        } elseif ($draftSemantic) {
+            $status = 'semantic_draft';
+        } elseif ($draftScaffold) {
+            $status = 'scaffold_draft';
+        } elseif ($fourBranchesComplete) {
+            $status = 'missing';
+        }
 
         return [
             'available' => true,
             'active' => $active,
             'draft' => $draft,
             'can_generate' => $fourBranchesComplete,
-            'confirmed' => $active !== null,
+            'can_generate_semantic' => $fourBranchesComplete,
+            'can_activate' => $draftSemantic,
+            'confirmed' => $activeSemantic,
+            'semantic_ready' => $activeSemantic,
+            'scaffold_only' => ($draftScaffold || ($active !== null && ! $activeSemantic)) && ! $activeSemantic,
             'required_for_strategy' => true,
-            'status' => $active !== null ? 'active' : ($draft !== null ? 'draft' : ($fourBranchesComplete ? 'missing' : 'waiting_branches')),
+            'status' => $status,
+            'synthesis_mode_active' => $active !== null ? ($this->isSemanticCatalog($active) ? 'semantic' : 'scaffold') : null,
+            'synthesis_mode_draft' => $draft !== null ? ($draftSemantic ? 'semantic' : 'scaffold') : null,
         ];
+    }
+
+    /** @param array<string, mixed> $catalog */
+    public function isSemanticCatalog(array $catalog): bool
+    {
+        if (($catalog['synthesis_mode'] ?? null) === 'semantic') {
+            return true;
+        }
+
+        return IndustrySkillCatalogSchema::isSemanticProvenance(
+            is_array($catalog['provenance'] ?? null) ? $catalog['provenance'] : null
+        );
+    }
+
+    public function assertSemanticReady(string $industryKey, int $accountOwnerId): void
+    {
+        $active = $this->active($industryKey, $accountOwnerId);
+        if ($active === null || ! $this->isSemanticCatalog($active)) {
+            throw new \RuntimeException(
+                'SKILL_CATALOG_SEMANTIC_REQUIRED: Cần Skill Map ngành (semantic Catalog) đã được Manager xác nhận trước khi Generate Master Strategy Directions. Scaffold deterministic chưa đủ.',
+                423,
+            );
+        }
     }
 
     /**
@@ -114,9 +156,20 @@ final class IndustrySkillCatalogService
         return DB::connection(self::C)->transaction(function () use ($industryKey, $accountOwnerId, $payload, $actorId, $provenance, $sourceRevisionIds): array {
             $db = DB::connection(self::C);
             $active = $this->active($industryKey, $accountOwnerId);
+            $mode = strtolower(trim((string) ($payload['synthesis_mode'] ?? ($provenance['synthesis_mode'] ?? ''))));
+            if ($mode === '' && IndustrySkillCatalogSchema::isSemanticProvenance($provenance)) {
+                $mode = 'semantic';
+            }
+            if ($mode === '' && in_array(strtolower((string) ($provenance['generator'] ?? '')), ['scaffold', 'test', 'test-expand'], true)) {
+                $mode = 'scaffold';
+            }
+            if ($mode !== '') {
+                $payload['synthesis_mode'] = $mode;
+                $provenance['synthesis_mode'] = $mode;
+            }
             $nodes = IndustrySkillCatalogSchema::mergeStableIds(
                 $payload,
-                $active !== null ? ['schema_version' => $active['schema_version'], 'nodes' => $active['nodes']] : null,
+                $active !== null ? ['schema_version' => $active['schema_version'], 'nodes' => $active['nodes'], 'synthesis_mode' => $active['synthesis_mode'] ?? null] : null,
             );
             $sources = is_array($sourceRevisionIds) ? $sourceRevisionIds : $this->resolveSourceRevisions($industryKey, $accountOwnerId);
             $fingerprint = $this->fingerprintSources($sources);
@@ -189,7 +242,18 @@ final class IndustrySkillCatalogService
             if ((string) $row->status !== 'draft') {
                 throw new InvalidArgumentException('SKILL_CATALOG_NOT_DRAFT: only a draft catalog can be activated.');
             }
-            IndustrySkillCatalogSchema::validated(json_decode((string) $row->nodes_json, true) ?: []);
+            $nodes = IndustrySkillCatalogSchema::validated(json_decode((string) $row->nodes_json, true) ?: []);
+            $provenance = $row->provenance_json ? (json_decode((string) $row->provenance_json, true) ?: []) : [];
+            $presented = [
+                'synthesis_mode' => $nodes['synthesis_mode'] ?? null,
+                'provenance' => $provenance,
+                'nodes' => $nodes['nodes'],
+            ];
+            if (! $this->isSemanticCatalog($presented)) {
+                throw new InvalidArgumentException(
+                    'SKILL_CATALOG_SCAFFOLD_NOT_ACTIVATABLE: Deterministic scaffold chưa phải Skill Map semantic. Generate semantic Catalog rồi mới xác nhận.'
+                );
+            }
 
             $db->table('seo_industry_skill_catalogs')
                 ->where('industry_context_key', $industryKey)
@@ -206,6 +270,19 @@ final class IndustrySkillCatalogService
 
             return $this->present($db->table('seo_industry_skill_catalogs')->where('id', $row->id)->first());
         });
+    }
+
+    /**
+     * Compile shared semantic generation prompt (no AI execution).
+     *
+     * @return array{prompt: string, schema_version: string, synthesis_mode: string, industry_context_key: string, source_revisions: array<string, mixed>}
+     */
+    public function compileSemanticPrompt(string $industryKey, int $accountOwnerId, ?string $notes = null, ?string $language = 'vi'): array
+    {
+        $compiler = app(IndustrySkillCatalogPromptCompiler::class);
+        $payload = $compiler->payloadFromIndustry($industryKey, $accountOwnerId, $notes, $language);
+
+        return $compiler->compile($payload);
     }
 
     /**
@@ -294,6 +371,7 @@ final class IndustrySkillCatalogService
 
         return IndustrySkillCatalogSchema::validated([
             'schema_version' => IndustrySkillCatalogSchema::VERSION,
+            'synthesis_mode' => 'scaffold',
             'nodes' => array_values($buckets),
         ]);
     }
@@ -338,11 +416,21 @@ final class IndustrySkillCatalogService
      */
     private function normalizeProvenance(array $provenance, array $sources): array
     {
+        $generator = isset($provenance['generator']) ? mb_substr(trim((string) $provenance['generator']), 0, 64) : 'agent';
+        $mode = strtolower(trim((string) ($provenance['synthesis_mode'] ?? '')));
+        if ($mode === '' && IndustrySkillCatalogSchema::isSemanticProvenance(['generator' => $generator, 'synthesis_mode' => ''])) {
+            $mode = 'semantic';
+        }
+        if ($mode === '' && in_array($generator, ['scaffold', 'test', 'test-expand'], true)) {
+            $mode = 'scaffold';
+        }
+
         return [
             'kind' => 'skill_node_catalog',
             'derived_from' => $sources,
+            'synthesis_mode' => $mode !== '' ? $mode : null,
             'note' => isset($provenance['note']) ? mb_substr(trim((string) $provenance['note']), 0, 500) : null,
-            'generator' => isset($provenance['generator']) ? mb_substr(trim((string) $provenance['generator']), 0, 64) : 'agent',
+            'generator' => $generator,
         ];
     }
 
@@ -351,6 +439,11 @@ final class IndustrySkillCatalogService
     {
         $nodes = json_decode((string) $row->nodes_json, true) ?: [];
         $validated = IndustrySkillCatalogSchema::validated(is_array($nodes) ? $nodes : ['schema_version' => IndustrySkillCatalogSchema::VERSION, 'nodes' => []]);
+        $provenance = $row->provenance_json ? (json_decode((string) $row->provenance_json, true) ?: null) : null;
+        $synthesisMode = (string) ($validated['synthesis_mode'] ?? '');
+        if ($synthesisMode === '' && is_array($provenance)) {
+            $synthesisMode = IndustrySkillCatalogSchema::isSemanticProvenance($provenance) ? 'semantic' : 'scaffold';
+        }
 
         return [
             'id' => (int) $row->id,
@@ -359,9 +452,10 @@ final class IndustrySkillCatalogService
             'catalog_revision' => (int) $row->catalog_revision,
             'schema_version' => (string) $row->schema_version,
             'status' => (string) $row->status,
+            'synthesis_mode' => $synthesisMode !== '' ? $synthesisMode : null,
             'nodes' => $validated['nodes'],
             'node_count' => count($validated['nodes']),
-            'provenance' => $row->provenance_json ? (json_decode((string) $row->provenance_json, true) ?: null) : null,
+            'provenance' => $provenance,
             'source_core_revision_id' => $row->source_core_revision_id !== null ? (int) $row->source_core_revision_id : null,
             'source_discovery_revision_id' => $row->source_discovery_revision_id !== null ? (int) $row->source_discovery_revision_id : null,
             'source_breakout_revision_id' => $row->source_breakout_revision_id !== null ? (int) $row->source_breakout_revision_id : null,
