@@ -273,16 +273,17 @@ final class ContentPlanningWorkflowProvider implements ExternalAgentManagerWorkf
     {
         $svc = app(\Omnichannel\Addons\ContentProjects\Services\Foundation\IndustryContextNativeService::class);
         $scopeSites = array_map('intval', $actor->siteIds);
+        $ownerId = $actor->accountOwnerId;
         try {
             return match ($action) {
-                'overview' => $this->ok($svc->overview($scopeSites)),
+                'overview' => $this->ok($svc->overview($scopeSites, $ownerId)),
                 'site-summaries' => $this->ok($svc->siteSummaries(
                     isset($input['site_ids']) && is_array($input['site_ids'])
                         ? array_values(array_intersect(array_map('intval', $input['site_ids']), $scopeSites))
                         : $scopeSites
                 )),
-                'workspace' => $this->ok($svc->getWorkspace((string) ($input['key'] ?? ''))),
-                'group-proposal' => $this->ok(['latest' => $svc->latestGroupProposal()]),
+                'workspace' => $this->ok($svc->getWorkspace((string) ($input['key'] ?? ''), $ownerId, $scopeSites)),
+                'group-proposal' => $this->ok(['latest' => $svc->latestGroupProposal($actor->userId)]),
                 'site-status' => $this->ok($svc->siteStatus((int) $siteId)),
                 'payload' => $this->ok($svc->payloadForSite((int) $siteId, ($input['compact'] ?? false) === true)),
                 'group-proposal-save' => $this->ok($svc->saveGroupProposal((array) ($input['proposal'] ?? $input), $actor->userId)),
@@ -301,8 +302,9 @@ final class ContentPlanningWorkflowProvider implements ExternalAgentManagerWorkf
                     isset($input['expiry_preset']) ? (string) $input['expiry_preset'] : null,
                     $input['expires_at_custom'] ?? null,
                     ($input['activate'] ?? false) === true,
+                    $ownerId,
                 )),
-                'activate' => $this->ok($svc->activateRevision((int) ($input['revision_id'] ?? 0))),
+                'activate' => $this->ok($svc->activateRevision((int) ($input['revision_id'] ?? 0), $ownerId)),
                 'compile-prompt' => $this->ok($svc->compilePrompt(
                     (string) ($input['type'] ?? 'core'),
                     (string) ($input['name'] ?? $input['context_name'] ?? ''),
@@ -310,6 +312,7 @@ final class ContentPlanningWorkflowProvider implements ExternalAgentManagerWorkf
                     isset($input['market']) ? (string) $input['market'] : null,
                     isset($input['notes']) ? (string) $input['notes'] : null,
                     isset($input['key']) ? (string) $input['key'] : null,
+                    $ownerId,
                 )),
                 'generate' => $this->ok($svc->generate(
                     (string) ($input['type'] ?? 'core'),
@@ -320,6 +323,7 @@ final class ContentPlanningWorkflowProvider implements ExternalAgentManagerWorkf
                     isset($input['key']) ? (string) $input['key'] : null,
                     ($input['persist'] ?? false) === true,
                     ($input['activate'] ?? false) === true,
+                    $ownerId,
                 )),
                 default => $this->error(404, 'unknown_action', 'Unknown industry action.'),
             };
