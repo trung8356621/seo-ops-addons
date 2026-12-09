@@ -103,7 +103,7 @@ final class IndustryContextNativeService
             $state = (string) (($row['step0']['state'] ?? ''));
             if (($bindings[$sid] ?? '') === '') {
                 $unbound[] = $row;
-            } elseif ($state === 'confirmed') {
+            } elseif (($row['step0']['step0_ready'] ?? false) === true) {
                 $step0Ready[] = $row;
             } elseif ($state === 'bound_missing_core') {
                 $boundMissingCore[] = $row;
@@ -527,6 +527,78 @@ final class IndustryContextNativeService
         ]);
 
         return $this->siteStatus($siteId) + ['actor_id' => $actorId];
+    }
+
+    /**
+     * Complete Industry Setup for all authorized member websites of one Industry.
+     * Idempotent per site; reuses confirmSite() readiness (4 branches + semantic Catalog).
+     * Does not confirm sites outside binding+authorized scope.
+     *
+     * @param  list<int>  $allowedSiteIds
+     * @return array<string, mixed>
+     */
+    public function confirmIndustrySetup(string $industryKey, int $actorId, array $allowedSiteIds): array
+    {
+        $industryKey = trim($industryKey);
+        if ($industryKey === '') {
+            throw new InvalidArgumentException('INDUSTRY_KEY_REQUIRED: industry_context_key is required.');
+        }
+        $allowedSiteIds = array_values(array_unique(array_filter(array_map('intval', $allowedSiteIds), static fn (int $id): bool => $id > 0)));
+        $ownerId = $this->accountOwnerIdForSites($allowedSiteIds);
+        $this->assertCanAccessIndustryKey($industryKey, $ownerId, $allowedSiteIds);
+
+        $completeness = $this->industryCompleteness($industryKey, $ownerId);
+        if (! ($completeness['complete'] ?? false)) {
+            $missing = implode(', ', (array) ($completeness['missing'] ?? []));
+            throw new InvalidArgumentException(
+                "INDUSTRY_INCOMPLETE: Activate Core, Discovery, Breakout and Match before completing Industry Setup. Missing: {$missing}."
+            );
+        }
+        app(IndustrySkillCatalogService::class)->assertSemanticReady($industryKey, $ownerId);
+
+        $confirmed = [];
+        $already = [];
+        $skipped = [];
+        $failed = [];
+        foreach ($allowedSiteIds as $siteId) {
+            if ($this->bindingKey($siteId) !== $industryKey) {
+                $skipped[] = ['site_id' => $siteId, 'reason' => 'not_member'];
+                continue;
+            }
+            $status = $this->siteStatus($siteId);
+            if (($status['site_confirmed'] ?? false) === true && ($status['step0_ready'] ?? false) === true) {
+                $already[] = ['site_id' => $siteId, 'status' => $status];
+                continue;
+            }
+            if (($status['site_confirmed'] ?? false) === true && ($status['catalog_ready'] ?? false) === true) {
+                // Confirmed before catalog pin — re-run confirm to refresh revision pin / step0.
+                try {
+                    $confirmed[] = ['site_id' => $siteId, 'status' => $this->confirmSite($siteId, $actorId)];
+                } catch (Throwable $e) {
+                    $failed[] = ['site_id' => $siteId, 'error' => $e->getMessage()];
+                }
+                continue;
+            }
+            try {
+                $confirmed[] = ['site_id' => $siteId, 'status' => $this->confirmSite($siteId, $actorId)];
+            } catch (Throwable $e) {
+                $failed[] = ['site_id' => $siteId, 'error' => $e->getMessage()];
+            }
+        }
+
+        return [
+            'industry_context_key' => $industryKey,
+            'account_owner_id' => $ownerId,
+            'confirmed' => $confirmed,
+            'already_ready' => $already,
+            'skipped' => $skipped,
+            'failed' => $failed,
+            'confirmed_count' => count($confirmed),
+            'already_ready_count' => count($already),
+            'failed_count' => count($failed),
+            'step0_ready_count' => count($confirmed) + count($already),
+            'actor_id' => $actorId,
+        ];
     }
 
     /**

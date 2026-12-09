@@ -1184,6 +1184,36 @@ final class NativeManagerFoundationWorkflowTest extends TestCase
         self::assertFalse((bool) \App\Models\IndustryContextProfile::query()->find($revId)?->is_active);
     }
 
+    public function test_confirm_industry_setup_confirms_all_member_sites_after_catalog(): void
+    {
+        $key = $this->desktopKey($this->manager);
+        $context = array_fill_keys(\App\IndustryContext\IndustryContextSchema::TOP_LEVEL_KEYS, []);
+        $context['schema_version'] = '1.0';
+        foreach (array_diff(\App\IndustryContext\IndustryContextSchema::TOP_LEVEL_KEYS, ['schema_version', 'audiences', 'demand_drivers']) as $field) {
+            $context[$field] = ['fixture' => null];
+        }
+        $ownerId = (int) $this->owner->id;
+        app(\App\IndustryContext\IndustryContextProfileManager::class)->createInitial('setup-bags', 'Setup Bags', $context, null, $ownerId);
+        $this->ensureAuxiliaryActive('setup-bags', $ownerId);
+        $this->api($key)->postJson($this->url('industry', 'bind-site'), ['site_id' => self::SITE, 'key' => 'setup-bags'])->assertOk();
+        $this->api($key)->postJson($this->url('industry', 'bind-site'), ['site_id' => self::OTHER_SITE, 'key' => 'setup-bags'])->assertOk();
+
+        $this->api($key)->postJson($this->url('industry', 'confirm-setup'), ['key' => 'setup-bags'])
+            ->assertStatus(423);
+
+        $this->ensureSemanticCatalogActive('setup-bags', $ownerId, (int) $this->manager->id);
+        $out = $this->api($key)->postJson($this->url('industry', 'confirm-setup'), ['key' => 'setup-bags'])->assertOk();
+        self::assertSame(2, (int) $out->json('confirmed_count') + (int) $out->json('already_ready_count'));
+        self::assertSame(0, (int) $out->json('failed_count'));
+        self::assertTrue($this->api($key)->getJson($this->url('industry', 'site-status', ['site_id' => self::SITE]))->json('step0_ready'));
+        self::assertTrue($this->api($key)->getJson($this->url('industry', 'site-status', ['site_id' => self::OTHER_SITE]))->json('step0_ready'));
+
+        // Idempotent second call.
+        $again = $this->api($key)->postJson($this->url('industry', 'confirm-setup'), ['key' => 'setup-bags'])->assertOk();
+        self::assertGreaterThanOrEqual(2, (int) $again->json('already_ready_count'));
+        self::assertSame(0, (int) $again->json('failed_count'));
+    }
+
     public function test_skill_catalog_compile_prompt_accepts_post_and_requires_branches(): void
     {
         $key = $this->desktopKey($this->manager);

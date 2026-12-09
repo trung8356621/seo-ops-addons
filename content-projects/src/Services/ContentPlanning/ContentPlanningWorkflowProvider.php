@@ -70,7 +70,7 @@ final class ContentPlanningWorkflowProvider implements ExternalAgentManagerWorkf
             'industry.skill-catalog' => false, 'industry.skill-catalog-scaffold' => false,
             'industry.skill-catalog-compile-prompt' => true,
             'industry.group-proposal-save' => true, 'industry.group-proposal-confirm' => true,
-            'industry.bind-site' => true, 'industry.confirm-site' => true, 'industry.persist' => true,
+            'industry.bind-site' => true, 'industry.confirm-site' => true, 'industry.confirm-setup' => true, 'industry.persist' => true,
             'industry.activate' => true, 'industry.compile-prompt' => true, 'industry.generate' => true,
             'industry.skill-catalog-save' => true, 'industry.skill-catalog-activate' => true,
             'plan-v2.quick-fix-start' => true, 'plan-v2.quick-fix-status' => false, 'plan-v2.quick-fix-retry' => true, 'plan-v2.quick-fix-cancel' => true,
@@ -93,7 +93,7 @@ final class ContentPlanningWorkflowProvider implements ExternalAgentManagerWorkf
             'industry.prepare-seed', 'industry.skill-catalog', 'industry.skill-catalog-scaffold',
             'industry.skill-catalog-compile-prompt',
             'industry.group-proposal-save', 'industry.group-proposal-confirm', 'industry.persist', 'industry.activate', 'industry.compile-prompt', 'industry.generate',
-            'industry.skill-catalog-save', 'industry.skill-catalog-activate',
+            'industry.skill-catalog-save', 'industry.skill-catalog-activate', 'industry.confirm-setup',
         ], true);
         if ($siteId !== null && ! in_array($siteId, $siteIds, true)) {
             return $this->error(403, 'external_agent_site_scope_denied', 'Requested site is outside this connection scope.');
@@ -335,6 +335,11 @@ final class ContentPlanningWorkflowProvider implements ExternalAgentManagerWorkf
                     return $svc->siteStatus((int) $siteId);
                 })()),
                 'confirm-site' => $this->ok($svc->confirmSite((int) $siteId, $actor->userId)),
+                'confirm-setup' => $this->ok($svc->confirmIndustrySetup(
+                    (string) ($input['key'] ?? ''),
+                    $actor->userId,
+                    $scopeSites,
+                )),
                 'persist' => $this->ok($svc->persistGenerated(
                     (string) ($input['type'] ?? 'core'),
                     (string) ($input['key'] ?? ''),
