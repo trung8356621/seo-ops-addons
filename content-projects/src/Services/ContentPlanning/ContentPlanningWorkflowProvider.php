@@ -65,6 +65,7 @@ final class ContentPlanningWorkflowProvider implements ExternalAgentManagerWorkf
             'foundation.orientation-save' => true, 'foundation.orientation-confirm' => true,
             'industry.overview' => false, 'industry.site-summaries' => false, 'industry.workspace' => false,
             'industry.group-proposal' => false, 'industry.site-status' => false, 'industry.payload' => false,
+            'industry.prepare-seed' => false,
             'industry.group-proposal-save' => true, 'industry.group-proposal-confirm' => true,
             'industry.bind-site' => true, 'industry.confirm-site' => true, 'industry.persist' => true,
             'industry.activate' => true, 'industry.compile-prompt' => true, 'industry.generate' => true,
@@ -85,6 +86,7 @@ final class ContentPlanningWorkflowProvider implements ExternalAgentManagerWorkf
             'seo-audit.overview', 'seo-audit.drafts', 'seo-audit.edit', 'seo-audit.review', 'seo-audit.remove', 'seo-audit.publish', 'seo-audit.publish-preview',
             'plan-v2.quick-fix-status', 'plan-v2.quick-fix-retry', 'plan-v2.quick-fix-cancel',
             'industry.overview', 'industry.site-summaries', 'industry.workspace', 'industry.group-proposal',
+            'industry.prepare-seed',
             'industry.group-proposal-save', 'industry.group-proposal-confirm', 'industry.persist', 'industry.activate', 'industry.compile-prompt', 'industry.generate',
         ], true);
         if ($siteId !== null && ! in_array($siteId, $siteIds, true)) {
@@ -294,6 +296,14 @@ final class ContentPlanningWorkflowProvider implements ExternalAgentManagerWorkf
                 'group-proposal' => $this->ok(['latest' => $svc->latestGroupProposal($actor->userId)]),
                 'site-status' => $this->ok($svc->siteStatus((int) $siteId)),
                 'payload' => $this->ok($svc->payloadForSite((int) $siteId, ($input['compact'] ?? false) === true)),
+                'prepare-seed' => $this->ok($svc->prepareGenerationSeed(
+                    (string) ($input['key'] ?? ''),
+                    (string) ($input['name'] ?? ''),
+                    isset($input['site_ids']) && is_array($input['site_ids'])
+                        ? array_values(array_intersect(array_map('intval', $input['site_ids']), $scopeSites))
+                        : $scopeSites,
+                    $ownerId,
+                )),
                 'group-proposal-save' => $this->ok($svc->saveGroupProposal((array) ($input['proposal'] ?? $input), $actor->userId)),
                 'group-proposal-confirm' => $this->ok($svc->confirmGroupProposal((int) ($input['proposal_id'] ?? 0), $actor->userId, $scopeSites)),
                 'bind-site' => $this->ok((static function () use ($svc, $siteId, $input): array {

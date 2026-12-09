@@ -191,7 +191,7 @@ final class IndustryContextNativeService
                 'ecosystem_role' => is_array($role) ? ($role['role'] ?? null) : null,
                 'industry_context_key' => $existing !== '' ? $existing : ($ctx['identity']['industry_context_key'] ?? null),
                 // Stale meta key without active Core is invalid — Auto Group must still regroup these sites.
-                'binding_valid' => in_array(($step0['state'] ?? ''), ['confirmed', 'bound_unconfirmed'], true),
+                'binding_valid' => in_array(($step0['state'] ?? ''), ['confirmed', 'bound_unconfirmed', 'incomplete_branches'], true),
                 'binding_issue' => ($step0['state'] ?? '') === 'bound_missing_core'
                     ? 'bound_missing_core'
                     : (($step0['ready'] ?? false) ? null : ($step0['state'] ?? null)),
@@ -220,6 +220,16 @@ final class IndustryContextNativeService
         $key = $this->bindingKey($siteId);
         $ownerId = $this->accountOwnerIdForSite($siteId);
         $active = ($key !== '' && $ownerId > 0) ? $this->manager->active($key, IndustryContextProfile::TYPE_CORE, $ownerId) : null;
+        $completeness = ($key !== '' && $ownerId > 0)
+            ? $this->industryCompleteness($key, $ownerId)
+            : [
+                'core' => false,
+                'discovery' => false,
+                'breakout' => false,
+                'match' => false,
+                'complete' => false,
+                'missing' => ['core', 'discovery', 'breakout', 'match'],
+            ];
         $row = Schema::connection(self::C)->hasTable('seo_site_foundations')
             ? DB::connection(self::C)->table('seo_site_foundations')->where('site_id', $siteId)->first()
             : null;
@@ -230,21 +240,29 @@ final class IndustryContextNativeService
             && (string) ($row->industry_context_key ?? '') === $key
             && (int) ($row->industry_core_revision_id ?? 0) === (int) $active->getKey();
 
-        // Binding to an active Core without explicit Step 0 confirm is not enough for new Step 1.
-        $ready = $confirmed;
+        // Step 0 Ready = Manager confirm + active Core + Discovery + Breakout + Match (shared industry).
+        $ready = $confirmed && (bool) ($completeness['complete'] ?? false);
 
         return [
-            'state' => $confirmed ? 'confirmed' : ($key !== '' && $active !== null ? 'bound_unconfirmed' : ($key !== '' ? 'bound_missing_core' : 'not_started')),
+            'state' => $ready
+                ? 'confirmed'
+                : ($key !== '' && $active !== null
+                    ? ($confirmed ? 'incomplete_branches' : 'bound_unconfirmed')
+                    : ($key !== '' ? 'bound_missing_core' : 'not_started')),
             'ready' => $ready,
             'industry_context_key' => $key !== '' ? $key : null,
             'core_revision_id' => $active?->getKey(),
             'core_name' => $active?->name,
             'confirmed_at' => $row->industry_confirmed_at ?? null,
+            'completeness' => $completeness,
             'can_start_strategy' => $ready,
             'reasons' => $ready ? [] : array_values(array_filter([
                 $key === '' ? 'industry_binding_required' : null,
                 $key !== '' && $active === null ? 'industry_core_inactive' : null,
                 $key !== '' && $active !== null && ! $confirmed ? 'industry_manager_confirm_required' : null,
+                $key !== '' && $active !== null && $confirmed && ! ($completeness['discovery'] ?? false) ? 'industry_discovery_required' : null,
+                $key !== '' && $active !== null && $confirmed && ! ($completeness['breakout'] ?? false) ? 'industry_breakout_required' : null,
+                $key !== '' && $active !== null && $confirmed && ! ($completeness['match'] ?? false) ? 'industry_match_required' : null,
             ])),
         ];
     }
@@ -254,7 +272,7 @@ final class IndustryContextNativeService
         $status = $this->siteStatus($siteId);
         if (! ($status['ready'] ?? false)) {
             throw new RuntimeException(
-                'INDUSTRY_CONTEXT_REQUIRED: Hoàn tất Step 0 — Industry Context (bind + xác nhận Manager) trước khi Generate/Xác nhận định hướng.',
+                'INDUSTRY_CONTEXT_REQUIRED: Hoàn tất Step 0 — Industry Context đầy đủ (Core + Discovery + Breakout + Match, bind + xác nhận Manager) trước khi Generate/Xác nhận định hướng.',
                 423,
             );
         }
@@ -422,6 +440,13 @@ final class IndustryContextNativeService
         if ($active === null) {
             throw new InvalidArgumentException("INDUSTRY_CORE_INACTIVE: Activate a Core revision for [{$key}] before confirming Step 0.");
         }
+        $completeness = $this->industryCompleteness($key, $ownerId);
+        if (! ($completeness['complete'] ?? false)) {
+            $missing = implode(', ', (array) ($completeness['missing'] ?? []));
+            throw new InvalidArgumentException(
+                "INDUSTRY_INCOMPLETE: Activate Core, Discovery, Breakout and Match before confirming Step 0. Missing: {$missing}."
+            );
+        }
         if (! Schema::connection(self::C)->hasTable('seo_site_foundations')) {
             throw new RuntimeException('FOUNDATION_UNAVAILABLE: foundation tables are not migrated.', 409);
         }
@@ -463,8 +488,14 @@ final class IndustryContextNativeService
         $branches = [];
         foreach ([IndustryContextProfile::TYPE_CORE, IndustryContextProfile::TYPE_DISCOVERY, IndustryContextProfile::TYPE_BREAKOUT, IndustryContextProfile::TYPE_MATCH] as $type) {
             $revs = $this->manager->revisions($key, $type, $accountOwnerId);
+            $active = $this->manager->active($key, $type, $accountOwnerId);
+            $latest = $revs->first();
             $branches[$type] = [
-                'active_id' => $this->manager->active($key, $type, $accountOwnerId)?->getKey(),
+                'active_id' => $active?->getKey(),
+                'status' => $this->branchLifecycleStatus($type, $active, $latest),
+                'source_core_id' => $type === IndustryContextProfile::TYPE_CORE
+                    ? null
+                    : ($active?->source_core_id ?? $latest?->source_core_id),
                 'revisions' => $revs->map(function (IndustryContextProfile $p) use ($type): array {
                     return [
                         'id' => (int) $p->getKey(),
@@ -473,17 +504,115 @@ final class IndustryContextNativeService
                         'expires_at' => $p->expires_at?->toIso8601String(),
                         'expiry_status' => IndustryContextExpiry::status($p->expires_at),
                         'stale' => $type === IndustryContextProfile::TYPE_CORE ? false : $this->manager->isStale($p),
+                        'source_core_id' => $p->source_core_id !== null ? (int) $p->source_core_id : null,
+                        'source_core_hash' => $p->source_core_hash,
                         'context' => $p->context_json,
                     ];
                 })->all(),
             ];
         }
 
+        $completeness = $this->industryCompleteness($key, $accountOwnerId);
+        $matchPresentation = $this->matchResearchPresentation($key, $accountOwnerId, $branches[IndustryContextProfile::TYPE_MATCH] ?? []);
+        $boundSiteIds = [];
+        foreach ($allowedSiteIds as $siteId) {
+            if ($this->bindingKey((int) $siteId) === $key) {
+                $boundSiteIds[] = (int) $siteId;
+            }
+        }
+
         return [
             'key' => $key,
             'name' => (string) $core->name,
             'account_owner_id' => $accountOwnerId,
+            'completeness' => $completeness,
+            'ready_for_step0_confirm' => (bool) ($completeness['complete'] ?? false),
+            'core_groups' => IndustryContextSchema::TOP_LEVEL_KEYS,
+            'match_research' => $matchPresentation,
+            'generation_seed' => $this->prepareGenerationSeed(
+                $key,
+                (string) $core->name,
+                $boundSiteIds !== [] ? $boundSiteIds : $allowedSiteIds,
+                $accountOwnerId,
+            ),
             'branches' => $branches,
+        ];
+    }
+
+    /**
+     * Seed variables for Agent generation — language/market/notes from Official Site Context.
+     * Does not invent market or evidence.
+     *
+     * @param  list<int>  $siteIds
+     * @return array<string, mixed>
+     */
+    public function prepareGenerationSeed(string $key, string $name, array $siteIds, ?int $accountOwnerId = null): array
+    {
+        $key = trim($key) !== '' ? trim($key) : Str::slug($name);
+        $name = trim($name) !== '' ? trim($name) : $key;
+        $siteIds = array_values(array_unique(array_filter(array_map('intval', $siteIds), static fn (int $id): bool => $id > 0)));
+        $summaries = $this->siteSummaries($siteIds);
+        $items = (array) ($summaries['items'] ?? []);
+        $languages = [];
+        $markets = [];
+        $domains = [];
+        $notesParts = [];
+        foreach ($items as $item) {
+            if (! is_array($item)) {
+                continue;
+            }
+            $lang = trim((string) ($item['primary_language'] ?? ''));
+            if ($lang !== '') {
+                $languages[$lang] = ($languages[$lang] ?? 0) + 1;
+            }
+            $domain = trim((string) ($item['domain'] ?? ''));
+            if ($domain !== '') {
+                $domains[] = $domain.(! empty($item['is_primary_domain']) ? ' (Main Domain)' : '');
+            }
+            $company = trim((string) ($item['company'] ?? ''));
+            $short = trim((string) ($item['short_description'] ?? ''));
+            $typeLabel = trim((string) ($item['website_type_label'] ?? $item['website_type'] ?? ''));
+            $line = array_values(array_filter([$domain !== '' ? $domain : null, $typeLabel !== '' ? $typeLabel : null, $company !== '' ? $company : null, $short !== '' ? $short : null]));
+            if ($line !== []) {
+                $notesParts[] = implode(' — ', $line);
+            }
+            // Market only when Official Site / identity already carries it (never invent).
+            $identityMarket = $item['market'] ?? ($item['identity']['market'] ?? null);
+            if (is_string($identityMarket) && trim($identityMarket) !== '') {
+                $markets[trim($identityMarket)] = true;
+            } elseif (is_array($identityMarket)) {
+                foreach ($identityMarket as $m) {
+                    $m = trim((string) $m);
+                    if ($m !== '') {
+                        $markets[$m] = true;
+                    }
+                }
+            }
+        }
+        arsort($languages);
+        $language = $languages !== [] ? (string) array_key_first($languages) : 'vi';
+        $marketList = array_keys($markets);
+        $primary = is_array($summaries['primary_domain'] ?? null) ? $summaries['primary_domain'] : null;
+        $notes = 'Industry group sites: '.implode('; ', array_slice($notesParts, 0, 12));
+        if (is_array($primary) && ($primary['status'] ?? '') === 'configured' && ! empty($primary['primary_domain'])) {
+            $notes .= '. Main Domain: '.$primary['primary_domain'];
+        }
+        if ($key !== '') {
+            $notes .= '. Industry key: '.$key;
+        }
+
+        return [
+            'key' => $key,
+            'name' => $name,
+            'language' => $language,
+            'market' => $marketList !== [] ? implode(',', $marketList) : null,
+            'market_list' => $marketList,
+            'notes' => $notes,
+            'site_ids' => $siteIds,
+            'domains' => $domains,
+            'primary_domain' => $primary,
+            'account_owner_id' => $accountOwnerId,
+            'invented' => false,
         ];
     }
 
@@ -513,32 +642,38 @@ final class IndustryContextNativeService
             $expiresAtCustom,
         );
 
-        if ($type === IndustryContextProfile::TYPE_CORE) {
-            IndustryContextSchema::assertValid($context);
-            $existing = IndustryContextProfile::query()
-                ->where('key', $key)
-                ->where('type', IndustryContextProfile::TYPE_CORE)
-                ->where('account_owner_id', $accountOwnerId)
-                ->exists();
-            $profile = $existing
-                ? $this->manager->createRevision(
-                    $this->manager->active($key, IndustryContextProfile::TYPE_CORE, $accountOwnerId)
-                        ?? IndustryContextProfile::query()
-                            ->where('key', $key)
-                            ->where('type', IndustryContextProfile::TYPE_CORE)
-                            ->where('account_owner_id', $accountOwnerId)
-                            ->orderByDesc('id')
-                            ->firstOrFail(),
-                    $context,
-                    $name,
-                    $expiresAt,
-                )
-                : $this->manager->createInitial($key, $name, $context, $expiresAt, $accountOwnerId);
-        } else {
-            IndustryAuxiliarySchema::validatedOutput($type, $context);
-            $profile = $this->manager->createAuxiliaryRevision($key, $type, $context, $expiresAt, $accountOwnerId);
+        try {
+            if ($type === IndustryContextProfile::TYPE_CORE) {
+                IndustryContextSchema::assertValid($context);
+                $existing = IndustryContextProfile::query()
+                    ->where('key', $key)
+                    ->where('type', IndustryContextProfile::TYPE_CORE)
+                    ->where('account_owner_id', $accountOwnerId)
+                    ->exists();
+                $profile = $existing
+                    ? $this->manager->createRevision(
+                        $this->manager->active($key, IndustryContextProfile::TYPE_CORE, $accountOwnerId)
+                            ?? IndustryContextProfile::query()
+                                ->where('key', $key)
+                                ->where('type', IndustryContextProfile::TYPE_CORE)
+                                ->where('account_owner_id', $accountOwnerId)
+                                ->orderByDesc('id')
+                                ->firstOrFail(),
+                        $context,
+                        $name,
+                        $expiresAt,
+                    )
+                    : $this->manager->createInitial($key, $name, $context, $expiresAt, $accountOwnerId);
+            } else {
+                // Server-side schema + Core dependency (createAuxiliaryRevision) — JSON parse alone is not enough.
+                IndustryAuxiliarySchema::validatedOutput($type, $context);
+                $profile = $this->manager->createAuxiliaryRevision($key, $type, $context, $expiresAt, $accountOwnerId);
+            }
+        } catch (\UnexpectedValueException $e) {
+            throw new InvalidArgumentException('INDUSTRY_SCHEMA_INVALID: '.$e->getMessage(), 0, $e);
         }
 
+        // Never auto-activate unless Manager explicitly requested activate=true.
         if ($activate) {
             $profile = $this->manager->activate($profile);
         }
@@ -549,6 +684,7 @@ final class IndustryContextNativeService
             'revision_id' => (int) $profile->getKey(),
             'is_active' => (bool) $profile->is_active,
             'account_owner_id' => (int) $profile->account_owner_id,
+            'source_core_id' => $profile->source_core_id !== null ? (int) $profile->source_core_id : null,
         ];
     }
 
@@ -827,5 +963,124 @@ final class IndustryContextNativeService
         if (! self::proposalsReady()) {
             throw new RuntimeException('INDUSTRY_PROPOSALS_UNAVAILABLE: seo_industry_group_proposals is not migrated.', 409);
         }
+    }
+
+    /**
+     * Step 0 completeness: active Core + Discovery + Breakout + Match for the shared industry key.
+     *
+     * @return array{core: bool, discovery: bool, breakout: bool, match: bool, complete: bool, missing: list<string>, active_ids: array<string, int|null>}
+     */
+    private function industryCompleteness(string $key, int $accountOwnerId): array
+    {
+        $types = [
+            IndustryContextProfile::TYPE_CORE,
+            IndustryContextProfile::TYPE_DISCOVERY,
+            IndustryContextProfile::TYPE_BREAKOUT,
+            IndustryContextProfile::TYPE_MATCH,
+        ];
+        $flags = [];
+        $activeIds = [];
+        $missing = [];
+        foreach ($types as $type) {
+            $active = $accountOwnerId > 0 ? $this->manager->active($key, $type, $accountOwnerId) : null;
+            $ok = $active !== null;
+            $flags[$type] = $ok;
+            $activeIds[$type] = $active?->getKey();
+            if (! $ok) {
+                $missing[] = $type;
+            }
+        }
+
+        return [
+            'core' => $flags[IndustryContextProfile::TYPE_CORE],
+            'discovery' => $flags[IndustryContextProfile::TYPE_DISCOVERY],
+            'breakout' => $flags[IndustryContextProfile::TYPE_BREAKOUT],
+            'match' => $flags[IndustryContextProfile::TYPE_MATCH],
+            'complete' => $missing === [],
+            'missing' => $missing,
+            'active_ids' => $activeIds,
+        ];
+    }
+
+    private function branchLifecycleStatus(string $type, ?IndustryContextProfile $active, ?IndustryContextProfile $latest): string
+    {
+        if ($active !== null) {
+            if ($type !== IndustryContextProfile::TYPE_CORE && $this->manager->isStale($active)) {
+                return 'needs_update';
+            }
+
+            return 'active';
+        }
+        if ($latest !== null) {
+            return 'awaiting_review';
+        }
+
+        return 'not_generated';
+    }
+
+    /**
+     * @param  array<string, mixed>  $matchBranch
+     * @return array{groups: array<string, list<array<string, mixed>>>, secondary: array<string, list<array<string, mixed>>>}
+     */
+    private function matchResearchPresentation(string $key, int $accountOwnerId, array $matchBranch): array
+    {
+        $empty = ['groups' => [], 'secondary' => []];
+        $revs = (array) ($matchBranch['revisions'] ?? []);
+        $activeId = $matchBranch['active_id'] ?? null;
+        $selected = null;
+        foreach ($revs as $rev) {
+            if (! is_array($rev)) {
+                continue;
+            }
+            if ($activeId !== null && (int) ($rev['id'] ?? 0) === (int) $activeId) {
+                $selected = $rev;
+                break;
+            }
+        }
+        if ($selected === null) {
+            $selected = is_array($revs[0] ?? null) ? $revs[0] : null;
+        }
+        if ($selected === null || ! is_array($selected['context'] ?? null)) {
+            return $empty;
+        }
+
+        try {
+            $projector = app(\Omnichannel\Addons\SearchFoundation\Services\MatchResearch\IndustryMatchResearchProjector::class);
+            $rules = \App\IndustryContext\ActiveIndustryMatchRuleProvider::rulesFromContext((array) $selected['context']);
+            $resources = $projector->projectRules(
+                $rules,
+                [
+                    'industry_context_key' => $key,
+                    'match_revision_id' => (int) ($selected['id'] ?? 0),
+                    'account_owner_id' => $accountOwnerId,
+                ],
+                'vi',
+            );
+        } catch (Throwable) {
+            return $empty;
+        }
+
+        $groups = [];
+        $secondary = [];
+        $taxonomy = \Omnichannel\Addons\SearchFoundation\Enums\IndustryGroupType::values();
+        foreach ($resources as $resource) {
+            $group = (string) ($resource->payload['group'] ?? '');
+            $row = [
+                'canonical' => $resource->label,
+                'aliases' => array_values(array_map('strval', (array) ($resource->payload['aliases'] ?? []))),
+                'match_mode' => $resource->matchMode,
+                'group_type' => $group,
+                'enabled' => $resource->payload['enabled'] ?? null,
+                'kind' => $resource->kind->value,
+                'do_not_confuse_with' => array_values(array_map('strval', (array) ($resource->payload['do_not_confuse_with'] ?? []))),
+            ];
+            if (in_array($group, $taxonomy, true)) {
+                $groups[$group][] = $row;
+            } else {
+                $secondary[$group][] = $row;
+            }
+        }
+
+        return ['groups' => $groups, 'secondary' => $secondary];
     }
 }

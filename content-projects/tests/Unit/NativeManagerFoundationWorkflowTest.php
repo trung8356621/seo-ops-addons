@@ -761,7 +761,7 @@ final class NativeManagerFoundationWorkflowTest extends TestCase
         (require dirname(__DIR__, 2).'/database/migrations/2026_12_09_120000_foundation_industry_step0.php')->up();
     }
 
-    /** Step 0: bind + Manager confirm Industry Context before Strategy orientations. */
+    /** Step 0: bind + active Core/Discovery/Breakout/Match + Manager confirm before Strategy orientations. */
     private function confirmIndustry(string $apiKey, int $siteId = self::SITE, string $industryKey = 'bags'): void
     {
         $context = array_fill_keys(\App\IndustryContext\IndustryContextSchema::TOP_LEVEL_KEYS, []);
@@ -770,9 +770,11 @@ final class NativeManagerFoundationWorkflowTest extends TestCase
             $context[$field] = ['fixture' => null];
         }
         $ownerId = (int) $this->owner->id;
+        $mgr = app(\App\IndustryContext\IndustryContextProfileManager::class);
         if (! \App\Models\IndustryContextProfile::query()->where('key', $industryKey)->where('account_owner_id', $ownerId)->where('type', 'core')->where('is_active', true)->exists()) {
-            app(\App\IndustryContext\IndustryContextProfileManager::class)->createInitial($industryKey, 'Bags Industry', $context, null, $ownerId);
+            $mgr->createInitial($industryKey, 'Bags Industry', $context, null, $ownerId);
         }
+        $this->ensureAuxiliaryActive($industryKey, $ownerId);
         $this->api($apiKey)->postJson($this->url('industry', 'bind-site'), [
             'site_id' => $siteId,
             'key' => $industryKey,
@@ -780,6 +782,44 @@ final class NativeManagerFoundationWorkflowTest extends TestCase
         $this->api($apiKey)->postJson($this->url('industry', 'confirm-site'), [
             'site_id' => $siteId,
         ])->assertOk()->assertJsonPath('ready', true);
+    }
+
+    private function ensureAuxiliaryActive(string $industryKey, int $ownerId): void
+    {
+        $mgr = app(\App\IndustryContext\IndustryContextProfileManager::class);
+        $discovery = [
+            'schema_version' => '1.0',
+            'items' => [[
+                'id' => 'd1',
+                'topic' => 'Fixture discovery',
+                'keywords' => ['balo'],
+                'attention_reason' => 'fixture',
+                'bridge' => ['refs' => ['identity.context_name']],
+            ]],
+        ];
+        $breakout = [
+            'schema_version' => '1.0',
+            'items' => [[
+                'id' => 'b1',
+                'topic' => 'Fixture breakout',
+                'attention_angle' => 'fixture',
+                'possible_bridges' => [['refs' => ['offerings.product_families']]],
+                'keywords' => ['balo'],
+            ]],
+        ];
+        $match = \App\IndustryContext\IndustryAuxiliarySchema::template('match');
+        $match['taxonomy']['products'] = [['canonical' => 'balo', 'aliases' => ['backpack'], 'match_mode' => 'phrase']];
+        foreach ([
+            'discovery' => $discovery,
+            'breakout' => $breakout,
+            'match' => $match,
+        ] as $type => $payload) {
+            if ($mgr->active($industryKey, $type, $ownerId) !== null) {
+                continue;
+            }
+            $rev = $mgr->createAuxiliaryRevision($industryKey, $type, $payload, null, $ownerId);
+            $mgr->activate($rev);
+        }
     }
 
     /** Step 1 gate: confirm orientations (activates Master Strategy) before Keyword Audit start. */
@@ -942,7 +982,15 @@ final class NativeManagerFoundationWorkflowTest extends TestCase
         self::assertSame('bags', (string) \App\Models\Site::query()->find(self::OTHER_SITE)->getMeta('seo_industry_context_key'));
         self::assertFalse($this->api($key)->getJson($this->url('industry', 'site-status', ['site_id' => self::SITE]))->json('ready'));
 
+        // Core alone is not enough for Step 0 confirm.
+        $this->api($key)->postJson($this->url('industry', 'confirm-site'), ['site_id' => self::SITE])
+            ->assertStatus(422)
+            ->assertJsonPath('error.code', 'industry_incomplete');
+
+        $this->ensureAuxiliaryActive('bags', (int) $this->owner->id);
         $this->api($key)->postJson($this->url('industry', 'confirm-site'), ['site_id' => self::SITE])->assertOk()->assertJsonPath('ready', true);
+        $status = $this->api($key)->getJson($this->url('industry', 'site-status', ['site_id' => self::SITE]))->assertOk();
+        self::assertTrue($status->json('completeness.complete'));
         $payload = $this->api($key)->getJson($this->url('industry', 'payload', ['site_id' => self::SITE]))->assertOk();
         self::assertTrue($payload->json('available'));
         self::assertSame('bags', $payload->json('industry_context_key'));
@@ -954,6 +1002,55 @@ final class NativeManagerFoundationWorkflowTest extends TestCase
         self::assertArrayHasKey('bound_unconfirmed_count', $ov->json());
         // OTHER_SITE is bound but not Manager-confirmed → not Step 0 ready.
         self::assertFalse($this->api($key)->getJson($this->url('industry', 'site-status', ['site_id' => self::OTHER_SITE]))->json('ready'));
+    }
+
+    public function test_industry_persist_rejects_invalid_native_payload_and_prepare_seed_keeps_core_groups(): void
+    {
+        $key = $this->desktopKey($this->manager);
+        $this->api($key)->postJson($this->url('industry', 'persist'), [
+            'type' => 'core',
+            'key' => 'invalid-core',
+            'name' => 'Invalid',
+            'context' => ['schema_version' => '1.0', 'identity' => []],
+            'activate' => false,
+        ])->assertStatus(422);
+
+        $this->api($key)->postJson($this->url('industry', 'persist'), [
+            'type' => 'discovery',
+            'key' => 'no-core-yet',
+            'name' => 'No Core',
+            'context' => ['schema_version' => '1.0', 'items' => []],
+            'activate' => false,
+        ])->assertStatus(422);
+
+        $validCore = array_fill_keys(\App\IndustryContext\IndustryContextSchema::TOP_LEVEL_KEYS, []);
+        $validCore['schema_version'] = '1.0';
+        foreach (array_diff(\App\IndustryContext\IndustryContextSchema::TOP_LEVEL_KEYS, ['schema_version', 'audiences', 'demand_drivers']) as $field) {
+            $validCore[$field] = ['fixture' => null];
+        }
+        $this->api($key)->postJson($this->url('industry', 'persist'), [
+            'type' => 'core',
+            'key' => 'seed-bags',
+            'name' => 'Seed Bags',
+            'context' => $validCore,
+            'activate' => true,
+        ])->assertOk();
+
+        $seed = $this->api($key)->getJson($this->url('industry', 'prepare-seed', [
+            'key' => 'seed-bags',
+            'name' => 'Seed Bags',
+            'site_ids' => [self::SITE],
+        ]))->assertOk();
+        self::assertSame('seed-bags', $seed->json('key'));
+        self::assertFalse((bool) $seed->json('invented'));
+        self::assertNotSame('', (string) $seed->json('notes'));
+
+        $ws = $this->api($key)->getJson($this->url('industry', 'workspace', ['key' => 'seed-bags']))->assertOk();
+        self::assertSame(\App\IndustryContext\IndustryContextSchema::TOP_LEVEL_KEYS, $ws->json('core_groups'));
+        self::assertCount(15, $ws->json('core_groups'));
+        self::assertFalse($ws->json('ready_for_step0_confirm'));
+        self::assertSame('active', $ws->json('branches.core.status'));
+        self::assertSame('not_generated', $ws->json('branches.discovery.status'));
     }
 
     public function test_industry_persist_and_activate_keeps_revision_lifecycle(): void
