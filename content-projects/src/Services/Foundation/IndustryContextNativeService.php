@@ -87,17 +87,35 @@ final class IndustryContextNativeService
         }
 
         $unbound = [];
+        $boundUnconfirmed = [];
+        $boundMissingCore = [];
+        $step0Ready = [];
         foreach ($siteIds as $sid) {
+            $row = $this->siteRow($sid, ($bindings[$sid] ?? '') !== '' ? $bindings[$sid] : null);
+            $state = (string) (($row['step0']['state'] ?? ''));
             if (($bindings[$sid] ?? '') === '') {
-                $unbound[] = $this->siteRow($sid, null);
+                $unbound[] = $row;
+            } elseif ($state === 'confirmed') {
+                $step0Ready[] = $row;
+            } elseif ($state === 'bound_missing_core') {
+                $boundMissingCore[] = $row;
+            } else {
+                $boundUnconfirmed[] = $row;
             }
         }
 
         return [
             'industries' => $industries,
             'unbound_sites' => $unbound,
+            'bound_unconfirmed_sites' => $boundUnconfirmed,
+            'bound_missing_core_sites' => $boundMissingCore,
+            'step0_ready_sites' => $step0Ready,
             'site_count' => count($siteIds),
             'unbound_count' => count($unbound),
+            'bound_count' => count($siteIds) - count($unbound),
+            'bound_unconfirmed_count' => count($boundUnconfirmed),
+            'bound_missing_core_count' => count($boundMissingCore),
+            'step0_ready_count' => count($step0Ready),
         ];
     }
 
