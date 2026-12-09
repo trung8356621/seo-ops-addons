@@ -285,15 +285,22 @@ final class MasterStrategyService
         }
         $identity = is_array($ctx['identity'] ?? null) ? $ctx['identity'] : [];
         $pages = is_array($ctx['important_pages'] ?? null) ? $ctx['important_pages'] : [];
+        $links = is_array($ctx['domain_link_list'] ?? null) ? $ctx['domain_link_list'] : [];
+        $cats = is_array($ctx['verified_product_cats'] ?? null) ? $ctx['verified_product_cats'] : [];
+        $topics = is_array($ctx['topics'] ?? null) ? $ctx['topics'] : [];
 
         return array_filter([
             'website_type' => $ctx['website_type_label'] ?? ($identity['website_type'] ?? null),
-            'company' => $identity['company_short_identity'] ?? null,
-            'short_description' => $identity['short_description'] ?? null,
+            'company' => $identity['company_short_identity'] ?? ($ctx['company'] ?? null),
+            'short_description' => $identity['short_description'] ?? ($ctx['short_description'] ?? null),
+            'seo_structure' => $ctx['seo_structure'] ?? null,
             'important_pages' => [
                 'total' => $pages['total'] ?? null,
-                'sample' => array_slice(is_array($pages['sample'] ?? null) ? $pages['sample'] : [], 0, 5),
+                'note' => 'roots only',
             ],
+            'domain_link_list_total' => $links['total'] ?? null,
+            'verified_product_cat_total' => $cats['total'] ?? null,
+            'topics_total' => $topics['total'] ?? null,
         ], static fn ($v) => $v !== null);
     }
 

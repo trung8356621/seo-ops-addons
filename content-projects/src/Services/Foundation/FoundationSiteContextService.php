@@ -8,17 +8,20 @@ use App\Models\Site;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Schema;
 use Omnichannel\Addons\AiPrompt\Services\SiteDomainPromptContextService;
+use Omnichannel\Addons\SearchFoundation\Enums\KeywordMetaKey;
+use Omnichannel\Addons\SearchFoundation\Services\SiteLink\SiteLinkPolicyResolver;
 use Omnichannel\Addons\SearchFoundation\Services\SiteLink\VerifiedProductCatLinkSource;
 use Omnichannel\Addons\SearchFoundation\Services\SiteMcp\SiteMcpProductCatIdentity;
 use Omnichannel\Addons\SearchFoundation\Support\DomainListPresentation;
+use Omnichannel\Addons\SearchFoundation\Support\KeywordWorkspace\KeywordWorkspaceLanguageScope;
 use Omnichannel\Addons\Seo\Services\Access\SeoAccessSiteKnowledgeComposer;
 use Throwable;
 
 /**
  * V0.6 RC2 — Official Site Context for Keyword Foundation (read-only compose).
  *
- * Official Knowledge Profile / Site meta win over Site MCP draft. Never writes site configuration.
- * When Site MCP draft Important Pages are empty for catalog sites, fall back to verified product_cat roots.
+ * Important Pages stay root-oriented. Agent also receives full verified product_cat hierarchy,
+ * full Domain Link List, and compact Topic structure. UI may use preview slices; agent payloads use full items.
  */
 final class FoundationSiteContextService
 {
@@ -27,6 +30,12 @@ final class FoundationSiteContextService
     private const LINK_PREVIEW = 20;
 
     private const IMPORTANT_PREVIEW = 20;
+
+    private const PRODUCT_CAT_PREVIEW = 20;
+
+    private const TOPIC_PREVIEW = 30;
+
+    private const C = 'omi_seo_ai';
 
     public function __construct(
         private readonly SeoAccessSiteKnowledgeComposer $knowledge,
@@ -42,20 +51,7 @@ final class FoundationSiteContextService
         $raw = $site instanceof Site ? $this->promptContext->getRawPayloadForSite($site) : [];
         $websiteType = trim((string) ($knowledge['identity']['website_type'] ?? ($site?->getMeta('seo_domain_type') ?? '')));
         $discovery = trim((string) ($knowledge['identity']['discovery_strategy'] ?? ''));
-        $links = is_array($raw['links'] ?? null) ? $raw['links'] : [];
-        $linkSample = [];
-        foreach (array_slice($links, 0, self::LINK_PREVIEW) as $row) {
-            if (! is_array($row)) {
-                continue;
-            }
-            $kw = trim((string) ($row['keyword'] ?? ''));
-            $url = trim((string) ($row['link'] ?? $row['url'] ?? ''));
-            if ($kw === '' && $url === '') {
-                continue;
-            }
-            $linkSample[] = ['keyword' => $kw !== '' ? $kw : null, 'link' => $url !== '' ? $url : null];
-        }
-        $important = $this->resolveImportantPages($knowledge, $site, $websiteType, $discovery);
+        $isCatalog = $this->isCatalogSite($websiteType, $discovery);
 
         $company = $knowledge['identity']['company_short_identity']
             ?? $knowledge['identity']['brand']
@@ -67,6 +63,26 @@ final class FoundationSiteContextService
         $primaryLanguage = $site instanceof Site ? trim((string) ($site->getMeta('seo_primary_language') ?? '')) : '';
         $typeLabel = DomainListPresentation::websiteTypeLabel($websiteType);
         $distribution = is_array($knowledge['content_distribution'] ?? null) ? $knowledge['content_distribution'] : null;
+        $langVariants = $primaryLanguage !== '' ? KeywordWorkspaceLanguageScope::variantsForCode($primaryLanguage) : null;
+
+        $important = $this->resolveImportantPages($knowledge, $site, $websiteType, $discovery);
+        $domainLinks = $this->composeDomainLinkList($raw);
+        $productCatStructure = $isCatalog && $site instanceof Site
+            ? $this->composeVerifiedProductCats($site, $langVariants)
+            : [
+                'applicable' => false,
+                'total' => 0,
+                'returned' => 0,
+                'preview_limit' => self::PRODUCT_CAT_PREVIEW,
+                'truncated' => false,
+                'preview' => [],
+                'items' => [],
+                'tree' => null,
+                'source' => 'not_applicable',
+                'availability' => 'n/a',
+                'note' => 'Catalog product_cat structure is not applied for this Website Type (e.g. News).',
+            ];
+        $topics = $this->composeTopics($siteId, $langVariants);
 
         return [
             'methodology_version' => self::METHODOLOGY_VERSION,
@@ -79,7 +95,7 @@ final class FoundationSiteContextService
             'industry' => $industryKey !== '' ? $industryKey : ($typeLabel ?: null),
             'products_services' => null,
             'primary_language' => $primaryLanguage !== '' ? $primaryLanguage : null,
-            'discovery_strategy' => $discovery !== '' ? $discovery : ($knowledge['identity']['discovery_strategy'] ?? null),
+            'discovery_strategy' => $discovery !== '' ? $discovery : null,
             'identity' => [
                 'domain' => $knowledge['identity']['domain'] ?? ($site?->domain),
                 'site_title' => $knowledge['identity']['site_title'] ?? null,
@@ -95,29 +111,300 @@ final class FoundationSiteContextService
             ],
             'writing_context' => $knowledge['writing_context'] ?? null,
             'important_pages' => $important,
-            'domain_link_list' => [
-                'total' => count($links),
-                'returned' => count($linkSample),
-                'preview_limit' => self::LINK_PREVIEW,
-                'truncated' => count($links) > count($linkSample),
-                'items' => $linkSample,
-                'source' => 'seo_domain_prompt_context.links',
-                'availability' => count($links) > 0 ? 'available' : 'empty',
+            'domain_link_list' => $domainLinks,
+            'verified_product_cats' => $productCatStructure,
+            'topics' => $topics,
+            'seo_structure' => [
+                'important_pages_are_roots_only' => true,
+                'catalog_strategy_applied' => $isCatalog,
+                'domain_link_list_total' => $domainLinks['total'],
+                'verified_product_cat_total' => $productCatStructure['total'] ?? 0,
+                'topics_total' => $topics['total'] ?? 0,
             ],
             'content_distribution' => $distribution,
             'available' => (bool) ($knowledge['available'] ?? false),
             'notes' => [
                 'Official Site Configuration is the SSOT for business identity; Master Strategy must not overwrite it.',
-                'Do not infer industry from anchor-text density; prefer Important Pages and Domain Link List.',
-                'important_pages.returned / domain_link_list.returned are preview slices; use total for inventory counts.',
+                'Important Pages (root product_cat) do not represent the full SEO structure.',
+                'Agent analysis must use domain_link_list.items, verified_product_cats.items and topics.items in full; preview_* fields are UI-only.',
+                'Do not infer industry from anchor-text density.',
             ],
         ];
     }
 
+    private function isCatalogSite(string $websiteType, string $discovery): bool
+    {
+        if (in_array($discovery, ['production_catalog', 'ecommerce_catalog'], true)) {
+            return true;
+        }
+        if ($discovery === 'news_manual' || $websiteType === 'news') {
+            return false;
+        }
+
+        return $discovery === '' && in_array($websiteType, ['production', 'e-commerce'], true);
+    }
+
     /**
-     * Prefer Site MCP / Official Knowledge Important Pages; for Manufacturer/Ecommerce catalog sites
-     * with an empty draft, fall back to verified root product_cat (not individual products).
-     *
+     * @param  array<string, mixed>  $raw
+     * @return array<string, mixed>
+     */
+    private function composeDomainLinkList(array $raw): array
+    {
+        $links = is_array($raw['links'] ?? null) ? $raw['links'] : [];
+        $items = [];
+        foreach ($links as $row) {
+            if (! is_array($row)) {
+                continue;
+            }
+            $kw = trim((string) ($row['keyword'] ?? ''));
+            $url = trim((string) ($row['link'] ?? $row['url'] ?? ''));
+            if ($kw === '' && $url === '') {
+                continue;
+            }
+            $items[] = [
+                'keyword' => $kw !== '' ? $kw : null,
+                'link' => $url !== '' ? $url : null,
+                'source' => SiteLinkPolicyResolver::SOURCE_DOMAIN_LINK_LIST,
+            ];
+        }
+        $preview = array_slice($items, 0, self::LINK_PREVIEW);
+
+        return [
+            'total' => count($items),
+            'returned' => count($items),
+            'preview_limit' => self::LINK_PREVIEW,
+            'truncated' => false,
+            'preview' => $preview,
+            'items' => $items,
+            'source' => 'seo_domain_prompt_context.links',
+            'availability' => $items === [] ? 'empty' : 'available',
+        ];
+    }
+
+    /**
+     * @param  list<string>|null  $languageVariants
+     * @return array<string, mixed>
+     */
+    private function composeVerifiedProductCats(Site $site, ?array $languageVariants): array
+    {
+        $siteId = (int) $site->getKey();
+        try {
+            $verified = $this->productCats->forSite($site);
+        } catch (Throwable) {
+            $verified = [];
+        }
+        $tree = SiteMcpProductCatIdentity::countTree(array_map(static fn (array $row): array => [
+            'taxonomy' => 'product_cat',
+            'term_id' => $row['term_id'],
+            'parent_term_id' => $row['parent_term_id'],
+        ], $verified));
+
+        $enriched = $this->enrichProductCatRows($siteId, $verified, $languageVariants);
+        $preview = array_slice($enriched, 0, self::PRODUCT_CAT_PREVIEW);
+
+        return [
+            'applicable' => true,
+            'total' => count($enriched),
+            'returned' => count($enriched),
+            'preview_limit' => self::PRODUCT_CAT_PREVIEW,
+            'truncated' => count($enriched) > count($preview),
+            'preview' => $preview,
+            'items' => $enriched,
+            'tree' => $tree,
+            'source' => 'verified_product_cat',
+            'availability' => $enriched === [] ? 'empty' : 'available',
+            'link_policy_source' => SiteLinkPolicyResolver::SOURCE_PRODUCT_CAT,
+            'note' => 'Full verified product_cat hierarchy (root + children). Compact rows only — no article bodies.',
+        ];
+    }
+
+    /**
+     * @param  list<array{keyword: string, url: string, taxonomy: string, term_id: int, parent_term_id: int}>  $verified
+     * @param  list<string>|null  $languageVariants
+     * @return list<array<string, mixed>>
+     */
+    private function enrichProductCatRows(int $siteId, array $verified, ?array $languageVariants): array
+    {
+        if ($verified === [] || $siteId <= 0) {
+            return [];
+        }
+        $db = DB::connection(self::C);
+        $termIds = array_values(array_unique(array_map(static fn (array $r): int => (int) $r['term_id'], $verified)));
+        $linkTable = Schema::connection(self::C)->hasTable('wordpress_article_links')
+            ? 'wordpress_article_links'
+            : (Schema::connection(self::C)->hasTable('article_wordpress_links') ? 'article_wordpress_links' : null);
+        $termToArticle = [];
+        if ($linkTable !== null) {
+            $q = $db->table($linkTable)->whereIn('wp_post_id', $termIds);
+            if (Schema::connection(self::C)->hasColumn($linkTable, 'site_id')) {
+                $q->where('site_id', $siteId);
+            }
+            foreach ($q->get(['wp_post_id', 'article_id']) as $row) {
+                $termToArticle[(int) $row->wp_post_id] = (int) $row->article_id;
+            }
+        }
+        $articleIds = array_values(array_unique(array_filter(array_values($termToArticle))));
+        $articles = [];
+        if ($articleIds !== []) {
+            $aq = $db->table('articles')->where('site_id', $siteId)->whereNull('deleted_at')->whereIn('id', $articleIds);
+            if ($languageVariants !== null && $languageVariants !== [] && Schema::connection(self::C)->hasColumn('articles', 'language')) {
+                $aq->whereIn('language', $languageVariants);
+            }
+            $articles = $aq->get(['id', 'title', 'language'])->keyBy('id')->all();
+        }
+        // Drop term→article maps whose article was language-filtered out.
+        foreach ($termToArticle as $tid => $aid) {
+            if (! isset($articles[$aid])) {
+                unset($termToArticle[$tid]);
+            }
+        }
+        $articleIds = array_values(array_unique(array_map('intval', $termToArticle)));
+
+        $focusByArticle = [];
+        $topicByKeyword = [];
+        $policyByKeyword = [];
+        if ($articleIds !== []) {
+            $focusKey = KeywordMetaKey::siteMainArticleId($siteId);
+            $policyKey = KeywordMetaKey::siteLinkPolicySource($siteId);
+            $focusRows = $db->table('keyword_meta')->where('meta_key', $focusKey)->whereIn('meta_value', array_map('strval', $articleIds))->get(['keyword_id', 'meta_value']);
+            $focusKidByArticle = [];
+            foreach ($focusRows as $fr) {
+                $aid = (int) $fr->meta_value;
+                $kid = (int) $fr->keyword_id;
+                if ($aid > 0 && $kid > 0 && ! isset($focusKidByArticle[$aid])) {
+                    $focusKidByArticle[$aid] = $kid;
+                }
+            }
+            $kids = array_values(array_unique(array_values($focusKidByArticle)));
+            $phrases = $kids === [] ? [] : $db->table('keywords')->whereIn('id', $kids)->pluck('phrase', 'id')->all();
+            foreach ($focusKidByArticle as $aid => $kid) {
+                $focusByArticle[$aid] = [
+                    'keyword_ref' => 'keyword:'.$kid,
+                    'phrase' => isset($phrases[$kid]) ? (string) $phrases[$kid] : null,
+                ];
+            }
+            if ($kids !== []) {
+                foreach ($db->table('seo_topic_keywords as tk')
+                    ->leftJoin('seo_topics as t', 't.id', '=', 'tk.topic_id')
+                    ->where('tk.site_id', $siteId)
+                    ->whereIn('tk.keyword_id', $kids)
+                    ->get(['tk.keyword_id', 'tk.topic_id', 't.name']) as $tr) {
+                    $topicByKeyword[(int) $tr->keyword_id] = [
+                        'ref' => 'topic:'.(int) $tr->topic_id,
+                        'name' => (string) $tr->name,
+                    ];
+                }
+                foreach ($db->table('keyword_meta')->where('meta_key', $policyKey)->whereIn('keyword_id', $kids)->get(['keyword_id', 'meta_value']) as $pr) {
+                    $v = trim((string) $pr->meta_value);
+                    if ($v !== '') {
+                        $policyByKeyword[(int) $pr->keyword_id] = $v;
+                    }
+                }
+            }
+            // Article meta focus phrase fallback when no keyword binding.
+            $metaFocus = [];
+            foreach ($db->table('article_meta')->whereIn('article_id', $articleIds)->whereIn('meta_key', ['seo_focus_keyword', 'rank_math_focus_keyword', 'focus_keyword'])->get(['article_id', 'meta_key', 'meta_value']) as $m) {
+                $v = trim((string) $m->meta_value);
+                if ($v === '' || isset($metaFocus[(int) $m->article_id])) {
+                    continue;
+                }
+                $metaFocus[(int) $m->article_id] = $v;
+            }
+            foreach ($metaFocus as $aid => $phrase) {
+                if (! isset($focusByArticle[$aid])) {
+                    $focusByArticle[$aid] = ['keyword_ref' => null, 'phrase' => $phrase];
+                }
+            }
+        }
+
+        $parentOf = [];
+        foreach ($verified as $row) {
+            $parentOf[(int) $row['term_id']] = (int) $row['parent_term_id'];
+        }
+        $depthOf = static function (int $termId) use (&$depthOf, $parentOf): int {
+            $parent = $parentOf[$termId] ?? 0;
+            if ($parent <= 0) {
+                return 0;
+            }
+            if (! isset($parentOf[$parent])) {
+                return 1;
+            }
+
+            return 1 + $depthOf($parent);
+        };
+
+        $out = [];
+        foreach ($verified as $row) {
+            $termId = (int) $row['term_id'];
+            $aid = $termToArticle[$termId] ?? null;
+            $focus = $aid && isset($focusByArticle[$aid]) ? $focusByArticle[$aid] : null;
+            $kid = null;
+            if ($focus && isset($focus['keyword_ref']) && preg_match('/^keyword:(\d+)$/', (string) $focus['keyword_ref'], $m) === 1) {
+                $kid = (int) $m[1];
+            }
+            $out[] = array_filter([
+                'term_id' => $termId,
+                'parent_term_id' => (int) $row['parent_term_id'],
+                'depth' => $depthOf($termId),
+                'name' => $row['keyword'] ?? null,
+                'url' => $row['url'] ?? null,
+                'taxonomy' => 'product_cat',
+                'page_type' => 'product_category',
+                'article_ref' => $aid ? 'article:'.$aid : null,
+                'focus_keyword' => $focus,
+                'topic' => $kid && isset($topicByKeyword[$kid]) ? $topicByKeyword[$kid] : null,
+                'link_policy_source' => ($kid && isset($policyByKeyword[$kid]))
+                    ? $policyByKeyword[$kid]
+                    : SiteLinkPolicyResolver::SOURCE_PRODUCT_CAT,
+            ], static fn ($v) => $v !== null);
+        }
+
+        return $out;
+    }
+
+    /**
+     * @param  list<string>|null  $languageVariants
+     * @return array<string, mixed>
+     */
+    private function composeTopics(int $siteId, ?array $languageVariants): array
+    {
+        $db = DB::connection(self::C);
+        if (! Schema::connection(self::C)->hasTable('seo_topics')) {
+            return ['total' => 0, 'returned' => 0, 'preview' => [], 'items' => [], 'availability' => 'empty'];
+        }
+        $rows = $db->table('seo_topics as t')
+            ->leftJoin('seo_topic_keywords as tk', static function ($j): void {
+                $j->on('tk.topic_id', '=', 't.id')->on('tk.site_id', '=', 't.site_id');
+            })
+            ->where('t.site_id', $siteId)
+            ->groupBy('t.id', 't.name')
+            ->orderBy('t.name')
+            ->get(['t.id', 't.name', DB::raw('COUNT(tk.keyword_id) as keyword_count')]);
+        $items = [];
+        foreach ($rows as $r) {
+            $items[] = [
+                'ref' => 'topic:'.(int) $r->id,
+                'name' => (string) $r->name,
+                'keyword_count' => (int) $r->keyword_count,
+            ];
+        }
+        // languageVariants reserved for future topic/keyword language join; topics are site-scoped today.
+        unset($languageVariants);
+        $preview = array_slice($items, 0, self::TOPIC_PREVIEW);
+
+        return [
+            'total' => count($items),
+            'returned' => count($items),
+            'preview_limit' => self::TOPIC_PREVIEW,
+            'truncated' => count($items) > count($preview),
+            'preview' => $preview,
+            'items' => $items,
+            'availability' => $items === [] ? 'empty' : 'available',
+            'source' => 'seo_topics',
+        ];
+    }
+
+    /**
      * @param  array<string, mixed>  $knowledge
      * @return array<string, mixed>
      */
@@ -141,29 +428,28 @@ final class FoundationSiteContextService
         }, $raw['items'] ?? [])));
 
         if ($items !== []) {
-            $total = isset($raw['total']) ? (int) $raw['total'] : count($items);
             $preview = array_slice($items, 0, self::IMPORTANT_PREVIEW);
 
             return [
-                'total' => $total,
-                'returned' => count($preview),
+                'total' => isset($raw['total']) ? (int) $raw['total'] : count($items),
+                'returned' => count($items),
                 'preview_limit' => self::IMPORTANT_PREVIEW,
-                'truncated' => $total > count($preview),
-                'items' => $preview,
+                'truncated' => count($items) > count($preview),
+                'preview' => $preview,
+                'items' => $items,
                 'source' => 'site_knowledge',
                 'availability' => 'available',
+                'note' => 'Important Pages only (typically root product_cat). Not the full SEO category tree.',
             ];
         }
 
-        $isCatalog = in_array($discovery, ['production_catalog', 'ecommerce_catalog'], true)
-            || ($discovery === '' && in_array($websiteType, ['production', 'e-commerce'], true));
-
-        if (! $isCatalog || ! $site instanceof Site) {
+        if (! $this->isCatalogSite($websiteType, $discovery) || ! $site instanceof Site) {
             return [
                 'total' => 0,
                 'returned' => 0,
                 'preview_limit' => self::IMPORTANT_PREVIEW,
                 'truncated' => false,
+                'preview' => [],
                 'items' => [],
                 'source' => 'site_knowledge',
                 'availability' => 'empty',
@@ -176,13 +462,11 @@ final class FoundationSiteContextService
         } catch (Throwable) {
             $verified = [];
         }
-        $tree = SiteMcpProductCatIdentity::countTree(array_map(static function (array $row): array {
-            return [
-                'taxonomy' => 'product_cat',
-                'term_id' => $row['term_id'],
-                'parent_term_id' => $row['parent_term_id'],
-            ];
-        }, $verified));
+        $tree = SiteMcpProductCatIdentity::countTree(array_map(static fn (array $row): array => [
+            'taxonomy' => 'product_cat',
+            'term_id' => $row['term_id'],
+            'parent_term_id' => $row['parent_term_id'],
+        ], $verified));
         $roots = [];
         foreach ($verified as $row) {
             if ((int) ($row['parent_term_id'] ?? -1) !== 0) {
@@ -199,41 +483,35 @@ final class FoundationSiteContextService
             ];
         }
         $source = 'verified_product_cat_roots';
-        $note = 'Site MCP draft had no Important Pages; using verified root product_cat.';
+        $note = 'Site MCP draft had no Important Pages; using verified root product_cat only.';
         if ($roots === [] && $verified !== []) {
-            // Root rows may lack parent_term_id locally while children point at them.
-            // Do not invent parent=0 on incomplete rows; resolve parents referenced by verified children.
             $roots = $this->importantPagesFromParentRefs((int) $site->getKey(), $verified);
             $source = 'verified_product_cat_parent_refs';
-            $note = 'Verified root identity incomplete locally; Important Pages derived from parent_term_id referenced by verified child product_cat.';
+            $note = 'Root identity incomplete; Important Pages from parent_term_id referenced by verified children (roots only).';
         }
         $preview = array_slice($roots, 0, self::IMPORTANT_PREVIEW);
         $total = count($roots);
-        if ($tree['root_product_cat'] > $total) {
-            $total = $tree['root_product_cat'];
-        }
 
         return [
             'total' => $total,
-            'returned' => count($preview),
+            'returned' => count($roots),
             'preview_limit' => self::IMPORTANT_PREVIEW,
             'truncated' => $total > count($preview),
-            'items' => $preview,
+            'preview' => $preview,
+            'items' => $roots,
             'source' => $source,
             'availability' => $total > 0 ? 'available' : ($verified !== [] ? 'incomplete' : 'empty'),
             'product_cat_tree' => $tree,
             'verified_product_cat_total' => count($verified),
             'note' => $total > 0
-                ? $note
+                ? $note.' Full hierarchy is in verified_product_cats.'
                 : ($verified !== []
-                    ? 'Catalog site has verified child product_cat but no resolvable Important Page roots.'
+                    ? 'No resolvable Important Page roots; see verified_product_cats for full hierarchy.'
                     : 'Catalog site but no verified product_cat found locally.'),
         ];
     }
 
     /**
-     * Resolve Important Page candidates from parent_term_id values referenced by verified children.
-     *
      * @param  list<array{keyword: string, url: string, taxonomy: string, term_id: int, parent_term_id: int}>  $verified
      * @return list<array<string, mixed>>
      */
@@ -261,15 +539,15 @@ final class FoundationSiteContextService
             return [];
         }
 
-        $db = DB::connection('omi_seo_ai');
-        $linkTable = Schema::connection('omi_seo_ai')->hasTable('wordpress_article_links')
+        $db = DB::connection(self::C);
+        $linkTable = Schema::connection(self::C)->hasTable('wordpress_article_links')
             ? 'wordpress_article_links'
-            : (Schema::connection('omi_seo_ai')->hasTable('article_wordpress_links') ? 'article_wordpress_links' : null);
+            : (Schema::connection(self::C)->hasTable('article_wordpress_links') ? 'article_wordpress_links' : null);
         if ($linkTable === null) {
             return [];
         }
         $linkQuery = $db->table($linkTable)->whereIn('wp_post_id', $need);
-        if (Schema::connection('omi_seo_ai')->hasColumn($linkTable, 'site_id')) {
+        if (Schema::connection(self::C)->hasColumn($linkTable, 'site_id')) {
             $linkQuery->where('site_id', $siteId);
         }
         $links = $linkQuery->pluck('article_id', 'wp_post_id')->all();
@@ -292,7 +570,6 @@ final class FoundationSiteContextService
                 continue;
             }
             $am = $meta[$aid] ?? [];
-            // Only accept as Important Page root when parent is known-root (0) or parent meta absent but referenced as parent by children.
             if (array_key_exists('wp_parent_id', $am) && (int) $am['wp_parent_id'] !== 0) {
                 continue;
             }
