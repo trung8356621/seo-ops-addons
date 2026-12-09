@@ -475,6 +475,7 @@ final class IndustryContextNativeService
             ? $accountOwnerId
             : $this->accountOwnerIdForSites($allowedSiteIds);
         $this->assertCanAccessIndustryKey($key, $accountOwnerId, $allowedSiteIds);
+        $pending = $this->authorizedPendingCreate($key, $accountOwnerId, $allowedSiteIds);
         $core = $this->manager->active($key, IndustryContextProfile::TYPE_CORE, $accountOwnerId)
             ?? IndustryContextProfile::query()
                 ->where('key', $key)
@@ -483,7 +484,12 @@ final class IndustryContextNativeService
                 ->orderByDesc('id')
                 ->first();
         if ($core === null) {
-            throw new InvalidArgumentException("INDUSTRY_NOT_FOUND: Industry Context [{$key}] not found.");
+            // Confirmed Auto Group pending_create: allow Workspace bootstrap before first Profile persist.
+            if ($pending === null) {
+                throw new InvalidArgumentException("INDUSTRY_NOT_FOUND: Industry Context [{$key}] not found.");
+            }
+
+            return $this->emptyWorkspaceScaffold($key, $pending, $accountOwnerId, $allowedSiteIds);
         }
         $branches = [];
         foreach ([IndustryContextProfile::TYPE_CORE, IndustryContextProfile::TYPE_DISCOVERY, IndustryContextProfile::TYPE_BREAKOUT, IndustryContextProfile::TYPE_MATCH] as $type) {
@@ -520,19 +526,23 @@ final class IndustryContextNativeService
                 $boundSiteIds[] = (int) $siteId;
             }
         }
+        $seedSites = $boundSiteIds !== [] ? $boundSiteIds : (($pending['site_ids'] ?? []) ?: $allowedSiteIds);
 
         return [
             'key' => $key,
-            'name' => (string) $core->name,
+            'name' => (string) ($core->name ?: ($pending['name'] ?? $key)),
+            'exists' => true,
+            'pending_create' => false,
             'account_owner_id' => $accountOwnerId,
             'completeness' => $completeness,
             'ready_for_step0_confirm' => (bool) ($completeness['complete'] ?? false),
             'core_groups' => IndustryContextSchema::TOP_LEVEL_KEYS,
             'match_research' => $matchPresentation,
+            'membership_site_ids' => array_values(array_unique(array_map('intval', (array) ($pending['site_ids'] ?? $boundSiteIds)))),
             'generation_seed' => $this->prepareGenerationSeed(
                 $key,
-                (string) $core->name,
-                $boundSiteIds !== [] ? $boundSiteIds : $allowedSiteIds,
+                (string) ($core->name ?: ($pending['name'] ?? $key)),
+                array_map('intval', (array) $seedSites),
                 $accountOwnerId,
             ),
             'branches' => $branches,
@@ -857,6 +867,9 @@ final class IndustryContextNativeService
     }
 
     /**
+     * Access = owned Profile, bound authorized site, or confirmed Auto Group pending_create for this account.
+     * Creating a new Profile is allowed only for those authorized paths — never cross-tenant.
+     *
      * @param  list<int>  $allowedSiteIds
      */
     private function assertCanAccessIndustryKey(string $key, int $accountOwnerId, array $allowedSiteIds): void
@@ -877,7 +890,123 @@ final class IndustryContextNativeService
                 return;
             }
         }
+        // New industry key from confirmed Auto Group (Profile not persisted yet).
+        if ($this->authorizedPendingCreate($key, $accountOwnerId, $allowedSiteIds) !== null) {
+            return;
+        }
         throw new RuntimeException('INDUSTRY_FORBIDDEN: Industry Context is outside this account scope.', 403);
+    }
+
+    /**
+     * @param  list<int>  $allowedSiteIds
+     * @return array{name: string, key: string, site_ids: list<int>, scope_notes: string}|null
+     */
+    private function authorizedPendingCreate(string $key, int $accountOwnerId, array $allowedSiteIds): ?array
+    {
+        if ($key === '' || $accountOwnerId <= 0 || ! self::proposalsReady()) {
+            return null;
+        }
+        $allowed = array_fill_keys(array_map('intval', $allowedSiteIds), true);
+        $rows = DB::connection(self::C)->table('seo_industry_group_proposals')
+            ->where('status', 'confirmed')
+            ->orderByDesc('id')
+            ->limit(30)
+            ->get(['proposal_json']);
+        foreach ($rows as $row) {
+            $json = json_decode((string) ($row->proposal_json ?? ''), true) ?: [];
+            $candidates = array_values(array_filter(
+                array_merge(
+                    (array) ($json['apply']['pending_create'] ?? []),
+                    // Fallback: confirmed groups still marked create in proposal body.
+                    array_map(static function (array $g): array {
+                        return [
+                            'name' => (string) ($g['name'] ?? ''),
+                            'key' => (string) ($g['key'] ?? ''),
+                            'site_ids' => (array) ($g['site_ids'] ?? []),
+                            'scope_notes' => (string) ($g['scope_notes'] ?? ''),
+                        ];
+                    }, array_values(array_filter(
+                        (array) ($json['groups'] ?? []),
+                        static fn ($g): bool => is_array($g) && (($g['key_action'] ?? '') === 'create' || ($g['use_existing'] ?? false) === false),
+                    ))),
+                ),
+                static fn ($p): bool => is_array($p) && trim((string) ($p['key'] ?? '')) === $key,
+            ));
+            foreach ($candidates as $p) {
+                $siteIds = array_values(array_unique(array_filter(
+                    array_map('intval', (array) ($p['site_ids'] ?? [])),
+                    static fn (int $id): bool => $id > 0 && isset($allowed[$id]),
+                )));
+                if ($siteIds === []) {
+                    continue;
+                }
+                foreach ($siteIds as $siteId) {
+                    if ($this->accountOwnerIdForSite($siteId) !== $accountOwnerId) {
+                        continue 2;
+                    }
+                }
+
+                return [
+                    'name' => trim((string) ($p['name'] ?? '')) !== '' ? trim((string) $p['name']) : $key,
+                    'key' => $key,
+                    'site_ids' => $siteIds,
+                    'scope_notes' => trim((string) ($p['scope_notes'] ?? '')),
+                ];
+            }
+        }
+
+        return null;
+    }
+
+    /**
+     * @param  array{name: string, key: string, site_ids: list<int>, scope_notes: string}  $pending
+     * @param  list<int>  $allowedSiteIds
+     * @return array<string, mixed>
+     */
+    private function emptyWorkspaceScaffold(string $key, array $pending, int $accountOwnerId, array $allowedSiteIds): array
+    {
+        $emptyBranch = static fn (): array => [
+            'active_id' => null,
+            'status' => 'not_generated',
+            'source_core_id' => null,
+            'revisions' => [],
+        ];
+        $name = (string) ($pending['name'] ?? $key);
+        $siteIds = (array) ($pending['site_ids'] ?? []);
+
+        return [
+            'key' => $key,
+            'name' => $name,
+            'exists' => false,
+            'pending_create' => true,
+            'account_owner_id' => $accountOwnerId,
+            'completeness' => [
+                'core' => false,
+                'discovery' => false,
+                'breakout' => false,
+                'match' => false,
+                'complete' => false,
+                'missing' => ['core', 'discovery', 'breakout', 'match'],
+                'active_ids' => ['core' => null, 'discovery' => null, 'breakout' => null, 'match' => null],
+            ],
+            'ready_for_step0_confirm' => false,
+            'core_groups' => IndustryContextSchema::TOP_LEVEL_KEYS,
+            'match_research' => ['groups' => [], 'secondary' => []],
+            'membership_site_ids' => $siteIds,
+            'scope_notes' => (string) ($pending['scope_notes'] ?? ''),
+            'generation_seed' => $this->prepareGenerationSeed(
+                $key,
+                $name,
+                $siteIds !== [] ? $siteIds : $allowedSiteIds,
+                $accountOwnerId,
+            ),
+            'branches' => [
+                IndustryContextProfile::TYPE_CORE => $emptyBranch(),
+                IndustryContextProfile::TYPE_DISCOVERY => $emptyBranch(),
+                IndustryContextProfile::TYPE_BREAKOUT => $emptyBranch(),
+                IndustryContextProfile::TYPE_MATCH => $emptyBranch(),
+            ],
+        ];
     }
 
     /**

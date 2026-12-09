@@ -1053,6 +1053,43 @@ final class NativeManagerFoundationWorkflowTest extends TestCase
         self::assertSame('not_generated', $ws->json('branches.discovery.status'));
     }
 
+    public function test_confirmed_pending_create_allows_workspace_bootstrap_without_profile(): void
+    {
+        $key = $this->desktopKey($this->manager);
+        $saved = $this->api($key)->postJson($this->url('industry', 'group-proposal-save'), [
+            'proposal' => [
+                'groups' => [[
+                    'name' => 'Sản xuất Balo',
+                    'key' => 'b2b-bag-backpack-manufacturing',
+                    'key_action' => 'create',
+                    'site_ids' => [self::SITE, self::OTHER_SITE],
+                    'scope_notes' => 'OEM bags',
+                    'reasons' => ['same industry'],
+                ]],
+            ],
+        ])->assertOk();
+        $this->api($key)->postJson($this->url('industry', 'group-proposal-confirm'), [
+            'proposal_id' => (int) $saved->json('proposal_id'),
+        ])->assertOk()->assertJsonPath('pending_create.0.key', 'b2b-bag-backpack-manufacturing');
+
+        $ws = $this->api($key)->getJson($this->url('industry', 'workspace', [
+            'key' => 'b2b-bag-backpack-manufacturing',
+        ]))->assertOk();
+        self::assertSame('Sản xuất Balo', $ws->json('name'));
+        self::assertTrue((bool) $ws->json('pending_create'));
+        self::assertFalse((bool) $ws->json('exists'));
+        self::assertSame('not_generated', $ws->json('branches.core.status'));
+        self::assertNotSame('', (string) $ws->json('generation_seed.notes'));
+
+        $seed = $this->api($key)->getJson($this->url('industry', 'prepare-seed', [
+            'key' => 'b2b-bag-backpack-manufacturing',
+            'name' => 'Sản xuất Balo',
+            'site_ids' => [self::SITE, self::OTHER_SITE],
+        ]))->assertOk();
+        self::assertSame('b2b-bag-backpack-manufacturing', $seed->json('key'));
+        self::assertSame('Sản xuất Balo', $seed->json('name'));
+    }
+
     public function test_industry_persist_and_activate_keeps_revision_lifecycle(): void
     {
         $key = $this->desktopKey($this->manager);
