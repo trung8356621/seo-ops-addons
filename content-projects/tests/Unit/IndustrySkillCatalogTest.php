@@ -140,6 +140,17 @@ final class IndustrySkillCatalogTest extends TestCase
         self::assertNull($summary['active']);
     }
 
+    public function test_four_branches_complete_allows_generate_without_active_catalog(): void
+    {
+        $svc = app(IndustrySkillCatalogService::class);
+        $summary = $svc->workspaceSummary('bags-ready', 7, true);
+        self::assertTrue($summary['can_generate']);
+        self::assertTrue($summary['can_generate_semantic']);
+        self::assertFalse($summary['semantic_ready']);
+        self::assertFalse($summary['confirmed']);
+        self::assertSame('missing', $summary['status']);
+    }
+
     private function bootCatalogSchema(): void
     {
         $s = Schema::connection('omi_seo_ai');

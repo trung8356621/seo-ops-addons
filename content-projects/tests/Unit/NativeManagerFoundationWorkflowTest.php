@@ -759,9 +759,11 @@ final class NativeManagerFoundationWorkflowTest extends TestCase
         (require dirname(__DIR__, 2).'/database/migrations/2026_12_08_200000_foundation_rc2_methodology.php')->up();
         (require dirname(__DIR__, 2).'/database/migrations/2026_12_09_080000_foundation_two_stage.php')->up();
         (require dirname(__DIR__, 2).'/database/migrations/2026_12_09_120000_foundation_industry_step0.php')->up();
+        Schema::connection('omi_seo_ai')->dropIfExists('seo_industry_skill_catalogs');
+        (require dirname(__DIR__, 2).'/database/migrations/2026_12_09_180000_industry_skill_catalog.php')->up();
     }
 
-    /** Step 0: bind + active Core/Discovery/Breakout/Match + Manager confirm before Strategy orientations. */
+    /** Step 0: bind + 4 branches + semantic Catalog active + Manager confirm before Strategy orientations. */
     private function confirmIndustry(string $apiKey, int $siteId = self::SITE, string $industryKey = 'bags'): void
     {
         $context = array_fill_keys(\App\IndustryContext\IndustryContextSchema::TOP_LEVEL_KEYS, []);
@@ -775,13 +777,34 @@ final class NativeManagerFoundationWorkflowTest extends TestCase
             $mgr->createInitial($industryKey, 'Bags Industry', $context, null, $ownerId);
         }
         $this->ensureAuxiliaryActive($industryKey, $ownerId);
+        $this->ensureSemanticCatalogActive($industryKey, $ownerId);
         $this->api($apiKey)->postJson($this->url('industry', 'bind-site'), [
             'site_id' => $siteId,
             'key' => $industryKey,
         ])->assertOk();
         $this->api($apiKey)->postJson($this->url('industry', 'confirm-site'), [
             'site_id' => $siteId,
-        ])->assertOk()->assertJsonPath('ready', true);
+        ])->assertOk()->assertJsonPath('ready', true)->assertJsonPath('step0_ready', true);
+    }
+
+    private function ensureSemanticCatalogActive(string $industryKey, int $ownerId, int $actorId = 1): void
+    {
+        $svc = app(\Omnichannel\Addons\ContentProjects\Services\Foundation\IndustrySkillCatalogService::class);
+        if ($svc->active($industryKey, $ownerId) !== null && $svc->isSemanticCatalog($svc->active($industryKey, $ownerId))) {
+            return;
+        }
+        $draft = $svc->saveDraft($industryKey, $ownerId, [
+            'schema_version' => \Omnichannel\Addons\ContentProjects\Services\Foundation\IndustrySkillCatalogSchema::VERSION,
+            'synthesis_mode' => 'semantic',
+            'nodes' => [[
+                'id' => 'node_fixture',
+                'name' => 'Fixture territory',
+                'description' => 'Semantic fixture for Step 0',
+                'topics' => [],
+                'provenance' => ['sources' => ['core'], 'classification' => ['core']],
+            ]],
+        ], $actorId, ['generator' => 'native_semantic', 'synthesis_mode' => 'semantic']);
+        $svc->activate($industryKey, (int) $draft['catalog_revision'], $ownerId, $actorId);
     }
 
     private function ensureAuxiliaryActive(string $industryKey, int $ownerId): void
@@ -937,11 +960,13 @@ final class NativeManagerFoundationWorkflowTest extends TestCase
         $this->api($key)->postJson($this->url('foundation', 'orientation-save'), [
             'site_id' => self::SITE,
             'directions' => $directions,
-        ])->assertStatus(423)->assertJsonPath('error.code', 'industry_context_required');
+        ])->assertStatus(423)->assertJsonPath('error.code', 'industry_step_zero_required');
 
         $this->confirmIndustry($key);
         $st = $this->api($key)->getJson($this->url('foundation', 'status', ['site_id' => self::SITE]))->assertOk();
         self::assertTrue($st->json('industry_init.ready'));
+        self::assertTrue($st->json('industry_init.step0_ready'));
+        self::assertTrue($st->json('industry_init.catalog_ready'));
         self::assertTrue($st->json('strategy_init.can_start_orientations'));
         $this->api($key)->postJson($this->url('foundation', 'orientation-save'), [
             'site_id' => self::SITE,
@@ -988,9 +1013,31 @@ final class NativeManagerFoundationWorkflowTest extends TestCase
             ->assertJsonPath('error.code', 'industry_incomplete');
 
         $this->ensureAuxiliaryActive('bags', (int) $this->owner->id);
-        $this->api($key)->postJson($this->url('industry', 'confirm-site'), ['site_id' => self::SITE])->assertOk()->assertJsonPath('ready', true);
+        $preCatalog = $this->api($key)->getJson($this->url('industry', 'site-status', ['site_id' => self::SITE]))->assertOk();
+        self::assertTrue($preCatalog->json('knowledge_complete'));
+        self::assertTrue($preCatalog->json('can_generate_catalog'));
+        self::assertFalse($preCatalog->json('catalog_ready'));
+        self::assertFalse($preCatalog->json('can_confirm_site'));
+        self::assertFalse($preCatalog->json('step0_ready'));
+        // Confirm site hard-requires semantic Catalog — no circular Step0 gate for Generate Catalog.
+        $this->api($key)->postJson($this->url('industry', 'confirm-site'), ['site_id' => self::SITE])
+            ->assertStatus(423)
+            ->assertJsonPath('error.code', 'skill_catalog_semantic_required');
+
+        $this->ensureSemanticCatalogActive('bags', (int) $this->owner->id, (int) $this->manager->id);
+        $withCatalog = $this->api($key)->getJson($this->url('industry', 'site-status', ['site_id' => self::SITE]))->assertOk();
+        self::assertTrue($withCatalog->json('catalog_ready'));
+        self::assertTrue($withCatalog->json('can_confirm_site'));
+        self::assertFalse($withCatalog->json('step0_ready'));
+
+        $this->api($key)->postJson($this->url('industry', 'confirm-site'), ['site_id' => self::SITE])
+            ->assertOk()
+            ->assertJsonPath('ready', true)
+            ->assertJsonPath('step0_ready', true)
+            ->assertJsonPath('can_start_strategy', true);
         $status = $this->api($key)->getJson($this->url('industry', 'site-status', ['site_id' => self::SITE]))->assertOk();
         self::assertTrue($status->json('completeness.complete'));
+        self::assertTrue($status->json('step0_ready'));
         $payload = $this->api($key)->getJson($this->url('industry', 'payload', ['site_id' => self::SITE]))->assertOk();
         self::assertTrue($payload->json('available'));
         self::assertSame('bags', $payload->json('industry_context_key'));
@@ -1001,7 +1048,11 @@ final class NativeManagerFoundationWorkflowTest extends TestCase
         self::assertArrayHasKey('step0_ready_count', $ov->json());
         self::assertArrayHasKey('bound_unconfirmed_count', $ov->json());
         // OTHER_SITE is bound but not Manager-confirmed → not Step 0 ready.
-        self::assertFalse($this->api($key)->getJson($this->url('industry', 'site-status', ['site_id' => self::OTHER_SITE]))->json('ready'));
+        $other = $this->api($key)->getJson($this->url('industry', 'site-status', ['site_id' => self::OTHER_SITE]))->assertOk();
+        self::assertFalse($other->json('ready'));
+        self::assertFalse($other->json('step0_ready'));
+        self::assertTrue($other->json('catalog_ready'));
+        self::assertTrue($other->json('can_confirm_site'));
     }
 
     public function test_industry_persist_rejects_invalid_native_payload_and_prepare_seed_keeps_core_groups(): void
@@ -1131,6 +1182,33 @@ final class NativeManagerFoundationWorkflowTest extends TestCase
             'revision_id' => (int) $rev2->json('revision_id'),
         ])->assertOk()->assertJsonPath('is_active', true);
         self::assertFalse((bool) \App\Models\IndustryContextProfile::query()->find($revId)?->is_active);
+    }
+
+    public function test_skill_catalog_compile_prompt_accepts_post_and_requires_branches(): void
+    {
+        $key = $this->desktopKey($this->manager);
+        $this->api($key)->postJson($this->url('industry', 'skill-catalog-compile-prompt'), [
+            'key' => 'no-branches-yet',
+        ])->assertStatus(422);
+
+        $context = array_fill_keys(\App\IndustryContext\IndustryContextSchema::TOP_LEVEL_KEYS, []);
+        $context['schema_version'] = '1.0';
+        foreach (array_diff(\App\IndustryContext\IndustryContextSchema::TOP_LEVEL_KEYS, ['schema_version', 'audiences', 'demand_drivers']) as $field) {
+            $context[$field] = ['fixture' => null];
+        }
+        $ownerId = (int) $this->owner->id;
+        app(\App\IndustryContext\IndustryContextProfileManager::class)->createInitial('compile-bags', 'Compile Bags', $context, null, $ownerId);
+        $this->ensureAuxiliaryActive('compile-bags', $ownerId);
+
+        $compiled = $this->api($key)->postJson($this->url('industry', 'skill-catalog-compile-prompt'), [
+            'key' => 'compile-bags',
+            'language' => 'vi',
+        ])->assertOk();
+        self::assertSame('semantic', $compiled->json('synthesis_mode'));
+        self::assertStringContainsString('industry.skill_catalog.semantic', (string) $compiled->json('prompt'));
+        // GET must stay method-not-allowed (Desktop uses POST).
+        $this->api($key)->getJson($this->url('industry', 'skill-catalog-compile-prompt', ['key' => 'compile-bags']))
+            ->assertStatus(405);
     }
 
     public function test_industry_catalog_is_isolated_between_two_owners_with_same_key(): void

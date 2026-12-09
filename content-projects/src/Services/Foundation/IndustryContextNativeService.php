@@ -255,8 +255,13 @@ final class IndustryContextNativeService
             && (string) ($row->industry_context_key ?? '') === $key
             && (int) ($row->industry_core_revision_id ?? 0) === (int) $active->getKey();
 
-        // Step 0 Ready = Manager confirm + active Core + Discovery + Breakout + Match (shared industry).
-        $ready = $confirmed && (bool) ($completeness['complete'] ?? false);
+        // knowledge_complete = 4 branches active. site_confirmed = Manager confirm site binding.
+        // catalog_ready = semantic Catalog active. step0_ready = all three (Strategy gate).
+        // Legacy `ready` = knowledge + site_confirmed only (does NOT require Catalog — Catalog generate must not depend on it).
+        $knowledgeComplete = (bool) ($completeness['complete'] ?? false);
+        $catalogReady = $this->semanticCatalogReady($key, $ownerId);
+        $ready = $confirmed && $knowledgeComplete;
+        $step0Ready = $ready && $catalogReady;
 
         return [
             'state' => $ready
@@ -265,23 +270,45 @@ final class IndustryContextNativeService
                     ? ($confirmed ? 'incomplete_branches' : 'bound_unconfirmed')
                     : ($key !== '' ? 'bound_missing_core' : 'not_started')),
             'ready' => $ready,
+            'knowledge_complete' => $knowledgeComplete,
+            'site_confirmed' => $confirmed,
+            'catalog_ready' => $catalogReady,
+            'step0_ready' => $step0Ready,
+            'can_generate_catalog' => $knowledgeComplete && $key !== '' && $ownerId > 0,
+            'can_confirm_site' => $knowledgeComplete && $catalogReady && $key !== '' && ! $confirmed,
             'industry_context_key' => $key !== '' ? $key : null,
             'core_revision_id' => $active?->getKey(),
             'core_name' => $active?->name,
             'confirmed_at' => $row->industry_confirmed_at ?? null,
             'completeness' => $completeness,
             'skill_catalog' => ($key !== '' && $ownerId > 0)
-                ? app(IndustrySkillCatalogService::class)->workspaceSummary($key, $ownerId, (bool) ($completeness['complete'] ?? false))
-                : ['available' => false, 'semantic_ready' => false],
-            'can_start_strategy' => $ready && $this->semanticCatalogReady($key, $ownerId),
-            'reasons' => ($ready && $this->semanticCatalogReady($key, $ownerId)) ? [] : array_values(array_filter([
+                ? app(IndustrySkillCatalogService::class)->workspaceSummary($key, $ownerId, $knowledgeComplete)
+                : ['available' => false, 'semantic_ready' => false, 'can_generate' => false],
+            'can_start_strategy' => $step0Ready,
+            // Ladder: knowledge → generate catalog → catalog ready → confirm site → step0/strategy.
+            // Generate Catalog MUST NOT require site_confirmed or step0_ready (would be circular).
+            'generate_catalog_reasons' => $knowledgeComplete && $key !== '' && $ownerId > 0 ? [] : array_values(array_filter([
+                $key === '' ? 'industry_binding_required' : null,
+                $ownerId <= 0 ? 'industry_owner_required' : null,
+                ! $knowledgeComplete && ! ($completeness['core'] ?? false) ? 'industry_core_inactive' : null,
+                ! $knowledgeComplete && ! ($completeness['discovery'] ?? false) ? 'industry_discovery_required' : null,
+                ! $knowledgeComplete && ! ($completeness['breakout'] ?? false) ? 'industry_breakout_required' : null,
+                ! $knowledgeComplete && ! ($completeness['match'] ?? false) ? 'industry_match_required' : null,
+            ])),
+            'confirm_site_reasons' => ($knowledgeComplete && $catalogReady && $key !== '' && ! $confirmed) ? [] : array_values(array_filter([
+                $key === '' ? 'industry_binding_required' : null,
+                ! $knowledgeComplete ? 'industry_incomplete' : null,
+                $knowledgeComplete && ! $catalogReady ? 'skill_catalog_semantic_required' : null,
+                $confirmed ? 'industry_already_confirmed' : null,
+            ])),
+            'reasons' => $step0Ready ? [] : array_values(array_filter([
                 $key === '' ? 'industry_binding_required' : null,
                 $key !== '' && $active === null ? 'industry_core_inactive' : null,
-                $key !== '' && $active !== null && ! $confirmed ? 'industry_manager_confirm_required' : null,
-                $key !== '' && $active !== null && $confirmed && ! ($completeness['discovery'] ?? false) ? 'industry_discovery_required' : null,
-                $key !== '' && $active !== null && $confirmed && ! ($completeness['breakout'] ?? false) ? 'industry_breakout_required' : null,
-                $key !== '' && $active !== null && $confirmed && ! ($completeness['match'] ?? false) ? 'industry_match_required' : null,
-                $ready && ! $this->semanticCatalogReady($key, $ownerId) ? 'skill_catalog_semantic_required' : null,
+                $key !== '' && $active !== null && ! $knowledgeComplete && ! ($completeness['discovery'] ?? false) ? 'industry_discovery_required' : null,
+                $key !== '' && $active !== null && ! $knowledgeComplete && ! ($completeness['breakout'] ?? false) ? 'industry_breakout_required' : null,
+                $key !== '' && $active !== null && ! $knowledgeComplete && ! ($completeness['match'] ?? false) ? 'industry_match_required' : null,
+                $knowledgeComplete && ! $catalogReady ? 'skill_catalog_semantic_required' : null,
+                $knowledgeComplete && $catalogReady && ! $confirmed ? 'industry_manager_confirm_required' : null,
             ])),
         ];
     }
@@ -303,21 +330,15 @@ final class IndustryContextNativeService
     public function assertReadyForStrategy(int $siteId): void
     {
         $status = $this->siteStatus($siteId);
-        if (! ($status['ready'] ?? false)) {
+        if (! ($status['step0_ready'] ?? false)) {
+            $reasons = is_array($status['reasons'] ?? null) ? implode(', ', $status['reasons']) : '';
             throw new RuntimeException(
-                'INDUSTRY_CONTEXT_REQUIRED: Hoàn tất Step 0 — Industry Context đầy đủ (Core + Discovery + Breakout + Match, bind + xác nhận Manager) trước khi Generate/Xác nhận định hướng.',
+                'INDUSTRY_STEP_ZERO_REQUIRED: Hoàn tất Step 0 (4 nhánh + Skill Map ngành đã xác nhận + xác nhận website)'
+                .($reasons !== '' ? " — {$reasons}" : '')
+                .' trước khi Generate/Xác nhận định hướng.',
                 423,
             );
         }
-        $key = (string) ($status['industry_context_key'] ?? '');
-        $ownerId = $this->accountOwnerIdForSite($siteId);
-        if ($key === '' || $ownerId <= 0) {
-            throw new RuntimeException(
-                'SKILL_CATALOG_SEMANTIC_REQUIRED: Thiếu Industry binding/owner để kiểm tra Skill Map ngành.',
-                423,
-            );
-        }
-        app(IndustrySkillCatalogService::class)->assertSemanticReady($key, $ownerId);
     }
 
     /**
@@ -489,6 +510,8 @@ final class IndustryContextNativeService
                 "INDUSTRY_INCOMPLETE: Activate Core, Discovery, Breakout and Match before confirming Step 0. Missing: {$missing}."
             );
         }
+        // Confirm site is after semantic Catalog — does not require step0_ready (that includes this confirm).
+        app(IndustrySkillCatalogService::class)->assertSemanticReady($key, $ownerId);
         if (! Schema::connection(self::C)->hasTable('seo_site_foundations')) {
             throw new RuntimeException('FOUNDATION_UNAVAILABLE: foundation tables are not migrated.', 409);
         }

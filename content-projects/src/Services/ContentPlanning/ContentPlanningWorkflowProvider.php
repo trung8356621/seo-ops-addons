@@ -68,7 +68,7 @@ final class ContentPlanningWorkflowProvider implements ExternalAgentManagerWorkf
             'industry.group-proposal' => false, 'industry.site-status' => false, 'industry.payload' => false,
             'industry.prepare-seed' => false,
             'industry.skill-catalog' => false, 'industry.skill-catalog-scaffold' => false,
-            'industry.skill-catalog-compile-prompt' => false,
+            'industry.skill-catalog-compile-prompt' => true,
             'industry.group-proposal-save' => true, 'industry.group-proposal-confirm' => true,
             'industry.bind-site' => true, 'industry.confirm-site' => true, 'industry.persist' => true,
             'industry.activate' => true, 'industry.compile-prompt' => true, 'industry.generate' => true,
