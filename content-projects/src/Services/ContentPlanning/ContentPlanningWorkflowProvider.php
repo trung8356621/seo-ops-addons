@@ -240,9 +240,17 @@ final class ContentPlanningWorkflowProvider implements ExternalAgentManagerWorkf
                 'remediation' => $this->ok($this->remediation($scope, $siteId, $lang, $input)),
                 'strategy' => $this->ok(['active' => $st->active($siteId), 'draft' => $st->draft($siteId), 'history' => $st->history($siteId),
                     'version' => isset($input['version']) ? $st->version($siteId, (int) $input['version']) : null]),
-                'agent-context' => $this->ok(['strategy' => $st->agentContext($siteId, isset($input['direction_id']) ? (string) $input['direction_id'] : null),
-                    'foundation' => ['unlocked' => $f->isUnlocked($siteId)], 'scope' => $scope->stats($siteId, $lang),
-                    'industry_context' => app(\Omnichannel\Addons\ContentProjects\Services\Foundation\IndustryContextNativeService::class)->payloadForSite($siteId, ($input['compact'] ?? false) === true)]),
+                'agent-context' => $this->ok([
+                    'strategy' => $st->agentContext($siteId, isset($input['direction_id']) ? (string) $input['direction_id'] : null),
+                    'foundation' => ['unlocked' => $f->isUnlocked($siteId)],
+                    'scope' => $scope->stats($siteId, $lang),
+                    'site_context' => app(\Omnichannel\Addons\ContentProjects\Services\Foundation\FoundationSiteContextService::class)
+                        ->compose($siteId, $actor->siteIds),
+                    'primary_domain' => app(\Omnichannel\Addons\Seo\Services\SeoMainDomainService::class)
+                        ->scopedEcosystem((int) ($actor->accountOwnerId ?? 0), $actor->siteIds, $siteId),
+                    'industry_context' => app(\Omnichannel\Addons\ContentProjects\Services\Foundation\IndustryContextNativeService::class)
+                        ->payloadForSite($siteId, ($input['compact'] ?? false) === true),
+                ]),
                 'strategy-save' => $this->ok(['draft' => $st->saveDraft($siteId, $input, $uid)]),
                 'strategy-activate' => $this->ok(['active' => $st->activate($siteId, (int) ($input['version'] ?? 0), $uid), 'status' => $f->status($siteId)]),
                 'direction' => $this->ok(['active' => $st->changeDirection($siteId, (string) ($input['op'] ?? ''), (array) ($input['direction'] ?? []), $uid, isset($input['provenance']) && is_array($input['provenance']) ? $input['provenance'] : null)]),

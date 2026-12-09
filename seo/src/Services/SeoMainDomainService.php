@@ -129,6 +129,102 @@ final class SeoMainDomainService
         return $primarySiteId !== null ? (int) $primarySiteId : null;
     }
 
+    /**
+     * Agent / Native Manager Primary Domain context from existing Domain List Main (seo_is_main).
+     * Never invents a Main. Never reveals a Main Domain outside $allowedSiteIds.
+     *
+     * @param  list<int>  $allowedSiteIds
+     * @return array{
+     *   status: 'configured'|'not_configured'|'out_of_scope'|'unavailable',
+     *   source: string,
+     *   primary_site_id: ?int,
+     *   primary_domain: ?string,
+     *   current_site_id: ?int,
+     *   current_site_is_primary: ?bool,
+     *   sites: list<array{site_id: int, site_ref: string, domain: ?string, role: 'main'|'supporting', status: ?string, is_primary_domain: bool}>
+     * }
+     */
+    public function scopedEcosystem(int $accountOwnerId, array $allowedSiteIds, ?int $currentSiteId = null): array
+    {
+        $allowed = array_values(array_unique(array_filter(array_map('intval', $allowedSiteIds), static fn (int $id): bool => $id > 0)));
+        $empty = [
+            'status' => 'unavailable',
+            'source' => self::META_KEY,
+            'primary_site_id' => null,
+            'primary_domain' => null,
+            'current_site_id' => $currentSiteId !== null && $currentSiteId > 0 ? $currentSiteId : null,
+            'current_site_is_primary' => null,
+            'sites' => [],
+        ];
+        if ($accountOwnerId <= 0) {
+            return $empty;
+        }
+
+        $primaryId = $this->primarySiteIdForOwner($accountOwnerId);
+        if ($primaryId === null) {
+            return array_merge($empty, [
+                'status' => 'not_configured',
+                'sites' => $this->scopedSiteRoles($accountOwnerId, $allowed, null),
+            ]);
+        }
+
+        $inScope = in_array($primaryId, $allowed, true);
+        $primaryDomain = null;
+        if ($inScope) {
+            $primarySite = Site::query()->find($primaryId);
+            $primaryDomain = $primarySite instanceof Site ? (string) $primarySite->domain : null;
+        }
+
+        $currentIsPrimary = null;
+        if ($currentSiteId !== null && $currentSiteId > 0 && in_array($currentSiteId, $allowed, true)) {
+            $currentIsPrimary = $currentSiteId === $primaryId;
+        }
+
+        return [
+            'status' => $inScope ? 'configured' : 'out_of_scope',
+            'source' => self::META_KEY,
+            'primary_site_id' => $inScope ? $primaryId : null,
+            'primary_domain' => $inScope ? ($primaryDomain !== '' ? $primaryDomain : null) : null,
+            'current_site_id' => $currentSiteId !== null && $currentSiteId > 0 ? $currentSiteId : null,
+            'current_site_is_primary' => $currentIsPrimary,
+            'sites' => $this->scopedSiteRoles($accountOwnerId, $allowed, $inScope ? $primaryId : null),
+            'note' => $inScope
+                ? 'Primary Domain is strategic context from Domain List Main; Industry Group is separate shared industry knowledge.'
+                : 'Primary Domain is configured for this account but outside the current Agent authorized site scope.',
+        ];
+    }
+
+    /**
+     * @param  list<int>  $allowedSiteIds
+     * @return list<array{site_id: int, site_ref: string, domain: ?string, role: 'main'|'supporting', status: ?string, is_primary_domain: bool}>
+     */
+    private function scopedSiteRoles(int $accountOwnerId, array $allowedSiteIds, ?int $primaryId): array
+    {
+        if ($allowedSiteIds === []) {
+            return [];
+        }
+        $rows = Site::query()
+            ->where('user_id', $accountOwnerId)
+            ->whereIn('id', $allowedSiteIds)
+            ->orderBy('id')
+            ->get(['id', 'domain', 'status']);
+        $out = [];
+        foreach ($rows as $site) {
+            $id = (int) $site->id;
+            $isMain = $primaryId !== null && $id === $primaryId;
+            $out[] = [
+                'site_id' => $id,
+                'site_ref' => 'site:'.$id,
+                'domain' => $site->domain !== null && $site->domain !== '' ? (string) $site->domain : null,
+                'role' => $isMain ? 'main' : 'supporting',
+                'status' => $site->status !== null ? (string) $site->status : null,
+                'is_primary_domain' => $isMain,
+            ];
+        }
+
+        return $out;
+    }
+
     private function clearPrimaryForOwner(int $ownerId): void
     {
         $siteIds = Site::query()->where('user_id', $ownerId)->pluck('id');

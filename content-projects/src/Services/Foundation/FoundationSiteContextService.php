@@ -13,7 +13,8 @@ use Omnichannel\Addons\SearchFoundation\Services\SiteLink\SiteLinkPolicyResolver
 use Omnichannel\Addons\SearchFoundation\Services\SiteLink\VerifiedProductCatLinkSource;
 use Omnichannel\Addons\SearchFoundation\Services\SiteMcp\SiteMcpProductCatIdentity;
 use Omnichannel\Addons\SearchFoundation\Support\DomainListPresentation;
-use Omnichannel\Addons\SearchFoundation\Support\KeywordWorkspace\KeywordWorkspaceLanguageScope;
+use Omnichannel\Addons\SearchIntelligence\Support\KeywordWorkspace\KeywordWorkspaceLanguageScope;
+use Omnichannel\Addons\Seo\Services\SeoMainDomainService;
 use Omnichannel\Addons\Seo\Services\Access\SeoAccessSiteKnowledgeComposer;
 use Throwable;
 
@@ -42,14 +43,33 @@ final class FoundationSiteContextService
         private readonly SeoAccessSiteKnowledgeComposer $knowledge,
         private readonly SiteDomainPromptContextService $promptContext,
         private readonly VerifiedProductCatLinkSource $productCats,
+        private readonly SeoMainDomainService $mainDomain,
     ) {}
 
-    /** @return array<string, mixed> */
-    public function compose(int $siteId): array
+    /**
+     * Official Site Context for one website.
+     *
+     * @param  list<int>|null  $allowedSiteIds  When set (Agent authorized scope), Primary Domain is filtered — never leaks out-of-scope domains.
+     * @return array<string, mixed>
+     */
+    public function compose(int $siteId, ?array $allowedSiteIds = null): array
     {
-        $knowledge = $this->knowledge->compose($siteId);
         $site = Site::query()->find($siteId);
-        $raw = $site instanceof Site ? $this->promptContext->getRawPayloadForSite($site) : [];
+        $errors = [];
+        try {
+            $knowledge = $this->knowledge->compose($siteId);
+        } catch (Throwable $e) {
+            $knowledge = ['available' => false, 'identity' => [], 'writing_context' => null, 'important_pages' => ['items' => []]];
+            $errors[] = ['component' => 'official_knowledge', 'message' => $e->getMessage()];
+        }
+        $raw = [];
+        if ($site instanceof Site) {
+            try {
+                $raw = $this->promptContext->getRawPayloadForSite($site);
+            } catch (Throwable $e) {
+                $errors[] = ['component' => 'domain_prompt_context', 'message' => $e->getMessage()];
+            }
+        }
         $websiteType = trim((string) ($knowledge['identity']['website_type'] ?? ($site?->getMeta('seo_domain_type') ?? '')));
         $discovery = trim((string) ($knowledge['identity']['discovery_strategy'] ?? ''));
         $isCatalog = $this->isCatalogSite($websiteType, $discovery);
@@ -64,16 +84,39 @@ final class FoundationSiteContextService
         $primaryLanguage = $site instanceof Site ? trim((string) ($site->getMeta('seo_primary_language') ?? '')) : '';
         $typeLabel = DomainListPresentation::websiteTypeLabel($websiteType);
         $distribution = is_array($knowledge['content_distribution'] ?? null) ? $knowledge['content_distribution'] : null;
-        $langVariants = $primaryLanguage !== '' ? KeywordWorkspaceLanguageScope::variantsForCode($primaryLanguage) : null;
+        $langVariants = null;
+        if ($primaryLanguage !== '') {
+            try {
+                $langVariants = KeywordWorkspaceLanguageScope::variantsForCode($primaryLanguage);
+            } catch (Throwable $e) {
+                $errors[] = ['component' => 'language_scope', 'message' => $e->getMessage()];
+            }
+        }
         $industryContext = $this->composeIndustryContext($siteId);
 
-        $important = $this->resolveImportantPages($knowledge, $site, $websiteType, $discovery);
-        $domainLinks = $this->composeDomainLinkList($raw);
-        $productCatStructure = $isCatalog && $site instanceof Site
-            ? $this->composeVerifiedProductCats($site, $langVariants)
-            : [
+        try {
+            $important = $this->resolveImportantPages($knowledge, $site, $websiteType, $discovery);
+        } catch (Throwable $e) {
+            $important = $this->unavailableBucket('important_pages', $e->getMessage());
+            $errors[] = ['component' => 'important_pages', 'message' => $e->getMessage()];
+        }
+        try {
+            $domainLinks = $this->composeDomainLinkList($raw);
+        } catch (Throwable $e) {
+            $domainLinks = $this->unavailableBucket('domain_link_list', $e->getMessage());
+            $errors[] = ['component' => 'domain_link_list', 'message' => $e->getMessage()];
+        }
+        if ($isCatalog && $site instanceof Site) {
+            try {
+                $productCatStructure = $this->composeVerifiedProductCats($site, $langVariants);
+            } catch (Throwable $e) {
+                $productCatStructure = $this->unavailableBucket('verified_product_cats', $e->getMessage(), ['applicable' => true]);
+                $errors[] = ['component' => 'verified_product_cats', 'message' => $e->getMessage()];
+            }
+        } else {
+            $productCatStructure = [
                 'applicable' => false,
-                'total' => 0,
+                'total' => null,
                 'returned' => 0,
                 'preview_limit' => self::PRODUCT_CAT_PREVIEW,
                 'truncated' => false,
@@ -84,7 +127,19 @@ final class FoundationSiteContextService
                 'availability' => 'n/a',
                 'note' => 'Catalog product_cat structure is not applied for this Website Type (e.g. News).',
             ];
-        $topics = $this->composeTopics($siteId, $langVariants);
+        }
+        try {
+            $topics = $this->composeTopics($siteId, $langVariants);
+        } catch (Throwable $e) {
+            $topics = $this->unavailableBucket('topics', $e->getMessage());
+            $errors[] = ['component' => 'topics', 'message' => $e->getMessage()];
+        }
+
+        $ownerId = $site instanceof Site ? (int) $site->user_id : 0;
+        $scope = $allowedSiteIds !== null
+            ? array_values(array_unique(array_filter(array_map('intval', $allowedSiteIds), static fn (int $id): bool => $id > 0)))
+            : ($ownerId > 0 ? Site::query()->where('user_id', $ownerId)->orderBy('id')->pluck('id')->map(static fn ($id): int => (int) $id)->all() : []);
+        $primaryDomain = $this->mainDomain->scopedEcosystem($ownerId, $scope, $siteId > 0 ? $siteId : null);
 
         return [
             'methodology_version' => self::METHODOLOGY_VERSION,
@@ -99,6 +154,7 @@ final class FoundationSiteContextService
             'products_services' => null,
             'primary_language' => $primaryLanguage !== '' ? $primaryLanguage : null,
             'discovery_strategy' => $discovery !== '' ? $discovery : null,
+            'primary_domain' => $primaryDomain,
             'identity' => [
                 'domain' => $knowledge['identity']['domain'] ?? ($site?->domain),
                 'site_title' => $knowledge['identity']['site_title'] ?? null,
@@ -111,6 +167,7 @@ final class FoundationSiteContextService
                 'cms' => $knowledge['identity']['cms'] ?? null,
                 'primary_language' => $primaryLanguage !== '' ? $primaryLanguage : null,
                 'industry_context_key' => $industryKey !== '' ? $industryKey : null,
+                'is_primary_domain' => $primaryDomain['current_site_is_primary'] ?? null,
             ],
             'writing_context' => $knowledge['writing_context'] ?? null,
             'important_pages' => $important,
@@ -120,20 +177,43 @@ final class FoundationSiteContextService
             'seo_structure' => [
                 'important_pages_are_roots_only' => true,
                 'catalog_strategy_applied' => $isCatalog,
-                'domain_link_list_total' => $domainLinks['total'],
-                'verified_product_cat_total' => $productCatStructure['total'] ?? 0,
-                'topics_total' => $topics['total'] ?? 0,
+                'domain_link_list_total' => $domainLinks['total'] ?? null,
+                'verified_product_cat_total' => $productCatStructure['total'] ?? null,
+                'topics_total' => $topics['total'] ?? null,
             ],
             'content_distribution' => $distribution,
-            'available' => (bool) ($knowledge['available'] ?? false),
+            'available' => (bool) ($knowledge['available'] ?? false) && $errors === [],
+            'composition_errors' => $errors,
             'notes' => [
                 'Official Site Configuration is the SSOT for business identity; Master Strategy must not overwrite it.',
                 'Important Pages (root product_cat) do not represent the full SEO structure.',
                 'Agent analysis must use domain_link_list.items, verified_product_cats.items and topics.items in full; preview_* fields are UI-only.',
                 'Do not infer industry from anchor-text density.',
                 'Industry Context (industry_context.core) is shared industry knowledge; do not treat it as a hard topic whitelist.',
+                'Primary Domain (seo_is_main) is strategic context from Domain List — not a hard traffic/backlink rule.',
+                'totals null + availability=unavailable means composition failure — not an empty catalog.',
             ],
         ];
+    }
+
+    /**
+     * @param  array<string, mixed>  $extra
+     * @return array<string, mixed>
+     */
+    private function unavailableBucket(string $source, string $message, array $extra = []): array
+    {
+        return array_merge([
+            'total' => null,
+            'returned' => 0,
+            'preview_limit' => 0,
+            'truncated' => false,
+            'preview' => [],
+            'items' => [],
+            'source' => $source,
+            'availability' => 'unavailable',
+            'error' => $message,
+            'note' => 'Composition failed — do not treat totals as zero.',
+        ], $extra);
     }
 
     /** @return array<string, mixed> */

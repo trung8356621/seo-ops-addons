@@ -278,16 +278,27 @@ final class MasterStrategyService
     /** @return array<string, mixed> */
     private function compactOfficialSite(int $siteId): array
     {
+        $errors = [];
         try {
             $ctx = app(FoundationSiteContextService::class)->compose($siteId);
-        } catch (\Throwable) {
-            return [];
+        } catch (\Throwable $e) {
+            return [
+                'composition_status' => 'error',
+                'composition_errors' => [['component' => 'official_site_context', 'message' => $e->getMessage()]],
+                'note' => 'Official Site Context composition failed — totals are unavailable, not zero.',
+            ];
+        }
+        foreach ((array) ($ctx['composition_errors'] ?? []) as $err) {
+            if (is_array($err)) {
+                $errors[] = $err;
+            }
         }
         $identity = is_array($ctx['identity'] ?? null) ? $ctx['identity'] : [];
         $pages = is_array($ctx['important_pages'] ?? null) ? $ctx['important_pages'] : [];
         $links = is_array($ctx['domain_link_list'] ?? null) ? $ctx['domain_link_list'] : [];
         $cats = is_array($ctx['verified_product_cats'] ?? null) ? $ctx['verified_product_cats'] : [];
         $topics = is_array($ctx['topics'] ?? null) ? $ctx['topics'] : [];
+        $primary = is_array($ctx['primary_domain'] ?? null) ? $ctx['primary_domain'] : null;
 
         return array_filter([
             'website_type' => $ctx['website_type_label'] ?? ($identity['website_type'] ?? null),
@@ -295,12 +306,17 @@ final class MasterStrategyService
             'short_description' => $identity['short_description'] ?? ($ctx['short_description'] ?? null),
             'seo_structure' => $ctx['seo_structure'] ?? null,
             'important_pages' => [
-                'total' => $pages['total'] ?? null,
+                'total' => ($pages['availability'] ?? null) === 'unavailable' ? null : ($pages['total'] ?? null),
+                'availability' => $pages['availability'] ?? null,
                 'note' => 'roots only',
             ],
-            'domain_link_list_total' => $links['total'] ?? null,
-            'verified_product_cat_total' => $cats['total'] ?? null,
-            'topics_total' => $topics['total'] ?? null,
+            'domain_link_list_total' => ($links['availability'] ?? null) === 'unavailable' ? null : ($links['total'] ?? null),
+            'verified_product_cat_total' => ($cats['availability'] ?? null) === 'unavailable' ? null : ($cats['total'] ?? null),
+            'topics_total' => ($topics['availability'] ?? null) === 'unavailable' ? null : ($topics['total'] ?? null),
+            'primary_domain' => $primary,
+            'is_primary_domain' => $identity['is_primary_domain'] ?? ($primary['current_site_is_primary'] ?? null),
+            'composition_status' => $errors !== [] ? 'error' : ((bool) ($ctx['available'] ?? false) ? 'ok' : 'partial'),
+            'composition_errors' => $errors !== [] ? $errors : null,
         ], static fn ($v) => $v !== null);
     }
 

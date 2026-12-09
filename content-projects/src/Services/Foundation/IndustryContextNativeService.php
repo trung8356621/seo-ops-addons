@@ -15,6 +15,7 @@ use Illuminate\Support\Facades\Schema;
 use Illuminate\Support\Str;
 use InvalidArgumentException;
 use Omnichannel\Addons\AiPrompt\Services\PromptOwnership\IndustryContextGenerationService;
+use Omnichannel\Addons\Seo\Services\SeoMainDomainService;
 use RuntimeException;
 use Throwable;
 
@@ -29,6 +30,7 @@ final class IndustryContextNativeService
     public function __construct(
         private readonly IndustryContextProfileManager $manager,
         private readonly FoundationSiteContextService $siteContext,
+        private readonly SeoMainDomainService $mainDomain,
     ) {}
 
     public static function proposalsReady(): bool
@@ -110,6 +112,8 @@ final class IndustryContextNativeService
             }
         }
 
+        $primaryDomain = $this->mainDomain->scopedEcosystem($accountOwnerId, $siteIds, null);
+
         return [
             'industries' => $industries,
             'unbound_sites' => $unbound,
@@ -125,7 +129,8 @@ final class IndustryContextNativeService
             'step0_ready_count' => count($step0Ready),
             // Connection exclude/include only narrows account-owner sites; it never widens to other user_id.
             'account_owner_id' => $accountOwnerId > 0 ? $accountOwnerId : null,
-            'scope_note' => 'effective = account-owner sites ∩ connection rule; Industry catalog is tenant-scoped by account_owner_id',
+            'primary_domain' => $primaryDomain,
+            'scope_note' => 'effective = account-owner sites ∩ connection rule; Industry catalog is tenant-scoped by account_owner_id; Primary Domain uses Domain List Main (seo_is_main) within effective scope only',
         ];
     }
 
@@ -137,19 +142,40 @@ final class IndustryContextNativeService
      */
     public function siteSummaries(array $siteIds): array
     {
-        $items = [];
-        foreach (array_values(array_unique(array_map('intval', $siteIds))) as $siteId) {
-            if ($siteId <= 0) {
-                continue;
+        $siteIds = array_values(array_unique(array_filter(array_map('intval', $siteIds), static fn (int $id): bool => $id > 0)));
+        $ownerId = $this->accountOwnerIdForSites($siteIds);
+        $primaryDomain = $this->mainDomain->scopedEcosystem($ownerId, $siteIds, null);
+        $roleBySite = [];
+        foreach ($primaryDomain['sites'] ?? [] as $row) {
+            if (is_array($row) && isset($row['site_id'])) {
+                $roleBySite[(int) $row['site_id']] = $row;
             }
+        }
+
+        $items = [];
+        foreach ($siteIds as $siteId) {
             $site = Site::query()->find($siteId);
+            $compositionErrors = [];
+            $ctx = [];
             try {
-                $ctx = $this->siteContext->compose($siteId);
-            } catch (Throwable) {
+                $ctx = $this->siteContext->compose($siteId, $siteIds);
+                foreach ((array) ($ctx['composition_errors'] ?? []) as $err) {
+                    if (is_array($err)) {
+                        $compositionErrors[] = $err;
+                    }
+                }
+            } catch (Throwable $e) {
+                $compositionErrors[] = ['component' => 'official_site_context', 'message' => $e->getMessage()];
                 $ctx = [];
             }
             $existing = $this->bindingKey($siteId);
             $step0 = $this->siteStatus($siteId);
+            $composeFailed = $compositionErrors !== [];
+            $topicsAvail = is_array($ctx['topics'] ?? null) ? ($ctx['topics']['availability'] ?? null) : null;
+            $catsAvail = is_array($ctx['verified_product_cats'] ?? null) ? ($ctx['verified_product_cats']['availability'] ?? null) : null;
+            $pagesAvail = is_array($ctx['important_pages'] ?? null) ? ($ctx['important_pages']['availability'] ?? null) : null;
+            $linksAvail = is_array($ctx['domain_link_list'] ?? null) ? ($ctx['domain_link_list']['availability'] ?? null) : null;
+            $role = $roleBySite[$siteId] ?? null;
             $items[] = [
                 'site_id' => $siteId,
                 'site_ref' => 'site:'.$siteId,
@@ -161,21 +187,31 @@ final class IndustryContextNativeService
                 'website_type' => $ctx['website_type'] ?? null,
                 'website_type_label' => $ctx['website_type_label'] ?? null,
                 'primary_language' => $ctx['primary_language'] ?? null,
+                'is_primary_domain' => is_array($role) ? (bool) ($role['is_primary_domain'] ?? false) : null,
+                'ecosystem_role' => is_array($role) ? ($role['role'] ?? null) : null,
                 'industry_context_key' => $existing !== '' ? $existing : ($ctx['identity']['industry_context_key'] ?? null),
                 // Stale meta key without active Core is invalid — Auto Group must still regroup these sites.
                 'binding_valid' => in_array(($step0['state'] ?? ''), ['confirmed', 'bound_unconfirmed'], true),
                 'binding_issue' => ($step0['state'] ?? '') === 'bound_missing_core'
                     ? 'bound_missing_core'
                     : (($step0['ready'] ?? false) ? null : ($step0['state'] ?? null)),
-                'important_pages_total' => (int) ($ctx['important_pages']['total'] ?? 0),
-                'domain_link_list_total' => (int) ($ctx['domain_link_list']['total'] ?? 0),
-                'verified_product_cat_total' => (int) ($ctx['verified_product_cats']['total'] ?? 0),
-                'topics_total' => (int) ($ctx['topics']['total'] ?? 0),
+                // null = unavailable/failure — never coerce composition failure into literal 0.
+                'important_pages_total' => $composeFailed || $pagesAvail === 'unavailable' ? null : ($ctx['important_pages']['total'] ?? null),
+                'domain_link_list_total' => $composeFailed || $linksAvail === 'unavailable' ? null : ($ctx['domain_link_list']['total'] ?? null),
+                'verified_product_cat_total' => $composeFailed || $catsAvail === 'unavailable' ? null : ($ctx['verified_product_cats']['total'] ?? null),
+                'topics_total' => $composeFailed || $topicsAvail === 'unavailable' ? null : ($ctx['topics']['total'] ?? null),
+                'context_available' => (bool) ($ctx['available'] ?? false),
+                'composition_status' => $composeFailed ? 'error' : ((bool) ($ctx['available'] ?? false) ? 'ok' : 'partial'),
+                'composition_errors' => $compositionErrors,
                 'step0' => $step0,
             ];
         }
 
-        return ['items' => $items];
+        return [
+            'items' => $items,
+            'primary_domain' => $primaryDomain,
+            'account_owner_id' => $ownerId > 0 ? $ownerId : null,
+        ];
     }
 
     /** @return array<string, mixed> */
@@ -726,11 +762,15 @@ final class IndustryContextNativeService
     private function siteRow(int $siteId, ?string $key): array
     {
         $site = Site::query()->find($siteId);
+        $isMain = $site instanceof Site ? $this->mainDomain->isMain($site) : false;
 
         return [
             'site_id' => $siteId,
             'site_ref' => 'site:'.$siteId,
             'domain' => $site?->domain,
+            'status' => $site?->status,
+            'is_primary_domain' => $isMain,
+            'ecosystem_role' => $isMain ? 'main' : 'supporting',
             'industry_context_key' => $key,
             'step0' => $this->siteStatus($siteId),
         ];
