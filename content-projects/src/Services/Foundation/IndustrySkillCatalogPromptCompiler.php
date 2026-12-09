@@ -51,7 +51,8 @@ final class IndustrySkillCatalogPromptCompiler
             'manager_notes' => $notes !== '' ? $notes : null,
         ];
 
-        $json = json_encode($bundle, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES | JSON_PRETTY_PRINT);
+        // Compact JSON — pretty-print bloated ACP prompts past the ~192KB truncate wall.
+        $json = json_encode($bundle, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES);
         if ($json === false) {
             throw new InvalidArgumentException('SKILL_CATALOG_PROMPT: failed to encode industry payload.');
         }
@@ -72,6 +73,7 @@ final class IndustrySkillCatalogPromptCompiler
             'Each node: id, name, description, parent_id|null, status, knowledge_refs[], provenance{sources,refs,classification}, topics[{id,name,description,status,knowledge_refs,ideas[{id,name,description,status,knowledge_refs}]}].',
             'classification values: core|discovery|breakout. Write names/descriptions in '.$language.'.',
             'Unknown facts stay empty strings — never invent market volumes, prices, or competitor lists.',
+            'Native Desktop may rewrite this prompt to point at a workspace file when the inline payload is too large for ACP.',
         ];
 
         $prompt = "task: industry.skill_catalog.semantic\n"
@@ -85,7 +87,10 @@ final class IndustrySkillCatalogPromptCompiler
             'schema_version' => IndustrySkillCatalogSchema::VERSION,
             'synthesis_mode' => 'semantic',
             'industry_context_key' => $key,
+            'industry_name' => $name,
             'source_revisions' => $source,
+            'payload_bytes' => strlen($json),
+            'prompt_bytes' => strlen($prompt),
         ];
     }
 
