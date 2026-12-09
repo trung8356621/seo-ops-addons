@@ -40,10 +40,16 @@ final class IndustryContextNativeService
      * @param  list<int>  $siteIds
      * @return array<string, mixed>
      */
-    public function overview(array $siteIds): array
+    public function overview(array $siteIds, ?int $accountOwnerId = null): array
     {
         $siteIds = array_values(array_unique(array_filter(array_map('intval', $siteIds), static fn (int $id): bool => $id > 0)));
-        $profiles = IndustryContextProfile::query()->logicalRepresentatives()->orderBy('name')->get();
+        $accountOwnerId = $accountOwnerId !== null && $accountOwnerId > 0
+            ? $accountOwnerId
+            : $this->accountOwnerIdForSites($siteIds);
+        // Tenant isolation: never list another owner's Industry catalog (even same industry key).
+        $profiles = $accountOwnerId > 0
+            ? IndustryContextProfile::query()->forAccountOwner($accountOwnerId)->logicalRepresentatives()->orderBy('name')->get()
+            : IndustryContextProfile::query()->whereRaw('1 = 0')->get();
         $bindings = $this->bindingsForSites($siteIds);
         $byKey = [];
         foreach ($bindings as $siteId => $key) {
@@ -56,10 +62,10 @@ final class IndustryContextNativeService
         $industries = [];
         foreach ($profiles as $core) {
             $key = (string) $core->key;
-            $activeCore = $this->manager->active($key, IndustryContextProfile::TYPE_CORE) ?? $core;
+            $activeCore = $this->manager->active($key, IndustryContextProfile::TYPE_CORE, $accountOwnerId) ?? $core;
             $types = [];
             foreach ([IndustryContextProfile::TYPE_CORE, IndustryContextProfile::TYPE_DISCOVERY, IndustryContextProfile::TYPE_BREAKOUT, IndustryContextProfile::TYPE_MATCH] as $type) {
-                $active = $this->manager->active($key, $type);
+                $active = $this->manager->active($key, $type, $accountOwnerId);
                 $types[$type] = [
                     'has_active' => $active !== null,
                     'revision_id' => $active?->getKey(),
@@ -118,7 +124,8 @@ final class IndustryContextNativeService
             'bound_missing_core_count' => count($boundMissingCore),
             'step0_ready_count' => count($step0Ready),
             // Connection exclude/include only narrows account-owner sites; it never widens to other user_id.
-            'scope_note' => 'effective = account-owner sites ∩ connection rule (exclude removes listed ids; include may pin one site)',
+            'account_owner_id' => $accountOwnerId > 0 ? $accountOwnerId : null,
+            'scope_note' => 'effective = account-owner sites ∩ connection rule; Industry catalog is tenant-scoped by account_owner_id',
         ];
     }
 
@@ -175,7 +182,8 @@ final class IndustryContextNativeService
     public function siteStatus(int $siteId): array
     {
         $key = $this->bindingKey($siteId);
-        $active = $key !== '' ? $this->manager->active($key, IndustryContextProfile::TYPE_CORE) : null;
+        $ownerId = $this->accountOwnerIdForSite($siteId);
+        $active = ($key !== '' && $ownerId > 0) ? $this->manager->active($key, IndustryContextProfile::TYPE_CORE, $ownerId) : null;
         $row = Schema::connection(self::C)->hasTable('seo_site_foundations')
             ? DB::connection(self::C)->table('seo_site_foundations')->where('site_id', $siteId)->first()
             : null;
@@ -237,12 +245,18 @@ final class IndustryContextNativeService
     }
 
     /** @return array<string, mixed>|null */
-    public function latestGroupProposal(): ?array
+    public function latestGroupProposal(?int $actorId = null): ?array
     {
         if (! self::proposalsReady()) {
             return null;
         }
-        $row = DB::connection(self::C)->table('seo_industry_group_proposals')->orderByDesc('id')->first();
+        $q = DB::connection(self::C)->table('seo_industry_group_proposals')->orderByDesc('id');
+        if ($actorId !== null && $actorId > 0) {
+            $q->where('actor_id', $actorId);
+        } else {
+            return null;
+        }
+        $row = $q->first();
         if (! $row) {
             return null;
         }
@@ -270,11 +284,15 @@ final class IndustryContextNativeService
         if (! $row) {
             throw new InvalidArgumentException('INDUSTRY_GROUP_NOT_FOUND: Auto Group proposal not found.');
         }
+        if ((int) $row->actor_id !== $actorId) {
+            throw new RuntimeException('INDUSTRY_GROUP_FORBIDDEN: Proposal belongs to another Manager.', 403);
+        }
         if ((string) $row->status === 'confirmed') {
             throw new InvalidArgumentException('INDUSTRY_GROUP_ALREADY_CONFIRMED: Proposal already confirmed.');
         }
         $proposal = $this->normalizeProposal(json_decode((string) $row->proposal_json, true) ?: []);
         $allowed = array_fill_keys(array_map('intval', $allowedSiteIds), true);
+        $ownerId = $this->accountOwnerIdForSites($allowedSiteIds);
         $bound = [];
         $pendingCreate = [];
 
@@ -285,12 +303,15 @@ final class IndustryContextNativeService
             ));
             $action = (string) ($group['key_action'] ?? 'reuse');
             $key = (string) ($group['key'] ?? '');
-            if ($action === 'reuse' || ($action === 'create' && $this->manager->active($key, IndustryContextProfile::TYPE_CORE) !== null)) {
+            $ownedActive = ($key !== '' && $ownerId > 0)
+                ? $this->manager->active($key, IndustryContextProfile::TYPE_CORE, $ownerId)
+                : null;
+            if ($action === 'reuse' || ($action === 'create' && $ownedActive !== null)) {
                 if ($key === '') {
                     throw new InvalidArgumentException('INDUSTRY_GROUP_KEY_REQUIRED: Reuse group needs industry key.');
                 }
-                if ($this->manager->active($key, IndustryContextProfile::TYPE_CORE) === null) {
-                    throw new InvalidArgumentException("INDUSTRY_CORE_MISSING: No active Core for key [{$key}].");
+                if ($ownedActive === null) {
+                    throw new InvalidArgumentException("INDUSTRY_CORE_MISSING: No active Core for key [{$key}] in this account.");
                 }
                 foreach ($siteIds as $siteId) {
                     $this->bindSite($siteId, $key);
@@ -360,7 +381,8 @@ final class IndustryContextNativeService
         if ($key === '') {
             throw new InvalidArgumentException('INDUSTRY_BINDING_REQUIRED: Bind website to an Industry Context first.');
         }
-        $active = $this->manager->active($key, IndustryContextProfile::TYPE_CORE);
+        $ownerId = $this->accountOwnerIdForSite($siteId);
+        $active = $ownerId > 0 ? $this->manager->active($key, IndustryContextProfile::TYPE_CORE, $ownerId) : null;
         if ($active === null) {
             throw new InvalidArgumentException("INDUSTRY_CORE_INACTIVE: Activate a Core revision for [{$key}] before confirming Step 0.");
         }
@@ -381,20 +403,32 @@ final class IndustryContextNativeService
         return $this->siteStatus($siteId) + ['actor_id' => $actorId];
     }
 
-    /** @return array<string, mixed> */
-    public function getWorkspace(string $key): array
+    /**
+     * @param  list<int>  $allowedSiteIds
+     * @return array<string, mixed>
+     */
+    public function getWorkspace(string $key, ?int $accountOwnerId = null, array $allowedSiteIds = []): array
     {
         $key = trim($key);
-        $core = $this->manager->active($key, IndustryContextProfile::TYPE_CORE)
-            ?? IndustryContextProfile::query()->where('key', $key)->where('type', IndustryContextProfile::TYPE_CORE)->orderByDesc('id')->first();
+        $accountOwnerId = $accountOwnerId !== null && $accountOwnerId > 0
+            ? $accountOwnerId
+            : $this->accountOwnerIdForSites($allowedSiteIds);
+        $this->assertCanAccessIndustryKey($key, $accountOwnerId, $allowedSiteIds);
+        $core = $this->manager->active($key, IndustryContextProfile::TYPE_CORE, $accountOwnerId)
+            ?? IndustryContextProfile::query()
+                ->where('key', $key)
+                ->where('type', IndustryContextProfile::TYPE_CORE)
+                ->where('account_owner_id', $accountOwnerId)
+                ->orderByDesc('id')
+                ->first();
         if ($core === null) {
             throw new InvalidArgumentException("INDUSTRY_NOT_FOUND: Industry Context [{$key}] not found.");
         }
         $branches = [];
         foreach ([IndustryContextProfile::TYPE_CORE, IndustryContextProfile::TYPE_DISCOVERY, IndustryContextProfile::TYPE_BREAKOUT, IndustryContextProfile::TYPE_MATCH] as $type) {
-            $revs = $this->manager->revisions($key, $type);
+            $revs = $this->manager->revisions($key, $type, $accountOwnerId);
             $branches[$type] = [
-                'active_id' => $this->manager->active($key, $type)?->getKey(),
+                'active_id' => $this->manager->active($key, $type, $accountOwnerId)?->getKey(),
                 'revisions' => $revs->map(function (IndustryContextProfile $p) use ($type): array {
                     return [
                         'id' => (int) $p->getKey(),
@@ -412,6 +446,7 @@ final class IndustryContextNativeService
         return [
             'key' => $key,
             'name' => (string) $core->name,
+            'account_owner_id' => $accountOwnerId,
             'branches' => $branches,
         ];
     }
@@ -422,8 +457,19 @@ final class IndustryContextNativeService
      * @param  array<string, mixed>  $context
      * @return array<string, mixed>
      */
-    public function persistGenerated(string $type, string $key, string $name, array $context, ?string $expiryPreset = null, mixed $expiresAtCustom = null, bool $activate = false): array
-    {
+    public function persistGenerated(
+        string $type,
+        string $key,
+        string $name,
+        array $context,
+        ?string $expiryPreset = null,
+        mixed $expiresAtCustom = null,
+        bool $activate = false,
+        ?int $accountOwnerId = null,
+    ): array {
+        if ($accountOwnerId === null || $accountOwnerId <= 0) {
+            throw new InvalidArgumentException('INDUSTRY_OWNER_REQUIRED: account_owner_id is required to persist Industry Context.');
+        }
         $type = trim($type);
         $key = trim($key) !== '' ? trim($key) : Str::slug($name);
         $expiresAt = IndustryContextExpiry::resolve(
@@ -433,19 +479,28 @@ final class IndustryContextNativeService
 
         if ($type === IndustryContextProfile::TYPE_CORE) {
             IndustryContextSchema::assertValid($context);
-            $existing = IndustryContextProfile::query()->where('key', $key)->where('type', IndustryContextProfile::TYPE_CORE)->exists();
+            $existing = IndustryContextProfile::query()
+                ->where('key', $key)
+                ->where('type', IndustryContextProfile::TYPE_CORE)
+                ->where('account_owner_id', $accountOwnerId)
+                ->exists();
             $profile = $existing
                 ? $this->manager->createRevision(
-                    $this->manager->active($key, IndustryContextProfile::TYPE_CORE)
-                        ?? IndustryContextProfile::query()->where('key', $key)->where('type', IndustryContextProfile::TYPE_CORE)->orderByDesc('id')->firstOrFail(),
+                    $this->manager->active($key, IndustryContextProfile::TYPE_CORE, $accountOwnerId)
+                        ?? IndustryContextProfile::query()
+                            ->where('key', $key)
+                            ->where('type', IndustryContextProfile::TYPE_CORE)
+                            ->where('account_owner_id', $accountOwnerId)
+                            ->orderByDesc('id')
+                            ->firstOrFail(),
                     $context,
                     $name,
                     $expiresAt,
                 )
-                : $this->manager->createInitial($key, $name, $context, $expiresAt);
+                : $this->manager->createInitial($key, $name, $context, $expiresAt, $accountOwnerId);
         } else {
             IndustryAuxiliarySchema::validatedOutput($type, $context);
-            $profile = $this->manager->createAuxiliaryRevision($key, $type, $context, $expiresAt);
+            $profile = $this->manager->createAuxiliaryRevision($key, $type, $context, $expiresAt, $accountOwnerId);
         }
 
         if ($activate) {
@@ -457,14 +512,18 @@ final class IndustryContextNativeService
             'type' => $profile->type,
             'revision_id' => (int) $profile->getKey(),
             'is_active' => (bool) $profile->is_active,
+            'account_owner_id' => (int) $profile->account_owner_id,
         ];
     }
 
-    public function activateRevision(int $revisionId): array
+    public function activateRevision(int $revisionId, ?int $accountOwnerId = null): array
     {
         $profile = IndustryContextProfile::query()->find($revisionId);
         if (! $profile instanceof IndustryContextProfile) {
             throw new InvalidArgumentException('INDUSTRY_REVISION_NOT_FOUND: Revision not found.');
+        }
+        if ($accountOwnerId === null || $accountOwnerId <= 0 || (int) $profile->account_owner_id !== $accountOwnerId) {
+            throw new RuntimeException('INDUSTRY_REVISION_FORBIDDEN: Revision belongs to another account.', 403);
         }
         $profile = $this->manager->activate($profile);
 
@@ -473,6 +532,7 @@ final class IndustryContextNativeService
             'type' => $profile->type,
             'revision_id' => (int) $profile->getKey(),
             'is_active' => true,
+            'account_owner_id' => (int) $profile->account_owner_id,
         ];
     }
 
@@ -481,13 +541,20 @@ final class IndustryContextNativeService
      *
      * @return array{prompt: string, type: string}
      */
-    public function compilePrompt(string $type, string $contextName, ?string $language = 'vi', ?string $market = null, ?string $notes = null, ?string $key = null): array
-    {
+    public function compilePrompt(
+        string $type,
+        string $contextName,
+        ?string $language = 'vi',
+        ?string $market = null,
+        ?string $notes = null,
+        ?string $key = null,
+        ?int $accountOwnerId = null,
+    ): array {
         $service = app(IndustryContextGenerationService::class);
         $core = null;
         if ($type !== IndustryContextProfile::TYPE_CORE) {
             $lookup = $key !== null && $key !== '' ? $key : Str::slug($contextName);
-            $active = $this->manager->active($lookup, IndustryContextProfile::TYPE_CORE);
+            $active = $this->manager->active($lookup, IndustryContextProfile::TYPE_CORE, $accountOwnerId);
             if ($active === null) {
                 throw new InvalidArgumentException('INDUSTRY_CORE_REQUIRED: Active Core required for auxiliary generation.');
             }
@@ -505,14 +572,23 @@ final class IndustryContextNativeService
      *
      * @return array<string, mixed>
      */
-    public function generate(string $type, string $contextName, ?string $language = 'vi', ?string $market = null, ?string $notes = null, ?string $key = null, bool $persist = false, bool $activate = false): array
-    {
+    public function generate(
+        string $type,
+        string $contextName,
+        ?string $language = 'vi',
+        ?string $market = null,
+        ?string $notes = null,
+        ?string $key = null,
+        bool $persist = false,
+        bool $activate = false,
+        ?int $accountOwnerId = null,
+    ): array {
         $service = app(IndustryContextGenerationService::class);
         $core = null;
         $name = trim($contextName);
         if ($type !== IndustryContextProfile::TYPE_CORE) {
             $lookup = $key !== null && trim($key) !== '' ? trim($key) : Str::slug($name);
-            $active = $this->manager->active($lookup, IndustryContextProfile::TYPE_CORE);
+            $active = $this->manager->active($lookup, IndustryContextProfile::TYPE_CORE, $accountOwnerId);
             if ($active === null) {
                 throw new InvalidArgumentException('INDUSTRY_CORE_REQUIRED: Active Core required for auxiliary generation.');
             }
@@ -523,7 +599,14 @@ final class IndustryContextNativeService
         $context = $service->generateForType($type, $name, $language, $market, $core, $notes);
         $out = ['type' => $type, 'context' => $context, 'persisted' => false];
         if ($persist) {
-            $saved = $this->persistGenerated($type, (string) ($key ?? Str::slug($name)), $name, $context, activate: $activate);
+            $saved = $this->persistGenerated(
+                $type,
+                (string) ($key ?? Str::slug($name)),
+                $name,
+                $context,
+                activate: $activate,
+                accountOwnerId: $accountOwnerId,
+            );
             $out = $out + $saved + ['persisted' => true];
         }
 
@@ -537,7 +620,8 @@ final class IndustryContextNativeService
         if ($key === '') {
             return ['available' => false, 'industry_context_key' => null];
         }
-        $core = $this->manager->active($key, IndustryContextProfile::TYPE_CORE);
+        $ownerId = $this->accountOwnerIdForSite($siteId);
+        $core = $ownerId > 0 ? $this->manager->active($key, IndustryContextProfile::TYPE_CORE, $ownerId) : null;
         if ($core === null) {
             return ['available' => false, 'industry_context_key' => $key, 'reason' => 'core_inactive'];
         }
@@ -547,9 +631,9 @@ final class IndustryContextNativeService
             'name' => $core->name,
             'core_revision_id' => (int) $core->getKey(),
             'core' => $compact ? $this->compactCore((array) $core->context_json) : $core->context_json,
-            'discovery' => $this->manager->active($key, IndustryContextProfile::TYPE_DISCOVERY)?->context_json,
-            'breakout' => $this->manager->active($key, IndustryContextProfile::TYPE_BREAKOUT)?->context_json,
-            'match' => $this->manager->active($key, IndustryContextProfile::TYPE_MATCH)?->context_json,
+            'discovery' => $this->manager->active($key, IndustryContextProfile::TYPE_DISCOVERY, $ownerId)?->context_json,
+            'breakout' => $this->manager->active($key, IndustryContextProfile::TYPE_BREAKOUT, $ownerId)?->context_json,
+            'match' => $this->manager->active($key, IndustryContextProfile::TYPE_MATCH, $ownerId)?->context_json,
             'step0' => $this->siteStatus($siteId),
         ];
 
@@ -578,6 +662,50 @@ final class IndustryContextNativeService
         $site = Site::query()->find($siteId);
 
         return $site instanceof Site ? trim((string) $site->getMeta('seo_industry_context_key')) : '';
+    }
+
+    private function accountOwnerIdForSite(int $siteId): int
+    {
+        $site = Site::query()->find($siteId);
+
+        return $site instanceof Site ? (int) $site->user_id : 0;
+    }
+
+    /** @param  list<int>  $siteIds */
+    private function accountOwnerIdForSites(array $siteIds): int
+    {
+        foreach ($siteIds as $siteId) {
+            $ownerId = $this->accountOwnerIdForSite((int) $siteId);
+            if ($ownerId > 0) {
+                return $ownerId;
+            }
+        }
+
+        return 0;
+    }
+
+    /**
+     * @param  list<int>  $allowedSiteIds
+     */
+    private function assertCanAccessIndustryKey(string $key, int $accountOwnerId, array $allowedSiteIds): void
+    {
+        if ($accountOwnerId <= 0) {
+            throw new RuntimeException('INDUSTRY_OWNER_REQUIRED: Missing account owner for Industry access.', 403);
+        }
+        $owned = IndustryContextProfile::query()
+            ->where('key', $key)
+            ->where('account_owner_id', $accountOwnerId)
+            ->exists();
+        if ($owned) {
+            return;
+        }
+        foreach ($allowedSiteIds as $siteId) {
+            if ($this->accountOwnerIdForSite((int) $siteId) === $accountOwnerId
+                && $this->bindingKey((int) $siteId) === $key) {
+                return;
+            }
+        }
+        throw new RuntimeException('INDUSTRY_FORBIDDEN: Industry Context is outside this account scope.', 403);
     }
 
     /**

@@ -492,6 +492,7 @@ final class NativeManagerFoundationWorkflowTest extends TestCase
         Schema::create('industry_context_profiles', function (Blueprint $table): void {
             $table->id();
             $table->string('key')->index();
+            $table->unsignedBigInteger('account_owner_id')->nullable()->index();
             $table->string('name');
             $table->string('type', 16)->default('core');
             $table->string('schema_version', 16)->default('1.0');
@@ -768,8 +769,9 @@ final class NativeManagerFoundationWorkflowTest extends TestCase
         foreach (array_diff(\App\IndustryContext\IndustryContextSchema::TOP_LEVEL_KEYS, ['schema_version', 'audiences', 'demand_drivers']) as $field) {
             $context[$field] = ['fixture' => null];
         }
-        if (! \App\Models\IndustryContextProfile::query()->where('key', $industryKey)->where('type', 'core')->where('is_active', true)->exists()) {
-            app(\App\IndustryContext\IndustryContextProfileManager::class)->createInitial($industryKey, 'Bags Industry', $context);
+        $ownerId = (int) $this->owner->id;
+        if (! \App\Models\IndustryContextProfile::query()->where('key', $industryKey)->where('account_owner_id', $ownerId)->where('type', 'core')->where('is_active', true)->exists()) {
+            app(\App\IndustryContext\IndustryContextProfileManager::class)->createInitial($industryKey, 'Bags Industry', $context, null, $ownerId);
         }
         $this->api($apiKey)->postJson($this->url('industry', 'bind-site'), [
             'site_id' => $siteId,
@@ -915,7 +917,7 @@ final class NativeManagerFoundationWorkflowTest extends TestCase
         foreach (array_diff(\App\IndustryContext\IndustryContextSchema::TOP_LEVEL_KEYS, ['schema_version', 'audiences', 'demand_drivers']) as $field) {
             $context[$field] = ['fixture' => null];
         }
-        app(\App\IndustryContext\IndustryContextProfileManager::class)->createInitial('bags', 'Bags Industry', $context);
+        app(\App\IndustryContext\IndustryContextProfileManager::class)->createInitial('bags', 'Bags Industry', $context, null, (int) $this->owner->id);
 
         $saved = $this->api($key)->postJson($this->url('industry', 'group-proposal-save'), [
             'proposal' => [
@@ -970,6 +972,7 @@ final class NativeManagerFoundationWorkflowTest extends TestCase
             'activate' => true,
         ])->assertOk();
         self::assertTrue($created->json('is_active'));
+        self::assertSame((int) $this->owner->id, (int) $created->json('account_owner_id'));
         $revId = (int) $created->json('revision_id');
 
         $context['identity'] = ['fixture' => 'updated'];
@@ -985,6 +988,59 @@ final class NativeManagerFoundationWorkflowTest extends TestCase
             'revision_id' => (int) $rev2->json('revision_id'),
         ])->assertOk()->assertJsonPath('is_active', true);
         self::assertFalse((bool) \App\Models\IndustryContextProfile::query()->find($revId)?->is_active);
+    }
+
+    public function test_industry_catalog_is_isolated_between_two_owners_with_same_key(): void
+    {
+        $context = array_fill_keys(\App\IndustryContext\IndustryContextSchema::TOP_LEVEL_KEYS, []);
+        $context['schema_version'] = '1.0';
+        foreach (array_diff(\App\IndustryContext\IndustryContextSchema::TOP_LEVEL_KEYS, ['schema_version', 'audiences', 'demand_drivers']) as $field) {
+            $context[$field] = ['fixture' => null];
+        }
+        $foreignOwner = User::query()->where('name', 'Foreign')->first() ?? $this->user('Foreign2', User::ROLE_OWNER);
+        $foreignManager = $this->user('ForeignMgr', User::ROLE_STAFF, (int) $foreignOwner->id);
+        $this->ranks[(int) $foreignManager->id] = User::SEO_ROLE_MANAGER;
+
+        $mgr = app(\App\IndustryContext\IndustryContextProfileManager::class);
+        $profileA = $mgr->createInitial('shared-bags', 'Owner A Bags', $context + ['identity' => ['owner' => 'A']], null, (int) $this->owner->id);
+        $profileB = $mgr->createInitial('shared-bags', 'Owner B Bags', $context + ['identity' => ['owner' => 'B']], null, (int) $foreignOwner->id);
+        self::assertNotSame($profileA->id, $profileB->id);
+
+        $keyA = $this->desktopKey($this->manager);
+        $ovA = $this->api($keyA)->getJson($this->url('industry', 'overview'))->assertOk();
+        $rowA = collect($ovA->json('industries') ?? [])->firstWhere('key', 'shared-bags');
+        self::assertNotNull($rowA);
+        self::assertSame('Owner A Bags', $rowA['name'] ?? null);
+        self::assertSame((int) $profileA->id, (int) ($rowA['core_revision_id'] ?? 0));
+
+        $wsA = $this->api($keyA)->getJson($this->url('industry', 'workspace', ['key' => 'shared-bags']))->assertOk();
+        self::assertSame('Owner A Bags', $wsA->json('name'));
+        self::assertSame((int) $this->owner->id, (int) $wsA->json('account_owner_id'));
+
+        $keyB = $this->desktopKey($foreignManager);
+        $ovB = $this->api($keyB)->getJson($this->url('industry', 'overview'))->assertOk();
+        $namesB = collect($ovB->json('industries') ?? [])->pluck('name')->all();
+        self::assertContains('Owner B Bags', $namesB);
+        self::assertNotContains('Owner A Bags', $namesB);
+
+        $wsB = $this->api($keyB)->getJson($this->url('industry', 'workspace', ['key' => 'shared-bags']))->assertOk();
+        self::assertSame('Owner B Bags', $wsB->json('name'));
+        self::assertSame((int) $foreignOwner->id, (int) $wsB->json('account_owner_id'));
+
+        // Owner B cannot activate Owner A's revision id.
+        $this->api($keyB)->postJson($this->url('industry', 'activate'), [
+            'revision_id' => (int) $profileA->id,
+        ])->assertStatus(403);
+
+        // Payload for Owner A site must never return Owner B context.
+        \App\Models\Site::query()->find(self::SITE)?->metas()->updateOrCreate(
+            ['meta_key' => 'seo_industry_context_key'],
+            ['meta_value' => 'shared-bags'],
+        );
+        $payload = $this->api($keyA)->getJson($this->url('industry', 'payload', ['site_id' => self::SITE]))->assertOk();
+        self::assertTrue($payload->json('available'));
+        self::assertSame('Owner A Bags', $payload->json('name'));
+        self::assertSame((int) $profileA->id, (int) $payload->json('core_revision_id'));
     }
 
     public function test_dictionary_keyword_ui_inventory_query_file_unchanged_smoke(): void
