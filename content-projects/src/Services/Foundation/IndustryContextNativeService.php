@@ -110,12 +110,15 @@ final class IndustryContextNativeService
             'bound_unconfirmed_sites' => $boundUnconfirmed,
             'bound_missing_core_sites' => $boundMissingCore,
             'step0_ready_sites' => $step0Ready,
+            'effective_site_ids' => $siteIds,
             'site_count' => count($siteIds),
             'unbound_count' => count($unbound),
             'bound_count' => count($siteIds) - count($unbound),
             'bound_unconfirmed_count' => count($boundUnconfirmed),
             'bound_missing_core_count' => count($boundMissingCore),
             'step0_ready_count' => count($step0Ready),
+            // Connection exclude/include only narrows account-owner sites; it never widens to other user_id.
+            'scope_note' => 'effective = account-owner sites ∩ connection rule (exclude removes listed ids; include may pin one site)',
         ];
     }
 
@@ -132,27 +135,36 @@ final class IndustryContextNativeService
             if ($siteId <= 0) {
                 continue;
             }
+            $site = Site::query()->find($siteId);
             try {
                 $ctx = $this->siteContext->compose($siteId);
             } catch (Throwable) {
                 $ctx = [];
             }
             $existing = $this->bindingKey($siteId);
+            $step0 = $this->siteStatus($siteId);
             $items[] = [
                 'site_id' => $siteId,
                 'site_ref' => 'site:'.$siteId,
-                'domain' => $ctx['identity']['domain'] ?? null,
+                // Always prefer live Site row so Auto Group still works when compose fails.
+                'domain' => $site?->domain ?? ($ctx['identity']['domain'] ?? null),
+                'status' => $site?->status,
                 'company' => $ctx['company'] ?? null,
                 'short_description' => $ctx['short_description'] ?? null,
                 'website_type' => $ctx['website_type'] ?? null,
                 'website_type_label' => $ctx['website_type_label'] ?? null,
                 'primary_language' => $ctx['primary_language'] ?? null,
                 'industry_context_key' => $existing !== '' ? $existing : ($ctx['identity']['industry_context_key'] ?? null),
+                // Stale meta key without active Core is invalid — Auto Group must still regroup these sites.
+                'binding_valid' => in_array(($step0['state'] ?? ''), ['confirmed', 'bound_unconfirmed'], true),
+                'binding_issue' => ($step0['state'] ?? '') === 'bound_missing_core'
+                    ? 'bound_missing_core'
+                    : (($step0['ready'] ?? false) ? null : ($step0['state'] ?? null)),
                 'important_pages_total' => (int) ($ctx['important_pages']['total'] ?? 0),
                 'domain_link_list_total' => (int) ($ctx['domain_link_list']['total'] ?? 0),
                 'verified_product_cat_total' => (int) ($ctx['verified_product_cats']['total'] ?? 0),
                 'topics_total' => (int) ($ctx['topics']['total'] ?? 0),
-                'step0' => $this->siteStatus($siteId),
+                'step0' => $step0,
             ];
         }
 
