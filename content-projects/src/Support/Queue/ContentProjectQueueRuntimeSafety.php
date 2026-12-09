@@ -5,7 +5,8 @@ declare(strict_types=1);
 namespace Omnichannel\Addons\ContentProjects\Support\Queue;
 
 /**
- * Pure read-only evaluator for Content Project queue vs database retry_after.
+ * Pure read-only evaluator for Content Project queue vs database retry_after
+ * and dedicated consumer evidence (cron/systemd snippets).
  * No DB/cache/queue mutation — safe for artisan diagnostics and unit tests.
  */
 final class ContentProjectQueueRuntimeSafety
@@ -20,6 +21,8 @@ final class ContentProjectQueueRuntimeSafety
 
     public const PRODUCTION_RETRY_AFTER_TARGET = 1200;
 
+    public const DEFAULT_CRON_PATH = '/etc/cron.d/seo-ops';
+
     /**
      * @param  array{
      *     queue_connection?: mixed,
@@ -28,7 +31,10 @@ final class ContentProjectQueueRuntimeSafety
      *     job_timeout?: mixed,
      *     job_tries?: mixed,
      *     job_unique_for?: mixed,
-     *     pcntl?: bool|null
+     *     pcntl?: bool|null,
+     *     dedicated_consumer_found?: bool|null,
+     *     shared_worker_includes_run_queue?: bool|null,
+     *     consumer_evidence_source?: string|null
      * }  $snapshot
      * @return array{
      *     safe: bool,
@@ -40,7 +46,9 @@ final class ContentProjectQueueRuntimeSafety
      *     job_tries: int,
      *     job_unique_for: int,
      *     retry_after: int|null,
-     *     pcntl: string
+     *     pcntl: string,
+     *     dedicated_consumer_found: bool|null,
+     *     shared_worker_includes_run_queue: bool|null
      * }
      */
     public static function evaluate(array $snapshot): array
@@ -93,6 +101,24 @@ final class ContentProjectQueueRuntimeSafety
             );
         }
 
+        $dedicated = array_key_exists('dedicated_consumer_found', $snapshot)
+            ? self::nullableBool($snapshot['dedicated_consumer_found'])
+            : null;
+        $sharedContamination = array_key_exists('shared_worker_includes_run_queue', $snapshot)
+            ? self::nullableBool($snapshot['shared_worker_includes_run_queue'])
+            : null;
+        $evidenceSource = trim((string) ($snapshot['consumer_evidence_source'] ?? ''));
+
+        if ($sharedContamination === true) {
+            $failures[] = 'shared/general worker includes Content Project run queue (must be dedicated only)';
+        }
+        if ($dedicated === false) {
+            $failures[] = 'dedicated consumer for Content Project run queue was not found';
+        }
+        if ($dedicated === null) {
+            $failures[] = 'dedicated consumer evidence could not be verified';
+        }
+
         $pcntlRaw = $snapshot['pcntl'] ?? null;
         $pcntlLabel = match (true) {
             $pcntlRaw === true => 'enabled',
@@ -110,11 +136,15 @@ final class ContentProjectQueueRuntimeSafety
             'Job uniqueFor: '.$jobUniqueForDisplay,
             'retry_after: '.($retryAfter ?? 'null'),
             'pcntl: '.$pcntlLabel,
+            'Dedicated consumer: '.self::triStateLabel($dedicated),
+            'Shared worker includes run queue: '.self::triStateLabel($sharedContamination),
+            'Consumer evidence: '.($evidenceSource !== '' ? $evidenceSource : '(none)'),
             '',
         ];
 
         if ($safe) {
             $lines[] = 'PASS retry_after is greater than job timeout';
+            $lines[] = 'PASS dedicated Content Project queue consumer is present';
         } else {
             $lines[] = 'FAIL unsafe queue runtime configuration';
             foreach ($failures as $failure) {
@@ -123,8 +153,7 @@ final class ContentProjectQueueRuntimeSafety
         }
 
         $lines[] = '';
-        $lines[] = 'aaPanel queue coverage cannot be verified from Laravel source.';
-        $lines[] = 'Expected dedicated worker queue: '.self::DEFAULT_RUN_QUEUE;
+        $lines[] = 'Expected dedicated worker queue: '.($runQueue !== '' ? $runQueue : self::DEFAULT_RUN_QUEUE);
 
         return [
             'safe' => $safe,
@@ -137,6 +166,74 @@ final class ContentProjectQueueRuntimeSafety
             'job_unique_for' => $jobUniqueForDisplay,
             'retry_after' => $retryAfter,
             'pcntl' => $pcntlLabel,
+            'dedicated_consumer_found' => $dedicated,
+            'shared_worker_includes_run_queue' => $sharedContamination,
+        ];
+    }
+
+    /**
+     * Parse cron/systemd unit text for dedicated vs contaminated queue:work consumers.
+     *
+     * @return array{
+     *     dedicated_consumer_found: bool,
+     *     shared_worker_includes_run_queue: bool,
+     *     dedicated_lines: list<string>,
+     *     contaminated_lines: list<string>
+     * }
+     */
+    public static function inspectConsumerText(string $text, string $runQueue): array
+    {
+        $runQueue = trim($runQueue);
+        $dedicatedLines = [];
+        $contaminatedLines = [];
+
+        if ($runQueue === '' || trim($text) === '') {
+            return [
+                'dedicated_consumer_found' => false,
+                'shared_worker_includes_run_queue' => false,
+                'dedicated_lines' => [],
+                'contaminated_lines' => [],
+            ];
+        }
+
+        foreach (preg_split("/\R/", $text) ?: [] as $rawLine) {
+            $line = trim((string) $rawLine);
+            if ($line === '' || str_starts_with($line, '#')) {
+                continue;
+            }
+            if (! str_contains($line, 'queue:work')) {
+                continue;
+            }
+            if (! preg_match('/--queue=([^\s]+)/', $line, $m)) {
+                continue;
+            }
+
+            $queues = array_values(array_filter(array_map(
+                static fn (string $q): string => trim($q),
+                explode(',', (string) $m[1]),
+            ), static fn (string $q): bool => $q !== ''));
+
+            if ($queues === []) {
+                continue;
+            }
+
+            $hasRun = in_array($runQueue, $queues, true);
+            if (! $hasRun) {
+                continue;
+            }
+
+            if (count($queues) === 1) {
+                $dedicatedLines[] = $line;
+            } else {
+                $contaminatedLines[] = $line;
+            }
+        }
+
+        return [
+            'dedicated_consumer_found' => $dedicatedLines !== [],
+            'shared_worker_includes_run_queue' => $contaminatedLines !== [],
+            'dedicated_lines' => $dedicatedLines,
+            'contaminated_lines' => $contaminatedLines,
         ];
     }
 
@@ -167,5 +264,26 @@ final class ContentProjectQueueRuntimeSafety
         }
 
         return null;
+    }
+
+    private static function nullableBool(mixed $value): ?bool
+    {
+        if ($value === null) {
+            return null;
+        }
+        if (is_bool($value)) {
+            return $value;
+        }
+
+        return null;
+    }
+
+    private static function triStateLabel(?bool $value): string
+    {
+        return match ($value) {
+            true => 'yes',
+            false => 'no',
+            null => 'unknown',
+        };
     }
 }

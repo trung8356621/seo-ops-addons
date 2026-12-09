@@ -175,6 +175,10 @@ final class ContentProjectRunLifecycleContractTest extends TestCase
         self::assertStringContainsString('ContentProjectDispatchQueuePayloadInspector', $engine);
         self::assertStringContainsString('SeoProjectRunItemStatus::Pending->value', $engine);
         self::assertStringContainsString('queue_payload_confirmed_missing', $engine);
+        self::assertStringContainsString('purgeUnreservedMatchingPayloads', $engine);
+        self::assertStringContainsString('hasReservedMatchingPayload', $engine);
+        self::assertStringContainsString('unclaimed_queue_payload_purged', $engine);
+        self::assertStringContainsString('unclaimedPastLease', $engine);
         // Confirmed death must NOT call dispatchNextArticle inside declareWorkerLost.
         $method = $this->methodBody($engine, 'declareWorkerLostIfConfirmed');
         self::assertStringNotContainsString('dispatchNextArticle', $method);

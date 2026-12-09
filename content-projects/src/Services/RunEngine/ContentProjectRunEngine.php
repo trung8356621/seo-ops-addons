@@ -1765,7 +1765,12 @@ final class ContentProjectRunEngine
             $blockers[] = 'no_active_dispatch';
         } else {
             $workerDeath = $ages !== null && ($ages['worker_death_expired'] ?? false);
-            if ($workerDeath && ($processing > 0 || $queuePayloadMissing)) {
+            $unclaimedPastLease = $workerDeath
+                && is_array($active)
+                && trim((string) ($active['claimed_at'] ?? '')) === '';
+            // Unclaimed + hard lease expired = dedicated worker never picked the job up.
+            // Treat like worker-lost even while the orphan queue row still exists.
+            if ($workerDeath && ($processing > 0 || $queuePayloadMissing || $unclaimedPastLease)) {
                 $eligible = true;
                 $recommended = 'declare_worker_lost';
             } else {
@@ -1822,7 +1827,7 @@ final class ContentProjectRunEngine
                 ],
                 'worker_lost' => [
                     'hard_lease_expired',
-                    'item_processing_or_pending_with_queue_payload_confirmed_missing',
+                    'item_processing_or_pending_with_queue_payload_confirmed_missing_or_unclaimed_past_lease',
                     'same_dispatch_token',
                     'run_non_terminal',
                 ],
@@ -1843,6 +1848,7 @@ final class ContentProjectRunEngine
                 'Normalize helper dùng status skipped (terminal-neutral).',
                 'Heartbeat stale + processing = warning only until hard worker-death lease expires.',
                 'WORKER_LOST does not auto-dispatch the next article.',
+                'Unclaimed active_dispatch past hard lease → WORKER_LOST (purge orphan seo-content-run job for that token only).',
             ],
         ];
     }
@@ -2153,14 +2159,7 @@ final class ContentProjectRunEngine
         ], true)) {
             return null;
         }
-        if (
-            $itemStatus === SeoProjectRunItemStatus::Pending->value
-            && ! app(ContentProjectDispatchQueuePayloadInspector::class)->isConfirmedMissing($active)
-        ) {
-            return null;
-        }
-
-        // Re-read reservation after item lock (no newer dispatch).
+        // Re-read reservation after item lock (no newer dispatch / concurrent claim).
         $locked->refresh();
         $settings = is_array($locked->settings) ? $locked->settings : [];
         $engineAgain = is_array($settings[self::SETTINGS_ENGINE_KEY] ?? null)
@@ -2172,6 +2171,38 @@ final class ContentProjectRunEngine
             || (int) ($activeAgain['run_item_id'] ?? 0) !== $runItemId
         ) {
             return null;
+        }
+
+        // Heartbeat/claim may have advanced under lock — re-evaluate hard lease.
+        $ages = $this->dispatchAges($activeAgain);
+        if (! ($ages['worker_death_expired'] ?? false)) {
+            return null;
+        }
+
+        if ($itemStatus === SeoProjectRunItemStatus::Pending->value) {
+            $inspector = app(ContentProjectDispatchQueuePayloadInspector::class);
+            // Use post-refresh active_dispatch so a concurrent worker claim is visible.
+            $unclaimed = trim((string) ($activeAgain['claimed_at'] ?? '')) === '';
+            if (! $inspector->isConfirmedMissing($activeAgain)) {
+                // Job still queued but never claimed past hard lease ⇒ dedicated worker absent.
+                // Purge only this token's unreserved row so hang cannot last forever / surprise-run later.
+                // Never purge when reserved_at is set (worker already claimed the row).
+                if (! $unclaimed || $inspector->hasReservedMatchingPayload($activeAgain)) {
+                    return null;
+                }
+                $purged = $inspector->purgeUnreservedMatchingPayloads($activeAgain);
+                if ($purged <= 0 || ! $inspector->isConfirmedMissing($activeAgain)) {
+                    return null;
+                }
+                RuntimeLogger::warning('content_project_run.unclaimed_queue_payload_purged', [
+                    'run_id' => (int) $locked->id,
+                    'run_item_id' => $runItemId,
+                    'task_id' => (int) ($activeAgain['task_id'] ?? 0),
+                    'purged' => $purged,
+                    'lease_age_seconds' => $ages['worker_death_age_seconds'] ?? null,
+                    'decision' => 'purge_unclaimed_past_hard_lease',
+                ]);
+            }
         }
 
         return [

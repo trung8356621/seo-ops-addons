@@ -26,6 +26,7 @@ final class ContentProjectDispatchQueuePayloadInspectorTest extends TestCase
             $table->id();
             $table->string('queue');
             $table->longText('payload');
+            $table->unsignedInteger('reserved_at')->nullable();
         });
     }
 
@@ -61,6 +62,43 @@ final class ContentProjectDispatchQueuePayloadInspectorTest extends TestCase
         self::assertFalse($this->inspector()->isConfirmedMissing([]));
         Schema::drop($this->table);
         self::assertFalse($this->inspector()->isConfirmedMissing(['token' => 'unknown']));
+    }
+
+    public function test_purge_deletes_only_unreserved_matching_token_on_run_queue(): void
+    {
+        DB::table($this->table)->insert([
+            ['queue' => 'seo-content-run', 'payload' => '{"dispatchToken":"tok-a"}', 'reserved_at' => null],
+            ['queue' => 'seo-content-run', 'payload' => '{"dispatchToken":"tok-a"}', 'reserved_at' => 123],
+            ['queue' => 'seo-content-run', 'payload' => '{"dispatchToken":"tok-b"}', 'reserved_at' => null],
+            ['queue' => 'default', 'payload' => '{"dispatchToken":"tok-a"}', 'reserved_at' => null],
+        ]);
+
+        // Concurrent claim present ⇒ refuse purge entirely (do not delete sibling unreserved).
+        self::assertTrue($this->inspector()->hasReservedMatchingPayload(['token' => 'tok-a']));
+        self::assertSame(0, $this->inspector()->purgeUnreservedMatchingPayloads(['token' => 'tok-a']));
+        self::assertSame(4, DB::table($this->table)->count());
+
+        // Remove reserved claim — unreserved tok-a can be purged; reserved default queue untouched.
+        DB::table($this->table)->whereNotNull('reserved_at')->delete();
+        $purged = $this->inspector()->purgeUnreservedMatchingPayloads(['token' => 'tok-a']);
+        self::assertSame(1, $purged);
+        self::assertSame(2, DB::table($this->table)->count());
+        self::assertTrue($this->inspector()->isConfirmedMissing(['token' => 'tok-a']));
+        self::assertFalse($this->inspector()->isConfirmedMissing(['token' => 'tok-b']));
+    }
+
+    public function test_purge_refuses_when_worker_has_reserved_matching_job(): void
+    {
+        DB::table($this->table)->insert([
+            'queue' => 'seo-content-run',
+            'payload' => '{"dispatchToken":"tok-live"}',
+            'reserved_at' => time(),
+        ]);
+
+        self::assertTrue($this->inspector()->hasReservedMatchingPayload(['token' => 'tok-live']));
+        self::assertSame(0, $this->inspector()->purgeUnreservedMatchingPayloads(['token' => 'tok-live']));
+        self::assertSame(1, DB::table($this->table)->count());
+        self::assertFalse($this->inspector()->isConfirmedMissing(['token' => 'tok-live']));
     }
 
     private function inspector(): ContentProjectDispatchQueuePayloadInspector
