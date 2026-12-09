@@ -32,7 +32,7 @@ final class ContentPlanningWorkflowProvider implements ExternalAgentManagerWorkf
 
     public function workflows(): array
     {
-        return ['content-plans', 'quarantine', 'link-pool', 'seo-audit', 'plan-v2', 'topic-groups', 'generation', 'foundation'];
+        return ['content-plans', 'quarantine', 'link-pool', 'seo-audit', 'plan-v2', 'topic-groups', 'generation', 'foundation', 'industry'];
     }
 
     public function handle(string $workflow, string $action, string $method, array $input, ExternalAgentManagerActor $actor): array
@@ -63,6 +63,11 @@ final class ContentPlanningWorkflowProvider implements ExternalAgentManagerWorkf
             'foundation.direction' => true, 'foundation.ratio' => true, 'foundation.link-apply' => true, 'foundation.link-sync' => true,
             'foundation.site-context' => false, 'foundation.topic-proposals' => false, 'foundation.synthesize' => true,
             'foundation.orientation-save' => true, 'foundation.orientation-confirm' => true,
+            'industry.overview' => false, 'industry.site-summaries' => false, 'industry.workspace' => false,
+            'industry.group-proposal' => false, 'industry.site-status' => false, 'industry.payload' => false,
+            'industry.group-proposal-save' => true, 'industry.group-proposal-confirm' => true,
+            'industry.bind-site' => true, 'industry.confirm-site' => true, 'industry.persist' => true,
+            'industry.activate' => true, 'industry.compile-prompt' => true, 'industry.generate' => true,
             'plan-v2.quick-fix-start' => true, 'plan-v2.quick-fix-status' => false, 'plan-v2.quick-fix-retry' => true, 'plan-v2.quick-fix-cancel' => true,
         ];
         if (! array_key_exists($key, $routes)) {
@@ -74,7 +79,14 @@ final class ContentPlanningWorkflowProvider implements ExternalAgentManagerWorkf
 
         $siteIds = $actor->siteIds;
         $siteId = $this->siteId($input);
-        $needsSite = ! in_array($key, ['content-plans.list', 'content-plans.show', 'content-plans.ideas', 'content-plans.edit', 'content-plans.exclude', 'content-plans.include', 'content-plans.quarantine', 'content-plans.cancel', 'content-plans.publish', 'content-plans.writers', 'quarantine.list', 'link-pool.match-plan', 'seo-audit.overview', 'seo-audit.drafts', 'seo-audit.edit', 'seo-audit.review', 'seo-audit.remove', 'seo-audit.publish', 'seo-audit.publish-preview', 'plan-v2.quick-fix-status', 'plan-v2.quick-fix-retry', 'plan-v2.quick-fix-cancel'], true);
+        $needsSite = ! in_array($key, [
+            'content-plans.list', 'content-plans.show', 'content-plans.ideas', 'content-plans.edit', 'content-plans.exclude', 'content-plans.include', 'content-plans.quarantine', 'content-plans.cancel', 'content-plans.publish', 'content-plans.writers',
+            'quarantine.list', 'link-pool.match-plan',
+            'seo-audit.overview', 'seo-audit.drafts', 'seo-audit.edit', 'seo-audit.review', 'seo-audit.remove', 'seo-audit.publish', 'seo-audit.publish-preview',
+            'plan-v2.quick-fix-status', 'plan-v2.quick-fix-retry', 'plan-v2.quick-fix-cancel',
+            'industry.overview', 'industry.site-summaries', 'industry.workspace', 'industry.group-proposal',
+            'industry.group-proposal-save', 'industry.group-proposal-confirm', 'industry.persist', 'industry.activate', 'industry.compile-prompt', 'industry.generate',
+        ], true);
         if ($siteId !== null && ! in_array($siteId, $siteIds, true)) {
             return $this->error(403, 'external_agent_site_scope_denied', 'Requested site is outside this connection scope.');
         }
@@ -95,6 +107,9 @@ final class ContentPlanningWorkflowProvider implements ExternalAgentManagerWorkf
 
         if (str_starts_with($key, 'foundation.')) {
             return $this->foundation($action, $input, $actor, (int) $siteId);
+        }
+        if (str_starts_with($key, 'industry.')) {
+            return $this->industry($action, $input, $actor, $siteId);
         }
         // V0.6 Unlock Gate (D-127): growth workflows need a website whose Keyword Foundation is ready.
         if (in_array($key, ['content-plans.create', 'plan-v2.context', 'plan-v2.apply'], true) && $siteId !== null
@@ -246,6 +261,76 @@ final class ContentPlanningWorkflowProvider implements ExternalAgentManagerWorkf
             $code = (int) $e->getCode();
 
             return $this->error(in_array($code, [403, 404, 409, 422, 423], true) ? $code : 409, preg_match('/^([A-Z_]{6,}):/', $msg, $m) === 1 ? strtolower($m[1]) : 'foundation_refused', $msg);
+        }
+    }
+
+    /**
+     * @param  array<string, mixed>  $input
+     * @return array{status: int, body: array<string, mixed>}
+     */
+    private function industry(string $action, array $input, ExternalAgentManagerActor $actor, ?int $siteId): array
+    {
+        $svc = app(\Omnichannel\Addons\ContentProjects\Services\Foundation\IndustryContextNativeService::class);
+        $scopeSites = array_map('intval', $actor->siteIds);
+        try {
+            return match ($action) {
+                'overview' => $this->ok($svc->overview($scopeSites)),
+                'site-summaries' => $this->ok($svc->siteSummaries(
+                    isset($input['site_ids']) && is_array($input['site_ids'])
+                        ? array_values(array_intersect(array_map('intval', $input['site_ids']), $scopeSites))
+                        : $scopeSites
+                )),
+                'workspace' => $this->ok($svc->getWorkspace((string) ($input['key'] ?? ''))),
+                'group-proposal' => $this->ok(['latest' => $svc->latestGroupProposal()]),
+                'site-status' => $this->ok($svc->siteStatus((int) $siteId)),
+                'payload' => $this->ok($svc->payloadForSite((int) $siteId, ($input['compact'] ?? false) === true)),
+                'group-proposal-save' => $this->ok($svc->saveGroupProposal((array) ($input['proposal'] ?? $input), $actor->userId)),
+                'group-proposal-confirm' => $this->ok($svc->confirmGroupProposal((int) ($input['proposal_id'] ?? 0), $actor->userId, $scopeSites)),
+                'bind-site' => $this->ok((static function () use ($svc, $siteId, $input): array {
+                    $svc->bindSite((int) $siteId, (string) ($input['key'] ?? ''));
+
+                    return $svc->siteStatus((int) $siteId);
+                })()),
+                'confirm-site' => $this->ok($svc->confirmSite((int) $siteId, $actor->userId)),
+                'persist' => $this->ok($svc->persistGenerated(
+                    (string) ($input['type'] ?? 'core'),
+                    (string) ($input['key'] ?? ''),
+                    (string) ($input['name'] ?? ''),
+                    (array) ($input['context'] ?? []),
+                    isset($input['expiry_preset']) ? (string) $input['expiry_preset'] : null,
+                    $input['expires_at_custom'] ?? null,
+                    ($input['activate'] ?? false) === true,
+                )),
+                'activate' => $this->ok($svc->activateRevision((int) ($input['revision_id'] ?? 0))),
+                'compile-prompt' => $this->ok($svc->compilePrompt(
+                    (string) ($input['type'] ?? 'core'),
+                    (string) ($input['name'] ?? $input['context_name'] ?? ''),
+                    isset($input['language']) ? (string) $input['language'] : 'vi',
+                    isset($input['market']) ? (string) $input['market'] : null,
+                    isset($input['notes']) ? (string) $input['notes'] : null,
+                    isset($input['key']) ? (string) $input['key'] : null,
+                )),
+                'generate' => $this->ok($svc->generate(
+                    (string) ($input['type'] ?? 'core'),
+                    (string) ($input['name'] ?? $input['context_name'] ?? ''),
+                    isset($input['language']) ? (string) $input['language'] : 'vi',
+                    isset($input['market']) ? (string) $input['market'] : null,
+                    isset($input['notes']) ? (string) $input['notes'] : null,
+                    isset($input['key']) ? (string) $input['key'] : null,
+                    ($input['persist'] ?? false) === true,
+                    ($input['activate'] ?? false) === true,
+                )),
+                default => $this->error(404, 'unknown_action', 'Unknown industry action.'),
+            };
+        } catch (\InvalidArgumentException $e) {
+            $msg = $e->getMessage();
+
+            return $this->error(422, preg_match('/^([A-Z_]{6,}):/', $msg, $m) === 1 ? strtolower($m[1]) : 'validation_failed', $msg);
+        } catch (\RuntimeException $e) {
+            $msg = $e->getMessage();
+            $code = (int) $e->getCode();
+
+            return $this->error(in_array($code, [403, 404, 409, 422, 423], true) ? $code : 409, preg_match('/^([A-Z_]{6,}):/', $msg, $m) === 1 ? strtolower($m[1]) : 'industry_refused', $msg);
         }
     }
 

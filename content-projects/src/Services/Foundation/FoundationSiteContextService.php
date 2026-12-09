@@ -65,6 +65,7 @@ final class FoundationSiteContextService
         $typeLabel = DomainListPresentation::websiteTypeLabel($websiteType);
         $distribution = is_array($knowledge['content_distribution'] ?? null) ? $knowledge['content_distribution'] : null;
         $langVariants = $primaryLanguage !== '' ? KeywordWorkspaceLanguageScope::variantsForCode($primaryLanguage) : null;
+        $industryContext = $this->composeIndustryContext($siteId);
 
         $important = $this->resolveImportantPages($knowledge, $site, $websiteType, $discovery);
         $domainLinks = $this->composeDomainLinkList($raw);
@@ -94,6 +95,7 @@ final class FoundationSiteContextService
             'company' => $company,
             'short_description' => $shortDescription,
             'industry' => $industryKey !== '' ? $industryKey : ($typeLabel ?: null),
+            'industry_context' => $industryContext,
             'products_services' => null,
             'primary_language' => $primaryLanguage !== '' ? $primaryLanguage : null,
             'discovery_strategy' => $discovery !== '' ? $discovery : null,
@@ -129,8 +131,19 @@ final class FoundationSiteContextService
                 'Important Pages (root product_cat) do not represent the full SEO structure.',
                 'Agent analysis must use domain_link_list.items, verified_product_cats.items and topics.items in full; preview_* fields are UI-only.',
                 'Do not infer industry from anchor-text density.',
+                'Industry Context (industry_context.core) is shared industry knowledge; do not treat it as a hard topic whitelist.',
             ],
         ];
+    }
+
+    /** @return array<string, mixed> */
+    private function composeIndustryContext(int $siteId): array
+    {
+        try {
+            return app(IndustryContextNativeService::class)->payloadForSite($siteId, compact: false);
+        } catch (Throwable) {
+            return ['available' => false, 'industry_context_key' => null, 'reason' => 'unavailable'];
+        }
     }
 
     private function isCatalogSite(string $websiteType, string $discovery): bool

@@ -8,6 +8,7 @@ use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Schema;
 use Illuminate\Support\Str;
 use InvalidArgumentException;
+use Throwable;
 use Omnichannel\Addons\ContentProjects\Models\SeoContentQuarantine;
 use Omnichannel\Addons\ContentProjects\Services\ContentPlanning\ContentQuarantineService;
 use Omnichannel\Addons\ContentProjects\Services\PlanV2\PlanV2ApplyService;
@@ -131,11 +132,15 @@ final class SiteFoundationService
         $growthOpportunities = $row && isset($row->growth_opportunities) && $row->growth_opportunities
             ? (json_decode((string) $row->growth_opportunities, true) ?: null)
             : null;
+        $industry = $this->industryStatus($siteId);
+        if (! ($industry['ready'] ?? false) && ! $orientationConfirmed) {
+            $reasons[] = 'industry_context_required';
+        }
 
         return [
             'site_ref' => 'site:'.$siteId,
             'state' => $row ? (string) $row->state : 'not_started',
-            'lifecycle' => $this->lifecyclePhase($row, $unlocked, $orientationConfirmed, $coverage, $active),
+            'lifecycle' => $this->lifecyclePhase($row, $unlocked, $orientationConfirmed, $coverage, $active, $industry['ready'] ?? false),
             'unlocked' => $unlocked,
             'gate' => self::gateEnabled(),
             'unlocked_at' => $row->unlocked_at ?? null,
@@ -143,12 +148,14 @@ final class SiteFoundationService
             'run_ref' => $row->run_ref ?? null,
             'coverage' => $coverage,
             'strategy' => ['active_version' => $active['version'] ?? null, 'draft_version' => $draft['version'] ?? null],
+            'industry_init' => $industry,
             'strategy_init' => [
                 'state' => $initState !== '' ? $initState : 'not_started',
                 'confirmed_version' => $confirmedVersion,
                 'confirmed_at' => $row->strategy_confirmed_at ?? null,
                 'audit_strategy_version' => $auditVersion,
                 'draft' => $orientationDraft,
+                'can_start_orientations' => (bool) ($industry['ready'] ?? false),
                 'can_start_keyword_audit' => $orientationConfirmed && ! $requiresReinit && ($auditVersion === null || $auditVersion === $confirmedVersion),
             ],
             'growth_opportunities' => $growthOpportunities,
@@ -1195,6 +1202,7 @@ final class SiteFoundationService
     public function saveOrientationDraft(int $siteId, array $draft, int $actorId): array
     {
         $this->assertReady();
+        $this->assertIndustryReady($siteId);
         $dirs = $this->normalizeOrientationDirections($draft['directions'] ?? []);
         if ($dirs === []) {
             throw new InvalidArgumentException('ORIENTATION_EMPTY: Cần ít nhất một Direction trong bản nháp định hướng.');
@@ -1227,6 +1235,7 @@ final class SiteFoundationService
     public function confirmOrientations(int $siteId, int $actorId, ?array $draftOverride = null): array
     {
         $this->assertReady();
+        $this->assertIndustryReady($siteId);
         $row = DB::connection(self::C)->table('seo_site_foundations')->where('site_id', $siteId)->first();
         $raw = $draftOverride ?? ($row && $row->orientation_draft ? (json_decode((string) $row->orientation_draft, true) ?: []) : []);
         $dirs = array_values(array_filter(
@@ -1256,9 +1265,12 @@ final class SiteFoundationService
         if ($profile === '') {
             $profile = 'Official Site Configuration (Step 1 orientation confirm).';
         }
+        $industryPayload = is_array($siteContext['industry_context'] ?? null) ? $siteContext['industry_context'] : [];
         $body = [
             'business_profile' => $profile,
             'industry' => (string) ($siteContext['industry'] ?? ($siteContext['identity']['industry_context_key'] ?? ($existingBody['industry'] ?? ''))),
+            'industry_context_key' => (string) ($siteContext['identity']['industry_context_key'] ?? ($industryPayload['industry_context_key'] ?? '')),
+            'industry_core_revision_id' => $industryPayload['core_revision_id'] ?? null,
             'products_services' => (string) ($siteContext['products_services'] ?? ($existingBody['products_services'] ?? '')),
             'audiences' => (string) ($existingBody['audiences'] ?? ''),
             'goals' => (string) ($existingBody['goals'] ?? 'Định hướng phát triển đã xác nhận trước Keyword Audit (two-stage).'),
@@ -1288,7 +1300,12 @@ final class SiteFoundationService
         $saved = $this->strategies->saveDraft($siteId, [
             'body' => $body,
             'change_note' => 'Step 1 — xác nhận định hướng phát triển (two-stage)',
-            'provenance' => ['source' => 'strategy_orientation_confirm', 'actor_id' => $actorId],
+            'provenance' => [
+                'source' => 'strategy_orientation_confirm',
+                'actor_id' => $actorId,
+                'industry_context_key' => $body['industry_context_key'] !== '' ? $body['industry_context_key'] : null,
+                'industry_core_revision_id' => $body['industry_core_revision_id'],
+            ],
         ], $actorId);
         $active = $this->strategies->activate($siteId, (int) $saved['version'], $actorId);
         $prevRun = $row && $row->run_ref ? (string) $row->run_ref : null;
@@ -1363,15 +1380,21 @@ final class SiteFoundationService
      * @param  array<string, mixed>|null  $coverage
      * @param  array<string, mixed>|null  $active
      */
-    private function lifecyclePhase(?object $row, bool $unlocked, bool $orientationConfirmed, ?array $coverage, ?array $active): string
+    private function lifecyclePhase(?object $row, bool $unlocked, bool $orientationConfirmed, ?array $coverage, ?array $active, bool $industryReady = false): string
     {
         if ($unlocked) {
             return 'growth_ready';
         }
+        if (! $industryReady && ! $orientationConfirmed) {
+            return 'awaiting_industry';
+        }
         if (! $row) {
-            return 'not_started';
+            return $industryReady ? 'industry_confirmed' : 'not_started';
         }
         $init = trim((string) ($row->strategy_init_state ?? ''));
+        if (($init === '' || $init === 'not_started') && $industryReady) {
+            return 'industry_confirmed';
+        }
         if ($init === '' || $init === 'not_started') {
             return 'not_started';
         }
@@ -1392,6 +1415,26 @@ final class SiteFoundationService
         }
 
         return $active ? 'orientation_confirmed' : 'not_started';
+    }
+
+    /** @return array<string, mixed> */
+    private function industryStatus(int $siteId): array
+    {
+        try {
+            return app(IndustryContextNativeService::class)->siteStatus($siteId);
+        } catch (Throwable) {
+            return [
+                'state' => 'unavailable',
+                'ready' => false,
+                'can_start_strategy' => false,
+                'reasons' => ['industry_status_unavailable'],
+            ];
+        }
+    }
+
+    private function assertIndustryReady(int $siteId): void
+    {
+        app(IndustryContextNativeService::class)->assertReadyForStrategy($siteId);
     }
 
     /**

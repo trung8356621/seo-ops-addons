@@ -23,17 +23,17 @@ final class AgentCapabilityCatalog
             'links.internal' => self::capability('Internal Links', 'Internal link inventory and relationships.', true, 'direct', false, 'SeoAccessBusinessModulesComposer::links(internal)', ['internal_links']),
             'links.external' => self::capability('External Links', 'External and managed cross-site link inventory.', true, 'direct', false, 'SeoAccessBusinessModulesComposer::links(external)', ['external_links']),
             'site.network' => self::capability('Site Network', 'Directional relationships across accessible managed sites.', true, 'direct', false, 'SiteNetworkReadModel', [], 'not_connected'),
-            'industry.core' => self::capability('Industry Core', 'Full industry and business context for deep planning.', true, 'direct', false, 'IndustryContextProfile', [], 'not_connected'),
+            'industry.core' => self::capability('Industry Core', 'Full industry and business context for deep planning.', true, 'direct', false, 'IndustryContextNativeService::payloadForSite', ['industry'], 'available'),
             'gsc.performance' => self::capability('GSC Performance', 'Google Search Console performance for the requested period.', true, 'tool', false, 'RetrievalExecutor -> SeoAccessGscComposer::compose', ['gsc']),
             'content_projects.read' => self::capability('Content Projects Read', 'Planning, project state, and draft workflow information.', true, 'tool', false, 'ContentProjectAgentReadService', ['content_projects']),
             'seo_audit.worst_articles' => self::capability('SEO Audit – Worst Articles', 'Find a group of poor SEO article candidates for optimization planning.', true, 'tool', false, 'SeoAuditAgentReadService::listArticles', ['articles']),
             'seo_audit.improve' => self::capability('SEO Audit – Improve Article', 'Start the supported SEO Audit or Draft improvement workflow.', true, 'tool', false, 'not_connected', ['articles'], 'not_connected'),
             'seo_audit.publish' => self::capability('SEO Audit – Publish Article', 'Start the supported SEO Audit or Draft publishing workflow.', true, 'tool', false, 'not_connected', ['articles'], 'not_connected'),
-            'industry.core_small' => self::capability('Industry Core Small', 'Compact companion industry context.', false, 'companion', false, 'IndustryContextProfile', []),
-            'industry.discovery' => self::capability('Industry Discovery', '', false, 'internal', false, 'IndustryContextGenerationService::discovery', []),
-            'industry.breakout' => self::capability('Industry Breakout', '', false, 'internal', false, 'IndustryContextGenerationService::breakout', []),
+            'industry.core_small' => self::capability('Industry Core Small', 'Compact companion industry context.', false, 'companion', false, 'IndustryContextNativeService::payloadForSite(compact)', ['industry'], 'available'),
+            'industry.discovery' => self::capability('Industry Discovery', 'Discovery / Knowledge & Search branch of Industry Context.', false, 'direct', false, 'IndustryContextNativeService::workspace.discovery', ['industry'], 'available'),
+            'industry.breakout' => self::capability('Industry Breakout', 'Lifestyle & Usage branch of Industry Context.', false, 'direct', false, 'IndustryContextNativeService::workspace.breakout', ['industry'], 'available'),
             'seo.router' => self::capability('SEO Router', '', false, 'internal', false, 'Agent routing stage', []),
-            'industry.match' => self::capability('Industry Match', '', false, 'internal', false, 'IndustryMatchRuntime', []),
+            'industry.match' => self::capability('Industry Match', 'Match & Research taxonomy for keyword evidence.', false, 'direct', false, 'IndustryContextNativeService::workspace.match', ['industry'], 'available'),
         ] + self::$registered;
     }
 

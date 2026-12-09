@@ -73,7 +73,70 @@ final class ContentProjectsServiceProvider extends ServiceProvider
 
     public function boot(): void
     {
-        // Routes/migrations attach as extraction progresses.
+        if (class_exists(\Omnichannel\Addons\AgentRuntime\Integration\AgentOperationHandlerRegistry::class)) {
+            $this->app->afterResolving(
+                \Omnichannel\Addons\AgentRuntime\Integration\AgentOperationHandlerRegistry::class,
+                static function (\Omnichannel\Addons\AgentRuntime\Integration\AgentOperationHandlerRegistry $registry, $app): void {
+                    $register = static function (string $key, bool $compact = false) use ($registry, $app): void {
+                        if ($registry->canDispatch($key)) {
+                            return;
+                        }
+                        $registry->register($key, static function (array $payload) use ($app, $key, $compact): \Omnichannel\Addons\AgentRuntime\Response\AgentResponse {
+                            $scope = $payload['scope'] ?? null;
+                            $siteId = is_object($scope) && isset($scope->siteId) ? (int) $scope->siteId : 0;
+                            if ($siteId <= 0) {
+                                return new \Omnichannel\Addons\AgentRuntime\Response\AgentResponse(
+                                    'Chọn website trước khi đọc Industry Context.',
+                                    [],
+                                    [],
+                                    [],
+                                    ['capability' => $key, 'available' => false],
+                                );
+                            }
+                            $svc = $app->make(\Omnichannel\Addons\ContentProjects\Services\Foundation\IndustryContextNativeService::class);
+                            $data = $key === 'industry.core' || $key === 'industry.core_small'
+                                ? $svc->payloadForSite($siteId, $compact || $key === 'industry.core_small')
+                                : (static function () use ($svc, $siteId, $key): array {
+                                    $status = $svc->siteStatus($siteId);
+                                    $k = (string) ($status['industry_context_key'] ?? '');
+                                    if ($k === '') {
+                                        return ['available' => false, 'reason' => 'unbound'];
+                                    }
+                                    $ws = $svc->getWorkspace($k);
+                                    $branch = match ($key) {
+                                        'industry.discovery' => 'discovery',
+                                        'industry.breakout' => 'breakout',
+                                        'industry.match' => 'match',
+                                        default => 'core',
+                                    };
+
+                                    return [
+                                        'available' => true,
+                                        'industry_context_key' => $k,
+                                        'branch' => $branch,
+                                        'active' => $ws['branches'][$branch]['revisions'][0] ?? null,
+                                    ];
+                                })();
+
+                            $label = (string) ($data['name'] ?? $data['industry_context_key'] ?? 'Industry Context');
+
+                            return new \Omnichannel\Addons\AgentRuntime\Response\AgentResponse(
+                                ($data['available'] ?? false) ? 'Industry Context: '.$label : 'Website chưa có Industry Context sẵn sàng.',
+                                [],
+                                [],
+                                [['type' => 'industry_context', 'key' => $data['industry_context_key'] ?? null]],
+                                ['capability' => $key] + $data,
+                            );
+                        });
+                    };
+                    $register('industry.core', false);
+                    $register('industry.core_small', true);
+                    $register('industry.discovery');
+                    $register('industry.breakout');
+                    $register('industry.match');
+                },
+            );
+        }
     }
 
     private function registerWorkspaceCleanup(): void

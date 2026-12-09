@@ -61,6 +61,7 @@ final class NativeManagerFoundationWorkflowTest extends TestCase
     {
         parent::setUp();
         $this->withoutMiddleware(EnsureApplicationInstalled::class);
+        \Illuminate\Support\Facades\Config::set('database.core_connection', config('database.default'));
         $this->bootCoreSchema();
         $this->bootSeoSchema();
 
@@ -479,6 +480,28 @@ final class NativeManagerFoundationWorkflowTest extends TestCase
             $table->softDeletes();
             $table->timestamps();
         });
+        Schema::dropIfExists('site_meta');
+        Schema::create('site_meta', function (Blueprint $table): void {
+            $table->id();
+            $table->unsignedBigInteger('site_id');
+            $table->string('meta_key');
+            $table->text('meta_value')->nullable();
+            $table->timestamps();
+        });
+        Schema::dropIfExists('industry_context_profiles');
+        Schema::create('industry_context_profiles', function (Blueprint $table): void {
+            $table->id();
+            $table->string('key')->index();
+            $table->string('name');
+            $table->string('type', 16)->default('core');
+            $table->string('schema_version', 16)->default('1.0');
+            $table->json('context_json');
+            $table->unsignedBigInteger('source_core_id')->nullable();
+            $table->char('source_core_hash', 64)->nullable();
+            $table->boolean('is_active')->default(false)->index();
+            $table->timestamp('expires_at')->nullable();
+            $table->timestamps();
+        });
         Schema::create('external_agent_connections', function (Blueprint $table): void {
             $table->id();
             $table->unsignedBigInteger('user_id')->nullable();
@@ -734,11 +757,33 @@ final class NativeManagerFoundationWorkflowTest extends TestCase
         (require dirname(__DIR__, 2).'/database/migrations/2026_12_09_100000_create_native_manager_foundation_tables.php')->up();
         (require dirname(__DIR__, 2).'/database/migrations/2026_12_08_200000_foundation_rc2_methodology.php')->up();
         (require dirname(__DIR__, 2).'/database/migrations/2026_12_09_080000_foundation_two_stage.php')->up();
+        (require dirname(__DIR__, 2).'/database/migrations/2026_12_09_120000_foundation_industry_step0.php')->up();
+    }
+
+    /** Step 0: bind + Manager confirm Industry Context before Strategy orientations. */
+    private function confirmIndustry(string $apiKey, int $siteId = self::SITE, string $industryKey = 'bags'): void
+    {
+        $context = array_fill_keys(\App\IndustryContext\IndustryContextSchema::TOP_LEVEL_KEYS, []);
+        $context['schema_version'] = '1.0';
+        foreach (array_diff(\App\IndustryContext\IndustryContextSchema::TOP_LEVEL_KEYS, ['schema_version', 'audiences', 'demand_drivers']) as $field) {
+            $context[$field] = ['fixture' => null];
+        }
+        if (! \App\Models\IndustryContextProfile::query()->where('key', $industryKey)->where('type', 'core')->where('is_active', true)->exists()) {
+            app(\App\IndustryContext\IndustryContextProfileManager::class)->createInitial($industryKey, 'Bags Industry', $context);
+        }
+        $this->api($apiKey)->postJson($this->url('industry', 'bind-site'), [
+            'site_id' => $siteId,
+            'key' => $industryKey,
+        ])->assertOk();
+        $this->api($apiKey)->postJson($this->url('industry', 'confirm-site'), [
+            'site_id' => $siteId,
+        ])->assertOk()->assertJsonPath('ready', true);
     }
 
     /** Step 1 gate: confirm orientations (activates Master Strategy) before Keyword Audit start. */
     private function confirmOrientations(string $key, int $siteId = self::SITE): void
     {
+        $this->confirmIndustry($key, $siteId);
         $ideas = ['Idea 1', 'Idea 2', 'Idea 3', 'Idea 4', 'Idea 5'];
         $directions = [
             ['name' => 'Sản phẩm', 'goal' => 'Traffic', 'objective' => 'Traffic', 'audience' => 'B2C', 'content_scope' => 'SP', 'reason' => 'core', 'content_ideas' => $ideas, 'selected' => true],
@@ -838,6 +883,101 @@ final class NativeManagerFoundationWorkflowTest extends TestCase
         $topicId = DB::connection('omi_seo_ai')->table('seo_topics')->where('site_id', self::SITE)->where('name', $topicName)->value('id');
         self::assertNotNull($topicId);
         self::assertSame((int) $topicId, (int) DB::connection('omi_seo_ai')->table('seo_topic_keywords')->where('keyword_id', $kw)->value('topic_id'));
+    }
+
+    public function test_step0_blocks_orientation_until_industry_confirmed(): void
+    {
+        $key = $this->desktopKey($this->manager);
+        $ideas = ['Idea 1', 'Idea 2', 'Idea 3', 'Idea 4', 'Idea 5'];
+        $directions = [
+            ['name' => 'Sản phẩm', 'goal' => 'Traffic', 'objective' => 'Traffic', 'audience' => 'B2C', 'content_scope' => 'SP', 'reason' => 'core', 'content_ideas' => $ideas, 'selected' => true],
+        ];
+        $this->api($key)->postJson($this->url('foundation', 'orientation-save'), [
+            'site_id' => self::SITE,
+            'directions' => $directions,
+        ])->assertStatus(423)->assertJsonPath('error.code', 'industry_context_required');
+
+        $this->confirmIndustry($key);
+        $st = $this->api($key)->getJson($this->url('foundation', 'status', ['site_id' => self::SITE]))->assertOk();
+        self::assertTrue($st->json('industry_init.ready'));
+        self::assertTrue($st->json('strategy_init.can_start_orientations'));
+        $this->api($key)->postJson($this->url('foundation', 'orientation-save'), [
+            'site_id' => self::SITE,
+            'directions' => $directions,
+        ])->assertOk();
+    }
+
+    public function test_auto_group_proposal_does_not_bind_until_confirm_and_supports_multi_site_reuse(): void
+    {
+        $key = $this->desktopKey($this->manager);
+        $context = array_fill_keys(\App\IndustryContext\IndustryContextSchema::TOP_LEVEL_KEYS, []);
+        $context['schema_version'] = '1.0';
+        foreach (array_diff(\App\IndustryContext\IndustryContextSchema::TOP_LEVEL_KEYS, ['schema_version', 'audiences', 'demand_drivers']) as $field) {
+            $context[$field] = ['fixture' => null];
+        }
+        app(\App\IndustryContext\IndustryContextProfileManager::class)->createInitial('bags', 'Bags Industry', $context);
+
+        $saved = $this->api($key)->postJson($this->url('industry', 'group-proposal-save'), [
+            'proposal' => [
+                'groups' => [[
+                    'name' => 'Bags',
+                    'key' => 'bags',
+                    'key_action' => 'reuse',
+                    'site_ids' => [self::SITE, self::OTHER_SITE],
+                    'reasons' => ['Same product family'],
+                    'differences' => ['Different brands'],
+                ]],
+            ],
+        ])->assertOk();
+        self::assertFalse($saved->json('bound'));
+        self::assertSame('', (string) (\App\Models\Site::query()->find(self::SITE)?->getMeta('seo_industry_context_key') ?? ''));
+
+        $confirmed = $this->api($key)->postJson($this->url('industry', 'group-proposal-confirm'), [
+            'proposal_id' => (int) $saved->json('proposal_id'),
+        ])->assertOk();
+        self::assertCount(2, $confirmed->json('bound'));
+        self::assertSame('bags', (string) \App\Models\Site::query()->find(self::SITE)->getMeta('seo_industry_context_key'));
+        self::assertSame('bags', (string) \App\Models\Site::query()->find(self::OTHER_SITE)->getMeta('seo_industry_context_key'));
+        self::assertFalse($this->api($key)->getJson($this->url('industry', 'site-status', ['site_id' => self::SITE]))->json('ready'));
+
+        $this->api($key)->postJson($this->url('industry', 'confirm-site'), ['site_id' => self::SITE])->assertOk()->assertJsonPath('ready', true);
+        $payload = $this->api($key)->getJson($this->url('industry', 'payload', ['site_id' => self::SITE]))->assertOk();
+        self::assertTrue($payload->json('available'));
+        self::assertSame('bags', $payload->json('industry_context_key'));
+        self::assertIsArray($payload->json('core'));
+    }
+
+    public function test_industry_persist_and_activate_keeps_revision_lifecycle(): void
+    {
+        $key = $this->desktopKey($this->manager);
+        $context = array_fill_keys(\App\IndustryContext\IndustryContextSchema::TOP_LEVEL_KEYS, []);
+        $context['schema_version'] = '1.0';
+        foreach (array_diff(\App\IndustryContext\IndustryContextSchema::TOP_LEVEL_KEYS, ['schema_version', 'audiences', 'demand_drivers']) as $field) {
+            $context[$field] = ['fixture' => null];
+        }
+        $created = $this->api($key)->postJson($this->url('industry', 'persist'), [
+            'type' => 'core',
+            'key' => 'textile',
+            'name' => 'Textile',
+            'context' => $context,
+            'activate' => true,
+        ])->assertOk();
+        self::assertTrue($created->json('is_active'));
+        $revId = (int) $created->json('revision_id');
+
+        $context['identity'] = ['fixture' => 'updated'];
+        $rev2 = $this->api($key)->postJson($this->url('industry', 'persist'), [
+            'type' => 'core',
+            'key' => 'textile',
+            'name' => 'Textile',
+            'context' => $context,
+            'activate' => false,
+        ])->assertOk();
+        self::assertFalse($rev2->json('is_active'));
+        $this->api($key)->postJson($this->url('industry', 'activate'), [
+            'revision_id' => (int) $rev2->json('revision_id'),
+        ])->assertOk()->assertJsonPath('is_active', true);
+        self::assertFalse((bool) \App\Models\IndustryContextProfile::query()->find($revId)?->is_active);
     }
 
     public function test_dictionary_keyword_ui_inventory_query_file_unchanged_smoke(): void
