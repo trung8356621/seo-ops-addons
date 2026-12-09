@@ -945,6 +945,13 @@ final class NativeManagerFoundationWorkflowTest extends TestCase
         self::assertTrue($payload->json('available'));
         self::assertSame('bags', $payload->json('industry_context_key'));
         self::assertIsArray($payload->json('core'));
+
+        $ov = $this->api($key)->getJson($this->url('industry', 'overview'))->assertOk();
+        self::assertGreaterThanOrEqual(1, (int) $ov->json('bound_count'));
+        self::assertArrayHasKey('step0_ready_count', $ov->json());
+        self::assertArrayHasKey('bound_unconfirmed_count', $ov->json());
+        // OTHER_SITE is bound but not Manager-confirmed → not Step 0 ready.
+        self::assertFalse($this->api($key)->getJson($this->url('industry', 'site-status', ['site_id' => self::OTHER_SITE]))->json('ready'));
     }
 
     public function test_industry_persist_and_activate_keeps_revision_lifecycle(): void
