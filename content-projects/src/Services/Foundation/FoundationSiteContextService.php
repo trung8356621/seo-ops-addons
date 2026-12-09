@@ -5,6 +5,8 @@ declare(strict_types=1);
 namespace Omnichannel\Addons\ContentProjects\Services\Foundation;
 
 use App\Models\Site;
+use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Schema;
 use Omnichannel\Addons\AiPrompt\Services\SiteDomainPromptContextService;
 use Omnichannel\Addons\SearchFoundation\Services\SiteLink\VerifiedProductCatLinkSource;
 use Omnichannel\Addons\SearchFoundation\Services\SiteMcp\SiteMcpProductCatIdentity;
@@ -196,8 +198,20 @@ final class FoundationSiteContextService
                 'page_type' => 'product_category',
             ];
         }
+        $source = 'verified_product_cat_roots';
+        $note = 'Site MCP draft had no Important Pages; using verified root product_cat.';
+        if ($roots === [] && $verified !== []) {
+            // Root rows may lack parent_term_id locally while children point at them.
+            // Do not invent parent=0 on incomplete rows; resolve parents referenced by verified children.
+            $roots = $this->importantPagesFromParentRefs((int) $site->getKey(), $verified);
+            $source = 'verified_product_cat_parent_refs';
+            $note = 'Verified root identity incomplete locally; Important Pages derived from parent_term_id referenced by verified child product_cat.';
+        }
         $preview = array_slice($roots, 0, self::IMPORTANT_PREVIEW);
-        $total = $tree['root_product_cat'] > 0 ? $tree['root_product_cat'] : count($roots);
+        $total = count($roots);
+        if ($tree['root_product_cat'] > $total) {
+            $total = $tree['root_product_cat'];
+        }
 
         return [
             'total' => $total,
@@ -205,12 +219,99 @@ final class FoundationSiteContextService
             'preview_limit' => self::IMPORTANT_PREVIEW,
             'truncated' => $total > count($preview),
             'items' => $preview,
-            'source' => 'verified_product_cat_roots',
-            'availability' => $total > 0 ? 'available' : 'empty',
+            'source' => $source,
+            'availability' => $total > 0 ? 'available' : ($verified !== [] ? 'incomplete' : 'empty'),
             'product_cat_tree' => $tree,
+            'verified_product_cat_total' => count($verified),
             'note' => $total > 0
-                ? 'Site MCP draft had no Important Pages; using verified root product_cat.'
-                : 'Catalog site but no verified root product_cat found locally.',
+                ? $note
+                : ($verified !== []
+                    ? 'Catalog site has verified child product_cat but no resolvable Important Page roots.'
+                    : 'Catalog site but no verified product_cat found locally.'),
         ];
+    }
+
+    /**
+     * Resolve Important Page candidates from parent_term_id values referenced by verified children.
+     *
+     * @param  list<array{keyword: string, url: string, taxonomy: string, term_id: int, parent_term_id: int}>  $verified
+     * @return list<array<string, mixed>>
+     */
+    private function importantPagesFromParentRefs(int $siteId, array $verified): array
+    {
+        $parentIds = [];
+        $childIds = [];
+        foreach ($verified as $row) {
+            $tid = (int) ($row['term_id'] ?? 0);
+            $pid = (int) ($row['parent_term_id'] ?? -1);
+            if ($tid > 0) {
+                $childIds[$tid] = true;
+            }
+            if ($pid > 0) {
+                $parentIds[$pid] = true;
+            }
+        }
+        $need = [];
+        foreach (array_keys($parentIds) as $pid) {
+            if (! isset($childIds[$pid])) {
+                $need[] = $pid;
+            }
+        }
+        if ($need === [] || $siteId <= 0) {
+            return [];
+        }
+
+        $db = DB::connection('omi_seo_ai');
+        $linkTable = Schema::connection('omi_seo_ai')->hasTable('wordpress_article_links')
+            ? 'wordpress_article_links'
+            : (Schema::connection('omi_seo_ai')->hasTable('article_wordpress_links') ? 'article_wordpress_links' : null);
+        if ($linkTable === null) {
+            return [];
+        }
+        $links = $db->table($linkTable)->whereIn('wp_post_id', $need)->pluck('article_id', 'wp_post_id')->all();
+        if ($links === []) {
+            return [];
+        }
+        $articleIds = array_values(array_unique(array_map('intval', $links)));
+        $articles = $db->table('articles')->where('site_id', $siteId)->whereNull('deleted_at')->whereIn('id', $articleIds)->get(['id', 'title', 'slug'])->keyBy('id');
+        $metaRows = $db->table('article_meta')->whereIn('article_id', $articleIds)->whereIn('meta_key', ['wp_permalink', 'wp_parent_id'])->get(['article_id', 'meta_key', 'meta_value']);
+        $meta = [];
+        foreach ($metaRows as $m) {
+            $meta[(int) $m->article_id][(string) $m->meta_key] = (string) $m->meta_value;
+        }
+
+        $out = [];
+        foreach ($need as $termId) {
+            $aid = isset($links[$termId]) ? (int) $links[$termId] : 0;
+            $a = $aid > 0 ? ($articles[$aid] ?? null) : null;
+            if (! $a) {
+                continue;
+            }
+            $am = $meta[$aid] ?? [];
+            // Only accept as Important Page root when parent is known-root (0) or parent meta absent but referenced as parent by children.
+            if (array_key_exists('wp_parent_id', $am) && (int) $am['wp_parent_id'] !== 0) {
+                continue;
+            }
+            $url = trim((string) ($am['wp_permalink'] ?? ''));
+            if ($url === '') {
+                $slug = trim((string) ($a->slug ?? ''), '/');
+                $url = $slug !== '' ? '/'.$slug.'/' : null;
+            }
+            $title = trim((string) ($a->title ?? ''));
+            if ($title === '') {
+                continue;
+            }
+            $out[] = [
+                'title' => $title,
+                'keyword' => $title,
+                'url' => $url,
+                'taxonomy' => 'product_cat',
+                'term_id' => $termId,
+                'parent_term_id' => 0,
+                'page_type' => 'product_category',
+            ];
+        }
+
+        return $out;
     }
 }
