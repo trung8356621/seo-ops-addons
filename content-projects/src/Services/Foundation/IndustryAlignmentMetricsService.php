@@ -121,18 +121,9 @@ final class IndustryAlignmentMetricsService
         foreach ($rows as $row) {
             $proposal = json_decode((string) $row->proposal, true) ?: [];
             $mapping = is_array($proposal['skill_mapping'] ?? null) ? $proposal['skill_mapping'] : null;
+            // Legacy / pre-Skill-Catalog ledger rows are not survey evidence for Coverage.
+            // Skipping them keeps unavailable ≠ 0% before Step 2 under the current catalog.
             if ($mapping === null) {
-                $out[] = [
-                    'keyword_id' => (int) $row->keyword_id,
-                    'industry_zone' => 'unclassified',
-                    'skill_node_id' => null,
-                    'secondary_node_ids' => [],
-                    'strategy_fit' => 'unknown',
-                    'evidence_status' => 'unavailable',
-                    'expansion_candidate' => false,
-                    'dedupe_key' => 'kw:'.(int) $row->keyword_id,
-                ];
-
                 continue;
             }
             $articleRef = is_array($mapping['evidence'] ?? null) ? ($mapping['evidence']['article_ref'] ?? null) : null;
@@ -287,6 +278,7 @@ final class IndustryAlignmentMetricsService
             }
         }
 
+        $surveyed = $this->hasUsableSurveyEvidence($mappings);
         $nodes = [];
         foreach ($catalog['nodes'] as $node) {
             if (! is_array($node)) {
@@ -336,6 +328,20 @@ final class IndustryAlignmentMetricsService
 
                 continue;
             }
+            if (! $surveyed) {
+                $nodes[] = [
+                    'node_id' => $id,
+                    'name' => (string) ($node['name'] ?? $id),
+                    'applicable' => true,
+                    'coverage' => null,
+                    'numerator' => null,
+                    'denominator' => $denom,
+                    'status' => 'unavailable',
+                    'note' => 'Not surveyed under current Skill Catalog — unavailable, not 0%.',
+                ];
+
+                continue;
+            }
             $hit = 0;
             foreach ($ideaIds as $ideaId) {
                 if (! empty($exploited[$id][$ideaId])) {
@@ -346,6 +352,7 @@ final class IndustryAlignmentMetricsService
                 'node_id' => $id,
                 'name' => (string) ($node['name'] ?? $id),
                 'applicable' => true,
+                // Surveyed + no idea exploitation evidence ⇒ real 0%.
                 'coverage' => $hit / $denom,
                 'numerator' => $hit,
                 'denominator' => $denom,
@@ -354,7 +361,32 @@ final class IndustryAlignmentMetricsService
             ];
         }
 
-        return ['available' => true, 'nodes' => $nodes, 'scope' => $scope === null ? 'all_catalog_nodes' : 'strategy_nodes'];
+        return [
+            'available' => $surveyed,
+            'nodes' => $nodes,
+            'scope' => $scope === null ? 'all_catalog_nodes' : 'strategy_nodes',
+            'survey_evidence' => $surveyed ? 'present' : 'absent',
+        ];
+    }
+
+    /**
+     * True only when at least one ledger row carries usable Skill Catalog mapping evidence.
+     *
+     * @param  list<array<string, mixed>>  $mappings
+     */
+    private function hasUsableSurveyEvidence(array $mappings): bool
+    {
+        foreach ($mappings as $m) {
+            $status = (string) ($m['evidence_status'] ?? 'unavailable');
+            if ($status === 'unavailable' || $status === 'insufficient') {
+                continue;
+            }
+            if (! empty($m['skill_node_id']) || (($m['industry_zone'] ?? 'unclassified') !== 'unclassified')) {
+                return true;
+            }
+        }
+
+        return false;
     }
 
     /**

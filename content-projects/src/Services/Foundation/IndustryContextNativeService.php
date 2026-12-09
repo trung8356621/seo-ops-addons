@@ -556,49 +556,88 @@ final class IndustryContextNativeService
         }
         app(IndustrySkillCatalogService::class)->assertSemanticReady($industryKey, $ownerId);
 
+        $memberSiteIds = [];
+        foreach ($allowedSiteIds as $siteId) {
+            if ($this->bindingKey($siteId) === $industryKey) {
+                $memberSiteIds[] = $siteId;
+            }
+        }
+        if ($memberSiteIds === []) {
+            throw new InvalidArgumentException(
+                "INDUSTRY_MEMBERSHIP_EMPTY: No authorized websites are bound to [{$industryKey}] in current scope."
+            );
+        }
+
         $confirmed = [];
         $already = [];
         $skipped = [];
         $failed = [];
         foreach ($allowedSiteIds as $siteId) {
             if ($this->bindingKey($siteId) !== $industryKey) {
-                $skipped[] = ['site_id' => $siteId, 'reason' => 'not_member'];
+                $skipped[] = $this->confirmOutcomeRow($siteId, 'skipped', 'not_member');
                 continue;
             }
             $status = $this->siteStatus($siteId);
             if (($status['site_confirmed'] ?? false) === true && ($status['step0_ready'] ?? false) === true) {
-                $already[] = ['site_id' => $siteId, 'status' => $status];
-                continue;
-            }
-            if (($status['site_confirmed'] ?? false) === true && ($status['catalog_ready'] ?? false) === true) {
-                // Confirmed before catalog pin — re-run confirm to refresh revision pin / step0.
-                try {
-                    $confirmed[] = ['site_id' => $siteId, 'status' => $this->confirmSite($siteId, $actorId)];
-                } catch (Throwable $e) {
-                    $failed[] = ['site_id' => $siteId, 'error' => $e->getMessage()];
-                }
+                $already[] = $this->confirmOutcomeRow($siteId, 'already_ready', null, $status);
                 continue;
             }
             try {
-                $confirmed[] = ['site_id' => $siteId, 'status' => $this->confirmSite($siteId, $actorId)];
+                // Idempotent: re-pin core revision when previously confirmed without catalog/step0.
+                $next = $this->confirmSite($siteId, $actorId);
+                $confirmed[] = $this->confirmOutcomeRow($siteId, 'confirmed', null, $next);
             } catch (Throwable $e) {
-                $failed[] = ['site_id' => $siteId, 'error' => $e->getMessage()];
+                $failed[] = $this->confirmOutcomeRow($siteId, 'failed', $e->getMessage(), $status);
             }
+        }
+
+        $readyCount = 0;
+        $sites = [];
+        foreach ($memberSiteIds as $siteId) {
+            $status = $this->siteStatus($siteId);
+            $ok = ($status['step0_ready'] ?? false) === true;
+            if ($ok) {
+                $readyCount++;
+            }
+            $sites[] = $this->confirmOutcomeRow($siteId, $ok ? 'step0_ready' : 'not_ready', $ok ? null : implode(',', (array) ($status['reasons'] ?? [])), $status);
         }
 
         return [
             'industry_context_key' => $industryKey,
             'account_owner_id' => $ownerId,
+            'membership_site_ids' => $memberSiteIds,
+            'membership_count' => count($memberSiteIds),
             'confirmed' => $confirmed,
             'already_ready' => $already,
             'skipped' => $skipped,
             'failed' => $failed,
+            'sites' => $sites,
             'confirmed_count' => count($confirmed),
             'already_ready_count' => count($already),
             'failed_count' => count($failed),
-            'step0_ready_count' => count($confirmed) + count($already),
+            'step0_ready_count' => $readyCount,
+            'group_complete' => $readyCount === count($memberSiteIds) && count($failed) === 0,
             'actor_id' => $actorId,
         ];
+    }
+
+    /**
+     * @param  array<string, mixed>|null  $status
+     * @return array<string, mixed>
+     */
+    private function confirmOutcomeRow(int $siteId, string $outcome, ?string $reason = null, ?array $status = null): array
+    {
+        $site = Site::query()->find($siteId);
+
+        return array_filter([
+            'site_id' => $siteId,
+            'domain' => $site?->domain,
+            'outcome' => $outcome,
+            'reason' => $reason,
+            'step0_ready' => $status['step0_ready'] ?? null,
+            'site_confirmed' => $status['site_confirmed'] ?? null,
+            'status' => $status,
+        ], static fn ($v) => $v !== null);
     }
 
     /**

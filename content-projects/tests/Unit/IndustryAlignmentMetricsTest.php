@@ -149,6 +149,79 @@ final class IndustryAlignmentMetricsTest extends TestCase
         self::assertFalse($metrics['expansion']['triggered']);
     }
 
+    public function test_ledger_without_skill_mapping_is_unavailable_not_zero(): void
+    {
+        $catalogSvc = app(IndustrySkillCatalogService::class);
+        $payload = [
+            'schema_version' => IndustrySkillCatalogSchema::VERSION,
+            'synthesis_mode' => 'semantic',
+            'nodes' => [
+                [
+                    'id' => 'node_a',
+                    'name' => 'Node A',
+                    'topics' => [[
+                        'id' => 't1',
+                        'name' => 'Topic 1',
+                        'ideas' => [
+                            ['id' => 'idea_1', 'name' => 'Idea 1'],
+                            ['id' => 'idea_2', 'name' => 'Idea 2'],
+                        ],
+                    ]],
+                ],
+                [
+                    'id' => 'node_b',
+                    'name' => 'Node B',
+                    'topics' => [[
+                        'id' => 't2',
+                        'name' => 'Topic 2',
+                        'ideas' => [
+                            ['id' => 'idea_3', 'name' => 'Idea 3'],
+                        ],
+                    ]],
+                ],
+                [
+                    'id' => 'node_c',
+                    'name' => 'Node C',
+                    'topics' => [[
+                        'id' => 't3',
+                        'name' => 'Topic 3',
+                        'ideas' => [
+                            ['id' => 'idea_4', 'name' => 'Idea 4'],
+                        ],
+                    ]],
+                ],
+            ],
+        ];
+        $catalogSvc->saveDraft('bags-unsurveyed', 7, $payload, 1, ['generator' => 'native_semantic', 'synthesis_mode' => 'semantic']);
+        $catalogSvc->activate('bags-unsurveyed', 1, 7, 1);
+
+        DB::connection('omi_seo_ai')->table('seo_foundation_ledger')->insert([
+            [
+                'site_id' => 4,
+                'run_ref' => 'legacy_rc2',
+                'keyword_id' => 101,
+                'batch_no' => 1,
+                'state' => 'proposed',
+                'decision' => null,
+                'proposal' => json_encode(['action' => 'keep', 'note' => 'legacy without skill_mapping'], JSON_UNESCAPED_UNICODE),
+                'created_at' => now(),
+                'updated_at' => now(),
+            ],
+        ]);
+
+        $metrics = app(IndustryAlignmentMetricsService::class)->forSite(4, 'bags-unsurveyed', 7);
+        self::assertFalse($metrics['node_coverage']['available']);
+        self::assertFalse($metrics['industry_coverage']['available']);
+        self::assertNull($metrics['industry_coverage']['ratio']);
+        foreach ($metrics['node_coverage']['nodes'] as $node) {
+            if (($node['applicable'] ?? true) !== true) {
+                continue;
+            }
+            self::assertNull($node['coverage'], 'Unsurveyed node must not coerce to 0%');
+            self::assertSame('unavailable', $node['status']);
+        }
+    }
+
     private function bootSchemas(): void
     {
         $s = Schema::connection('omi_seo_ai');

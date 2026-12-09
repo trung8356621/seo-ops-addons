@@ -89,9 +89,29 @@ final class SiteFoundationService
         $unlocked = self::gateEnabled() ? ($row && $row->unlocked_at !== null) : true;
         $requiresReinit = false;
         $reasons = [];
-        if ($row && $row->run_ref && $methodology !== self::METHODOLOGY_VERSION) {
-            $reasons[] = 'methodology_outdated';
-            $requiresReinit = true;
+        // Legacy = prior methodology OR pre-methodology run still attached. Keep history; do not treat as current execution.
+        $legacyExecution = false;
+        if ($row && $row->run_ref) {
+            $method = $methodology !== null ? trim((string) $methodology) : '';
+            if ($method === '' || $method !== self::METHODOLOGY_VERSION) {
+                $reasons[] = 'methodology_outdated';
+                $requiresReinit = true;
+                $legacyExecution = true;
+            }
+        }
+        if ($draft !== null && $this->isLegacyStrategyRevision($draft)) {
+            $draft = $draft + [
+                'legacy' => true,
+                'methodology_current' => false,
+                'legacy_reason' => 'pre_twostage_or_rc_draft',
+            ];
+        }
+        if ($active !== null && $this->isLegacyStrategyRevision($active) && ! $this->isTwostageOrientationActive($row, $active)) {
+            // Keep active body for history display; mark provenance so UI does not treat RC drafts as Step 1 current.
+            $active = $active + [
+                'legacy' => true,
+                'methodology_current' => $this->isTwostageOrientationActive($row, $active),
+            ];
         }
         $initState = $row ? trim((string) ($row->strategy_init_state ?? '')) : '';
         $confirmedVersion = $row && $row->strategy_confirmed_version !== null ? (int) $row->strategy_confirmed_version : null;
@@ -104,7 +124,8 @@ final class SiteFoundationService
             if (! $orientationConfirmed) {
                 $reasons[] = 'strategy_orientation_required';
             }
-            if (! $row || ! $row->run_ref) {
+            $hasCurrentRun = $row && $row->run_ref && ! $legacyExecution;
+            if (! $hasCurrentRun) {
                 if ($orientationConfirmed) {
                     $reasons[] = 'keyword_audit_not_started';
                 } else {
@@ -124,7 +145,7 @@ final class SiteFoundationService
                     $reasons[] = 'apply_failed_or_stale';
                 }
             }
-            if ($active === null) {
+            if ($active === null || (($active['legacy'] ?? false) === true && ! $orientationConfirmed)) {
                 $reasons[] = 'strategy_not_approved';
             }
         }
@@ -133,21 +154,44 @@ final class SiteFoundationService
             ? (json_decode((string) $row->growth_opportunities, true) ?: null)
             : null;
         $industry = $this->industryStatus($siteId);
-        if (! ($industry['ready'] ?? false) && ! $orientationConfirmed) {
+        $industryReadyForStrategy = (bool) ($industry['step0_ready'] ?? $industry['can_start_strategy'] ?? false);
+        if (! $industryReadyForStrategy && ! $orientationConfirmed) {
             $reasons[] = 'industry_context_required';
+        }
+
+        // Legacy runs stay attached for history but are not current Step 2 execution.
+        $currentRunRef = $legacyExecution ? null : ($row->run_ref ?? null);
+        $currentCoverage = $legacyExecution ? null : $coverage;
+        $legacyRun = null;
+        if ($legacyExecution && $row && $row->run_ref) {
+            $legacyRun = [
+                'run_ref' => (string) $row->run_ref,
+                'methodology_version' => $methodology,
+                'state' => (string) $row->state,
+                'coverage' => $coverage,
+                'note' => 'Legacy Foundation run kept for history — not current two-stage execution.',
+            ];
         }
 
         return [
             'site_ref' => 'site:'.$siteId,
+            // Surface historical DB state, but lifecycle / current_* isolate legacy execution.
             'state' => $row ? (string) $row->state : 'not_started',
-            'lifecycle' => $this->lifecyclePhase($row, $unlocked, $orientationConfirmed, $coverage, $active, $industry['ready'] ?? false),
+            'lifecycle' => $this->lifecyclePhase($row, $unlocked, $orientationConfirmed, $currentCoverage, $active, $industryReadyForStrategy, $legacyExecution),
             'unlocked' => $unlocked,
             'gate' => self::gateEnabled(),
             'unlocked_at' => $row->unlocked_at ?? null,
             'verified_at' => $row->verified_at ?? null,
-            'run_ref' => $row->run_ref ?? null,
-            'coverage' => $coverage,
-            'strategy' => ['active_version' => $active['version'] ?? null, 'draft_version' => $draft['version'] ?? null],
+            'run_ref' => $currentRunRef,
+            'coverage' => $currentCoverage,
+            'legacy_execution' => $legacyExecution,
+            'legacy_run' => $legacyRun,
+            'strategy' => [
+                'active_version' => $active['version'] ?? null,
+                'draft_version' => $draft['version'] ?? null,
+                'draft_legacy' => (bool) ($draft['legacy'] ?? false),
+                'active_legacy' => (bool) ($active['legacy'] ?? false),
+            ],
             'industry_init' => $industry,
             'strategy_init' => [
                 'state' => $initState !== '' ? $initState : 'not_started',
@@ -157,7 +201,8 @@ final class SiteFoundationService
                 'draft' => $orientationDraft,
                 'can_start_orientations' => (bool) ($industry['can_start_strategy'] ?? false),
                 'skill_catalog' => $industry['skill_catalog'] ?? null,
-                'can_start_keyword_audit' => $orientationConfirmed && ! $requiresReinit && ($auditVersion === null || $auditVersion === $confirmedVersion),
+                // Legacy attached run must not block starting a new audit after orientation confirm.
+                'can_start_keyword_audit' => $orientationConfirmed && ($auditVersion === null || $auditVersion === $confirmedVersion),
             ],
             'growth_opportunities' => $growthOpportunities,
             'apply_report' => $row && $row->apply_report ? json_decode((string) $row->apply_report, true) : null,
@@ -222,10 +267,13 @@ final class SiteFoundationService
             $db = DB::connection(self::C);
             $db->table('seo_site_foundations')->insertOrIgnore(['site_id' => $siteId, 'state' => 'not_started', 'created_at' => now(), 'updated_at' => now()]);
             $row = $db->table('seo_site_foundations')->where('site_id', $siteId)->lockForUpdate()->first();
-            if ($row->run_ref && ! $restart) {
+            $method = $row->methodology_version !== null ? trim((string) $row->methodology_version) : '';
+            $legacyRun = $row->run_ref && ($method === '' || $method !== self::METHODOLOGY_VERSION);
+            // Never auto-resume a legacy RC1/RC2 / pre-twostage run as current Step 2.
+            if ($row->run_ref && ! $restart && ! $legacyRun) {
                 $this->assertAuditStrategyAligned($row);
 
-                return; // resume: same run, same ledger (idempotent)
+                return; // resume: same current-methodology run, same ledger (idempotent)
             }
             $confirmedVersion = $row->strategy_confirmed_version !== null ? (int) $row->strategy_confirmed_version : 0;
             if (trim((string) ($row->strategy_init_state ?? '')) !== 'confirmed' || $confirmedVersion <= 0) {
@@ -1559,7 +1607,7 @@ final class SiteFoundationService
      * @param  array<string, mixed>|null  $coverage
      * @param  array<string, mixed>|null  $active
      */
-    private function lifecyclePhase(?object $row, bool $unlocked, bool $orientationConfirmed, ?array $coverage, ?array $active, bool $industryReady = false): string
+    private function lifecyclePhase(?object $row, bool $unlocked, bool $orientationConfirmed, ?array $coverage, ?array $active, bool $industryReady = false, bool $legacyExecution = false): string
     {
         if ($unlocked) {
             return 'growth_ready';
@@ -1580,6 +1628,10 @@ final class SiteFoundationService
         if ($init === 'awaiting_confirm') {
             return 'awaiting_orientation_confirm';
         }
+        // Legacy Foundation run must not look like an in-progress current audit.
+        if ($legacyExecution) {
+            return $orientationConfirmed ? 'orientation_confirmed' : ($industryReady ? 'industry_confirmed' : 'not_started');
+        }
         if ($orientationConfirmed && ! $row->run_ref) {
             return 'orientation_confirmed';
         }
@@ -1594,6 +1646,41 @@ final class SiteFoundationService
         }
 
         return $active ? 'orientation_confirmed' : 'not_started';
+    }
+
+    /**
+     * @param  array<string, mixed>  $revision
+     */
+    private function isLegacyStrategyRevision(array $revision): bool
+    {
+        $prov = is_array($revision['provenance'] ?? null) ? $revision['provenance'] : [];
+        $source = (string) ($prov['source'] ?? '');
+        if (in_array($source, ['agent_initialization', 'agent_post_survey_rc2', 'reopen_review'], true)) {
+            return true;
+        }
+
+        return ($revision['legacy'] ?? false) === true;
+    }
+
+    /**
+     * Active strategy created by two-stage orientation confirm is current even if an older draft exists.
+     *
+     * @param  array<string, mixed>  $active
+     */
+    private function isTwostageOrientationActive(?object $row, array $active): bool
+    {
+        if (! $row) {
+            return false;
+        }
+        $init = trim((string) ($row->strategy_init_state ?? ''));
+        $confirmedVersion = $row->strategy_confirmed_version !== null ? (int) $row->strategy_confirmed_version : null;
+        if ($init !== 'confirmed' || $confirmedVersion === null || $confirmedVersion <= 0) {
+            return false;
+        }
+        $prov = is_array($active['provenance'] ?? null) ? $active['provenance'] : [];
+
+        return ((int) ($active['version'] ?? 0) === $confirmedVersion)
+            || (($prov['source'] ?? '') === 'strategy_orientation_confirm');
     }
 
     /** @return array<string, mixed> */

@@ -246,8 +246,41 @@ final class ContentPlanningWorkflowProvider implements ExternalAgentManagerWorkf
                 'verify' => $this->ok($f->verify($siteId, $run, $uid)),
                 'scope' => $this->ok($scope->stats($siteId, $lang)),
                 'remediation' => $this->ok($this->remediation($scope, $siteId, $lang, $input)),
-                'strategy' => $this->ok(['active' => $st->active($siteId), 'draft' => $st->draft($siteId), 'history' => $st->history($siteId),
-                    'version' => isset($input['version']) ? $st->version($siteId, (int) $input['version']) : null]),
+                'strategy' => $this->ok((static function () use ($st, $f, $siteId, $input): array {
+                    $status = $f->status($siteId);
+                    $annotate = static function (?array $rev) use ($status): ?array {
+                        if ($rev === null) {
+                            return null;
+                        }
+                        $source = (string) (($rev['provenance']['source'] ?? ''));
+                        if ($source === 'strategy_orientation_confirm') {
+                            return $rev + ['legacy' => false, 'methodology_current' => true];
+                        }
+                        $legacySource = in_array($source, ['agent_initialization', 'agent_post_survey_rc2', 'reopen_review'], true);
+                        $legacy = $legacySource || (bool) ($rev['legacy'] ?? false);
+                        // Do not auto-invalidate an active Strategy solely by version — only by legacy provenance.
+                        if (! $legacy) {
+                            return $rev + ['legacy' => false, 'methodology_current' => true];
+                        }
+
+                        return $rev + [
+                            'legacy' => true,
+                            'methodology_current' => false,
+                            'legacy_reason' => 'pre_twostage_or_rc_draft',
+                        ];
+                    };
+                    $draft = $annotate($st->draft($siteId));
+                    $active = $annotate($st->active($siteId));
+
+                    return [
+                        'active' => $active,
+                        'draft' => $draft,
+                        'history' => $st->history($siteId),
+                        'version' => isset($input['version']) ? $annotate($st->version($siteId, (int) $input['version'])) : null,
+                        'legacy_execution' => (bool) ($status['legacy_execution'] ?? false),
+                        'current_methodology' => $status['current_methodology'] ?? null,
+                    ];
+                })()),
                 'agent-context' => $this->ok([
                     'strategy' => $st->agentContext($siteId, isset($input['direction_id']) ? (string) $input['direction_id'] : null),
                     'foundation' => ['unlocked' => $f->isUnlocked($siteId)],

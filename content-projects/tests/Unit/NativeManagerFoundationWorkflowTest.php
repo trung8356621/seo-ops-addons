@@ -1205,6 +1205,10 @@ final class NativeManagerFoundationWorkflowTest extends TestCase
         $out = $this->api($key)->postJson($this->url('industry', 'confirm-setup'), ['key' => 'setup-bags'])->assertOk();
         self::assertSame(2, (int) $out->json('confirmed_count') + (int) $out->json('already_ready_count'));
         self::assertSame(0, (int) $out->json('failed_count'));
+        self::assertTrue((bool) $out->json('group_complete'));
+        self::assertSame(2, (int) $out->json('membership_count'));
+        self::assertSame(2, (int) $out->json('step0_ready_count'));
+        self::assertIsArray($out->json('sites'));
         self::assertTrue($this->api($key)->getJson($this->url('industry', 'site-status', ['site_id' => self::SITE]))->json('step0_ready'));
         self::assertTrue($this->api($key)->getJson($this->url('industry', 'site-status', ['site_id' => self::OTHER_SITE]))->json('step0_ready'));
 
@@ -1212,6 +1216,7 @@ final class NativeManagerFoundationWorkflowTest extends TestCase
         $again = $this->api($key)->postJson($this->url('industry', 'confirm-setup'), ['key' => 'setup-bags'])->assertOk();
         self::assertGreaterThanOrEqual(2, (int) $again->json('already_ready_count'));
         self::assertSame(0, (int) $again->json('failed_count'));
+        self::assertTrue((bool) $again->json('group_complete'));
     }
 
     public function test_skill_catalog_compile_prompt_accepts_post_and_requires_branches(): void
