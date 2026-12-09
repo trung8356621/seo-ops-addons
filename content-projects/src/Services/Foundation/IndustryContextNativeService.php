@@ -1083,6 +1083,19 @@ final class IndustryContextNativeService
     {
         $site = Site::query()->find($siteId);
         $isMain = $site instanceof Site ? $this->mainDomain->isMain($site) : false;
+        $alignment = ['band' => 'unsurveyed', 'available' => false];
+        $ownerId = $this->accountOwnerIdForSite($siteId);
+        $industryKey = is_string($key) ? trim($key) : '';
+        if ($industryKey !== '' && $ownerId > 0 && IndustrySkillCatalogService::ready()) {
+            try {
+                $metrics = app(IndustryAlignmentMetricsService::class)->forSite($siteId, $industryKey, $ownerId);
+                $alignment = app(IndustryAlignmentMetricsService::class)->alignmentBand(
+                    is_array($metrics['industry_alignment'] ?? null) ? $metrics['industry_alignment'] : []
+                );
+            } catch (Throwable) {
+                $alignment = ['band' => 'unsurveyed', 'available' => false];
+            }
+        }
 
         return [
             'site_id' => $siteId,
@@ -1093,6 +1106,7 @@ final class IndustryContextNativeService
             'ecosystem_role' => $isMain ? 'main' : 'supporting',
             'industry_context_key' => $key,
             'step0' => $this->siteStatus($siteId),
+            'alignment' => $alignment,
         ];
     }
 
