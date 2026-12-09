@@ -10,6 +10,7 @@ use Illuminate\Support\Facades\Schema;
 use Omnichannel\Addons\AiPrompt\Services\SiteDomainPromptContextService;
 use Omnichannel\Addons\SearchFoundation\Enums\KeywordMetaKey;
 use Omnichannel\Addons\SearchFoundation\Services\SiteLink\SiteLinkPolicyResolver;
+use Omnichannel\Addons\SearchFoundation\Services\SiteLink\UnifiedSeoTargetProjector;
 use Omnichannel\Addons\SearchFoundation\Services\SiteLink\VerifiedProductCatLinkSource;
 use Omnichannel\Addons\SearchFoundation\Services\SiteMcp\SiteMcpProductCatIdentity;
 use Omnichannel\Addons\SearchFoundation\Support\DomainListPresentation;
@@ -135,6 +136,27 @@ final class FoundationSiteContextService
             $errors[] = ['component' => 'topics', 'message' => $e->getMessage()];
         }
 
+        $productCatItems = is_array($productCatStructure['items'] ?? null) ? $productCatStructure['items'] : [];
+        $domainLinkItems = is_array($domainLinks['items'] ?? null) ? $domainLinks['items'] : [];
+        $importantItems = is_array($important['items'] ?? null) ? $important['items'] : [];
+        $projected = (new UnifiedSeoTargetProjector)->project($productCatItems, $domainLinkItems, $importantItems);
+        $domainLinks['items'] = $projected['domain_links_annotated'];
+        $domainLinks['returned'] = count($projected['domain_links_annotated']);
+        $domainLinks['preview'] = array_slice($projected['domain_links_annotated'], 0, self::LINK_PREVIEW);
+        $important['items'] = $projected['important_pages_annotated'];
+        $important['returned'] = count($projected['important_pages_annotated']);
+        $important['preview'] = array_slice($projected['important_pages_annotated'], 0, self::IMPORTANT_PREVIEW);
+        $seoTargets = [
+            'total' => count($projected['targets']),
+            'returned' => count($projected['targets']),
+            'truncated' => false,
+            'items' => $projected['targets'],
+            'stats' => $projected['stats'],
+            'availability' => $projected['targets'] === [] ? 'empty' : 'available',
+            'source' => 'unified_seo_target_projection',
+            'note' => 'Unique SEO Targets after URL/term dedupe. product_cat hierarchy remains authoritative in verified_product_cats.items. Aliases ≠ Keyword merge.',
+        ];
+
         $ownerId = $site instanceof Site ? (int) $site->user_id : 0;
         $scope = $allowedSiteIds !== null
             ? array_values(array_unique(array_filter(array_map('intval', $allowedSiteIds), static fn (int $id): bool => $id > 0)))
@@ -173,6 +195,7 @@ final class FoundationSiteContextService
             'important_pages' => $important,
             'domain_link_list' => $domainLinks,
             'verified_product_cats' => $productCatStructure,
+            'seo_targets' => $seoTargets,
             'topics' => $topics,
             'seo_structure' => [
                 'important_pages_are_roots_only' => true,
@@ -180,6 +203,8 @@ final class FoundationSiteContextService
                 'domain_link_list_total' => $domainLinks['total'] ?? null,
                 'verified_product_cat_total' => $productCatStructure['total'] ?? null,
                 'topics_total' => $topics['total'] ?? null,
+                'seo_targets_total' => $seoTargets['total'],
+                'seo_target_stats' => $projected['stats'],
             ],
             'content_distribution' => $distribution,
             'available' => (bool) ($knowledge['available'] ?? false) && $errors === [],
@@ -187,7 +212,8 @@ final class FoundationSiteContextService
             'notes' => [
                 'Official Site Configuration is the SSOT for business identity; Master Strategy must not overwrite it.',
                 'Important Pages (root product_cat) do not represent the full SEO structure.',
-                'Agent analysis must use domain_link_list.items, verified_product_cats.items and topics.items in full; preview_* fields are UI-only.',
+                'Use seo_targets for unique landing targets; verified_product_cats.items remains the full hierarchy (do not truncate).',
+                'Domain Link aliases are labels only — never Keyword synonym merges.',
                 'Do not infer industry from anchor-text density.',
                 'Industry Context (industry_context.core) is shared industry knowledge; do not treat it as a hard topic whitelist.',
                 'Primary Domain (seo_is_main) is strategic context from Domain List — not a hard traffic/backlink rule.',
