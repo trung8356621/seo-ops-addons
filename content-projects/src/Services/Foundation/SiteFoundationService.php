@@ -155,8 +155,7 @@ final class SiteFoundationService
                 'confirmed_at' => $row->strategy_confirmed_at ?? null,
                 'audit_strategy_version' => $auditVersion,
                 'draft' => $orientationDraft,
-                'can_start_orientations' => (bool) (($industry['can_start_strategy'] ?? false)
-                    || (($industry['ready'] ?? false) && ($industry['skill_catalog']['semantic_ready'] ?? false))),
+                'can_start_orientations' => (bool) ($industry['can_start_strategy'] ?? false),
                 'skill_catalog' => $industry['skill_catalog'] ?? null,
                 'can_start_keyword_audit' => $orientationConfirmed && ! $requiresReinit && ($auditVersion === null || $auditVersion === $confirmedVersion),
             ],
@@ -1468,6 +1467,23 @@ final class SiteFoundationService
                 'actor_id' => $actorId,
                 'industry_context_key' => $body['industry_context_key'] !== '' ? $body['industry_context_key'] : null,
                 'industry_core_revision_id' => $body['industry_core_revision_id'],
+                'catalog_revision' => (static function () use ($body, $siteId): ?int {
+                    $key = (string) ($body['industry_context_key'] ?? '');
+                    if ($key === '') {
+                        return null;
+                    }
+                    try {
+                        $st = app(IndustryContextNativeService::class)->siteStatus($siteId);
+                        $catalog = is_array($st['skill_catalog']['active'] ?? null) ? $st['skill_catalog']['active'] : null;
+                        if ($catalog !== null && isset($catalog['catalog_revision'])) {
+                            return (int) $catalog['catalog_revision'];
+                        }
+                    } catch (\Throwable) {
+                        return null;
+                    }
+
+                    return null;
+                })(),
             ],
         ], $actorId);
         $active = $this->strategies->activate($siteId, (int) $saved['version'], $actorId);
