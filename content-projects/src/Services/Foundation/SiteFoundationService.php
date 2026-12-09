@@ -92,9 +92,23 @@ final class SiteFoundationService
             $reasons[] = 'methodology_outdated';
             $requiresReinit = true;
         }
+        $initState = $row ? trim((string) ($row->strategy_init_state ?? '')) : '';
+        $confirmedVersion = $row && $row->strategy_confirmed_version !== null ? (int) $row->strategy_confirmed_version : null;
+        $auditVersion = $row && isset($row->audit_strategy_version) && $row->audit_strategy_version !== null ? (int) $row->audit_strategy_version : null;
+        $orientationConfirmed = $initState === 'confirmed' && $confirmedVersion !== null && $confirmedVersion > 0;
+        if ($row && $auditVersion !== null && $confirmedVersion !== null && $auditVersion !== $confirmedVersion) {
+            $reasons[] = 'strategy_revision_mismatch';
+        }
         if (! $unlocked) {
+            if (! $orientationConfirmed) {
+                $reasons[] = 'strategy_orientation_required';
+            }
             if (! $row || ! $row->run_ref) {
-                $reasons[] = 'not_started';
+                if ($orientationConfirmed) {
+                    $reasons[] = 'keyword_audit_not_started';
+                } else {
+                    $reasons[] = 'not_started';
+                }
             } else {
                 if ($coverage['pending'] > 0) {
                     $reasons[] = 'survey_incomplete';
@@ -113,10 +127,15 @@ final class SiteFoundationService
                 $reasons[] = 'strategy_not_approved';
             }
         }
+        $orientationDraft = $row && $row->orientation_draft ? (json_decode((string) $row->orientation_draft, true) ?: null) : null;
+        $growthOpportunities = $row && isset($row->growth_opportunities) && $row->growth_opportunities
+            ? (json_decode((string) $row->growth_opportunities, true) ?: null)
+            : null;
 
         return [
             'site_ref' => 'site:'.$siteId,
             'state' => $row ? (string) $row->state : 'not_started',
+            'lifecycle' => $this->lifecyclePhase($row, $unlocked, $orientationConfirmed, $coverage, $active),
             'unlocked' => $unlocked,
             'gate' => self::gateEnabled(),
             'unlocked_at' => $row->unlocked_at ?? null,
@@ -124,8 +143,18 @@ final class SiteFoundationService
             'run_ref' => $row->run_ref ?? null,
             'coverage' => $coverage,
             'strategy' => ['active_version' => $active['version'] ?? null, 'draft_version' => $draft['version'] ?? null],
+            'strategy_init' => [
+                'state' => $initState !== '' ? $initState : 'not_started',
+                'confirmed_version' => $confirmedVersion,
+                'confirmed_at' => $row->strategy_confirmed_at ?? null,
+                'audit_strategy_version' => $auditVersion,
+                'draft' => $orientationDraft,
+                'can_start_keyword_audit' => $orientationConfirmed && ! $requiresReinit && ($auditVersion === null || $auditVersion === $confirmedVersion),
+            ],
+            'growth_opportunities' => $growthOpportunities,
             'apply_report' => $row && $row->apply_report ? json_decode((string) $row->apply_report, true) : null,
             'methodology_version' => $methodology,
+            'current_methodology' => self::METHODOLOGY_VERSION,
             'requires_reinit' => $requiresReinit,
             'reasons' => array_values(array_unique($reasons)),
         ];
@@ -186,7 +215,16 @@ final class SiteFoundationService
             $db->table('seo_site_foundations')->insertOrIgnore(['site_id' => $siteId, 'state' => 'not_started', 'created_at' => now(), 'updated_at' => now()]);
             $row = $db->table('seo_site_foundations')->where('site_id', $siteId)->lockForUpdate()->first();
             if ($row->run_ref && ! $restart) {
+                $this->assertAuditStrategyAligned($row);
+
                 return; // resume: same run, same ledger (idempotent)
+            }
+            $confirmedVersion = $row->strategy_confirmed_version !== null ? (int) $row->strategy_confirmed_version : 0;
+            if (trim((string) ($row->strategy_init_state ?? '')) !== 'confirmed' || $confirmedVersion <= 0) {
+                throw new \RuntimeException('STRATEGY_ORIENTATION_REQUIRED: Xác nhận định hướng Step 1 trước khi chạy Keyword Audit.', 423);
+            }
+            if ($this->strategies->active($siteId) === null) {
+                throw new \RuntimeException('STRATEGY_ORIENTATION_REQUIRED: Master Strategy sau Step 1 chưa hiệu lực.', 423);
             }
             $inventory = app(FoundationInventoryQuery::class);
             $breakdown = $inventory->roleBreakdown($siteId, null);
@@ -196,6 +234,7 @@ final class SiteFoundationService
                 'inventory_total' => $inventory->count($siteId, null),
                 'methodology_version' => self::METHODOLOGY_VERSION,
                 'inventory_breakdown' => json_encode($breakdown, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES),
+                'audit_strategy_version' => $confirmedVersion,
                 'started_by' => $actorId,
                 'apply_report' => null,
                 'updated_at' => now(),
@@ -827,6 +866,7 @@ final class SiteFoundationService
         $inventory = app(FoundationInventoryQuery::class);
         $db = DB::connection(self::C);
         $quarantine = (int) $db->table('seo_foundation_ledger')->where('run_ref', $runRef)->where('decision', 'quarantine')->whereIn('state', ['proposed', 'approved', 'applied', 'evaluated'])->count();
+        $opportunities = $this->collectGrowthOpportunities($siteId, $runRef);
         $report = [
             'methodology_version' => self::METHODOLOGY_VERSION,
             'generated_at' => now()->toIso8601String(),
@@ -835,13 +875,58 @@ final class SiteFoundationService
             'inventory_roles' => $inventory->roleBreakdown($siteId, null),
             'site_context' => app(FoundationSiteContextService::class)->compose($siteId),
             'actionable_pending' => $this->actionableProposedCount($runRef),
+            'growth_opportunities' => $opportunities,
+            'audit_strategy_version' => $db->table('seo_site_foundations')->where('site_id', $siteId)->value('audit_strategy_version'),
         ];
         $db->table('seo_site_foundations')->where('site_id', $siteId)->update([
             'synthesis_report' => json_encode($report, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES),
+            'growth_opportunities' => json_encode($opportunities, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES),
             'updated_at' => now(),
         ]);
 
         return $report;
+    }
+
+    /** @return list<array<string, mixed>> */
+    private function collectGrowthOpportunities(int $siteId, string $runRef): array
+    {
+        $byTopic = [];
+        foreach (DB::connection(self::C)->table('seo_foundation_ledger')->where('run_ref', $runRef)->whereNotNull('proposal')->get(['proposal', 'keyword_id']) as $row) {
+            $p = json_decode((string) $row->proposal, true) ?: [];
+            $ops = $p['content_opportunities'] ?? ($p['growth_opportunity'] ?? null);
+            if ($ops === null || $ops === '') {
+                continue;
+            }
+            $list = is_array($ops) ? $ops : [$ops];
+            foreach ($list as $op) {
+                if (is_string($op)) {
+                    $op = ['idea' => $op];
+                }
+                if (! is_array($op)) {
+                    continue;
+                }
+                $idea = mb_substr(trim((string) ($op['idea'] ?? $op['title'] ?? '')), 0, 240);
+                if ($idea === '') {
+                    continue;
+                }
+                $topicKey = mb_strtolower(trim((string) ($op['topic'] ?? $op['topic_name'] ?? $p['new_topic'] ?? 'general')));
+                $byTopic[$topicKey]['topic'] = (string) ($op['topic'] ?? $op['topic_name'] ?? $p['new_topic'] ?? 'Chung');
+                $byTopic[$topicKey]['ideas'][$idea] = [
+                    'idea' => $idea,
+                    'direction_hint' => isset($op['direction']) ? (string) $op['direction'] : null,
+                    'keyword_ref' => 'keyword:'.(int) $row->keyword_id,
+                ];
+            }
+        }
+        $out = [];
+        foreach ($byTopic as $group) {
+            $out[] = [
+                'topic' => $group['topic'],
+                'ideas' => array_values(array_slice($group['ideas'], 0, 20)),
+            ];
+        }
+
+        return array_slice($out, 0, 50);
     }
 
     public static function languageVariants(?string $dataLanguage): ?array
@@ -1101,6 +1186,152 @@ final class SiteFoundationService
         return hash('sha256', mb_strtolower(trim($phrase)));
     }
 
+    /**
+     * Step 1 — save orientation draft (Manager edits / Agent proposals). Does not unlock Growth or start Keyword Audit.
+     *
+     * @param  array<string, mixed>  $draft  {directions: list<{name,goal,objective?,audience?,content_scope?,reason?,content_ideas?,selected?}>}
+     * @return array<string, mixed>
+     */
+    public function saveOrientationDraft(int $siteId, array $draft, int $actorId): array
+    {
+        $this->assertReady();
+        $dirs = $this->normalizeOrientationDirections($draft['directions'] ?? []);
+        if ($dirs === []) {
+            throw new InvalidArgumentException('ORIENTATION_EMPTY: Cần ít nhất một Direction trong bản nháp định hướng.');
+        }
+        $payload = [
+            'directions' => $dirs,
+            'updated_at' => now()->toIso8601String(),
+            'updated_by' => $actorId,
+            'provenance' => is_array($draft['provenance'] ?? null) ? $draft['provenance'] : null,
+        ];
+        DB::connection(self::C)->transaction(function () use ($siteId, $payload): void {
+            $db = DB::connection(self::C);
+            $db->table('seo_site_foundations')->insertOrIgnore(['site_id' => $siteId, 'state' => 'not_started', 'created_at' => now(), 'updated_at' => now()]);
+            $db->table('seo_site_foundations')->where('site_id', $siteId)->update([
+                'strategy_init_state' => 'awaiting_confirm',
+                'orientation_draft' => json_encode($payload, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES),
+                'updated_at' => now(),
+            ]);
+        });
+
+        return $this->status($siteId);
+    }
+
+    /**
+     * Step 1 confirm — persist selected Directions into Master Strategy (activate) and open Keyword Audit gate.
+     * Does NOT set unlocked_at (Growth still locked until Step 2 verify).
+     *
+     * @return array<string, mixed>
+     */
+    public function confirmOrientations(int $siteId, int $actorId, ?array $draftOverride = null): array
+    {
+        $this->assertReady();
+        $row = DB::connection(self::C)->table('seo_site_foundations')->where('site_id', $siteId)->first();
+        $raw = $draftOverride ?? ($row && $row->orientation_draft ? (json_decode((string) $row->orientation_draft, true) ?: []) : []);
+        $dirs = array_values(array_filter(
+            $this->normalizeOrientationDirections($raw['directions'] ?? []),
+            static fn (array $d): bool => ($d['selected'] ?? true) !== false,
+        ));
+        if ($dirs === []) {
+            throw new InvalidArgumentException('ORIENTATION_EMPTY: Chọn ít nhất một Direction trước khi xác nhận.');
+        }
+        foreach ($dirs as $d) {
+            if (count($d['content_ideas'] ?? []) < 1) {
+                throw new InvalidArgumentException('ORIENTATION_IDEAS_REQUIRED: Mỗi Direction cần Content Ideas mẫu.');
+            }
+        }
+        $siteContext = [];
+        try {
+            $siteContext = app(FoundationSiteContextService::class)->compose($siteId);
+        } catch (\Throwable) {
+            $siteContext = [];
+        }
+        $company = (string) ($siteContext['company'] ?? ($siteContext['identity']['company_short_identity'] ?? ''));
+        $short = (string) ($siteContext['short_description'] ?? ($siteContext['identity']['short_description'] ?? ''));
+        $official = trim($company.($short !== '' ? '. '.$short : ''));
+        $existing = $this->strategies->active($siteId) ?: $this->strategies->draft($siteId);
+        $existingBody = is_array($existing['body'] ?? null) ? $existing['body'] : [];
+        $profile = $official !== '' ? $official : (string) ($existingBody['business_profile'] ?? '');
+        if ($profile === '') {
+            $profile = 'Official Site Configuration (Step 1 orientation confirm).';
+        }
+        $body = [
+            'business_profile' => $profile,
+            'industry' => (string) ($siteContext['industry'] ?? ($siteContext['identity']['industry_context_key'] ?? ($existingBody['industry'] ?? ''))),
+            'products_services' => (string) ($siteContext['products_services'] ?? ($existingBody['products_services'] ?? '')),
+            'audiences' => (string) ($existingBody['audiences'] ?? ''),
+            'goals' => (string) ($existingBody['goals'] ?? 'Định hướng phát triển đã xác nhận trước Keyword Audit (two-stage).'),
+            'focus' => '',
+            'content_scope' => '',
+            'restrictions' => '',
+            'foundation_summary' => '',
+            'core_topics' => [],
+            'support_topics' => [],
+            'directions' => array_map(static function (array $d): array {
+                return [
+                    'name' => $d['name'],
+                    'goal' => $d['goal'],
+                    'objective' => $d['objective'] ?? '',
+                    'audience' => $d['audience'] ?? '',
+                    'content_scope' => $d['content_scope'] ?? '',
+                    'reason' => $d['reason'] ?? '',
+                    'focus' => $d['focus'] ?? '',
+                    'limits' => $d['limits'] ?? '',
+                    'keywords_hint' => $d['keywords_hint'] ?? [],
+                    'content_ideas' => $d['content_ideas'] ?? [],
+                    'status' => 'active',
+                    'origin' => 'initialization',
+                ];
+            }, $dirs),
+        ];
+        $saved = $this->strategies->saveDraft($siteId, [
+            'body' => $body,
+            'change_note' => 'Step 1 — xác nhận định hướng phát triển (two-stage)',
+            'provenance' => ['source' => 'strategy_orientation_confirm', 'actor_id' => $actorId],
+        ], $actorId);
+        $active = $this->strategies->activate($siteId, (int) $saved['version'], $actorId);
+        $prevRun = $row && $row->run_ref ? (string) $row->run_ref : null;
+        $prevMethod = $row && isset($row->methodology_version) ? (string) $row->methodology_version : null;
+        $prevReport = $row && $row->apply_report ? (json_decode((string) $row->apply_report, true) ?: []) : [];
+        if ($prevRun) {
+            $history = is_array($prevReport['legacy_runs'] ?? null) ? $prevReport['legacy_runs'] : [];
+            $history[] = [
+                'run_ref' => $prevRun,
+                'methodology_version' => $prevMethod,
+                'archived_at' => now()->toIso8601String(),
+                'reason' => 'pre_strategy_orientation_confirm',
+            ];
+            $prevReport['legacy_runs'] = array_slice($history, -10);
+        }
+        // Detach prior Keyword Audit run (keep ledger rows). Owner must start Step 2 under confirmed strategy.
+        DB::connection(self::C)->table('seo_site_foundations')->insertOrIgnore([
+            'site_id' => $siteId, 'state' => 'not_started', 'created_at' => now(), 'updated_at' => now(),
+        ]);
+        DB::connection(self::C)->table('seo_site_foundations')->where('site_id', $siteId)->update([
+            'strategy_init_state' => 'confirmed',
+            'strategy_confirmed_version' => (int) $active['version'],
+            'strategy_confirmed_at' => now(),
+            'orientation_draft' => json_encode([
+                'directions' => $dirs,
+                'confirmed_version' => (int) $active['version'],
+                'confirmed_at' => now()->toIso8601String(),
+                'legacy_run_ref' => $prevRun,
+            ], JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES),
+            'methodology_version' => self::METHODOLOGY_VERSION,
+            'run_ref' => null,
+            'audit_strategy_version' => null,
+            'state' => $row && $row->unlocked_at ? 'ready' : 'not_started',
+            'inventory_total' => 0,
+            'apply_report' => $prevReport !== []
+                ? json_encode($prevReport, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES)
+                : ($row->apply_report ?? null),
+            'updated_at' => now(),
+        ]);
+
+        return $this->status($siteId) + ['strategy' => ['active' => $active], 'legacy_run_ref' => $prevRun];
+    }
+
     private function assertReady(): void
     {
         if (! self::ready()) {
@@ -1111,9 +1342,97 @@ final class SiteFoundationService
     private function assertRun(int $siteId, string $runRef): void
     {
         $this->assertReady();
-        $cur = DB::connection(self::C)->table('seo_site_foundations')->where('site_id', $siteId)->value('run_ref');
-        if ($runRef === '' || $cur !== $runRef) {
+        $row = DB::connection(self::C)->table('seo_site_foundations')->where('site_id', $siteId)->first();
+        if (! $row || $runRef === '' || (string) $row->run_ref !== $runRef) {
             throw new \RuntimeException('FOUNDATION_RUN_MISMATCH: this run is not the current Initialization run of the website.', 409);
         }
+        $this->assertAuditStrategyAligned($row);
+    }
+
+    private function assertAuditStrategyAligned(object $row): void
+    {
+        $audit = isset($row->audit_strategy_version) && $row->audit_strategy_version !== null ? (int) $row->audit_strategy_version : null;
+        $confirmed = isset($row->strategy_confirmed_version) && $row->strategy_confirmed_version !== null ? (int) $row->strategy_confirmed_version : null;
+        if ($audit !== null && $confirmed !== null && $audit !== $confirmed) {
+            throw new \RuntimeException('STRATEGY_REVISION_MISMATCH: Direction/Strategy đã đổi sau khi Keyword Audit bắt đầu. Chạy lại Step 2 theo revision đã xác nhận.', 409);
+        }
+    }
+
+    /**
+     * @param  object|null  $row
+     * @param  array<string, mixed>|null  $coverage
+     * @param  array<string, mixed>|null  $active
+     */
+    private function lifecyclePhase(?object $row, bool $unlocked, bool $orientationConfirmed, ?array $coverage, ?array $active): string
+    {
+        if ($unlocked) {
+            return 'growth_ready';
+        }
+        if (! $row) {
+            return 'not_started';
+        }
+        $init = trim((string) ($row->strategy_init_state ?? ''));
+        if ($init === '' || $init === 'not_started') {
+            return 'not_started';
+        }
+        if ($init === 'awaiting_confirm') {
+            return 'awaiting_orientation_confirm';
+        }
+        if ($orientationConfirmed && ! $row->run_ref) {
+            return 'orientation_confirmed';
+        }
+        if ($row->run_ref && $coverage && ($coverage['pending'] ?? 1) > 0) {
+            return 'keyword_audit';
+        }
+        if ($row->run_ref && (string) $row->state === 'applying') {
+            return 'applying';
+        }
+        if ($row->run_ref) {
+            return 'keyword_review';
+        }
+
+        return $active ? 'orientation_confirmed' : 'not_started';
+    }
+
+    /**
+     * @param  mixed  $raw
+     * @return list<array<string, mixed>>
+     */
+    private function normalizeOrientationDirections(mixed $raw): array
+    {
+        if (! is_array($raw)) {
+            return [];
+        }
+        $out = [];
+        $seen = [];
+        foreach ($raw as $d) {
+            if (! is_array($d)) {
+                continue;
+            }
+            $name = mb_substr(trim((string) ($d['name'] ?? '')), 0, 120);
+            if ($name === '' || isset($seen[mb_strtolower($name)])) {
+                continue;
+            }
+            $seen[mb_strtolower($name)] = true;
+            $ideas = array_values(array_slice(array_filter(array_map(
+                static fn ($x) => mb_substr(trim((string) $x), 0, 240),
+                is_array($d['content_ideas'] ?? null) ? $d['content_ideas'] : [],
+            )), 0, 10));
+            $out[] = [
+                'id' => isset($d['id']) && is_string($d['id']) ? $d['id'] : null,
+                'name' => $name,
+                'goal' => mb_substr(trim((string) ($d['goal'] ?? '')), 0, 1500),
+                'objective' => mb_substr(trim((string) ($d['objective'] ?? '')), 0, 40),
+                'audience' => mb_substr(trim((string) ($d['audience'] ?? '')), 0, 1500),
+                'content_scope' => mb_substr(trim((string) ($d['content_scope'] ?? '')), 0, 1500),
+                'reason' => mb_substr(trim((string) ($d['reason'] ?? '')), 0, 1500),
+                'focus' => mb_substr(trim((string) ($d['focus'] ?? '')), 0, 1500),
+                'limits' => mb_substr(trim((string) ($d['limits'] ?? '')), 0, 1500),
+                'content_ideas' => $ideas,
+                'selected' => ($d['selected'] ?? true) !== false,
+            ];
+        }
+
+        return array_slice($out, 0, 20);
     }
 }

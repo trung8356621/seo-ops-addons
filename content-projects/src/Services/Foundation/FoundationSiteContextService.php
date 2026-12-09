@@ -25,7 +25,8 @@ use Throwable;
  */
 final class FoundationSiteContextService
 {
-    public const METHODOLOGY_VERSION = 'foundation.v06.rc2';
+    /** Two-stage Initialization: Strategy orientations confirmed before Keyword Audit. */
+    public const METHODOLOGY_VERSION = 'foundation.v06.twostage';
 
     private const LINK_PREVIEW = 20;
 

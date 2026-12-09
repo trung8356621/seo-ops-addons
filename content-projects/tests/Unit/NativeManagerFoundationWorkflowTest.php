@@ -114,6 +114,9 @@ final class NativeManagerFoundationWorkflowTest extends TestCase
         }
         $this->keyword('site khác', site: self::OTHER_SITE);
         $key = $this->desktopKey($this->manager);
+        $this->api($key)->postJson($this->url('foundation', 'start'), ['site_id' => self::SITE])
+            ->assertStatus(423);
+        $this->confirmOrientations($key);
         $st = $this->api($key)->postJson($this->url('foundation', 'start'), ['site_id' => self::SITE])->assertOk();
         $run = (string) $st->json('run_ref');
         self::assertStringStartsWith('fnd_', $run);
@@ -175,6 +178,7 @@ final class NativeManagerFoundationWorkflowTest extends TestCase
         $this->api($key)->getJson($this->url('plan-v2', 'context', ['site_id' => self::SITE]))->assertStatus(423)->assertJsonPath('error.code', 'foundation_required');
         $this->api($key)->getJson($this->url('foundation', 'scope', ['site_id' => self::SITE]))->assertOk(); // overview/stats stay readable
 
+        $this->confirmOrientations($key);
         $run = (string) $this->api($key)->postJson($this->url('foundation', 'start'), ['site_id' => self::SITE])->json('run_ref');
         $items = $this->api($key)->postJson($this->url('foundation', 'batch'), ['site_id' => self::SITE, 'run_ref' => $run])->json('items');
         self::assertCount(3, $items);
@@ -186,11 +190,10 @@ final class NativeManagerFoundationWorkflowTest extends TestCase
         $this->api($key)->postJson($this->url('foundation', 'decide'), ['site_id' => self::SITE, 'run_ref' => $run, 'category' => 'quarantine', 'approve' => true])->assertJsonPath('changed', 1);
         $this->api($key)->postJson($this->url('foundation', 'decide'), ['site_id' => self::SITE, 'run_ref' => $run, 'refs' => ['keyword:'.$good], 'approve' => true])->assertJsonPath('changed', 1);
 
-        // Apply without an approved Master Strategy: decisions applied, website stays locked (no fake unlock).
+        // Two-stage: Step 1 already activated Strategy — apply runs verify and unlocks Growth when checks pass.
         $a = $this->api($key)->postJson($this->url('foundation', 'apply'), ['site_id' => self::SITE, 'run_ref' => $run])->assertOk();
-        $a->assertJsonPath('verification.ok', false)->assertJsonPath('verification.checks.strategy_active', false)->assertJsonPath('status.unlocked', false);
+        $a->assertJsonPath('verification.ok', true)->assertJsonPath('verification.checks.strategy_active', true)->assertJsonPath('status.unlocked', true);
         self::assertSame(SeoContentQuarantine::SOURCE_FOUNDATION, SeoContentQuarantine::query()->where('object_id', $junk)->where('object_type', 'keyword')->value('source'));
-        // Quarantine is effective immediately: candidates and growth scope exclude it even before the unlock.
         $scope = $this->api($key)->getJson($this->url('foundation', 'scope', ['site_id' => self::SITE]))->json();
         self::assertSame(['keywords' => 3, 'articles' => 4], $scope['admin'], 'administrative totals unchanged');
         self::assertSame(['keywords' => 2, 'articles' => 2], $scope['growth'], 'quarantined keyword + both focus articles left growth; anchor-only article stays');
@@ -199,9 +202,6 @@ final class NativeManagerFoundationWorkflowTest extends TestCase
         self::assertEqualsCanonicalizing(['article:'.$focusArticle, 'article:'.$metaFocus], array_column($rem['articles']['items'], 'ref'));
         $rem['anchor_links']['items'][0]['source_in_growth'] === true || self::fail('anchor-only source article must stay in growth');
 
-        // Approve the strategy → verify unlocks; Remediation backlog is not required.
-        $this->api($key)->postJson($this->url('foundation', 'strategy-save'), ['site_id' => self::SITE, 'body' => ['business_profile' => 'Xưởng may balo', 'directions' => [['name' => 'Sản phẩm', 'goal' => 'Traffic']]]])->assertOk();
-        $this->api($key)->postJson($this->url('foundation', 'strategy-activate'), ['site_id' => self::SITE, 'version' => 1])->assertOk();
         $v = $this->api($key)->postJson($this->url('foundation', 'verify'), ['site_id' => self::SITE, 'run_ref' => $run])->assertOk();
         $v->assertJsonPath('ok', true);
         $this->api($key)->getJson($this->url('foundation', 'status', ['site_id' => self::SITE]))->assertJsonPath('unlocked', true)->assertJsonPath('state', 'ready');
@@ -222,6 +222,7 @@ final class NativeManagerFoundationWorkflowTest extends TestCase
         $a = $this->keyword('balo cũ');
         $b = $this->keyword('balo mới');
         $key = $this->desktopKey($this->manager);
+        $this->confirmOrientations($key);
         $run = (string) $this->api($key)->postJson($this->url('foundation', 'start'), ['site_id' => self::SITE])->json('run_ref');
         $this->api($key)->postJson($this->url('foundation', 'batch'), ['site_id' => self::SITE, 'run_ref' => $run]);
         $this->api($key)->postJson($this->url('foundation', 'propose'), ['site_id' => self::SITE, 'run_ref' => $run, 'items' => [
@@ -261,6 +262,7 @@ final class NativeManagerFoundationWorkflowTest extends TestCase
         $this->api($key)->postJson($this->url('foundation', 'strategy-save'), ['site_id' => self::OTHER_SITE, 'body' => ['business_profile' => 'Blog', 'directions' => [['name' => 'Blog', 'goal' => 'Traffic']]]])->assertOk();
         $this->api($key)->postJson($this->url('foundation', 'strategy-activate'), ['site_id' => self::OTHER_SITE, 'version' => 1])->assertOk();
 
+        $this->confirmOrientations($key);
         $run = (string) $this->api($key)->postJson($this->url('foundation', 'start'), ['site_id' => self::SITE])->json('run_ref');
         $this->api($key)->postJson($this->url('foundation', 'batch'), ['site_id' => self::SITE, 'run_ref' => $run]);
         $this->api($key)->postJson($this->url('foundation', 'propose'), ['site_id' => self::SITE, 'run_ref' => $run, 'items' => [
@@ -270,8 +272,6 @@ final class NativeManagerFoundationWorkflowTest extends TestCase
         ]])->assertJsonPath('counts.proposed', 2);
         $this->api($key)->postJson($this->url('foundation', 'decide'), ['site_id' => self::SITE, 'run_ref' => $run, 'category' => 'quarantine', 'approve' => true])->assertJsonPath('changed', 2);
         $this->api($key)->postJson($this->url('foundation', 'decide'), ['site_id' => self::SITE, 'run_ref' => $run, 'refs' => ['keyword:'.$rejected], 'approve' => false])->assertJsonPath('changed', 1);
-        $this->api($key)->postJson($this->url('foundation', 'strategy-save'), ['site_id' => self::SITE, 'body' => ['business_profile' => 'Xưởng may balo', 'directions' => [['name' => 'Sản phẩm', 'goal' => 'Traffic']]]])->assertOk();
-        $this->api($key)->postJson($this->url('foundation', 'strategy-activate'), ['site_id' => self::SITE, 'version' => 1])->assertOk();
         $this->api($key)->postJson($this->url('foundation', 'apply'), ['site_id' => self::SITE, 'run_ref' => $run])->assertJsonPath('counts.applied', 2)->assertJsonPath('status.unlocked', true);
         self::assertSame(1, DB::connection('omi_seo_ai')->table('seo_keyword_quality_tags')->where('keyword_id', $restored)->count());
         app(ContentQuarantineService::class)->restore(self::SITE, 'keyword', [$restored]); // acceptance restored one, the other stays quarantined
@@ -733,6 +733,25 @@ final class NativeManagerFoundationWorkflowTest extends TestCase
         }
         (require dirname(__DIR__, 2).'/database/migrations/2026_12_09_100000_create_native_manager_foundation_tables.php')->up();
         (require dirname(__DIR__, 2).'/database/migrations/2026_12_08_200000_foundation_rc2_methodology.php')->up();
+        (require dirname(__DIR__, 2).'/database/migrations/2026_12_09_080000_foundation_two_stage.php')->up();
+    }
+
+    /** Step 1 gate: confirm orientations (activates Master Strategy) before Keyword Audit start. */
+    private function confirmOrientations(string $key, int $siteId = self::SITE): void
+    {
+        $ideas = ['Idea 1', 'Idea 2', 'Idea 3', 'Idea 4', 'Idea 5'];
+        $directions = [
+            ['name' => 'Sản phẩm', 'goal' => 'Traffic', 'objective' => 'Traffic', 'audience' => 'B2C', 'content_scope' => 'SP', 'reason' => 'core', 'content_ideas' => $ideas, 'selected' => true],
+            ['name' => 'B2B', 'goal' => 'Conversion', 'objective' => 'Conversion', 'audience' => 'Doanh nghiệp', 'content_scope' => 'Sỉ', 'reason' => 'fit', 'content_ideas' => $ideas, 'selected' => true],
+        ];
+        $this->api($key)->postJson($this->url('foundation', 'orientation-save'), [
+            'site_id' => $siteId,
+            'directions' => $directions,
+        ])->assertOk();
+        $this->api($key)->postJson($this->url('foundation', 'orientation-confirm'), [
+            'site_id' => $siteId,
+            'directions' => $directions,
+        ])->assertOk()->assertJsonPath('strategy_init.state', 'confirmed')->assertJsonPath('strategy_init.can_start_keyword_audit', true);
     }
 
     public function test_rc2_focus_only_keyword_without_link_maps_is_in_foundation_batch(): void
@@ -751,6 +770,7 @@ final class NativeManagerFoundationWorkflowTest extends TestCase
         $this->keywordMeta($focusOnly, 'site.'.self::SITE.'.main_article_id', (string) $focusArticle);
 
         $key = $this->desktopKey($this->manager);
+        $this->confirmOrientations($key);
         $run = (string) $this->api($key)->postJson($this->url('foundation', 'start'), ['site_id' => self::SITE])->json('run_ref');
         $refs = array_column($this->api($key)->postJson($this->url('foundation', 'batch'), ['site_id' => self::SITE, 'run_ref' => $run, 'size' => 10])->json('items'), 'ref');
         self::assertContains('keyword:'.$focusOnly, $refs);
@@ -761,13 +781,12 @@ final class NativeManagerFoundationWorkflowTest extends TestCase
     {
         $kw = $this->keyword('balo tag only');
         $key = $this->desktopKey($this->manager);
+        $this->confirmOrientations($key);
         $run = (string) $this->api($key)->postJson($this->url('foundation', 'start'), ['site_id' => self::SITE])->json('run_ref');
         $this->api($key)->postJson($this->url('foundation', 'batch'), ['site_id' => self::SITE, 'run_ref' => $run]);
         $this->api($key)->postJson($this->url('foundation', 'propose'), ['site_id' => self::SITE, 'run_ref' => $run, 'items' => [
             ['ref' => 'keyword:'.$kw, 'decision' => 'keep', 'semantic_tags' => ['balo']],
         ]])->assertJsonPath('results.0.state', 'evaluated');
-        $this->api($key)->postJson($this->url('foundation', 'strategy-save'), ['site_id' => self::SITE, 'body' => ['business_profile' => 'X', 'directions' => [['name' => 'A', 'goal' => 'B']]]]);
-        $this->api($key)->postJson($this->url('foundation', 'strategy-activate'), ['site_id' => self::SITE, 'version' => 1]);
         $this->api($key)->postJson($this->url('foundation', 'apply'), ['site_id' => self::SITE, 'run_ref' => $run]);
         $v = $this->api($key)->postJson($this->url('foundation', 'verify'), ['site_id' => self::SITE, 'run_ref' => $run])->json();
         self::assertTrue($v['checks']['decisions_made']);
@@ -775,14 +794,12 @@ final class NativeManagerFoundationWorkflowTest extends TestCase
 
     public function test_rc2_directions_only_do_not_create_actionable_proposed_blocker(): void
     {
-        $this->api($this->desktopKey($this->manager))->postJson($this->url('foundation', 'strategy-save'), ['site_id' => self::SITE, 'body' => [
-            'business_profile' => 'X', 'directions' => [['name' => 'Sản phẩm', 'goal' => 'T']],
-        ]]);
         $kw = $this->keyword('kw hướng');
         $key = $this->desktopKey($this->manager);
+        $this->confirmOrientations($key);
         $run = (string) $this->api($key)->postJson($this->url('foundation', 'start'), ['site_id' => self::SITE])->json('run_ref');
         $this->api($key)->postJson($this->url('foundation', 'batch'), ['site_id' => self::SITE, 'run_ref' => $run]);
-        $dir = (string) $this->api($key)->getJson($this->url('foundation', 'strategy', ['site_id' => self::SITE]))->json('draft.body.directions.0.id');
+        $dir = (string) $this->api($key)->getJson($this->url('foundation', 'strategy', ['site_id' => self::SITE]))->json('active.body.directions.0.id');
         $this->api($key)->postJson($this->url('foundation', 'propose'), ['site_id' => self::SITE, 'run_ref' => $run, 'items' => [
             ['ref' => 'keyword:'.$kw, 'decision' => 'keep', 'directions' => [$dir]],
         ]])->assertJsonPath('results.0.state', 'evaluated');
@@ -809,6 +826,7 @@ final class NativeManagerFoundationWorkflowTest extends TestCase
         });
         $kw = $this->keyword('từ khóa chủ đề mới');
         $key = $this->desktopKey($this->manager);
+        $this->confirmOrientations($key);
         $run = (string) $this->api($key)->postJson($this->url('foundation', 'start'), ['site_id' => self::SITE])->json('run_ref');
         $this->api($key)->postJson($this->url('foundation', 'batch'), ['site_id' => self::SITE, 'run_ref' => $run]);
         $this->api($key)->postJson($this->url('foundation', 'propose'), ['site_id' => self::SITE, 'run_ref' => $run, 'items' => [

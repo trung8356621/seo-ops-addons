@@ -24,7 +24,7 @@ final class MasterStrategyService
 
     public const LIST_FIELDS = ['core_topics', 'support_topics'];
 
-    public const DIRECTION_FIELDS = ['name', 'goal', 'audience', 'content_scope', 'limits', 'keywords_hint', 'focus'];
+    public const DIRECTION_FIELDS = ['name', 'goal', 'audience', 'content_scope', 'limits', 'keywords_hint', 'focus', 'objective', 'reason', 'content_ideas'];
 
     /** @return array<string, mixed>|null */
     public function active(int $siteId): ?array
@@ -386,10 +386,15 @@ final class MasterStrategyService
     {
         $out = ['id' => $prev['id'] ?? (isset($d['id']) && preg_match('/^dir_[a-z0-9]{6,26}$/', (string) $d['id']) === 1 ? (string) $d['id'] : 'dir_'.Str::lower((string) Str::ulid()))];
         foreach (self::DIRECTION_FIELDS as $f) {
-            $v = $d[$f] ?? ($prev[$f] ?? '');
-            $out[$f] = $f === 'keywords_hint'
-                ? array_values(array_slice(array_filter(array_map(static fn ($x) => mb_substr(trim((string) $x), 0, 120), is_array($v) ? $v : preg_split('/[,\n]/', (string) $v))), 0, 40))
-                : mb_substr(trim((string) $v), 0, $f === 'name' ? 120 : 1500);
+            $v = $d[$f] ?? ($prev[$f] ?? ($f === 'content_ideas' || $f === 'keywords_hint' ? [] : ''));
+            if ($f === 'keywords_hint' || $f === 'content_ideas') {
+                $list = is_array($v) ? $v : preg_split('/[,\n]+/', (string) $v);
+                $limit = $f === 'content_ideas' ? 10 : 40;
+                $len = $f === 'content_ideas' ? 240 : 120;
+                $out[$f] = array_values(array_slice(array_filter(array_map(static fn ($x) => mb_substr(trim((string) $x), 0, $len), $list ?: [])), 0, $limit));
+            } else {
+                $out[$f] = mb_substr(trim((string) $v), 0, $f === 'name' ? 120 : ($f === 'objective' ? 40 : 1500));
+            }
         }
         $status = (string) ($d['status'] ?? ($prev['status'] ?? 'active'));
         $out['status'] = in_array($status, ['active', 'paused'], true) ? $status : 'active';

@@ -62,6 +62,7 @@ final class ContentPlanningWorkflowProvider implements ExternalAgentManagerWorkf
             'foundation.retry' => true, 'foundation.verify' => true, 'foundation.strategy-save' => true, 'foundation.strategy-activate' => true,
             'foundation.direction' => true, 'foundation.ratio' => true, 'foundation.link-apply' => true, 'foundation.link-sync' => true,
             'foundation.site-context' => false, 'foundation.topic-proposals' => false, 'foundation.synthesize' => true,
+            'foundation.orientation-save' => true, 'foundation.orientation-confirm' => true,
             'plan-v2.quick-fix-start' => true, 'plan-v2.quick-fix-status' => false, 'plan-v2.quick-fix-retry' => true, 'plan-v2.quick-fix-cancel' => true,
         ];
         if (! array_key_exists($key, $routes)) {
@@ -212,6 +213,8 @@ final class ContentPlanningWorkflowProvider implements ExternalAgentManagerWorkf
                 'site-context' => $this->ok(app(\Omnichannel\Addons\ContentProjects\Services\Foundation\FoundationSiteContextService::class)->compose($siteId)),
                 'topic-proposals' => $this->ok($f->topicProposals($siteId, $run)),
                 'synthesize' => $this->ok($f->synthesize($siteId, $run)),
+                'orientation-save' => $this->ok($f->saveOrientationDraft($siteId, $input, $uid)),
+                'orientation-confirm' => $this->ok($f->confirmOrientations($siteId, $uid, isset($input['directions']) ? $input : null)),
                 'propose' => $this->ok($f->propose($siteId, $run, array_values(array_filter((array) ($input['items'] ?? []), 'is_array')), (array) ($input['meta'] ?? []))),
                 'review' => $this->ok($f->review($siteId, $run, $input)),
                 'decide' => $this->ok($f->decide($siteId, $run, $input, $uid)),
