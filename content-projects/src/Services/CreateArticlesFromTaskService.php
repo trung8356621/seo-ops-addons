@@ -96,7 +96,7 @@ class CreateArticlesFromTaskService
 
         $task = SeoTask::query()->find($taskId);
         if ($task === null) {
-            throw new \InvalidArgumentException('Quy trình tạo bài viết (#'.$taskId.') không tồn tại.');
+            throw new \InvalidArgumentException($this->missingPublishWorkflowMessage($taskId));
         }
 
         if (! $task->is_active) {
@@ -204,8 +204,11 @@ class CreateArticlesFromTaskService
                 );
             }
             $task = SeoTask::query()->find($taskId);
-            if (! $task instanceof SeoTask || ! $task->is_active) {
-                throw new \InvalidArgumentException('Quy trình Đăng bài viết không khả dụng.');
+            if (! $task instanceof SeoTask) {
+                throw new \InvalidArgumentException($this->missingPublishWorkflowMessage($taskId));
+            }
+            if (! $task->is_active) {
+                throw new \InvalidArgumentException('Quy trình «'.$task->name.'» đang tắt.');
             }
             $resolvedSiteId = (int) ($context->siteId ?? $siteId);
             $this->assertSiteAccessible($resolvedSiteId);
@@ -263,8 +266,11 @@ class CreateArticlesFromTaskService
             );
         }
         $task = SeoTask::query()->find($taskId);
-        if (! $task instanceof SeoTask || ! $task->is_active) {
-            throw new \InvalidArgumentException('Quy trình Đăng bài viết không khả dụng.');
+        if (! $task instanceof SeoTask) {
+            throw new \InvalidArgumentException($this->missingPublishWorkflowMessage($taskId));
+        }
+        if (! $task->is_active) {
+            throw new \InvalidArgumentException('Quy trình «'.$task->name.'» đang tắt.');
         }
 
         $resolvedSiteId = (int) ($context->siteId ?? $siteId);
@@ -367,7 +373,7 @@ class CreateArticlesFromTaskService
 
         $task = SeoTask::query()->find($taskId);
         if ($task === null) {
-            throw new \InvalidArgumentException('Quy trình tạo bài viết (#'.$taskId.') không tồn tại.');
+            throw new \InvalidArgumentException($this->missingPublishWorkflowMessage($taskId));
         }
 
         if (! $task->is_active) {
@@ -1563,8 +1569,11 @@ class CreateArticlesFromTaskService
             );
         }
         $task = SeoTask::query()->find($taskId);
-        if (! $task instanceof SeoTask || ! $task->is_active) {
-            throw new \InvalidArgumentException('Quy trình Đăng bài viết không khả dụng.');
+        if (! $task instanceof SeoTask) {
+            throw new \InvalidArgumentException($this->missingPublishWorkflowMessage($taskId));
+        }
+        if (! $task->is_active) {
+            throw new \InvalidArgumentException('Quy trình «'.$task->name.'» đang tắt.');
         }
 
         return $task;
@@ -1783,5 +1792,13 @@ class CreateArticlesFromTaskService
         $name = trim((string) ($task->name ?? ''));
 
         return $name !== '' ? $name : '#'.$id;
+    }
+
+    private function missingPublishWorkflowMessage(int $taskId): string
+    {
+        return 'Quy trình tạo bài viết (#'.$taskId.') không tồn tại trên DB core (connection canonical của SeoTask).'
+            .' Kiểm tra SEO → Cài đặt → Quy trình, hoặc chạy'
+            .' `php artisan prompt-task:migrate-to-core --only=seo_tasks --execute`'
+            .' nếu workflow còn nằm ở SEO DB sau cutover.';
     }
 }

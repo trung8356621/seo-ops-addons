@@ -1285,7 +1285,12 @@ class ArticleWritingExecutionService
 
         $task = SeoTask::query()->find($taskId);
         if (! $task instanceof SeoTask) {
-            throw new \InvalidArgumentException('Quy trình tạo bài viết (#'.$taskId.') không tồn tại.');
+            throw new \InvalidArgumentException(
+                'Quy trình tạo bài viết (#'.$taskId.') không tồn tại trên DB core (connection canonical của SeoTask).'
+                .' Kiểm tra SEO → Cài đặt → Quy trình, hoặc chạy'
+                .' `php artisan prompt-task:migrate-to-core --only=seo_tasks --execute`'
+                .' nếu workflow còn nằm ở SEO DB sau cutover.',
+            );
         }
 
         if (! $task->is_active) {
