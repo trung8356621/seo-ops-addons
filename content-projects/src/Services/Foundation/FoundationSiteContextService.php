@@ -268,7 +268,11 @@ final class FoundationSiteContextService
         if ($linkTable === null) {
             return [];
         }
-        $links = $db->table($linkTable)->whereIn('wp_post_id', $need)->pluck('article_id', 'wp_post_id')->all();
+        $linkQuery = $db->table($linkTable)->whereIn('wp_post_id', $need);
+        if (Schema::connection('omi_seo_ai')->hasColumn($linkTable, 'site_id')) {
+            $linkQuery->where('site_id', $siteId);
+        }
+        $links = $linkQuery->pluck('article_id', 'wp_post_id')->all();
         if ($links === []) {
             return [];
         }
