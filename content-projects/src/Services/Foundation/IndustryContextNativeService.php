@@ -176,6 +176,20 @@ final class IndustryContextNativeService
             $pagesAvail = is_array($ctx['important_pages'] ?? null) ? ($ctx['important_pages']['availability'] ?? null) : null;
             $linksAvail = is_array($ctx['domain_link_list'] ?? null) ? ($ctx['domain_link_list']['availability'] ?? null) : null;
             $role = $roleBySite[$siteId] ?? null;
+            $alignment = ['band' => 'unsurveyed', 'available' => false];
+            $industryKey = $existing !== '' ? $existing : (string) ($ctx['identity']['industry_context_key'] ?? '');
+            if ($industryKey !== '' && $ownerId > 0 && IndustrySkillCatalogService::ready()) {
+                try {
+                    $metrics = app(IndustryAlignmentMetricsService::class)->forSite($siteId, $industryKey, $ownerId);
+                    $alignment = app(IndustryAlignmentMetricsService::class)->alignmentBand(
+                        is_array($metrics['industry_alignment'] ?? null) ? $metrics['industry_alignment'] : []
+                    );
+                    $alignment['catalog_revision'] = $metrics['catalog_revision'] ?? null;
+                    $alignment['strategy_version'] = $metrics['strategy_version'] ?? null;
+                } catch (Throwable) {
+                    $alignment = ['band' => 'unsurveyed', 'available' => false];
+                }
+            }
             $items[] = [
                 'site_id' => $siteId,
                 'site_ref' => 'site:'.$siteId,
@@ -204,6 +218,7 @@ final class IndustryContextNativeService
                 'composition_status' => $composeFailed ? 'error' : ((bool) ($ctx['available'] ?? false) ? 'ok' : 'partial'),
                 'composition_errors' => $compositionErrors,
                 'step0' => $step0,
+                'alignment' => $alignment,
             ];
         }
 
