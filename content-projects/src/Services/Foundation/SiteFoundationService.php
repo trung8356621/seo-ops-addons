@@ -32,13 +32,20 @@ final class SiteFoundationService
 {
     private const C = 'omi_seo_ai';
 
-    public const MAX_BATCH = 100;
+    /** Reasoning / propose sync batch ceiling (configurable 50/100/200 on Desktop). */
+    public const MAX_BATCH = 200;
+
+    /** Inventory snapshot export chunk (independent of reasoning batch). */
+    public const MAX_EXPORT_CHUNK = 500;
 
     public const APPLY_CHUNK = 100;
 
     private const DONE_STATES = ['evaluated', 'proposed', 'approved', 'rejected', 'applied', 'failed'];
 
     public const METHODOLOGY_VERSION = FoundationSiteContextService::METHODOLOGY_VERSION;
+
+    /** Skill-mapping policy revision — nullable node + Other/Outside/Unclassified (KF Opt V2). */
+    public const CLASSIFICATION_POLICY = 'skillmap.nullable.v2';
 
     public function __construct(
         private readonly MasterStrategyService $strategies,
@@ -331,35 +338,104 @@ final class SiteFoundationService
                 'batch_no' => $batchNo, 'state' => 'retrieved', 'created_at' => $now, 'updated_at' => $now,
             ]], ['run_ref', 'keyword_id'], ['phrase_hash', 'batch_no', 'state', 'updated_at']);
         }
-        $quality = $this->qualityCodes($siteId, $ids);
-        $focusTargets = $this->focusTargets($siteId, $ids);
-        $roles = $inventory->rolesForKeywordIds($siteId, $ids, $languageVariants);
-        $targetUrls = $this->keywordMetaMap($ids, KeywordMetaKey::siteTargetUrl($siteId));
-        $linkPolicy = $this->keywordMetaMap($ids, KeywordMetaKey::siteLinkPolicySource($siteId));
-        $anchorCounts = $this->anchorUsageCounts($siteId, $ids);
-        $items = [];
-        foreach ($rows as $r) {
-            $id = (int) $r->id;
-            $items[] = array_filter([
-                'ref' => 'keyword:'.$id,
-                'phrase' => (string) $r->phrase,
-                'type' => $r->type !== null ? (string) $r->type : null,
-                'source' => $r->source !== null ? (string) $r->source : null,
-                'roles' => $roles[$id] ?? [],
-                'topic' => $r->topic_id ? ['ref' => 'topic:'.(int) $r->topic_id, 'name' => (string) $r->topic_name] : null,
-                'keyword_group' => $r->group_id ? ['ref' => 'keyword_group:'.(int) $r->group_id, 'name' => (string) $r->group_name] : null,
-                'quality_codes' => $quality[$id] ?? null,
-                'focus_targets' => $focusTargets[$id] ?? null,
-                'focus_article' => isset($focusTargets[$id][0]) ? $focusTargets[$id][0] : null,
-                'target_url' => $targetUrls[$id] ?? null,
-                'anchor_usage' => isset($anchorCounts[$id]) ? ['count' => $anchorCounts[$id]] : null,
-                'link_policy_source' => $linkPolicy[$id] ?? null,
-            ], static fn ($v) => $v !== null && $v !== []);
-        }
+        $items = $this->hydrateInventoryRows($siteId, $rows, $languageVariants);
         $coverage = $this->coverage($siteId, $runRef, $languageVariants);
 
         return ['site_ref' => 'site:'.$siteId, 'run_ref' => $runRef, 'batch_no' => $rows->isEmpty() ? null : $batchNo, 'items' => $items, 'coverage' => $coverage,
             'done' => $rows->isEmpty() && $coverage['pending'] === 0];
+    }
+
+    /**
+     * Read-only inventory snapshot page (Focus ∪ Anchor). Does not mutate the Coverage Ledger.
+     * Cursor = last keyword id from the previous page; short SELECT with LIMIT — no unbounded dump.
+     *
+     * @return array<string, mixed>
+     */
+    public function inventoryExport(int $siteId, string $runRef, int $limit = self::MAX_EXPORT_CHUNK, ?int $afterId = null, ?array $languageVariants = null): array
+    {
+        $this->assertRun($siteId, $runRef);
+        $limit = max(1, min(self::MAX_EXPORT_CHUNK, $limit));
+        $inventory = app(FoundationInventoryQuery::class);
+        $total = $inventory->count($siteId, $languageVariants);
+        $q = $inventory->baseQuery($siteId, $languageVariants)
+            ->leftJoin('seo_topic_keywords as ftk', static fn ($j) => $j->on('ftk.keyword_id', '=', 'keywords.id')->where('ftk.site_id', '=', $siteId))
+            ->leftJoin('seo_topics as ft', 'ft.id', '=', 'ftk.topic_id')
+            ->leftJoin('seo_keyword_group_keywords as fgk', static fn ($j) => $j->on('fgk.keyword_id', '=', 'keywords.id')->where('fgk.site_id', '=', $siteId))
+            ->leftJoin('seo_keyword_groups as fg', 'fg.id', '=', 'fgk.group_id')
+            ->when($afterId !== null && $afterId > 0, static fn ($qq) => $qq->where('keywords.id', '>', $afterId))
+            ->orderBy('keywords.id')
+            ->limit($limit);
+        $rows = $q->get(['keywords.id', 'keywords.phrase', 'keywords.type', 'keywords.source', 'ftk.topic_id', 'ft.name as topic_name', 'fgk.group_id', 'fg.name as group_name']);
+        $items = $this->hydrateInventoryRows($siteId, $rows, $languageVariants);
+        $lastId = $rows->isEmpty() ? $afterId : (int) $rows->last()->id;
+        $done = $rows->isEmpty() || $rows->count() < $limit;
+
+        return [
+            'site_ref' => 'site:'.$siteId,
+            'run_ref' => $runRef,
+            'inventory_total' => $total,
+            'items' => $items,
+            'count' => count($items),
+            'after_id' => $afterId,
+            'next_after_id' => $done ? null : $lastId,
+            'done' => $done,
+            'export_chunk' => $limit,
+            'classification_policy' => self::CLASSIFICATION_POLICY,
+            'methodology_version' => self::METHODOLOGY_VERSION,
+        ];
+    }
+
+    /**
+     * Mark keyword ids as retrieved for this run (idempotent). Used after local snapshot reasoning so
+     * propose/sync does not need a second full hydration round-trip.
+     *
+     * @param  list<int|string>  $keywordIds
+     * @return array<string, mixed>
+     */
+    public function retrieve(int $siteId, string $runRef, array $keywordIds, ?int $batchNo = null): array
+    {
+        $this->assertRun($siteId, $runRef);
+        $ids = [];
+        foreach (array_slice($keywordIds, 0, self::MAX_BATCH) as $raw) {
+            if (is_int($raw) || (is_string($raw) && ctype_digit($raw))) {
+                $ids[] = (int) $raw;
+            } elseif (is_string($raw) && preg_match('/^keyword:([1-9]\d*)$/', $raw, $m) === 1) {
+                $ids[] = (int) $m[1];
+            }
+        }
+        $ids = array_values(array_unique(array_filter($ids, static fn ($v) => $v > 0)));
+        if ($ids === []) {
+            return ['run_ref' => $runRef, 'retrieved' => 0, 'batch_no' => null, 'coverage' => $this->coverage($siteId, $runRef)];
+        }
+        $inventory = app(FoundationInventoryQuery::class);
+        $allowed = array_fill_keys($inventory->baseQuery($siteId, null)->whereIn('keywords.id', $ids)->pluck('keywords.id')->map(static fn ($v): int => (int) $v)->all(), true);
+        $db = DB::connection(self::C);
+        $phrases = $db->table('keywords')->whereIn('id', $ids)->pluck('phrase', 'id');
+        $batchNo = $batchNo ?? ((int) $db->table('seo_foundation_ledger')->where('run_ref', $runRef)->max('batch_no') + 1);
+        $now = now();
+        $n = 0;
+        foreach ($ids as $kid) {
+            if (! isset($allowed[$kid])) {
+                continue;
+            }
+            $existing = $db->table('seo_foundation_ledger')->where('run_ref', $runRef)->where('keyword_id', $kid)->first();
+            if ($existing && in_array((string) $existing->state, self::DONE_STATES, true)) {
+                continue; // never downgrade evaluated/proposed/…
+            }
+            $db->table('seo_foundation_ledger')->upsert([[
+                'run_ref' => $runRef,
+                'site_id' => $siteId,
+                'keyword_id' => $kid,
+                'phrase_hash' => $this->hash((string) ($phrases[$kid] ?? '')),
+                'batch_no' => $batchNo,
+                'state' => 'retrieved',
+                'created_at' => $now,
+                'updated_at' => $now,
+            ]], ['run_ref', 'keyword_id'], ['phrase_hash', 'batch_no', 'state', 'updated_at']);
+            $n++;
+        }
+
+        return ['run_ref' => $runRef, 'retrieved' => $n, 'batch_no' => $batchNo, 'coverage' => $this->coverage($siteId, $runRef)];
     }
 
     /**
@@ -376,6 +452,7 @@ final class SiteFoundationService
         $db = DB::connection(self::C);
         $results = [];
         $topicIds = [];
+        $autoRetrieve = ($meta['auto_retrieve'] ?? false) === true;
         foreach ($items as $it) {
             if (is_array($it) && preg_match('/^topic:([1-9]\d*)$/', (string) ($it['topic_ref'] ?? ''), $m) === 1) {
                 $topicIds[] = (int) $m[1];
@@ -383,6 +460,20 @@ final class SiteFoundationService
         }
         $validTopics = $topicIds === [] ? [] : array_fill_keys($db->table('seo_topics')->where('site_id', $siteId)->whereIn('id', array_unique($topicIds))->pluck('id')->map(static fn ($v): int => (int) $v)->all(), true);
         $directionKeys = $this->directionKeys($siteId);
+        if ($autoRetrieve) {
+            $need = [];
+            foreach (array_slice($items, 0, self::MAX_BATCH) as $it) {
+                if (! is_array($it)) {
+                    continue;
+                }
+                if (preg_match('/^keyword:([1-9]\d*)$/', (string) ($it['ref'] ?? ''), $m) === 1) {
+                    $need[] = (int) $m[1];
+                }
+            }
+            if ($need !== []) {
+                $this->retrieve($siteId, $runRef, $need, isset($meta['batch_no']) && is_numeric($meta['batch_no']) ? (int) $meta['batch_no'] : null);
+            }
+        }
         foreach (array_slice($items, 0, self::MAX_BATCH) as $it) {
             $ref = is_array($it) ? (string) ($it['ref'] ?? '') : '';
             if (preg_match('/^keyword:([1-9]\d*)$/', $ref, $m) !== 1) {
@@ -426,6 +517,8 @@ final class SiteFoundationService
                 'skill' => isset($meta['skill']) ? mb_substr((string) $meta['skill'], 0, 120) : null,
                 'catalog_revision' => isset($meta['catalog_revision']) && is_numeric($meta['catalog_revision']) ? (int) $meta['catalog_revision'] : null,
                 'strategy_version' => isset($meta['strategy_version']) && is_numeric($meta['strategy_version']) ? (int) $meta['strategy_version'] : null,
+                'classification_policy' => isset($meta['classification_policy']) ? mb_substr((string) $meta['classification_policy'], 0, 80) : self::CLASSIFICATION_POLICY,
+                'idempotency_key' => isset($meta['idempotency_key']) ? mb_substr((string) $meta['idempotency_key'], 0, 120) : null,
                 'skill_mapping' => $skillMapping,
                 'opportunity' => $opportunity,
             ], static fn ($v) => $v !== null);
@@ -1109,7 +1202,8 @@ final class SiteFoundationService
     {
         $raw = is_array($it['skill_mapping'] ?? null) ? $it['skill_mapping'] : $it;
         $zone = strtolower(trim((string) ($raw['industry_zone'] ?? $raw['zone'] ?? '')));
-        $allowedZones = ['core', 'discovery', 'breakout', 'outside', 'unclassified'];
+        // other = industry-related but catalog uncovered (≠ quarantine). outside = out of industry (signal only).
+        $allowedZones = ['core', 'discovery', 'breakout', 'other', 'outside', 'unclassified'];
         if (! in_array($zone, $allowedZones, true)) {
             $zone = isset($raw['industry_zone']) || isset($raw['zone']) || isset($raw['skill_node_id']) || isset($raw['primary_node_id'])
                 ? 'unclassified'
@@ -1117,11 +1211,17 @@ final class SiteFoundationService
         }
         $primary = trim((string) ($raw['skill_node_id'] ?? $raw['primary_node_id'] ?? ''));
         $primary = $primary !== '' ? mb_substr($primary, 0, 80) : null;
+        // Never invent a nearest node: null is valid for other / outside / unclassified.
+        if (in_array($zone, ['other', 'outside', 'unclassified'], true)) {
+            $primary = null;
+        }
         $secondary = [];
-        foreach (array_slice((array) ($raw['secondary_node_ids'] ?? $raw['skill_node_ids_secondary'] ?? []), 0, 8) as $nid) {
-            $s = mb_substr(trim((string) $nid), 0, 80);
-            if ($s !== '' && $s !== $primary) {
-                $secondary[] = $s;
+        if ($primary !== null) {
+            foreach (array_slice((array) ($raw['secondary_node_ids'] ?? $raw['skill_node_ids_secondary'] ?? []), 0, 8) as $nid) {
+                $s = mb_substr(trim((string) $nid), 0, 80);
+                if ($s !== '' && $s !== $primary) {
+                    $secondary[] = $s;
+                }
             }
         }
         $fit = strtolower(trim((string) ($raw['strategy_fit'] ?? '')));
@@ -1136,9 +1236,21 @@ final class SiteFoundationService
             return null;
         }
         $evidence = is_array($raw['evidence'] ?? null) ? $raw['evidence'] : [];
+        $classification = match ($zone) {
+            'core', 'discovery', 'breakout' => $primary !== null ? 'matched' : 'unclassified',
+            'other' => 'other',
+            'outside' => 'outside',
+            'unclassified' => 'unclassified',
+            default => 'unclassified',
+        };
+        if ($evidenceStatus === 'insufficient' && $classification === 'matched') {
+            $classification = 'unclassified';
+        }
+        $expansion = ! empty($raw['expansion_candidate']) || ! empty($raw['candidate_expansion']) || $zone === 'other';
 
         return array_filter([
             'industry_zone' => $zone !== '' ? $zone : null,
+            'classification' => $classification,
             'skill_node_id' => $primary,
             'secondary_node_ids' => $secondary !== [] ? array_values(array_unique($secondary)) : null,
             'topic_idea_ref' => ($r = trim((string) ($raw['topic_idea_ref'] ?? ''))) !== '' ? mb_substr($r, 0, 120) : null,
@@ -1147,7 +1259,7 @@ final class SiteFoundationService
                 ? max(0, min(1, (float) $raw['mapping_confidence']))
                 : (isset($raw['confidence']) && is_numeric($raw['confidence']) ? max(0, min(1, (float) $raw['confidence'])) : null),
             'evidence_status' => $evidenceStatus !== '' ? $evidenceStatus : null,
-            'expansion_candidate' => ! empty($raw['expansion_candidate']) || ! empty($raw['candidate_expansion']) ? true : null,
+            'expansion_candidate' => $expansion ? true : null,
             'evidence' => $evidence !== [] ? [
                 'keyword_ref' => isset($evidence['keyword_ref']) ? mb_substr((string) $evidence['keyword_ref'], 0, 40) : null,
                 'article_ref' => isset($evidence['article_ref']) ? mb_substr((string) $evidence['article_ref'], 0, 40) : null,
@@ -1156,6 +1268,47 @@ final class SiteFoundationService
                 'note' => isset($evidence['note']) ? mb_substr(trim((string) $evidence['note']), 0, 300) : null,
             ] : null,
         ], static fn ($v) => $v !== null);
+    }
+
+    /**
+     * @param  \Illuminate\Support\Collection<int, object>  $rows
+     * @param  list<string>|null  $languageVariants
+     * @return list<array<string, mixed>>
+     */
+    private function hydrateInventoryRows(int $siteId, $rows, ?array $languageVariants): array
+    {
+        $ids = $rows->pluck('id')->map(static fn ($v): int => (int) $v)->all();
+        if ($ids === []) {
+            return [];
+        }
+        $inventory = app(FoundationInventoryQuery::class);
+        $quality = $this->qualityCodes($siteId, $ids);
+        $focusTargets = $this->focusTargets($siteId, $ids);
+        $roles = $inventory->rolesForKeywordIds($siteId, $ids, $languageVariants);
+        $targetUrls = $this->keywordMetaMap($ids, KeywordMetaKey::siteTargetUrl($siteId));
+        $linkPolicy = $this->keywordMetaMap($ids, KeywordMetaKey::siteLinkPolicySource($siteId));
+        $anchorCounts = $this->anchorUsageCounts($siteId, $ids);
+        $items = [];
+        foreach ($rows as $r) {
+            $id = (int) $r->id;
+            $items[] = array_filter([
+                'ref' => 'keyword:'.$id,
+                'phrase' => (string) $r->phrase,
+                'type' => $r->type !== null ? (string) $r->type : null,
+                'source' => $r->source !== null ? (string) $r->source : null,
+                'roles' => $roles[$id] ?? [],
+                'topic' => $r->topic_id ? ['ref' => 'topic:'.(int) $r->topic_id, 'name' => (string) $r->topic_name] : null,
+                'keyword_group' => $r->group_id ? ['ref' => 'keyword_group:'.(int) $r->group_id, 'name' => (string) $r->group_name] : null,
+                'quality_codes' => $quality[$id] ?? null,
+                'focus_targets' => $focusTargets[$id] ?? null,
+                'focus_article' => isset($focusTargets[$id][0]) ? $focusTargets[$id][0] : null,
+                'target_url' => $targetUrls[$id] ?? null,
+                'anchor_usage' => isset($anchorCounts[$id]) ? ['count' => $anchorCounts[$id]] : null,
+                'link_policy_source' => $linkPolicy[$id] ?? null,
+            ], static fn ($v) => $v !== null && $v !== []);
+        }
+
+        return $items;
     }
 
     /** @return array<string, true>|null direction ids of the active or draft strategy (null = none yet, accept any key) */

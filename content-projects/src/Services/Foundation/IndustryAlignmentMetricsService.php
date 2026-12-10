@@ -43,12 +43,14 @@ final class IndustryAlignmentMetricsService
         }
 
         $alignment = $this->industryAlignment($mappings);
+        $classification = $this->classificationBuckets($mappings);
         $distribution = $this->contentDistribution($mappings, $catalog);
         $nodeCoverage = $this->nodeCoverage($mappings, $catalog, $strategyNodeIds);
         $industryCoverage = $this->industryCoverage($nodeCoverage, $catalog, $strategyNodeIds);
         $strategyAlignment = $this->strategyAlignment($mappings);
         $completeness = $this->completeness($mappings, $catalog);
         $expansion = $this->expansionReadiness($industryCoverage, $completeness);
+        $surveyPartial = $this->surveyIsPartial($siteId);
 
         return [
             'site_id' => $siteId,
@@ -57,16 +59,24 @@ final class IndustryAlignmentMetricsService
             'strategy_version' => $strategy['version'] ?? null,
             'data_completeness' => $completeness,
             'industry_alignment' => $alignment,
+            'classification' => $classification,
             'strategy_alignment' => $strategyAlignment,
             'content_distribution' => $distribution,
             'node_coverage' => $nodeCoverage,
-            'industry_coverage' => $industryCoverage,
+            'industry_coverage' => $industryCoverage + [
+                'partial' => $surveyPartial,
+                'partial_note' => $surveyPartial
+                    ? 'Coverage trong survey đang partial — chưa đủ inventory evaluated.'
+                    : null,
+            ],
             'expansion' => $expansion,
             'assumptions' => [
                 'radial_distance' => 'zone_bands_only',
                 'radial_distance_note' => 'Owner chưa chốt công thức khoảng cách liên tục; Alignment Map dùng vùng Core/Discovery/Breakout/Outside.',
                 'weights' => 'none',
                 'target_percentages' => 'none',
+                'other_is_not_radar_axis' => true,
+                'unclassified_ne_unevaluated' => true,
             ],
         ];
     }
@@ -129,14 +139,28 @@ final class IndustryAlignmentMetricsService
             $articleRef = is_array($mapping['evidence'] ?? null) ? ($mapping['evidence']['article_ref'] ?? null) : null;
             $ideaRef = $mapping['topic_idea_ref'] ?? null;
             $dedupe = $ideaRef ? 'idea:'.$ideaRef : ($articleRef ? 'article:'.$articleRef : 'kw:'.(int) $row->keyword_id);
+            $zone = (string) ($mapping['industry_zone'] ?? 'unclassified');
+            $nodeId = isset($mapping['skill_node_id']) && $mapping['skill_node_id'] !== ''
+                ? (string) $mapping['skill_node_id']
+                : null;
+            $classification = isset($mapping['classification']) ? (string) $mapping['classification'] : null;
+            if ($classification === null || $classification === '') {
+                $classification = match ($zone) {
+                    'core', 'discovery', 'breakout' => $nodeId !== null ? 'matched' : 'unclassified',
+                    'other' => 'other',
+                    'outside' => 'outside',
+                    default => 'unclassified',
+                };
+            }
             $out[] = [
                 'keyword_id' => (int) $row->keyword_id,
-                'industry_zone' => (string) ($mapping['industry_zone'] ?? 'unclassified'),
-                'skill_node_id' => isset($mapping['skill_node_id']) ? (string) $mapping['skill_node_id'] : null,
+                'industry_zone' => $zone,
+                'classification' => $classification,
+                'skill_node_id' => $nodeId,
                 'secondary_node_ids' => array_values(array_filter(array_map('strval', (array) ($mapping['secondary_node_ids'] ?? [])))),
                 'strategy_fit' => (string) ($mapping['strategy_fit'] ?? 'unknown'),
                 'evidence_status' => (string) ($mapping['evidence_status'] ?? 'unavailable'),
-                'expansion_candidate' => ! empty($mapping['expansion_candidate']),
+                'expansion_candidate' => ! empty($mapping['expansion_candidate']) || $zone === 'other',
                 'topic_idea_ref' => $ideaRef,
                 'evidence' => $mapping['evidence'] ?? null,
                 'dedupe_key' => $dedupe,
@@ -152,7 +176,7 @@ final class IndustryAlignmentMetricsService
      */
     private function industryAlignment(array $mappings): array
     {
-        $counts = ['core' => 0, 'discovery' => 0, 'breakout' => 0, 'outside' => 0, 'unclassified' => 0];
+        $counts = ['core' => 0, 'discovery' => 0, 'breakout' => 0, 'other' => 0, 'outside' => 0, 'unclassified' => 0];
         $seen = [];
         foreach ($mappings as $m) {
             $key = $m['dedupe_key'];
@@ -175,8 +199,61 @@ final class IndustryAlignmentMetricsService
             'total_evaluated' => $total,
             'classified' => $classified,
             'denominator' => $total,
-            'note' => 'Unclassified is not counted as Outside.',
+            'note' => 'Unclassified is not counted as Outside. Other is not a Radar Coverage axis.',
         ];
+    }
+
+    /**
+     * Matched / Other / Outside / Unclassified — keyword-primary counts (secondary nodes do not duplicate).
+     * Denominator = evaluated keywords that carry skill_mapping (not inventory remaining).
+     *
+     * @param  list<array<string, mixed>>  $mappings
+     * @return array<string, mixed>
+     */
+    private function classificationBuckets(array $mappings): array
+    {
+        $counts = ['matched' => 0, 'other' => 0, 'outside' => 0, 'unclassified' => 0];
+        $seenKw = [];
+        foreach ($mappings as $m) {
+            $kid = (int) ($m['keyword_id'] ?? 0);
+            if ($kid <= 0 || isset($seenKw[$kid])) {
+                continue; // one keyword → one bucket (ignore secondary-node fan-out)
+            }
+            $seenKw[$kid] = true;
+            $bucket = (string) ($m['classification'] ?? 'unclassified');
+            if (! isset($counts[$bucket])) {
+                $bucket = 'unclassified';
+            }
+            $counts[$bucket]++;
+        }
+        $denominator = array_sum($counts);
+
+        return [
+            'available' => $denominator > 0,
+            'counts' => $counts,
+            'denominator' => $denominator,
+            'ratios' => $denominator > 0 ? [
+                'matched' => $counts['matched'] / $denominator,
+                'other' => $counts['other'] / $denominator,
+                'outside' => $counts['outside'] / $denominator,
+                'unclassified' => $counts['unclassified'] / $denominator,
+            ] : null,
+            'note' => 'Unclassified ≠ Keyword chưa evaluate. Other ≠ Quarantine / ≠ Radar axis. Denominator = evaluated keywords with skill_mapping.',
+        ];
+    }
+
+    private function surveyIsPartial(int $siteId): bool
+    {
+        if (! Schema::connection(self::C)->hasTable('seo_site_foundations')) {
+            return false;
+        }
+        $row = DB::connection(self::C)->table('seo_site_foundations')->where('site_id', $siteId)->first();
+        if (! $row || ! $row->run_ref) {
+            return false;
+        }
+        $state = (string) ($row->state ?? '');
+
+        return in_array($state, ['surveying', 'not_started'], true);
     }
 
     /**

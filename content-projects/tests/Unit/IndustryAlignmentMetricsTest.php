@@ -222,6 +222,75 @@ final class IndustryAlignmentMetricsTest extends TestCase
         }
     }
 
+    public function test_classification_buckets_matched_other_outside_unclassified(): void
+    {
+        $catalogSvc = app(IndustrySkillCatalogService::class);
+        $payload = [
+            'schema_version' => IndustrySkillCatalogSchema::VERSION,
+            'synthesis_mode' => 'semantic',
+            'nodes' => [[
+                'id' => 'node_a',
+                'name' => 'Node A',
+                'topics' => [[
+                    'id' => 't1',
+                    'name' => 'Topic 1',
+                    'ideas' => [
+                        ['id' => 'idea_1', 'name' => 'Idea 1'],
+                        ['id' => 'idea_2', 'name' => 'Idea 2'],
+                        ['id' => 'idea_3', 'name' => 'Idea 3'],
+                    ],
+                ]],
+            ]],
+        ];
+        $catalogSvc->saveDraft('bags-class', 7, $payload, 1, ['generator' => 'native_semantic', 'synthesis_mode' => 'semantic']);
+        $catalogSvc->activate('bags-class', 1, 7, 1);
+
+        DB::connection('omi_seo_ai')->table('seo_foundation_ledger')->insert([
+            [
+                'site_id' => 4, 'run_ref' => 'run_cls', 'keyword_id' => 201, 'batch_no' => 1, 'state' => 'evaluated', 'decision' => 'keep',
+                'proposal' => json_encode(['skill_mapping' => [
+                    'industry_zone' => 'core', 'classification' => 'matched', 'skill_node_id' => 'node_a',
+                    'topic_idea_ref' => 'idea_1', 'evidence_status' => 'sufficient',
+                ]], JSON_UNESCAPED_UNICODE),
+                'created_at' => now(), 'updated_at' => now(),
+            ],
+            [
+                'site_id' => 4, 'run_ref' => 'run_cls', 'keyword_id' => 202, 'batch_no' => 1, 'state' => 'evaluated', 'decision' => 'keep',
+                'proposal' => json_encode(['skill_mapping' => [
+                    'industry_zone' => 'other', 'classification' => 'other', 'skill_node_id' => null,
+                    'expansion_candidate' => true, 'evidence_status' => 'sufficient',
+                ]], JSON_UNESCAPED_UNICODE),
+                'created_at' => now(), 'updated_at' => now(),
+            ],
+            [
+                'site_id' => 4, 'run_ref' => 'run_cls', 'keyword_id' => 203, 'batch_no' => 1, 'state' => 'evaluated', 'decision' => 'keep',
+                'proposal' => json_encode(['skill_mapping' => [
+                    'industry_zone' => 'outside', 'classification' => 'outside', 'skill_node_id' => null,
+                    'evidence_status' => 'sufficient',
+                ]], JSON_UNESCAPED_UNICODE),
+                'created_at' => now(), 'updated_at' => now(),
+            ],
+            [
+                'site_id' => 4, 'run_ref' => 'run_cls', 'keyword_id' => 204, 'batch_no' => 1, 'state' => 'evaluated', 'decision' => 'keep',
+                'proposal' => json_encode(['skill_mapping' => [
+                    'industry_zone' => 'unclassified', 'classification' => 'unclassified', 'skill_node_id' => null,
+                    'evidence_status' => 'insufficient',
+                ]], JSON_UNESCAPED_UNICODE),
+                'created_at' => now(), 'updated_at' => now(),
+            ],
+        ]);
+
+        $metrics = app(IndustryAlignmentMetricsService::class)->forSite(4, 'bags-class', 7, ['node_a']);
+        self::assertTrue($metrics['classification']['available']);
+        self::assertSame(4, $metrics['classification']['denominator']);
+        self::assertSame(1, $metrics['classification']['counts']['matched']);
+        self::assertSame(1, $metrics['classification']['counts']['other']);
+        self::assertSame(1, $metrics['classification']['counts']['outside']);
+        self::assertSame(1, $metrics['classification']['counts']['unclassified']);
+        self::assertSame(1, $metrics['industry_alignment']['counts']['other']);
+        self::assertTrue($metrics['assumptions']['other_is_not_radar_axis']);
+    }
+
     private function bootSchemas(): void
     {
         $s = Schema::connection('omi_seo_ai');
