@@ -96,11 +96,12 @@ final class SiteFoundationService
         $unlocked = self::gateEnabled() ? ($row && $row->unlocked_at !== null) : true;
         $requiresReinit = false;
         $reasons = [];
-        // Legacy = prior methodology OR pre-methodology run still attached. Keep history; do not treat as current execution.
+        // Legacy = named prior methodology still attached. Empty methodology is incomplete metadata (not RC legacy) —
+        // keep run_ref + coverage visible so prepare failures never paint a false 0/0 ledger.
         $legacyExecution = false;
         if ($row && $row->run_ref) {
             $method = $methodology !== null ? trim((string) $methodology) : '';
-            if ($method === '' || $method !== self::METHODOLOGY_VERSION) {
+            if ($method !== '' && $method !== self::METHODOLOGY_VERSION) {
                 $reasons[] = 'methodology_outdated';
                 $requiresReinit = true;
                 $legacyExecution = true;
@@ -275,12 +276,19 @@ final class SiteFoundationService
             $db->table('seo_site_foundations')->insertOrIgnore(['site_id' => $siteId, 'state' => 'not_started', 'created_at' => now(), 'updated_at' => now()]);
             $row = $db->table('seo_site_foundations')->where('site_id', $siteId)->lockForUpdate()->first();
             $method = $row->methodology_version !== null ? trim((string) $row->methodology_version) : '';
-            $legacyRun = $row->run_ref && ($method === '' || $method !== self::METHODOLOGY_VERSION);
-            // Never auto-resume a legacy RC1/RC2 / pre-twostage run as current Step 2.
-            if ($row->run_ref && ! $restart && ! $legacyRun) {
+            // Named outdated methodology (RC1/RC2) → new run only on restart. Empty methodology is metadata gap:
+            // resume same run_ref (backfill) so Continue after prepare failure never orphans ledger progress.
+            $legacyNamed = $row->run_ref && $method !== '' && $method !== self::METHODOLOGY_VERSION;
+            if ($row->run_ref && ! $restart && ! $legacyNamed) {
                 $this->assertAuditStrategyAligned($row);
+                if ($method === '') {
+                    $db->table('seo_site_foundations')->where('id', $row->id)->update([
+                        'methodology_version' => self::METHODOLOGY_VERSION,
+                        'updated_at' => now(),
+                    ]);
+                }
 
-                return; // resume: same current-methodology run, same ledger (idempotent)
+                return; // resume: same run_ref + ledger (idempotent)
             }
             $confirmedVersion = $row->strategy_confirmed_version !== null ? (int) $row->strategy_confirmed_version : 0;
             if (trim((string) ($row->strategy_init_state ?? '')) !== 'confirmed' || $confirmedVersion <= 0) {
