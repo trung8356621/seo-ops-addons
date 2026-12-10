@@ -98,7 +98,8 @@ final class ProcessScheduledProjectItemPublishHandler extends AbstractPublishing
             }
 
             $idemKey = $this->resolveCommandBusIdempotencyKey($task, $actor);
-            $tenantKey = 'site:'.(string) ($project->site_id ?? 0).':queue';
+            // Canonical scope (item site): acquire and every release use the same tenant.
+            $tenantKey = \Omnichannel\Addons\Publishing\Support\PublishingQueue\PublishIdempotencyScope::handlerTenant($task, $project);
             if ($idemKey !== '') {
                 $replay = $this->idempotencyStore->begin($tenantKey, $command->name(), $idemKey);
                 if ($replay instanceof ContentProjectActionResult) {
@@ -409,6 +410,11 @@ final class ProcessScheduledProjectItemPublishHandler extends AbstractPublishing
                 'publish_mode' => $strategy->isImmediateUpdate() ? 'update_existing' : 'publish',
                 'remote_post_id' => $strategy->remotePostId,
                 'attempt_ref' => $attemptRef,
+                // business_events payload is sanitized: any key containing "token" is stored as
+                // "[redacted]", so the worker could never match this attempt (every start was
+                // "superseded" and failures were never recorded). The attempt id is a ULID
+                // correlation id, not a secret — carry it under a non-sensitive key.
+                'publish_attempt_id' => $attemptToken,
                 'publish_attempt_token' => $attemptToken,
                 'external_reference' => $externalRef,
             ]);
@@ -526,17 +532,7 @@ final class ProcessScheduledProjectItemPublishHandler extends AbstractPublishing
         }
 
         $attempt = max(1, (int) ($task->publish_attempt_count ?? 1));
-        if ($classification->retryable && $retryPolicy->canRetry($attempt)) {
-            $this->queue->markRetryWait(
-                $task,
-                $classification,
-                $retryPolicy->nextRetryAt($attempt, $classification->retryAfter),
-            );
-
-            return;
-        }
-
-        $this->queue->markFailedFromClassification($task, $classification);
+        $this->queue->applyRetryDecision($task, $classification, $attempt);
     }
 
     private function rememberPublishedContentHash(SeoArticle $article): void

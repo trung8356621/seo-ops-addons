@@ -212,6 +212,8 @@ final class ContentProjectPublishingQueueReadModel
 
             // Reconciliation "no matching post" is NOT a user-facing error before Published.
             $row['message'] = $this->visiblePublishMessage($row);
+            $row['next_retry_display'] = SystemDateTime::formatDateTime($task->next_publish_retry_at);
+            $row['publish_status_detail'] = $this->retryAwareStatusDetail($row);
 
             return $row;
         })->values();
@@ -286,6 +288,43 @@ final class ContentProjectPublishingQueueReadModel
         }
 
         return $msg;
+    }
+
+    /**
+     * Status detail line: next automatic retry time, attempt count and latest cause, so a
+     * retry_wait row explains itself without a manual Retry click.
+     *
+     * @param  array<string, mixed>  $row
+     */
+    private function retryAwareStatusDetail(array $row): string
+    {
+        $state = (string) ($row['publish_state'] ?? '');
+        $base = (string) ($row['publish_status_detail'] ?? '');
+        $attempts = (int) ($row['publish_attempt_count'] ?? 0);
+        $reason = trim((string) ($row['message'] ?? ''));
+
+        if ($state === PublishingQueueStateClassifier::RETRY_WAIT) {
+            $next = trim((string) ($row['next_retry_display'] ?? ''));
+            $parts = [$next !== '' ? 'Tự thử lại lúc '.$next : 'Tự thử lại ở lượt quét kế tiếp'];
+            if ($attempts > 0) {
+                // Transient failures retry without a limit, so no "N/4" denominator.
+                $parts[] = sprintf('lần %d', $attempts);
+            }
+            if ($attempts > \Omnichannel\Addons\Publishing\Application\Publishing\PublishingRetryPolicy::PROLONGED_RETRY_WARNING_ATTEMPTS) {
+                $parts[] = 'đang thử lại kéo dài, hãy kiểm tra kết nối site';
+            }
+            $line = implode(' · ', $parts);
+
+            return $reason !== '' ? $line.' — '.$reason : $line;
+        }
+
+        if ($state === PublishingQueueStateClassifier::FAILED) {
+            $line = $attempts > 0 ? sprintf('%s · đã thử %d lần', $base, $attempts) : $base;
+
+            return $reason !== '' ? $line.' — '.$reason : $line;
+        }
+
+        return $base;
     }
 
     private function optionalIso(SeoProjectTask $task, string $column): ?string

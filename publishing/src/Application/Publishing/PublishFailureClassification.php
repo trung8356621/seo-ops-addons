@@ -8,6 +8,10 @@ use Carbon\CarbonInterface;
 
 /**
  * Canonical publish failure classification result.
+ *
+ * transient = the cause is infrastructure that recovers by itself (worker, network, WordPress
+ * 5xx/429, request body dropped before WordPress ran). Transient failures retry without an
+ * attempt limit; see PublishingRetryPolicy.
  */
 final class PublishFailureClassification
 {
@@ -17,5 +21,6 @@ final class PublishFailureClassification
         public readonly string $message,
         public readonly ?int $httpStatus = null,
         public readonly ?CarbonInterface $retryAfter = null,
+        public readonly bool $transient = false,
     ) {}
 }

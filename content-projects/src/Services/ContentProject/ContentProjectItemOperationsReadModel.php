@@ -252,8 +252,12 @@ final class ContentProjectItemOperationsReadModel
             ->inPublishingQueue()
             ->count();
         $stats['working_set'] = $workingSetCount;
-        // Same definition as the Projects list "Publishing Queue" column (distinct articles).
-        $stats['publishing_queue'] = ContentProjectPublishingQueueListIndex::countsByProject([$projectId])[$projectId] ?? 0;
+        // Same definitions as the Projects list "Publishing Queue" + "Đã xuất bản" columns
+        // (distinct articles). The detail badge keeps showing the whole hand-off (both).
+        $queueSplit = ContentProjectPublishingQueueListIndex::splitCountsByProject([$projectId])[$projectId]
+            ?? ['queue' => 0, 'published' => 0];
+        $stats['publishing_queue'] = $queueSplit['queue'] + $queueSplit['published'];
+        $stats['publishing_queue_published'] = $queueSplit['published'];
         $stats['total_items'] = $workingSetCount + $publishingQueueCount;
 
         // Editorial counters: one status per item over the list scope (working set; Content

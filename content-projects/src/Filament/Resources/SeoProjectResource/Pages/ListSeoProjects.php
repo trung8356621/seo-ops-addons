@@ -169,6 +169,7 @@ class ListSeoProjects extends ListRecords
             'ops_needs_review_count',
             'ops_reviewed_count',
             'ops_publishing_queue_count',
+            'ops_published_count',
         ], true);
     }
 
@@ -214,15 +215,17 @@ class ListSeoProjects extends ListRecords
             (int) (auth()->id() ?? 0),
             SeoAccessControl::usesContentManagerOpsPresentation(),
         );
-        // Disjoint from the working-set counters above: items handed to Publishing Queue.
-        $queueCounts = ContentProjectPublishingQueueListIndex::countsByProject($ids);
+        // Disjoint from the working-set counters above: items handed to Publishing Queue,
+        // split into still-in-lifecycle vs confirmed published (one grouped query).
+        $queueCounts = ContentProjectPublishingQueueListIndex::splitCountsByProject($ids);
         foreach ($projects as $project) {
             $projectId = (int) $project->getKey();
             $row = $counts[$projectId] ?? ['normal' => 0, 'needs_review' => 0, 'review' => 0];
             $project->setAttribute('ops_normal_count', (int) ($row['normal'] ?? 0));
             $project->setAttribute('ops_needs_review_count', (int) ($row['needs_review'] ?? 0));
             $project->setAttribute('ops_reviewed_count', (int) ($row['review'] ?? 0));
-            $project->setAttribute('ops_publishing_queue_count', (int) ($queueCounts[$projectId] ?? 0));
+            $project->setAttribute('ops_publishing_queue_count', (int) ($queueCounts[$projectId]['queue'] ?? 0));
+            $project->setAttribute('ops_published_count', (int) ($queueCounts[$projectId]['published'] ?? 0));
         }
     }
 

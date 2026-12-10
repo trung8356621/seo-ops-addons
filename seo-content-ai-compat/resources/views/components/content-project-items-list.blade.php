@@ -234,7 +234,7 @@
                                         @endif
                                     </div>
                                     @if (! empty($row['publish_status_detail']) && ! $rowPending)
-                                        <div class="cp-ops-step" title="{{ $row['last_publish_error_message'] ?? $row['last_publish_error'] ?? $row['publish_status_detail'] }}">{{ \Illuminate\Support\Str::limit((string) $row['publish_status_detail'], 80) }}</div>
+                                        <div class="cp-ops-step" title="{{ $row['last_publish_error_message'] ?? $row['last_publish_error'] ?? $row['publish_status_detail'] }}">{{ \Illuminate\Support\Str::limit((string) $row['publish_status_detail'], 160) }}</div>
                                     @elseif (! empty($row['last_publish_error']) && ! $rowPending)
                                         <div class="cp-ops-step" title="{{ $row['last_publish_error'] }}">{{ \Illuminate\Support\Str::limit((string) $row['last_publish_error'], 60) }}</div>
                                     @endif

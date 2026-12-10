@@ -749,15 +749,17 @@ final class ContentProjectPublishingQueueService
                     );
                 }
 
-                $attempts = (int) ($locked->publish_attempt_count ?? 0);
+                // No attempt cap here: the retry decision (eligibility + cap for unknown errors,
+                // unlimited for transient ones) was made by applyRetryDecision() when the item
+                // was moved to retrying. Re-checking only the count would strand transient items.
                 if ($status === ContentProjectPublishQueueStatus::Retrying
-                    && ! $this->retryPolicy()->canRetry($attempts)
+                    && ($ineligible = $this->retryIneligibleReason($locked)) !== null
                 ) {
                     return DispatchClaimResult::rejected(
                         DispatchClaimResult::ATTEMPTS_EXHAUSTED,
-                        'Đã hết số lần thử xuất bản.',
+                        'Không tự thử lại: '.$ineligible.'.',
                         $locked,
-                        ['publish_attempt_count' => $attempts],
+                        ['publish_attempt_count' => (int) ($locked->publish_attempt_count ?? 0)],
                     );
                 }
 
@@ -928,6 +930,81 @@ final class ContentProjectPublishingQueueService
     }
 
     /**
+     * Publisher worker reported a WordPress failure for this attempt.
+     *
+     * Records the real error on the item immediately (instead of leaving it in
+     * processing / queued_for_delivery until stuck recovery rewrites it as a
+     * generic DELIVERY_WORKER_STALLED / lease_expired). Retryable failures go to
+     * retry_wait with the bounded backoff of PublishingRetryPolicy; permanent ones
+     * (HTTP 4xx, validation, missing media file...) go to failed for the user.
+     *
+     * A failure from a superseded attempt (token no longer current) never overwrites
+     * the newer attempt.
+     *
+     * @return 'retry_wait'|'failed'|'superseded'|'skipped'
+     */
+    public function recordPublisherFailure(
+        int $taskId,
+        string $code,
+        string $message,
+        ?string $attemptToken = null,
+        ?int $httpStatus = null,
+    ): string {
+        return DB::connection('omi_seo_ai')->transaction(function () use ($taskId, $code, $message, $attemptToken, $httpStatus): string {
+            /** @var SeoProjectTask|null $locked */
+            $locked = SeoProjectTask::query()->whereKey($taskId)->lockForUpdate()->first();
+            if (! $locked instanceof SeoProjectTask) {
+                return 'skipped';
+            }
+
+            $status = ContentProjectPublishQueueStatus::tryFrom((string) ($locked->publish_queue_status ?? ''))
+                ?? ContentProjectPublishQueueStatus::None;
+            if (! in_array($status, [
+                ContentProjectPublishQueueStatus::Processing,
+                ContentProjectPublishQueueStatus::QueuedForDelivery,
+            ], true)) {
+                // Already terminal / rescheduled by someone else — nothing to record.
+                return 'skipped';
+            }
+
+            $currentToken = trim((string) ($locked->publish_attempt_token ?? ''));
+            $incoming = trim((string) ($attemptToken ?? ''));
+            if ($currentToken !== '' && $incoming !== '' && ! hash_equals($currentToken, $incoming)) {
+                RuntimeLogger::info('publishing.publisher_failure_ignored_superseded', [
+                    'task_id' => $taskId,
+                    'expected_token_prefix' => substr($currentToken, 0, 8),
+                    'incoming_token_prefix' => substr($incoming, 0, 8),
+                    'error_code' => $code,
+                ]);
+
+                return 'superseded';
+            }
+
+            $classification = app(\Omnichannel\Addons\Publishing\Application\Publishing\PublishFailureClassifier::class)
+                ->classify(null, [
+                    'code' => $code,
+                    'message' => $message,
+                    'http_status' => $httpStatus,
+                ]);
+
+            $attempt = max(1, (int) ($locked->publish_attempt_count ?? 0));
+            $outcome = $this->applyRetryDecision($locked, $classification, $attempt);
+
+            RuntimeLogger::info('publishing.publisher_failure_recorded', [
+                'task_id' => $taskId,
+                'outcome' => $outcome,
+                'attempt' => $attempt,
+                'error_code' => $classification->code,
+                'http_status' => $classification->httpStatus,
+                'retryable' => $classification->retryable,
+                'next_publish_retry_at' => $locked->next_publish_retry_at?->toIso8601String(),
+            ]);
+
+            return $outcome;
+        });
+    }
+
+    /**
      * Supersede pending delivery so old queued automation jobs become no-ops.
      */
     public function supersedeDeliveryAttempt(SeoProjectTask $task, string $reason = 'supersede'): string
@@ -1018,6 +1095,93 @@ final class ContentProjectPublishingQueueService
             message: mb_substr(trim($error), 0, 500),
         );
         $this->markFailedFromClassification($task, $classification);
+    }
+
+    /**
+     * Single retry decision for every publish failure path (worker, stuck recovery, inline
+     * overdue delivery, dispatch handler): eligibility first, then PublishingRetryPolicy.
+     *
+     * @return 'retry_wait'|'failed'
+     */
+    public function applyRetryDecision(
+        SeoProjectTask $task,
+        PublishFailureClassification $classification,
+        int $attempt,
+        ?CarbonInterface $nextAt = null,
+    ): string {
+        $ineligible = $this->retryIneligibleReason($task);
+        if ($ineligible !== null) {
+            $this->markFailedFromClassification($task, new PublishFailureClassification(
+                retryable: false,
+                code: 'PUBLISH_NOT_ELIGIBLE',
+                message: 'Không tự thử lại: '.$ineligible.' (lỗi trước đó: '.$classification->message.')',
+                httpStatus: $classification->httpStatus,
+            ));
+            RuntimeLogger::info('publishing.retry_skipped_not_eligible', [
+                'task_id' => (int) $task->getKey(),
+                'reason' => $ineligible,
+                'error_code' => $classification->code,
+            ]);
+
+            return 'failed';
+        }
+
+        if (! $this->retryPolicy()->shouldRetry($classification, $attempt)) {
+            $this->markFailedFromClassification($task, $classification);
+
+            return 'failed';
+        }
+
+        $this->markRetryWait(
+            $task,
+            $classification,
+            $nextAt ?? $this->retryPolicy()->nextRetryAt($attempt, $classification->retryAfter),
+        );
+
+        if ($this->retryPolicy()->isProlonged($attempt)) {
+            RuntimeLogger::warning('publishing.retry_prolonged', [
+                'task_id' => (int) $task->getKey(),
+                'project_id' => (int) ($task->project_id ?? 0),
+                'attempt' => $attempt,
+                'error_code' => $classification->code,
+                'next_publish_retry_at' => $task->next_publish_retry_at?->toIso8601String(),
+            ]);
+        }
+
+        return 'retry_wait';
+    }
+
+    /**
+     * Why an item must not be retried automatically any more, or null when it still may be.
+     */
+    public function retryIneligibleReason(SeoProjectTask $task): ?string
+    {
+        if ($task->archived_at !== null) {
+            return 'item đã lưu trữ';
+        }
+        if (in_array((string) ($task->status ?? ''), [SeoProjectTask::STATUS_CANCELLED, SeoProjectTask::STATUS_ARCHIVED], true)) {
+            return 'item đã hủy hoặc lưu trữ';
+        }
+        if (in_array((string) ($task->publish_queue_status ?? ''), [
+            ContentProjectPublishQueueStatus::Cancelled->value,
+            ContentProjectPublishQueueStatus::Skipped->value,
+            ContentProjectPublishQueueStatus::Published->value,
+        ], true)) {
+            return 'item đã rời hàng đợi xuất bản';
+        }
+        $project = $task->relationLoaded('project') ? $task->project : $task->project()->first();
+        if ($project === null || $project->archived_at !== null) {
+            return 'project đã lưu trữ hoặc không còn tồn tại';
+        }
+        if ((int) ($task->article_id ?? 0) <= 0) {
+            return 'item không còn bài viết';
+        }
+        $article = $task->relationLoaded('article') ? $task->article : $task->article()->first();
+        if ($article === null) {
+            return 'bài viết đã bị xóa';
+        }
+
+        return null;
     }
 
     public function markRetryWait(

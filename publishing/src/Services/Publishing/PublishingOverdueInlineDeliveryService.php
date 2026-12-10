@@ -192,25 +192,19 @@ final class PublishingOverdueInlineDeliveryService
         string $batchId,
     ): string {
         $attempt = max(1, (int) ($task->publish_attempt_count ?? 0));
-        $retryPolicy = app(\Omnichannel\Addons\Publishing\Application\Publishing\PublishingRetryPolicy::class);
+        $fresh = $task->fresh() ?? $task;
 
-        if ($classification->retryable && $retryPolicy->canRetry($attempt)) {
-            $nextAt = $this->isScheduleOverdue($task) || ($task->next_publish_retry_at !== null && $task->next_publish_retry_at->lte(now('UTC')))
-                ? now('UTC')
-                : $retryPolicy->nextRetryAt($attempt, $classification->retryAfter);
-            $this->queue->markRetryWait($task->fresh() ?? $task, $classification, $nextAt);
-
+        // Same backoff and eligibility as the worker path — an overdue schedule is not a reason
+        // to hammer WordPress again on the very next scheduler cycle.
+        $outcome = $this->queue->applyRetryDecision($fresh, $classification, $attempt);
+        if ($outcome === 'retry_wait') {
             RuntimeLogger::info('publishing.overdue_inline_retry_scheduled', [
                 'task_id' => (int) $task->getKey(),
                 'batch_id' => $batchId,
-                'next_publish_retry_at' => $nextAt?->toIso8601String(),
+                'next_publish_retry_at' => $fresh->next_publish_retry_at?->toIso8601String(),
             ]);
-
-            return 'retry_wait';
         }
 
-        $this->queue->markFailedFromClassification($task->fresh() ?? $task, $classification);
-
-        return 'failed';
+        return $outcome;
     }
 }

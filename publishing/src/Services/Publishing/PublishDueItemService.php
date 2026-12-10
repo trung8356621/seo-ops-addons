@@ -122,6 +122,27 @@ final class PublishDueItemService
                     ),
                     $actor,
                 );
+
+                if ($result->code === ContentProjectActionCodes::IDEMPOTENT_REPLAY) {
+                    // Still a cached result of an older attempt: nothing was claimed or sent.
+                    // Report it as such instead of counting a phantom dispatch.
+                    $fresh = $task->fresh() ?? $task;
+                    RuntimeLogger::warning('publishing.due_item_stale_replay', [
+                        'item_id' => $itemId,
+                        'trigger' => $trigger,
+                        'publish_queue_status' => (string) ($fresh->publish_queue_status ?? ''),
+                        'replayed_attempt_ref' => (string) ($result->metadata['attempt_ref'] ?? ''),
+                    ]);
+
+                    return $this->finish(new PublishDueItemOutcome(
+                        itemId: $itemId,
+                        trigger: $trigger,
+                        outcome: PublishDueItemOutcome::SKIPPED,
+                        reason: 'stale_idempotent_replay',
+                        finalStatus: (string) ($fresh->publish_queue_status ?? ''),
+                        meta: $result->metadata,
+                    ));
+                }
             }
 
             return $this->finish($this->mapResult($itemId, $trigger, $result, $task->fresh() ?? $task));
@@ -289,15 +310,25 @@ final class PublishDueItemService
             return;
         }
 
-        $siteId = (int) ($task->site_id ?? $task->project?->site_id ?? 0);
         $action = 'content_project.process_scheduled_publish';
-        foreach (['site:'.$siteId.':queue', 'site:'.$siteId.':actor:queue'] as $tenant) {
+        foreach ($this->stickyIdempotencyTenants($task) as $tenant) {
             try {
                 $this->idempotencyStore->releasePublishOperation($tenant, $action, $opKey);
             } catch (Throwable) {
                 // non-fatal
             }
         }
+    }
+
+    /**
+     * Canonical tenant (item site) plus the pre-2026-12-10 handler tenant (project site),
+     * exact operation key only — see PublishIdempotencyScope.
+     *
+     * @return list<string>
+     */
+    private function stickyIdempotencyTenants(SeoProjectTask $task): array
+    {
+        return \Omnichannel\Addons\Publishing\Support\PublishingQueue\PublishIdempotencyScope::releaseTenants($task);
     }
 
     private function buildAttemptScopedBusKey(SeoProjectTask $task, string $trigger, string $attemptRef): string

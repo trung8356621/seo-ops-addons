@@ -89,11 +89,8 @@ final class PublishingProcessingMarkerClearer
             return;
         }
 
-        $siteId = (int) ($task->site_id ?? $task->project?->site_id ?? 0);
-        $tenants = [
-            'site:'.$siteId.':queue',
-            'site:'.$siteId.':actor:queue',
-        ];
+        // Canonical tenant + legacy project-site handler tenant, exact operation key only.
+        $tenants = \Omnichannel\Addons\Publishing\Support\PublishingQueue\PublishIdempotencyScope::releaseTenants($task);
 
         try {
             $store = $this->idempotencyStore

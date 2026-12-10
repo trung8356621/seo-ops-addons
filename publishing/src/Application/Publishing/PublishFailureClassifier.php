@@ -12,9 +12,25 @@ use Throwable;
  */
 final class PublishFailureClassifier
 {
-    private const RETRYABLE_HTTP = [408, 429, 500, 502, 503, 504];
+    public const CODE_REQUEST_BODY_LOST = 'WP_REQUEST_BODY_LOST';
 
-    private const PERMANENT_HTTP = [400, 401, 403, 404, 409, 422];
+    public const REQUEST_BODY_LOST_HINT = 'Máy chủ site không nhận đủ nội dung gửi lên (request lớn bị cắt trước khi tới WordPress) — cần kiểm tra giới hạn body của hosting; hệ thống tự thử lại.';
+
+    private const RETRYABLE_HTTP = [408, 429, 500, 502, 503, 504, 520, 521, 522, 523, 524];
+
+    /** Credentials rejected or bridge route missing — an admin must act. */
+    private const PERMANENT_HTTP = [401, 403, 404];
+
+    /** Classified by message/code; permanent only when the cause is recognised. */
+    private const AMBIGUOUS_CLIENT_HTTP = [400, 409, 422];
+
+    /** Codes that are infrastructure by definition (worker / lease / dispatch). */
+    private const TRANSIENT_CODES = [
+        'lease_expired',
+        'worker_killed',
+        'DELIVERY_WORKER_STALLED',
+        'STALE_DISPATCH_CLAIM',
+    ];
 
     /**
      * @param  array{http_status?: int|null, retry_after?: int|string|null, code?: string|null, message?: string|null}  $context
@@ -27,15 +43,27 @@ final class PublishFailureClassifier
         }
 
         $rawMessage = trim((string) ($context['message'] ?? $exception?->getMessage() ?? ''));
+        if ($http === null) {
+            // Pipeline results carry the WordPress status only inside the message
+            // ("WordPress trả lỗi HTTP 422 — ..."); recover it so 4xx is not retried blindly.
+            $http = $this->httpStatusFromMessage($rawMessage);
+        }
         $rawCode = trim((string) ($context['code'] ?? ''));
         $sanitized = $this->sanitizeMessage($rawMessage !== '' ? $rawMessage : ($rawCode !== '' ? $rawCode : 'Publish failed.'));
 
-        if ($http !== null && in_array($http, self::PERMANENT_HTTP, true)) {
+        $hay = strtolower($sanitized.' '.$rawCode);
+
+        // Request body dropped by the site's web server before WordPress ran (production:
+        // mayhopphat.com loses JSON bodies over ~16 KiB, so the bridge answers 422 "Post title is
+        // required" / 400 "Missing parameter(s)" although Laravel sent them). Nothing was written
+        // on WordPress, so retrying is safe; it heals once the hosting is fixed.
+        if ($this->looksLikeLostRequestBody($hay, $http)) {
             return new PublishFailureClassification(
-                retryable: false,
-                code: $rawCode !== '' ? $rawCode : 'http_'.$http,
-                message: $sanitized,
+                retryable: true,
+                code: self::CODE_REQUEST_BODY_LOST,
+                message: $this->sanitizeMessage(self::REQUEST_BODY_LOST_HINT.' Chi tiết: '.$sanitized),
                 httpStatus: $http,
+                transient: true,
             );
         }
 
@@ -46,6 +74,7 @@ final class PublishFailureClassifier
                 message: $sanitized,
                 httpStatus: 429,
                 retryAfter: $this->resolveRetryAfter($context['retry_after'] ?? null),
+                transient: true,
             );
         }
 
@@ -55,39 +84,97 @@ final class PublishFailureClassifier
                 code: $rawCode !== '' ? $rawCode : 'http_'.$http,
                 message: $sanitized,
                 httpStatus: $http,
+                transient: true,
             );
         }
 
-        $hay = strtolower($sanitized.' '.$rawCode);
+        // Credentials / plugin route missing: an admin has to act, retrying cannot help.
+        if ($http !== null && in_array($http, self::PERMANENT_HTTP, true)) {
+            return $this->permanent($rawCode, $sanitized, $http);
+        }
+
         if ($this->looksPermanent($hay)) {
+            return $this->permanent($rawCode, $sanitized, $http);
+        }
+
+        // 400/409/422 are not automatically the user's fault: only the causes recognised above are
+        // permanent. Anything else is "unknown" — retried with backoff, capped at MAX_ATTEMPTS.
+        if ($http !== null && in_array($http, self::AMBIGUOUS_CLIENT_HTTP, true)) {
             return new PublishFailureClassification(
-                retryable: false,
-                code: $rawCode !== '' ? $rawCode : 'permanent_error',
+                retryable: true,
+                code: $rawCode !== '' ? $rawCode : 'http_'.$http,
                 message: $sanitized,
                 httpStatus: $http,
             );
         }
 
-        if ($this->looksRetryable($hay) || in_array($rawCode, [
-            'lease_expired',
-            'worker_killed',
-            'WP_PUBLISHED_POST_NOT_FOUND',
-        ], true)) {
+        if ($this->looksRetryable($hay) || in_array($rawCode, self::TRANSIENT_CODES, true)) {
             return new PublishFailureClassification(
                 retryable: true,
                 code: $rawCode !== '' ? $rawCode : 'transient_error',
                 message: $sanitized,
                 httpStatus: $http,
+                transient: true,
             );
         }
 
-        // Unknown → treat as retryable once (safer than silent stuck), still capped by max attempts.
+        if ($rawCode === 'WP_PUBLISHED_POST_NOT_FOUND') {
+            return new PublishFailureClassification(
+                retryable: true,
+                code: $rawCode,
+                message: $sanitized,
+                httpStatus: $http,
+            );
+        }
+
+        // Unknown → retryable but capped (safer than silent stuck, never endless).
         return new PublishFailureClassification(
             retryable: true,
             code: $rawCode !== '' ? $rawCode : 'unknown_error',
             message: $sanitized,
             httpStatus: $http,
         );
+    }
+
+    public function isTransientCode(string $code): bool
+    {
+        return in_array($code, self::TRANSIENT_CODES, true) || $code === self::CODE_REQUEST_BODY_LOST;
+    }
+
+    private function permanent(string $rawCode, string $message, ?int $http): PublishFailureClassification
+    {
+        return new PublishFailureClassification(
+            retryable: false,
+            code: $rawCode !== '' ? $rawCode : ($http !== null ? 'http_'.$http : 'permanent_error'),
+            message: $message,
+            httpStatus: $http,
+        );
+    }
+
+    /**
+     * The bridge validates fields Laravel always sends (title, attachment_id …). Seeing them
+     * reported missing, or WordPress failing to parse the JSON, means the body never arrived.
+     */
+    private function looksLikeLostRequestBody(string $hay, ?int $http): bool
+    {
+        if ($http !== null && ! in_array($http, [400, 422], true)) {
+            return false;
+        }
+
+        foreach ([
+            'post title is required',
+            'missing parameter(s)',
+            'rest_missing_callback_param',
+            'invalid json body passed',
+            'rest_invalid_json',
+            self::CODE_REQUEST_BODY_LOST,
+        ] as $needle) {
+            if (str_contains($hay, strtolower($needle))) {
+                return true;
+            }
+        }
+
+        return false;
     }
 
     public function sanitizeMessage(string $message): string
@@ -122,6 +209,11 @@ final class PublishFailureClassifier
             'slug_fix',
             'wordpress_slug_fix',
             'cần xử lý trước khi xuất bản',
+            'unsupported wordpress post type',
+            'invalid post id',
+            // Local media file missing/corrupt — the user must re-upload; retrying cannot fix it.
+            'không tìm thấy file local',
+            'file ảnh hỏng',
         ] as $needle) {
             if (str_contains($hay, $needle)) {
                 return true;
@@ -129,6 +221,17 @@ final class PublishFailureClassifier
         }
 
         return false;
+    }
+
+    private function httpStatusFromMessage(string $message): ?int
+    {
+        if ($message === '' || preg_match('/\bHTTP[\s_:]*([1-5]\d{2})\b/i', $message, $m) !== 1) {
+            return null;
+        }
+
+        $status = (int) $m[1];
+
+        return $status >= 400 ? $status : null;
     }
 
     private function looksRetryable(string $hay): bool

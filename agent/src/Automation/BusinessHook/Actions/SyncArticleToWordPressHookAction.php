@@ -68,13 +68,7 @@ final class SyncArticleToWordPressHookAction implements AutomationActionHandler
         if ($taskId <= 0) {
             $taskId = (int) ($context->businessEvent?->payload['task_id'] ?? 0);
         }
-        $attemptToken = trim((string) (
-            $input['publish_attempt_token']
-            ?? $context->execution->context['publish_attempt_token']
-            ?? $context->businessEvent?->payload['publish_attempt_token']
-            ?? $input['attempt_ref']
-            ?? ''
-        ));
+        $attemptToken = $this->resolveAttemptToken($context, $input);
         $reconciledTokenMismatch = false;
         if ($taskId > 0) {
             $queue = $this->publishingQueue ?? app(ContentProjectPublishingQueueService::class);
@@ -82,13 +76,44 @@ final class SyncArticleToWordPressHookAction implements AutomationActionHandler
             if ($task instanceof SeoProjectTask) {
                 $start = $queue->beginPublisherAttempt($task, $attemptToken !== '' ? $attemptToken : null);
                 if ($start === 'superseded') {
-                    // Do not silently discard: if WP already has this article's post, reconcile later after sync.
-                    RuntimeLogger::info('publishing.wp_sync_token_mismatch_continue', [
+                    // A newer attempt owns this item (recovery/retry re-dispatched it). Writing to
+                    // WordPress here would race the newer attempt and its outcome could never be
+                    // recorded on the item — no-op instead.
+                    RuntimeLogger::info('publishing.wp_sync_superseded_noop', [
                         'task_id' => $taskId,
                         'article_id' => $articleId,
                         'execution_id' => (int) $context->execution->id,
                     ]);
-                    $reconciledTokenMismatch = true;
+
+                    return AutomationActionResult::success(
+                        output: [
+                            'article_id' => $articleId,
+                            'task_id' => $taskId,
+                            'sync_status' => 'superseded',
+                            'wp_success' => null,
+                        ],
+                        message: 'Publish attempt superseded by a newer attempt — skipped.',
+                    );
+                }
+                if ($start === 'already_active') {
+                    // Another worker holds the live publisher lease for this item (duplicate job
+                    // delivery). Never run two WordPress writes for one item concurrently; if that
+                    // worker dies, lease expiry recovery reconciles WordPress before any retry.
+                    RuntimeLogger::info('publishing.wp_sync_already_active_noop', [
+                        'task_id' => $taskId,
+                        'article_id' => $articleId,
+                        'execution_id' => (int) $context->execution->id,
+                    ]);
+
+                    return AutomationActionResult::success(
+                        output: [
+                            'article_id' => $articleId,
+                            'task_id' => $taskId,
+                            'sync_status' => 'already_active',
+                            'wp_success' => null,
+                        ],
+                        message: 'Publisher already active for this item — skipped duplicate.',
+                    );
                 }
             }
         }
@@ -150,6 +175,7 @@ final class SyncArticleToWordPressHookAction implements AutomationActionHandler
                 'error' => $wordpressException->getMessage(),
                 'status' => 'failed',
             ]);
+            $this->recordQueueFailure($taskId, 'WORDPRESS_SYNC_EXCEPTION', $wordpressException->getMessage(), $attemptToken);
 
             return AutomationActionResult::failure(
                 'WORDPRESS_SYNC_EXCEPTION',
@@ -186,6 +212,7 @@ final class SyncArticleToWordPressHookAction implements AutomationActionHandler
                     'error' => $wordpressException->getMessage(),
                     'status' => 'failed',
                 ]);
+                $this->recordQueueFailure($taskId, 'WORDPRESS_SYNC_EXCEPTION', $wordpressException->getMessage(), $attemptToken);
 
                 return AutomationActionResult::failure(
                     'WORDPRESS_SYNC_EXCEPTION',
@@ -221,6 +248,13 @@ final class SyncArticleToWordPressHookAction implements AutomationActionHandler
                 'message' => $message,
                 'error_code' => $errorCode,
             ]);
+            $this->recordQueueFailure(
+                $taskId,
+                $errorCode,
+                $message,
+                $attemptToken,
+                isset($result['http_status']) ? (int) $result['http_status'] : null,
+            );
 
             return AutomationActionResult::failure($errorCode, $message, [
                 'article_id' => $articleId,
@@ -313,6 +347,7 @@ final class SyncArticleToWordPressHookAction implements AutomationActionHandler
                     'phase' => 'publish_failed',
                     'message' => $message,
                 ]);
+                $this->recordQueueFailure($taskId, 'PRODUCT_REVIEW_POST_SYNC_FAILED', $message, $attemptToken);
 
                 return AutomationActionResult::failure(
                     'PRODUCT_REVIEW_POST_SYNC_FAILED',
@@ -377,5 +412,69 @@ final class SyncArticleToWordPressHookAction implements AutomationActionHandler
             ],
             message: 'WordPress article sync completed.',
         );
+    }
+
+    /**
+     * Attempt id of the Publishing Queue dispatch this job belongs to.
+     *
+     * Prefers publish_attempt_id; legacy publish_attempt_token is redacted to "[redacted]"
+     * by the business-event sanitizer, so redacted values are ignored (never compared).
+     *
+     * @param  array<string, mixed>  $input
+     */
+    private function resolveAttemptToken(AutomationActionContext $context, array $input): string
+    {
+        $executionContext = is_array($context->execution->context ?? null) ? $context->execution->context : [];
+        $payload = is_array($context->businessEvent?->payload ?? null) ? $context->businessEvent->payload : [];
+
+        foreach ([
+            $input['publish_attempt_id'] ?? null,
+            $executionContext['publish_attempt_id'] ?? null,
+            $payload['publish_attempt_id'] ?? null,
+            $input['publish_attempt_token'] ?? null,
+            $executionContext['publish_attempt_token'] ?? null,
+            $payload['publish_attempt_token'] ?? null,
+        ] as $candidate) {
+            $value = trim((string) ($candidate ?? ''));
+            if ($value !== '' && ! str_contains($value, '[redacted]') && ! str_contains($value, '{{')) {
+                return $value;
+            }
+        }
+
+        return '';
+    }
+
+    /**
+     * Write the real WordPress failure back to the Publishing Queue item (retry_wait with
+     * bounded backoff, or failed when the user must act). Never throws into the action.
+     */
+    private function recordQueueFailure(
+        int $taskId,
+        string $code,
+        string $message,
+        string $attemptToken,
+        ?int $httpStatus = null,
+    ): void {
+        if ($taskId <= 0) {
+            return;
+        }
+
+        try {
+            ($this->publishingQueue ?? app(ContentProjectPublishingQueueService::class))->recordPublisherFailure(
+                $taskId,
+                $code,
+                $message,
+                $attemptToken !== '' ? $attemptToken : null,
+                $httpStatus,
+            );
+        } catch (\Throwable $e) {
+            // Stuck recovery still reconciles this item on lease expiry.
+            RuntimeLogger::warning('publishing.publisher_failure_record_failed', [
+                'task_id' => $taskId,
+                'error_code' => $code,
+                'exception' => $e::class,
+                'message' => $e->getMessage(),
+            ]);
+        }
     }
 }

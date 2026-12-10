@@ -27,6 +27,9 @@ use Throwable;
  */
 final class PublishingStuckRecoveryService
 {
+    /** Delay before re-dispatch after the Nth consecutive stalled delivery (last value repeats). */
+    public const STALLED_DELIVERY_BACKOFF_MINUTES = PublishingRetryPolicy::BACKOFF_MINUTES;
+
     public function __construct(
         private readonly ContentProjectPublishingQueueService $queue,
         private readonly PublishingWordPressReconciler $reconciler,
@@ -328,7 +331,8 @@ final class PublishingStuckRecoveryService
             'message' => 'Đã claim dispatch nhưng bộ xuất bản không khởi động trong thời gian cho phép.',
         ]);
 
-        if ($this->retryPolicy->canRetry($attempt)) {
+        $ineligible = $this->queue->retryIneligibleReason($fresh);
+        if ($ineligible === null && $this->retryPolicy->shouldRetry($classification, $attempt)) {
             $nextAt = $this->resolveStalledDeliveryRetryAt($fresh, $attempt);
             // Force status path: supersede left None — set retrying without bumping attempts.
             $from = ContentProjectPublishQueueStatus::tryFrom((string) ($fresh->publish_queue_status ?? ''))
@@ -361,7 +365,9 @@ final class PublishingStuckRecoveryService
             return 'retry_wait';
         }
 
-        $this->queue->markFailedFromClassification($fresh, $classification);
+        // Worker stalls are transient, so this is only reached when the item is no longer
+        // eligible (archived, cancelled, article deleted …).
+        $this->queue->applyRetryDecision($fresh, $classification, $attempt);
 
         return 'failed';
     }
@@ -371,23 +377,20 @@ final class PublishingStuckRecoveryService
         return $this->overdueInlineDelivery ?? app(PublishingOverdueInlineDeliveryService::class);
     }
 
-    private function resolveStalledDeliveryRetryAt(SeoProjectTask $task, int $attempt): ?\Carbon\CarbonInterface
+    /**
+     * Backoff for "worker did not start" (infrastructure, not the article): consecutive stalls
+     * wait 5 → 15 → 30 → 60 → 120 minutes and stay at 120 (PublishingRetryPolicy). Never
+     * exhausts and never asks the user to retry manually — the item keeps self-healing once
+     * workers are back (state lives in the DB, so it survives worker / VPS restarts).
+     *
+     * Previously an overdue item (or dispatch_count >= 3) was re-dispatched immediately on
+     * every scheduler cycle forever (production item #100: 125 dispatches in one day).
+     */
+    private function resolveStalledDeliveryRetryAt(SeoProjectTask $task, int $attempt): \Carbon\CarbonInterface
     {
-        $scheduled = $task->scheduled_publish_at;
-        if ($scheduled !== null && $scheduled->lte(now('UTC'))) {
-            return now('UTC');
-        }
+        $consecutiveStalls = max(1, (int) ($task->dispatch_count ?? 0) - max(0, $attempt));
 
-        $nextRetry = $task->next_publish_retry_at;
-        if ($nextRetry !== null && $nextRetry->lte(now('UTC'))) {
-            return now('UTC');
-        }
-
-        if ((int) ($task->dispatch_count ?? 0) >= 3) {
-            return now('UTC');
-        }
-
-        return $this->retryPolicy->nextRetryAt(max(1, $attempt));
+        return $this->retryPolicy->nextRetryAt($consecutiveStalls);
     }
 
     private function finalizePublished(SeoProjectTask $task, PublishReconcileResult $reconcile): void
@@ -425,22 +428,17 @@ final class PublishingStuckRecoveryService
     ): string {
         $attempt = max(1, (int) ($task->publish_attempt_count ?? 0));
 
-        if ($classification->retryable && $this->retryPolicy->canRetry($attempt)) {
-            $nextAt = $this->retryPolicy->nextRetryAt($attempt, $classification->retryAfter);
-            $this->queue->markRetryWait($task, $classification, $nextAt);
-
+        if ($this->queue->applyRetryDecision($task, $classification, $attempt) === 'retry_wait') {
             RuntimeLogger::info('publishing.retry_scheduled', [
                 'task_id' => (int) $task->getKey(),
                 'batch_id' => $batchId,
                 'attempt' => $attempt,
-                'next_publish_retry_at' => $nextAt?->toIso8601String(),
+                'next_publish_retry_at' => $task->next_publish_retry_at?->toIso8601String(),
                 'error_code' => $classification->code,
             ]);
 
             return 'retry_wait';
         }
-
-        $this->queue->markFailedFromClassification($task, $classification);
 
         RuntimeLogger::info('publishing.retry_exhausted', [
             'task_id' => (int) $task->getKey(),

@@ -37,16 +37,10 @@ final class PublishingAutoRetryReconcileNotificationsContractTest extends TestCa
         self::assertTrue($policy->canRetry(1));
         self::assertTrue($policy->canRetry(3));
         self::assertFalse($policy->canRetry(4));
-        $n1 = $policy->nextRetryAt(1);
-        $n2 = $policy->nextRetryAt(2);
-        $n3 = $policy->nextRetryAt(3);
-        self::assertNotNull($n1);
-        self::assertNotNull($n2);
-        self::assertNotNull($n3);
-        self::assertEqualsWithDelta(5, now()->diffInMinutes($n1), 1);
-        self::assertEqualsWithDelta(15, now()->diffInMinutes($n2), 1);
-        self::assertEqualsWithDelta(30, now()->diffInMinutes($n3), 1);
-        self::assertNull($policy->nextRetryAt(4));
+        // Backoff 5/15/30/60/120 then stays at 120; schedule never ends (decision is shouldRetry's).
+        foreach ([1 => 5, 2 => 15, 3 => 30, 4 => 60, 5 => 120, 6 => 120, 40 => 120] as $attempt => $minutes) {
+            self::assertEqualsWithDelta($minutes, now()->diffInMinutes($policy->nextRetryAt($attempt)), 1, 'attempt '.$attempt);
+        }
         self::assertTrue($policy->leaseExpiresAt()->isFuture());
     }
 

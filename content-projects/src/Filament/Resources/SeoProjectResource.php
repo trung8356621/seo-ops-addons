@@ -1080,6 +1080,19 @@ class SeoProjectResource extends SeoPanelResource
                     ->getStateUsing(fn (SeoProject $record): int => (int) ($record->getAttribute('ops_publishing_queue_count') ?? 0))
                     ->tooltip((string) __('seo-content-ai::filament.projects.ops_publishing_queue_hint')),
 
+                Tables\Columns\TextColumn::make('ops_published_count')
+                    ->label(__('seo-content-ai::filament.projects.ops_published_list'))
+                    ->numeric()
+                    ->alignCenter()
+                    ->sortable()
+                    ->visible(fn (): bool => static::listTableViewMode() === Pages\ListSeoProjects::VIEW_EDITORIAL)
+                    ->getStateUsing(fn (SeoProject $record): int => (int) ($record->getAttribute('ops_published_count') ?? 0))
+                    ->url(fn (SeoProject $record): string => PublishingQueueHub::getUrl([
+                        'projectId' => (int) $record->getKey(),
+                        'state' => 'published',
+                    ]))
+                    ->tooltip((string) __('seo-content-ai::filament.projects.ops_published_list_hint')),
+
                 Tables\Columns\TextColumn::make('status')
                     ->label(__('seo-content-ai::filament.projects.status'))
                     ->badge()

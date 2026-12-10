@@ -88,9 +88,12 @@ final class PublishingPipelineE2EContractTest extends TestCase
     public function test_marker_clearer_releases_both_bus_tenants(): void
     {
         $src = $this->src(PublishingProcessingMarkerClearer::class);
-        self::assertStringContainsString(':actor:queue', $src);
-        self::assertStringContainsString("':queue'", $src);
+        self::assertStringContainsString('PublishIdempotencyScope::releaseTenants', $src);
         self::assertStringContainsString('releasePublishOperation', $src);
+        // Tenant names live in the canonical scope (bus actor + handler + legacy project-site tenant).
+        $scope = $this->src(\Omnichannel\Addons\Publishing\Support\PublishingQueue\PublishIdempotencyScope::class);
+        self::assertStringContainsString(':actor:queue', $scope);
+        self::assertStringContainsString("':queue'", $scope);
     }
 
     public function test_retry_and_publish_now_call_canonical_service_immediately(): void

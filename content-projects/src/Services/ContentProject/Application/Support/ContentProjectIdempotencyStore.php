@@ -149,8 +149,11 @@ final class ContentProjectIdempotencyStore
             ->where('tenant_key', $tenantKey)
             ->where('action', $action)
             ->where(static function ($q) use ($operationKey): void {
+                // Escape LIKE wildcards so "_" / "%" inside a key never widen the match to
+                // another operation's rows.
+                $escaped = str_replace(['!', '%', '_'], ['!!', '!%', '!_'], $operationKey);
                 $q->where('idempotency_key', $operationKey)
-                    ->orWhere('idempotency_key', 'like', $operationKey.':attempt:%');
+                    ->orWhereRaw("idempotency_key LIKE ? ESCAPE '!'", [$escaped.':attempt:%']);
             })
             ->delete();
     }

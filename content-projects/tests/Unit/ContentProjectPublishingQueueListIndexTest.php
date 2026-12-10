@@ -111,7 +111,7 @@ final class ContentProjectPublishingQueueListIndexTest extends TestCase
         self::assertSame(2, $this->workingSet(1));
     }
 
-    public function test_published_and_skipped_queue_items_stay_counted(): void
+    public function test_published_items_move_from_queue_column_to_published_column(): void
     {
         $a = $this->task(1, 101);
         $b = $this->task(1, 102);
@@ -120,8 +120,46 @@ final class ContentProjectPublishingQueueListIndexTest extends TestCase
         $this->markPublished($a);
         DB::connection('omi_seo_ai')->table('seo_project_tasks')->where('id', $b)->update(['publish_queue_status' => 'skipped']);
 
-        self::assertSame(2, $this->queue(1));
+        // Queue = unpublished lifecycle only (skipped/needs attention stays); Published = confirmed.
+        self::assertSame(1, $this->queue(1));
+        self::assertSame(1, ContentProjectPublishingQueueListIndex::publishedCountsByProject([1])[1]);
         self::assertSame(0, $this->workingSet(1));
+    }
+
+    public function test_partially_and_fully_published_projects(): void
+    {
+        foreach ([101, 102, 103] as $article) {
+            $id = $this->task(1, $article);
+            $this->handoff($id);
+            if ($article === 101) {
+                $this->markPublished($id);
+            }
+        }
+        foreach ([201, 202] as $article) {
+            $id = $this->task(2, $article);
+            $this->handoff($id);
+            $this->markPublished($id);
+        }
+        // Status says published but no publisher success stamp → not confirmed (same as PQ classifier).
+        $unconfirmed = $this->task(3, 301);
+        $this->handoff($unconfirmed);
+        DB::connection('omi_seo_ai')->table('seo_project_tasks')->where('id', $unconfirmed)->update(['publish_queue_status' => 'published']);
+
+        self::assertSame(
+            [1 => ['queue' => 2, 'published' => 1], 2 => ['queue' => 0, 'published' => 2], 3 => ['queue' => 1, 'published' => 0]],
+            ContentProjectPublishingQueueListIndex::splitCountsByProject([1, 2, 3]),
+        );
+    }
+
+    public function test_article_on_published_and_unpublished_items_is_counted_once_as_published(): void
+    {
+        $a = $this->task(1, 101);
+        $b = $this->task(1, 101);
+        $this->handoff($a);
+        $this->handoff($b);
+        $this->markPublished($a);
+
+        self::assertSame([1 => ['queue' => 0, 'published' => 1]], ContentProjectPublishingQueueListIndex::splitCountsByProject([1]));
     }
 
     public function test_legacy_publish_status_without_handoff_is_not_queue_membership(): void
@@ -194,24 +232,30 @@ final class ContentProjectPublishingQueueListIndexTest extends TestCase
 
         $edited = strpos($resource, "TextColumn::make('ops_reviewed_count')");
         $queue = strpos($resource, "TextColumn::make('ops_publishing_queue_count')");
+        $published = strpos($resource, "TextColumn::make('ops_published_count')");
         $status = strpos($resource, "TextColumn::make('status')");
         self::assertNotFalse($edited);
         self::assertNotFalse($queue);
-        self::assertTrue($edited < $queue && $queue < $status);
+        self::assertNotFalse($published);
+        self::assertTrue($edited < $queue && $queue < $published && $published < $status);
         self::assertStringContainsString("'ops_publishing_queue_count',", $list);
-        self::assertStringContainsString('ContentProjectPublishingQueueListIndex::countsByProject($ids)', $list);
+        self::assertStringContainsString("'ops_published_count',", $list);
+        self::assertStringContainsString('ContentProjectPublishingQueueListIndex::splitCountsByProject($ids)', $list);
+        self::assertStringContainsString("'state' => 'published',", $resource);
 
         // Project detail badge uses the same definition (import must resolve at runtime).
         $readModel = (string) file_get_contents((string) (new ReflectionClass(
             \Omnichannel\Addons\ContentProjects\Services\ContentProject\ContentProjectItemOperationsReadModel::class,
         ))->getFileName());
         self::assertStringContainsString('use '.ContentProjectPublishingQueueListIndex::class.';', $readModel);
-        self::assertStringContainsString("\$stats['publishing_queue'] = ContentProjectPublishingQueueListIndex::countsByProject(", $readModel);
+        self::assertStringContainsString('ContentProjectPublishingQueueListIndex::splitCountsByProject([$projectId])', $readModel);
 
         foreach (['vi', 'en'] as $locale) {
             $lang = (string) file_get_contents(dirname(__DIR__, 3)."/seo-content-ai-compat/lang/{$locale}/filament.php");
             self::assertStringContainsString("'ops_publishing_queue' =>", $lang);
             self::assertStringContainsString("'ops_publishing_queue_hint' =>", $lang);
+            self::assertStringContainsString("'ops_published_list' =>", $lang);
+            self::assertStringContainsString("'ops_published_list_hint' =>", $lang);
         }
     }
 }
