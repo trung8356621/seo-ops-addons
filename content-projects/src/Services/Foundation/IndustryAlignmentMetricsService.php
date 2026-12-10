@@ -26,10 +26,11 @@ final class IndustryAlignmentMetricsService
      * @param  list<string>|null  $strategyNodeIds  confirmed strategic scope; null = unavailable
      * @return array<string, mixed>
      */
-    public function forSite(int $siteId, string $industryKey, int $accountOwnerId, ?array $strategyNodeIds = null): array
+    public function forSite(int $siteId, string $industryKey, int $accountOwnerId, ?array $strategyNodeIds = null, ?string $runRef = null): array
     {
         $catalog = $this->catalogs->active($industryKey, $accountOwnerId);
-        $mappings = $this->loadMappings($siteId);
+        $survey = $this->surveyContext($siteId, $runRef);
+        $runRef = $survey['run_ref'];
         $strategy = null;
         try {
             if (Schema::connection(self::C)->hasTable('seo_master_strategies')) {
@@ -41,6 +42,9 @@ final class IndustryAlignmentMetricsService
         if ($strategyNodeIds === null && $strategy !== null) {
             $strategyNodeIds = $this->nodeIdsFromStrategy($strategy['body'] ?? []);
         }
+        $mappings = $runRef !== null
+            ? $this->loadMappings($siteId, $runRef, $catalog['catalog_revision'] ?? null, $strategy['version'] ?? null)
+            : [];
 
         $alignment = $this->industryAlignment($mappings);
         $classification = $this->classificationBuckets($mappings);
@@ -50,13 +54,15 @@ final class IndustryAlignmentMetricsService
         $strategyAlignment = $this->strategyAlignment($mappings);
         $completeness = $this->completeness($mappings, $catalog);
         $expansion = $this->expansionReadiness($industryCoverage, $completeness);
-        $surveyPartial = $this->surveyIsPartial($siteId);
+        $surveyPartial = ($survey['status'] ?? 'unavailable') === 'partial';
 
         return [
             'site_id' => $siteId,
             'industry_context_key' => $industryKey,
             'catalog_revision' => $catalog['catalog_revision'] ?? null,
             'strategy_version' => $strategy['version'] ?? null,
+            'run_ref' => $runRef,
+            'survey' => $survey,
             'data_completeness' => $completeness,
             'industry_alignment' => $alignment,
             'classification' => $classification,
@@ -117,19 +123,28 @@ final class IndustryAlignmentMetricsService
     /**
      * @return list<array<string, mixed>>
      */
-    private function loadMappings(int $siteId): array
+    private function loadMappings(int $siteId, string $runRef, int|string|null $catalogRevision, int|string|null $strategyVersion): array
     {
         if (! Schema::connection(self::C)->hasTable('seo_foundation_ledger')) {
             return [];
         }
         $rows = DB::connection(self::C)->table('seo_foundation_ledger')
             ->where('site_id', $siteId)
+            ->where('run_ref', $runRef)
             ->whereIn('state', ['evaluated', 'proposed', 'approved', 'applied'])
             ->orderBy('id')
             ->get(['keyword_id', 'proposal', 'state']);
         $out = [];
         foreach ($rows as $row) {
             $proposal = json_decode((string) $row->proposal, true) ?: [];
+            if ($catalogRevision !== null && isset($proposal['catalog_revision'])
+                && (int) $proposal['catalog_revision'] !== (int) $catalogRevision) {
+                continue;
+            }
+            if ($strategyVersion !== null && isset($proposal['strategy_version'])
+                && (int) $proposal['strategy_version'] !== (int) $strategyVersion) {
+                continue;
+            }
             $mapping = is_array($proposal['skill_mapping'] ?? null) ? $proposal['skill_mapping'] : null;
             // Legacy / pre-Skill-Catalog ledger rows are not survey evidence for Coverage.
             // Skipping them keeps unavailable ≠ 0% before Step 2 under the current catalog.
@@ -242,18 +257,37 @@ final class IndustryAlignmentMetricsService
         ];
     }
 
-    private function surveyIsPartial(int $siteId): bool
+    /** @return array{run_ref: ?string, status: string, evaluated: int, inventory_total: int, percent: ?float} */
+    private function surveyContext(int $siteId, ?string $requestedRunRef): array
     {
         if (! Schema::connection(self::C)->hasTable('seo_site_foundations')) {
-            return false;
+            return ['run_ref' => null, 'status' => 'unavailable', 'evaluated' => 0, 'inventory_total' => 0, 'percent' => null];
         }
         $row = DB::connection(self::C)->table('seo_site_foundations')->where('site_id', $siteId)->first();
         if (! $row || ! $row->run_ref) {
-            return false;
+            return ['run_ref' => null, 'status' => 'unavailable', 'evaluated' => 0, 'inventory_total' => (int) ($row->inventory_total ?? 0), 'percent' => null];
         }
-        $state = (string) ($row->state ?? '');
+        $currentRunRef = (string) $row->run_ref;
+        // Metrics are a current-run read model. Historical runs remain in the ledger but cannot be selected as current.
+        if ($requestedRunRef !== null && $requestedRunRef !== $currentRunRef) {
+            return ['run_ref' => null, 'status' => 'unavailable', 'evaluated' => 0, 'inventory_total' => (int) ($row->inventory_total ?? 0), 'percent' => null];
+        }
+        $doneStates = ['evaluated', 'proposed', 'approved', 'rejected', 'applied', 'failed'];
+        $evaluated = (int) DB::connection(self::C)->table('seo_foundation_ledger')
+            ->where('site_id', $siteId)
+            ->where('run_ref', $currentRunRef)
+            ->whereIn('state', $doneStates)
+            ->count();
+        $total = max(0, (int) ($row->inventory_total ?? 0));
+        $complete = $total > 0 && $evaluated >= $total;
 
-        return in_array($state, ['surveying', 'not_started'], true);
+        return [
+            'run_ref' => $currentRunRef,
+            'status' => $complete ? 'complete' : 'partial',
+            'evaluated' => $evaluated,
+            'inventory_total' => $total,
+            'percent' => $total > 0 ? round($evaluated * 100 / $total, 1) : null,
+        ];
     }
 
     /**

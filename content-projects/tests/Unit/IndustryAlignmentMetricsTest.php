@@ -22,6 +22,7 @@ final class IndustryAlignmentMetricsTest extends TestCase
 
     public function test_coverage_uses_numerator_denominator_and_skips_insufficient_evidence(): void
     {
+        $this->activateRun('run_1', 3);
         $catalogSvc = app(IndustrySkillCatalogService::class);
         $payload = [
             'schema_version' => IndustrySkillCatalogSchema::VERSION,
@@ -143,6 +144,7 @@ final class IndustryAlignmentMetricsTest extends TestCase
 
     public function test_missing_catalog_does_not_report_zero_coverage(): void
     {
+        $this->activateRun('run_empty', 10);
         $metrics = app(IndustryAlignmentMetricsService::class)->forSite(4, 'absent', 7);
         self::assertFalse($metrics['industry_coverage']['available']);
         self::assertNull($metrics['industry_coverage']['ratio']);
@@ -151,6 +153,7 @@ final class IndustryAlignmentMetricsTest extends TestCase
 
     public function test_ledger_without_skill_mapping_is_unavailable_not_zero(): void
     {
+        $this->activateRun('legacy_rc2', 1);
         $catalogSvc = app(IndustrySkillCatalogService::class);
         $payload = [
             'schema_version' => IndustrySkillCatalogSchema::VERSION,
@@ -224,6 +227,7 @@ final class IndustryAlignmentMetricsTest extends TestCase
 
     public function test_classification_buckets_matched_other_outside_unclassified(): void
     {
+        $this->activateRun('run_cls', 4);
         $catalogSvc = app(IndustrySkillCatalogService::class);
         $payload = [
             'schema_version' => IndustrySkillCatalogSchema::VERSION,
@@ -291,11 +295,102 @@ final class IndustryAlignmentMetricsTest extends TestCase
         self::assertTrue($metrics['assumptions']['other_is_not_radar_axis']);
     }
 
+    public function test_current_run_isolated_from_historical_assessments_and_resume_keeps_progress(): void
+    {
+        $catalogSvc = app(IndustrySkillCatalogService::class);
+        $payload = [
+            'schema_version' => IndustrySkillCatalogSchema::VERSION,
+            'synthesis_mode' => 'semantic',
+            'nodes' => [[
+                'id' => 'node_a', 'name' => 'Node A',
+                'topics' => [['id' => 't1', 'name' => 'Topic 1', 'ideas' => [['id' => 'idea_1', 'name' => 'Idea 1']]]],
+            ]],
+        ];
+        $catalogSvc->saveDraft('bags-runs', 7, $payload, 1, ['generator' => 'native_semantic', 'synthesis_mode' => 'semantic']);
+        $catalogSvc->activate('bags-runs', 1, 7, 1);
+
+        $now = now();
+        $rowsA = [];
+        for ($i = 1; $i <= 750; $i++) {
+            $rowsA[] = [
+                'site_id' => 4, 'run_ref' => 'run_a', 'keyword_id' => $i, 'batch_no' => 1, 'state' => 'evaluated', 'decision' => 'keep',
+                'proposal' => json_encode(['skill_mapping' => [
+                    'industry_zone' => 'core', 'classification' => 'matched', 'skill_node_id' => 'node_a',
+                    'topic_idea_ref' => 'idea_1', 'evidence_status' => 'sufficient', 'evidence' => ['article_ref' => 'article:1'],
+                ]], JSON_UNESCAPED_UNICODE),
+                'created_at' => $now, 'updated_at' => $now,
+            ];
+        }
+        foreach (array_chunk($rowsA, 200) as $chunk) {
+            DB::connection('omi_seo_ai')->table('seo_foundation_ledger')->insert($chunk);
+        }
+
+        $this->activateRun('run_b', 1163);
+        $emptyB = app(IndustryAlignmentMetricsService::class)->forSite(4, 'bags-runs', 7, ['node_a']);
+        self::assertSame('run_b', $emptyB['run_ref']);
+        self::assertSame('partial', $emptyB['survey']['status']);
+        self::assertSame(0, $emptyB['survey']['evaluated']);
+        self::assertFalse($emptyB['classification']['available']);
+        self::assertFalse($emptyB['node_coverage']['available']);
+
+        $rowsB = [];
+        for ($i = 1; $i <= 100; $i++) {
+            $rowsB[] = [
+                'site_id' => 4, 'run_ref' => 'run_b', 'keyword_id' => $i, 'batch_no' => 1, 'state' => 'evaluated', 'decision' => 'keep',
+                'proposal' => json_encode(['skill_mapping' => [
+                    'industry_zone' => 'other', 'classification' => 'other', 'skill_node_id' => null,
+                    'evidence_status' => 'sufficient', 'evidence' => ['article_ref' => 'article:2'],
+                ]], JSON_UNESCAPED_UNICODE),
+                'created_at' => $now, 'updated_at' => $now,
+            ];
+        }
+        DB::connection('omi_seo_ai')->table('seo_foundation_ledger')->insert($rowsB);
+
+        $partialB = app(IndustryAlignmentMetricsService::class)->forSite(4, 'bags-runs', 7, ['node_a']);
+        self::assertSame(100, $partialB['survey']['evaluated']);
+        self::assertSame(1163, $partialB['survey']['inventory_total']);
+        self::assertSame(100, $partialB['classification']['denominator']);
+        self::assertSame(100, $partialB['classification']['counts']['other']);
+        self::assertSame(0, $partialB['classification']['counts']['matched']);
+
+        $resumedB = app(IndustryAlignmentMetricsService::class)->forSite(4, 'bags-runs', 7, ['node_a']);
+        self::assertSame($partialB['classification'], $resumedB['classification']);
+        self::assertSame(750, DB::connection('omi_seo_ai')->table('seo_foundation_ledger')->where('run_ref', 'run_a')->count());
+    }
+
+    public function test_current_run_excludes_explicitly_stale_catalog_revision(): void
+    {
+        $catalogSvc = app(IndustrySkillCatalogService::class);
+        $payload = [
+            'schema_version' => IndustrySkillCatalogSchema::VERSION, 'synthesis_mode' => 'semantic',
+            'nodes' => [['id' => 'node_a', 'name' => 'Node A', 'topics' => [['id' => 't1', 'name' => 'T1', 'ideas' => [['id' => 'idea_1', 'name' => 'I1']]]]]],
+        ];
+        $catalogSvc->saveDraft('bags-rev', 7, $payload, 1, ['generator' => 'native_semantic', 'synthesis_mode' => 'semantic']);
+        $catalogSvc->activate('bags-rev', 1, 7, 1);
+        $this->activateRun('run_revision', 2);
+        foreach ([1, 2] as $revision) {
+            DB::connection('omi_seo_ai')->table('seo_foundation_ledger')->insert([
+                'site_id' => 4, 'run_ref' => 'run_revision', 'keyword_id' => 300 + $revision, 'batch_no' => 1,
+                'state' => 'evaluated', 'decision' => 'keep',
+                'proposal' => json_encode([
+                    'catalog_revision' => $revision,
+                    'skill_mapping' => ['industry_zone' => 'core', 'classification' => 'matched', 'skill_node_id' => 'node_a', 'evidence_status' => 'sufficient'],
+                ], JSON_UNESCAPED_UNICODE),
+                'created_at' => now(), 'updated_at' => now(),
+            ]);
+        }
+
+        $metrics = app(IndustryAlignmentMetricsService::class)->forSite(4, 'bags-rev', 7, ['node_a']);
+        self::assertSame(2, $metrics['survey']['evaluated'], 'ledger progress counts the full current run');
+        self::assertSame(1, $metrics['classification']['denominator'], 'Skill Map excludes the stale catalog revision');
+    }
+
     private function bootSchemas(): void
     {
         $s = Schema::connection('omi_seo_ai');
         $s->dropIfExists('seo_industry_skill_catalogs');
         $s->dropIfExists('seo_foundation_ledger');
+        $s->dropIfExists('seo_site_foundations');
         (require dirname(__DIR__, 2).'/database/migrations/2026_12_09_180000_industry_skill_catalog.php')->up();
         $s->create('seo_foundation_ledger', function (Blueprint $t): void {
             $t->id();
@@ -308,5 +403,21 @@ final class IndustryAlignmentMetricsTest extends TestCase
             $t->json('proposal')->nullable();
             $t->timestamps();
         });
+        $s->create('seo_site_foundations', function (Blueprint $t): void {
+            $t->id();
+            $t->unsignedBigInteger('site_id')->unique();
+            $t->string('state', 24)->default('surveying');
+            $t->string('run_ref', 40)->nullable();
+            $t->unsignedInteger('inventory_total')->default(0);
+            $t->timestamps();
+        });
+    }
+
+    private function activateRun(string $runRef, int $inventoryTotal): void
+    {
+        DB::connection('omi_seo_ai')->table('seo_site_foundations')->updateOrInsert(
+            ['site_id' => 4],
+            ['state' => 'surveying', 'run_ref' => $runRef, 'inventory_total' => $inventoryTotal, 'created_at' => now(), 'updated_at' => now()]
+        );
     }
 }
