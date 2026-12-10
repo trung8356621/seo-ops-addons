@@ -4136,7 +4136,7 @@ return [
         'ops_publishing_queue' => 'Publishing Queue',
         'ops_publishing_queue_hint' => 'Publishing Queue: số bài của dự án đã chuyển sang Publishing Queue nhưng chưa xuất bản (chưa lên lịch, đã lên lịch, đang gửi, chờ thử lại, lỗi hoặc cần xử lý). Bài đã xuất bản được tính ở cột Đã xuất bản; bài trả về Content Project không tính.',
         'ops_published_list' => 'Đã xuất bản',
-        'ops_published_list_hint' => 'Đã xuất bản: số bài của dự án trong Publishing Queue đã được WordPress xác nhận xuất bản thành công. Bấm để mở Publishing Queue lọc theo dự án và trạng thái Đã xuất bản.',
+        'ops_published_list_hint' => 'Đã xuất bản: số bài của dự án đang được xuất bản trên WordPress, qua Publishing Queue hay xuất bản/cập nhật trực tiếp. Mỗi bài tính một lần và không nằm trong các cột khác. Bấm để mở dự án lọc theo Đã xuất bản.',
         'ops_col_generation' => 'Quy trình',
         'ops_col_domain' => 'Domain',
         'ops_col_keywords' => 'Keywords',

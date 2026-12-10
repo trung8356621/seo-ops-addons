@@ -343,4 +343,72 @@ final class PublishingQueuePostgresLaneTest extends TestCase
         self::assertSame(['queue' => 2, 'published' => 1], ['queue' => (int) ($split[$partial]['queue'] ?? -1), 'published' => (int) ($split[$partial]['published'] ?? -1)]);
         self::assertSame(['queue' => 0, 'published' => 2], ['queue' => (int) ($split[$full]['queue'] ?? 0), 'published' => (int) ($split[$full]['published'] ?? -1)]);
     }
+
+    private function link(int $articleId, int $siteId, int $wpPostId, ?string $observed): void
+    {
+        DB::connection(self::SEO)->table('wordpress_article_links')->insert([
+            'article_id' => $articleId,
+            'site_id' => $siteId,
+            'wp_post_id' => $wpPostId,
+            'observed_post_status' => $observed,
+            'created_at' => now(),
+            'updated_at' => now(),
+        ]);
+    }
+
+    public function test_published_column_counts_direct_and_queue_publishes_once_on_postgres(): void
+    {
+        $siteId = $this->site('pq-lane-mixed.test');
+        DB::connection('mysql')->table('site_meta')->insert([
+            'site_id' => $siteId,
+            'meta_key' => 'seo_read_token',
+            'meta_value' => 'lane-fake-read-token',
+        ]);
+        $projectId = $this->project($siteId);
+        $working = ['publishing_queued_at' => null, 'publish_queue_status' => 'published', 'publisher_started_at' => null, 'publish_lease_expires_at' => null];
+
+        // Published through the Publishing Queue (stamp while queued, no observed status yet).
+        $this->task($projectId, $siteId, $viaQueue = $this->article($siteId), ['publish_queue_status' => 'published', 'publish_published_at' => now()]);
+        // Published directly / rewrite updated in place: never queued, observed live on WordPress.
+        $this->task($projectId, $siteId, $direct = $this->article($siteId), $working);
+        $this->link($direct, $siteId, 8101, 'publish');
+        // Legacy leftover status with a WordPress link but no evidence: not published (yet).
+        $legacy = $this->task($projectId, $siteId, $legacyArticle = $this->article($siteId), $working);
+        $this->link($legacyArticle, $siteId, 8102, null);
+        // Observed as draft on WordPress: not published.
+        $this->task($projectId, $siteId, $draft = $this->article($siteId), $working);
+        $this->link($draft, $siteId, 8103, 'draft');
+        // Still in the queue lifecycle.
+        $this->task($projectId, $siteId, $this->article($siteId), ['publish_queue_status' => 'retrying']);
+
+        $split = ContentProjectPublishingQueueListIndex::splitCountsByProject([$projectId])[$projectId];
+        self::assertSame(['queue' => 1, 'published' => 2], $split);
+        self::assertSame([$direct => true], ContentProjectPublishingQueueListIndex::observedLiveArticleIds([$viaQueue, $direct, $legacyArticle, $draft]));
+
+        // A confirmed publish records the observed WordPress status (read-only observe call),
+        // so the article keeps counting after it leaves the queue — Publishing Queue data untouched.
+        Config::set('seo-ops-lab.egress.allow_hosts', array_merge((array) config('seo-ops-lab.egress.allow_hosts', []), ['pq-lane-mixed.test']));
+        Config::set('seo-ops.publishing.observe_after_publish', true);
+        $observeCalls = 0;
+        Http::fake(function (Request $request) use (&$observeCalls) {
+            if ($request->method() === 'GET' && preg_match('#/omi-seo-ai/v1/posts/(\d+)/observe$#', (string) parse_url($request->url(), PHP_URL_PATH), $m) === 1) {
+                $observeCalls++;
+
+                return Http::response(['found' => true, 'post' => ['wp_post_id' => (int) $m[1], 'status' => 'publish', 'permalink' => 'https://pq-lane-mixed.test/p-'.$m[1].'/']], 200);
+            }
+
+            return Http::response(['success' => false, 'message' => 'unexpected '.$request->method().' '.$request->url()], 500);
+        });
+        // The lane wraps each test in a transaction; this manager runs after-commit work right away.
+        DB::connection(self::SEO)->setTransactionManager(new \Illuminate\Foundation\Testing\DatabaseTransactionsManager([self::SEO]));
+        $queueBefore = (array) $this->row((int) $legacy->id);
+
+        $this->queue()->markPublished($legacy);
+
+        self::assertSame(1, $observeCalls);
+        self::assertSame('publish', DB::connection(self::SEO)->table('wordpress_article_links')->where('article_id', $legacyArticle)->value('observed_post_status'));
+        self::assertNull($this->row((int) $legacy->id)->publishing_queued_at, 'never handed to the queue by statistics');
+        self::assertSame($queueBefore['publish_attempt_count'], $this->row((int) $legacy->id)->publish_attempt_count);
+        self::assertSame(['queue' => 1, 'published' => 3], ContentProjectPublishingQueueListIndex::splitCountsByProject([$projectId])[$projectId]);
+    }
 }

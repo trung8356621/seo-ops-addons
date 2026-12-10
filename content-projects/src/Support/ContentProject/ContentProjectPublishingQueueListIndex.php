@@ -6,26 +6,25 @@ namespace Omnichannel\Addons\ContentProjects\Support\ContentProject;
 
 use Omnichannel\Addons\ContentProjects\Models\SeoProjectTask;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Schema;
 
 /**
  * Batch list KPIs "Publishing Queue" and "Đã xuất bản" of a Content Project.
  *
- * Membership is the existing business state ({@see SeoProjectTask::scopeInPublishingQueue()},
- * i.e. publishing_queued_at set on a planned item). "Return to Content Project" clears it,
- * which moves the item back to the working set counted by {@see ContentProjectEditorialListIndex};
- * these indexes and the working set are therefore disjoint.
+ * "Đã xuất bản" = every article of the project that is canonically published, whatever path
+ * published it (Publishing Queue, direct/rewrite update, legacy). Same evidence as
+ * {@see ContentProjectPublishedEvidence::fromRow()}:
+ *  - the observed WordPress status (wordpress_article_links.observed_post_status) wins when
+ *    present: publish/future = published, anything else = not published;
+ *  - without an observed status, the publisher success stamp (publish_published_at) counts only
+ *    while the item is still in the Publishing Queue. Queue history alone is never evidence.
  *
- * Inside the queue, an article is either:
- *  - published — publisher success stamp (publish_published_at) while queued, the same evidence
- *    the Publishing Queue classifier uses for its "published" state
- *    ({@see ContentProjectPublishedEvidence::fromRow()} without observed status), or
- *  - queue — still in the publishing lifecycle (unscheduled, scheduled, sending, retrying,
- *    failed, needs attention).
+ * "Publishing Queue" = articles handed to the queue ({@see SeoProjectTask::scopeInPublishingQueue()})
+ * that are not published.
  *
- * Counts distinct articles, never publish attempts: one article linked to several queued items
- * of the same project counts once, and counts as published if any of those items is published
- * (so the two columns never count the same article). A queued item with no article (not
- * expected) counts as one item. One grouped query for any number of projects.
+ * Disjoint: an article counts once (distinct per project, published if any of its items is
+ * published) and never in both columns. The editorial columns exclude the same published
+ * articles ({@see ContentProjectEditorialListIndex}). One grouped query for any number of projects.
  */
 final class ContentProjectPublishingQueueListIndex
 {
@@ -72,24 +71,38 @@ final class ContentProjectPublishingQueueListIndex
             return $counts;
         }
 
+        $hasLinks = self::hasObservedStatus();
+        $publishedExpr = $hasLinks
+            ? "CASE WHEN LOWER(COALESCE(l.observed_post_status, '')) IN ('publish', 'future') THEN 1"
+                ." WHEN COALESCE(l.observed_post_status, '') <> '' THEN 0"
+                .' WHEN t.publishing_queued_at IS NOT NULL AND t.publish_published_at IS NOT NULL THEN 1 ELSE 0 END'
+            : 'CASE WHEN t.publishing_queued_at IS NOT NULL AND t.publish_published_at IS NOT NULL THEN 1 ELSE 0 END';
+
         // One row per (project, article); orphan items keep their own key (-task id).
-        $perArticle = SeoProjectTask::query()
-            ->whereIn('project_id', $projectIds)
-            ->planned()
-            ->inPublishingQueue()
-            ->toBase()
-            ->select('project_id')
-            ->selectRaw('CASE WHEN article_id > 0 THEN article_id ELSE -id END AS article_key')
-            ->selectRaw('MAX(CASE WHEN publish_published_at IS NOT NULL THEN 1 ELSE 0 END) AS is_published')
-            ->groupBy('project_id')
-            ->groupByRaw('CASE WHEN article_id > 0 THEN article_id ELSE -id END');
+        $perArticle = DB::connection('omi_seo_ai')->table('seo_project_tasks as t')
+            ->whereIn('t.project_id', $projectIds)
+            ->whereNull('t.archived_at')
+            ->whereNull('t.deleted_at')
+            ->where('t.status', '!=', SeoProjectTask::STATUS_CANCELLED)
+            ->when($hasLinks, static fn ($q) => $q->leftJoin(
+                'wordpress_article_links as l',
+                'l.article_id',
+                '=',
+                't.article_id',
+            ))
+            ->select('t.project_id')
+            ->selectRaw('CASE WHEN t.article_id > 0 THEN t.article_id ELSE -t.id END AS article_key')
+            ->selectRaw('MAX('.$publishedExpr.') AS is_published')
+            ->selectRaw('MAX(CASE WHEN t.publishing_queued_at IS NOT NULL THEN 1 ELSE 0 END) AS is_queued')
+            ->groupBy('t.project_id')
+            ->groupByRaw('CASE WHEN t.article_id > 0 THEN t.article_id ELSE -t.id END');
 
         $rows = DB::connection('omi_seo_ai')
             ->query()
             ->fromSub($perArticle, 'per_article')
             ->select('project_id')
             ->selectRaw('SUM(CASE WHEN is_published = 1 THEN 1 ELSE 0 END) AS published_count')
-            ->selectRaw('SUM(CASE WHEN is_published = 1 THEN 0 ELSE 1 END) AS queue_count')
+            ->selectRaw('SUM(CASE WHEN is_published = 0 AND is_queued = 1 THEN 1 ELSE 0 END) AS queue_count')
             ->groupBy('project_id')
             ->get();
 
@@ -105,5 +118,48 @@ final class ContentProjectPublishingQueueListIndex
         }
 
         return $counts;
+    }
+
+    /**
+     * Canonically published article ids among the given ones that are NOT in the Publishing
+     * Queue context (observed WordPress status live). Used to keep editorial columns disjoint.
+     *
+     * @param  list<int>  $articleIds
+     * @return array<int, true>
+     */
+    public static function observedLiveArticleIds(array $articleIds): array
+    {
+        $articleIds = array_values(array_unique(array_filter(
+            array_map(static fn (mixed $id): int => (int) $id, $articleIds),
+            static fn (int $id): bool => $id > 0,
+        )));
+        if ($articleIds === [] || ! self::hasObservedStatus()) {
+            return [];
+        }
+
+        $live = [];
+        foreach (array_chunk($articleIds, 1000) as $chunk) {
+            $ids = DB::connection('omi_seo_ai')->table('wordpress_article_links')
+                ->whereIn('article_id', $chunk)
+                ->whereRaw("LOWER(COALESCE(observed_post_status, '')) IN ('publish', 'future')")
+                ->pluck('article_id');
+            foreach ($ids as $id) {
+                $live[(int) $id] = true;
+            }
+        }
+
+        return $live;
+    }
+
+    private static function hasObservedStatus(): bool
+    {
+        try {
+            $schema = Schema::connection('omi_seo_ai');
+
+            return $schema->hasTable('wordpress_article_links')
+                && $schema->hasColumn('wordpress_article_links', 'observed_post_status');
+        } catch (\Throwable) {
+            return false;
+        }
     }
 }

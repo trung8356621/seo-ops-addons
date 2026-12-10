@@ -4137,7 +4137,7 @@ return [
         'ops_publishing_queue' => 'Publishing Queue',
         'ops_publishing_queue_hint' => 'Publishing Queue: project articles handed to Publishing Queue that are not published yet (unscheduled, scheduled, sending, waiting to retry, failed or needing attention). Published articles are counted in Published; articles returned to the Content Project are not counted.',
         'ops_published_list' => 'Published',
-        'ops_published_list_hint' => 'Published: project articles in Publishing Queue that WordPress confirmed as published. Click to open Publishing Queue filtered to this project and Published.',
+        'ops_published_list_hint' => 'Published: project articles live on WordPress, whether published through Publishing Queue or directly/updated in place. Each article counts once and in no other column. Click to open the project filtered to Published.',
         'ops_col_generation' => 'Workflow',
         'ops_col_domain' => 'Domain',
         'ops_col_keywords' => 'Keywords',

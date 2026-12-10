@@ -1087,9 +1087,11 @@ class SeoProjectResource extends SeoPanelResource
                     ->sortable()
                     ->visible(fn (): bool => static::listTableViewMode() === Pages\ListSeoProjects::VIEW_EDITORIAL)
                     ->getStateUsing(fn (SeoProject $record): int => (int) ($record->getAttribute('ops_published_count') ?? 0))
-                    ->url(fn (SeoProject $record): string => PublishingQueueHub::getUrl([
-                        'projectId' => (int) $record->getKey(),
-                        'state' => 'published',
+                    // Project detail filtered to canonical Published: lists every published article
+                    // of the project (direct, rewrite, legacy and Publishing Queue) — same set as the count.
+                    ->url(fn (SeoProject $record): string => static::getUrl('view', [
+                        'record' => $record,
+                        'workflow' => \Omnichannel\Addons\ContentProjects\Support\ContentProject\ContentProjectPublishedDefinition::FILTER,
                     ]))
                     ->tooltip((string) __('seo-content-ai::filament.projects.ops_published_list_hint')),
 

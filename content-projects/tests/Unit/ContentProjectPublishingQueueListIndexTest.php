@@ -44,6 +44,13 @@ final class ContentProjectPublishingQueueListIndexTest extends TestCase
             $t->timestamp('archived_at')->nullable();
             $t->softDeletes();
         });
+        $schema->dropIfExists('wordpress_article_links');
+        $schema->create('wordpress_article_links', function (Blueprint $t): void {
+            $t->id();
+            $t->unsignedBigInteger('article_id');
+            $t->unsignedBigInteger('wp_post_id')->nullable();
+            $t->string('observed_post_status')->nullable();
+        });
         $schema->dropIfExists('seo_content_project_publish_attempts');
         $schema->create('seo_content_project_publish_attempts', function (Blueprint $t): void {
             $t->id();
@@ -241,14 +248,24 @@ final class ContentProjectPublishingQueueListIndexTest extends TestCase
         self::assertStringContainsString("'ops_publishing_queue_count',", $list);
         self::assertStringContainsString("'ops_published_count',", $list);
         self::assertStringContainsString('ContentProjectPublishingQueueListIndex::splitCountsByProject($ids)', $list);
-        self::assertStringContainsString("'state' => 'published',", $resource);
+        // Click target lists every published article of the project (detail, canonical filter).
+        self::assertStringContainsString("'workflow' => \Omnichannel\Addons\ContentProjects\Support\ContentProject\ContentProjectPublishedDefinition::FILTER,", $resource);
 
         // Project detail badge uses the same definition (import must resolve at runtime).
         $readModel = (string) file_get_contents((string) (new ReflectionClass(
             \Omnichannel\Addons\ContentProjects\Services\ContentProject\ContentProjectItemOperationsReadModel::class,
         ))->getFileName());
         self::assertStringContainsString('use '.ContentProjectPublishingQueueListIndex::class.';', $readModel);
-        self::assertStringContainsString('ContentProjectPublishingQueueListIndex::splitCountsByProject([$projectId])', $readModel);
+        self::assertStringContainsString('ContentProjectPublishingQueueListIndex::publishedCountsByProject([$projectId])', $readModel);
+        // Published filter loads finished queue items too; stats stay working-set only.
+        self::assertStringContainsString('$publishedView', $readModel);
+        self::assertStringContainsString('static fn ($q) => $q->active(),', $readModel);
+
+        // Editorial columns exclude the articles counted as published.
+        $editorial = (string) file_get_contents((string) (new ReflectionClass(
+            \Omnichannel\Addons\ContentProjects\Support\ContentProject\ContentProjectEditorialListIndex::class,
+        ))->getFileName());
+        self::assertStringContainsString('ContentProjectPublishingQueueListIndex::observedLiveArticleIds(', $editorial);
 
         foreach (['vi', 'en'] as $locale) {
             $lang = (string) file_get_contents(dirname(__DIR__, 3)."/seo-content-ai-compat/lang/{$locale}/filament.php");
@@ -257,5 +274,62 @@ final class ContentProjectPublishingQueueListIndexTest extends TestCase
             self::assertStringContainsString("'ops_published_list' =>", $lang);
             self::assertStringContainsString("'ops_published_list_hint' =>", $lang);
         }
+    }
+
+    private function observed(int $articleId, ?string $status): void
+    {
+        DB::connection('omi_seo_ai')->table('wordpress_article_links')->insert([
+            'article_id' => $articleId,
+            'wp_post_id' => 9000 + $articleId,
+            'observed_post_status' => $status,
+        ]);
+    }
+
+    public function test_project_with_direct_and_queue_publishes_counts_every_published_article_once(): void
+    {
+        // Published through the Publishing Queue (stamp while queued).
+        $viaQueue = $this->task(1, 101);
+        $this->handoff($viaQueue);
+        $this->markPublished($viaQueue);
+        // Published directly (rewrite update in place): never queued, observed live.
+        $this->task(1, 102, ['publish_queue_status' => 'published']);
+        $this->observed(102, 'publish');
+        // Scheduled on WordPress counts as published (canonical live statuses).
+        $this->task(1, 103);
+        $this->observed(103, 'future');
+        // Queue-published then returned to the project: the stamp alone is no evidence, the
+        // observed status is.
+        $returned = $this->task(1, 104);
+        $this->handoff($returned);
+        $this->markPublished($returned);
+        $this->returnToProject($returned);
+        $this->observed(104, 'publish');
+        // Not published: legacy leftover status, observed draft, observed draft wins over a stamp.
+        $this->task(1, 105, ['publish_queue_status' => 'published']);
+        $this->task(1, 106, ['publish_queue_status' => 'published']);
+        $this->observed(106, 'draft');
+        $draftInQueue = $this->task(1, 107);
+        $this->handoff($draftInQueue);
+        $this->markPublished($draftInQueue);
+        $this->observed(107, 'draft');
+        // In the queue lifecycle.
+        $this->handoff($this->task(1, 108));
+        // The same direct-published article on a second item counts once.
+        $this->task(1, 102);
+
+        self::assertSame([1 => ['queue' => 2, 'published' => 4]], ContentProjectPublishingQueueListIndex::splitCountsByProject([1]));
+        self::assertSame(
+            [102 => true, 103 => true, 104 => true],
+            ContentProjectPublishingQueueListIndex::observedLiveArticleIds(range(101, 108)),
+        );
+
+        // Disjoint with the editorial working set: working-set articles minus observed-live
+        // ones are the editorial scope; published + queue + editorial = distinct articles.
+        $workingArticles = SeoProjectTask::query()->where('project_id', 1)->planned()->inContentProjectWorkingSet()
+            ->pluck('article_id')->map(fn ($v) => (int) $v)->unique()->values()->all();
+        $editorialArticles = array_diff($workingArticles, array_keys(ContentProjectPublishingQueueListIndex::observedLiveArticleIds($workingArticles)));
+        sort($editorialArticles);
+        self::assertSame([105, 106], array_values($editorialArticles));
+        self::assertSame(8, 2 + 4 + count($editorialArticles));
     }
 }

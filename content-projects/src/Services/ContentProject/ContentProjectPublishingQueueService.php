@@ -1085,6 +1085,50 @@ final class ContentProjectPublishingQueueService
 
         $task->forceFill($payload)->saveQuietly();
         $this->markerClearer()->applySideEffects($task, 'published');
+        $this->recordObservedWordPressStatus($task);
+    }
+
+    /**
+     * After a confirmed publish, record the live WordPress status on the article link
+     * (wordpress_article_links.observed_*) with the existing observe service — the canonical
+     * Published evidence that survives "Return to Content Project" and also covers items that
+     * never went through the Publishing Queue. Read-only on WordPress, never touches the queue
+     * item, runs after commit and never fails the publish.
+     */
+    private function recordObservedWordPressStatus(SeoProjectTask $task): void
+    {
+        if (! (bool) config('seo-ops.publishing.observe_after_publish', ! app()->runningUnitTests())) {
+            return;
+        }
+        $articleId = (int) ($task->article_id ?? 0);
+        if ($articleId <= 0) {
+            return;
+        }
+        $taskId = (int) $task->getKey();
+
+        \Illuminate\Support\Facades\DB::connection('omi_seo_ai')->afterCommit(static function () use ($articleId, $taskId): void {
+            try {
+                $article = \Omnichannel\Addons\Content\Models\SeoArticle::query()->find($articleId);
+                if ($article === null) {
+                    return;
+                }
+                $result = app(\Omnichannel\Addons\WordPress\Services\WordPressObservedReconcileService::class)
+                    ->observeArticle($article);
+                RuntimeLogger::info('publishing.observed_status_recorded', [
+                    'task_id' => $taskId,
+                    'article_id' => $articleId,
+                    'ok' => (bool) ($result['ok'] ?? false),
+                    'observed_post_status' => (string) ($result['observed_post_status'] ?? ''),
+                ]);
+            } catch (\Throwable $e) {
+                RuntimeLogger::warning('publishing.observed_status_record_failed', [
+                    'task_id' => $taskId,
+                    'article_id' => $articleId,
+                    'exception' => $e::class,
+                    'message' => $e->getMessage(),
+                ]);
+            }
+        });
     }
 
     public function markFailed(SeoProjectTask $task, string $error): void

@@ -26,6 +26,7 @@ use Omnichannel\Addons\ContentProjects\Support\ContentProject\ContentProjectInRe
 use Omnichannel\Addons\ContentProjects\Support\ContentProject\ContentProjectLifecycle;
 use Omnichannel\Addons\ContentProjects\Support\ContentProject\ContentProjectEditorialEvidenceLoader;
 use Omnichannel\Addons\ContentProjects\Support\ContentProject\ContentProjectEditorialStatus;
+use Omnichannel\Addons\ContentProjects\Support\ContentProject\ContentProjectPublishedDefinition;
 use Omnichannel\Addons\ContentProjects\Support\ContentProject\ContentProjectPublishingQueueListIndex;
 use Omnichannel\Addons\ContentProjects\Support\ContentProject\ContentProjectOpsStateClassifier;
 use Omnichannel\Addons\ContentProjects\Support\ContentProject\ContentProjectPublishedEvidence;
@@ -113,10 +114,18 @@ final class ContentProjectItemOperationsReadModel
         // Content Project working set only. Publishing Queue is a separate compartment with its
         // own screen: items handed off (publishing_queued_at set) never appear in this list,
         // under any filter, editorial ones included. Editorial status itself stays queue-blind.
+        // Single exception: the canonical "Published" filter (target of the Projects list
+        // "Đã xuất bản" count) lists every published article of the project, so finished
+        // Publishing Queue items are loaded too — for that list only, never for the stats.
+        $publishedView = trim((string) ($filters['workflow'] ?? '')) === ContentProjectPublishedDefinition::FILTER;
         $tasks = SeoProjectTask::query()
             ->where('project_id', $projectId)
             ->planned()
-            ->inContentProjectWorkingSet()
+            ->when(
+                $publishedView,
+                static fn ($q) => $q->active(),
+                static fn ($q) => $q->inContentProjectWorkingSet(),
+            )
             ->with([
                 'article.articleMetas' => static fn ($q) => $q->whereIn('meta_key', [
                     'wp_featured_image_url',
@@ -232,6 +241,21 @@ final class ContentProjectItemOperationsReadModel
             $rows[] = $row;
         }
 
+        $allRows = $rows;
+        if ($publishedView) {
+            $queuedTaskIds = [];
+            foreach ($tasks as $task) {
+                if ($task instanceof SeoProjectTask && ($task->getAttributes()['publishing_queued_at'] ?? null) !== null) {
+                    $queuedTaskIds[(int) $task->id] = true;
+                }
+            }
+            // Stats / counters stay working-set only.
+            $rows = array_values(array_filter(
+                $rows,
+                static fn (array $row): bool => ! isset($queuedTaskIds[(int) ($row['task_id'] ?? 0)]),
+            ));
+        }
+
         $contentManager = $this->viewerIsContentManager($viewerUserId);
         $operationalRows = self::contentManagerOperationalRows($rows);
         $planningSummary = ContentProjectOpsStateClassifier::countSummary($rows);
@@ -252,12 +276,17 @@ final class ContentProjectItemOperationsReadModel
             ->inPublishingQueue()
             ->count();
         $stats['working_set'] = $workingSetCount;
-        // Same definitions as the Projects list "Publishing Queue" + "Đã xuất bản" columns
-        // (distinct articles). The detail badge keeps showing the whole hand-off (both).
-        $queueSplit = ContentProjectPublishingQueueListIndex::splitCountsByProject([$projectId])[$projectId]
-            ?? ['queue' => 0, 'published' => 0];
-        $stats['publishing_queue'] = $queueSplit['queue'] + $queueSplit['published'];
-        $stats['publishing_queue_published'] = $queueSplit['published'];
+        // Detail badge = whole hand-off: distinct articles handed to the Publishing Queue
+        // (published there or not). "Đã xuất bản" uses the project-wide canonical definition
+        // of the Projects list column (direct/rewrite/legacy publishes included).
+        $stats['publishing_queue'] = (int) SeoProjectTask::query()
+            ->where('project_id', $projectId)
+            ->planned()
+            ->inPublishingQueue()
+            ->toBase()
+            ->selectRaw('COUNT(DISTINCT CASE WHEN article_id > 0 THEN article_id ELSE -id END) AS handoff')
+            ->value('handoff');
+        $stats['publishing_queue_published'] = ContentProjectPublishingQueueListIndex::publishedCountsByProject([$projectId])[$projectId] ?? 0;
         $stats['total_items'] = $workingSetCount + $publishingQueueCount;
 
         // Editorial counters: one status per item over the list scope (working set; Content
@@ -265,7 +294,10 @@ final class ContentProjectItemOperationsReadModel
         // to the editorial filters below. Publishing Queue items are never counted here.
         $listRows = $contentManager ? $operationalRows : $rows;
         $stats = self::applyEditorialCounts($stats, $listRows);
-        $filtered = $this->applyFilters(collect($listRows), $filters);
+        $filterSource = $publishedView
+            ? ($contentManager ? self::contentManagerOperationalRows($allRows) : $allRows)
+            : $listRows;
+        $filtered = $this->applyFilters(collect($filterSource), $filters);
         $generationFilter = trim((string) ($filters['generation'] ?? ''));
         if ($generationFilter === ContentProjectRecentlyCompletedDefinition::FILTER) {
             $filtered = collect(

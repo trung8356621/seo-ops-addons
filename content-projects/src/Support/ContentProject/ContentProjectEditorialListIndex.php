@@ -15,7 +15,8 @@ use Omnichannel\Addons\ContentProjects\Models\SeoProjectTask;
  * each resolved by {@see ContentProjectEditorialStatus} through
  * {@see ContentProjectEditorialEvidenceLoader}. Counts are disjoint and sum to the
  * working-set total (Content Manager presentation: planning-only tasks excluded,
- * exactly like the Content Manager detail list).
+ * exactly like the Content Manager detail list), minus canonically published articles, which
+ * the list counts in "Đã xuất bản" only.
  */
 final class ContentProjectEditorialListIndex
 {
@@ -49,6 +50,17 @@ final class ContentProjectEditorialListIndex
                     (string) ($task->type ?? ''),
                     (int) ($task->article_id ?? 0),
                 ),
+            ));
+        }
+        // Canonically published articles (observed live on WordPress — direct/rewrite/legacy
+        // publishes stay in the working set) are counted in "Đã xuất bản" only, never here.
+        $published = ContentProjectPublishingQueueListIndex::observedLiveArticleIds(
+            array_map(static fn (SeoProjectTask $task): int => (int) ($task->article_id ?? 0), $tasks),
+        );
+        if ($published !== []) {
+            $tasks = array_values(array_filter(
+                $tasks,
+                static fn (SeoProjectTask $task): bool => ! isset($published[(int) ($task->article_id ?? 0)]),
             ));
         }
         if ($tasks === []) {
