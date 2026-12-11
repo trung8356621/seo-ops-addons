@@ -52,9 +52,9 @@ final class ContentProjectEditorialListIndex
                 ),
             ));
         }
-        // Canonically published articles (observed live on WordPress — direct/rewrite/legacy
-        // publishes stay in the working set) are counted in "Đã xuất bản" only, never here.
-        $published = ContentProjectPublishingQueueListIndex::observedLiveArticleIds(
+        // Published articles (observed `publish` on WordPress — direct/rewrite/legacy publishes
+        // stay in the working set) are counted in "Đã xuất bản" only, never here.
+        $published = ContentProjectPublishingQueueListIndex::observedPublishedArticleIds(
             array_map(static fn (SeoProjectTask $task): int => (int) ($task->article_id ?? 0), $tasks),
         );
         if ($published !== []) {

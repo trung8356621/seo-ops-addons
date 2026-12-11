@@ -217,10 +217,12 @@ final class ContentProjectOpsStateClassifier
             return true;
         }
 
-        // Editorial cards (Normal / Cần biên tập / Đã biên tập) — same resolver as the counters.
+        // Editorial cards (Normal / Cần biên tập / Đã biên tập) — same resolver as the counters;
+        // published articles belong to "Đã xuất bản" only (same rule as the Projects list).
         $editorial = ContentProjectEditorialStatus::statusForFilterKey($card);
         if ($editorial !== null) {
-            return ContentProjectEditorialStatus::resolve($row) === $editorial;
+            return ! ContentProjectPublishedStatistics::isPublished($row)
+                && ContentProjectEditorialStatus::resolve($row) === $editorial;
         }
 
         $c = self::classify($row);
@@ -229,7 +231,8 @@ final class ContentProjectOpsStateClassifier
             'pending', ContentProjectPendingOpsDefinition::FILTER => $c['is_pending_ops'],
             'approved', ContentProjectApprovedDefinition::FILTER => $c['is_approved_canonical'],
             'scheduled', 'waiting_publish', ContentProjectScheduledDefinition::FILTER => $c['is_scheduled_canonical'],
-            'published', ContentProjectPublishedDefinition::FILTER => $c['is_published_canonical'],
+            // Statistics/filter rule: actually live (WordPress `future` is not), Projects list parity.
+            'published', ContentProjectPublishedDefinition::FILTER => ContentProjectPublishedStatistics::isPublished($row),
             'failed', ContentProjectFailedOpsDefinition::FILTER => $c['is_failed_ops'],
             'running' => $c['is_pending_ops'],
             default => true,

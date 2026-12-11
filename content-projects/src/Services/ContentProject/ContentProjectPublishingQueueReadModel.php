@@ -35,6 +35,7 @@ final class ContentProjectPublishingQueueReadModel
                     'wp_featured_image_url',
                     'wp_permalink',
                 ]),
+                'article.wordpressLink',
             ])
             ->orderBy('id');
 
@@ -94,6 +95,7 @@ final class ContentProjectPublishingQueueReadModel
                     'wp_featured_image_url',
                     'wp_permalink',
                 ]),
+                'article.wordpressLink',
                 'project',
             ])
             ->orderBy('id')
@@ -213,6 +215,11 @@ final class ContentProjectPublishingQueueReadModel
             // Reconciliation "no matching post" is NOT a user-facing error before Published.
             $row['message'] = $this->visiblePublishMessage($row);
             $row['next_retry_display'] = SystemDateTime::formatDateTime($task->next_publish_retry_at);
+            // Current WordPress status (observed facts on the article link) — display only; the
+            // queue state and its history are never derived from it here.
+            $row['wp_current_status'] = $article !== null && $article->relationLoaded('wordpressLink')
+                ? strtolower(trim((string) ($article->wordpressLink?->observed_post_status ?? '')))
+                : '';
             $row['publish_status_detail'] = $this->retryAwareStatusDetail($row);
 
             return $row;
@@ -324,7 +331,35 @@ final class ContentProjectPublishingQueueReadModel
             return $reason !== '' ? $line.' — '.$reason : $line;
         }
 
+        if ($state === PublishingQueueStateClassifier::PUBLISHED) {
+            // Queue history (successful run) vs what WordPress shows now: never auto-republish
+            // or rewrite history, just tell the user.
+            $current = self::wordPressStatusLabel((string) ($row['wp_current_status'] ?? ''));
+            if ($current !== null) {
+                $line = $base !== '' ? $base : 'Đã xuất bản qua Publishing Queue';
+
+                return $line.' · WordPress hiện tại: '.$current.' (không tính là đã xuất bản)';
+            }
+        }
+
         return $base;
+    }
+
+    /**
+     * Label for an observed WordPress status that is not actually published; null when the
+     * post is published or the status was never observed.
+     */
+    private static function wordPressStatusLabel(string $status): ?string
+    {
+        return match ($status) {
+            'draft' => 'Bản nháp',
+            'future' => 'Hẹn giờ, chưa hiển thị',
+            'pending' => 'Chờ duyệt',
+            'private' => 'Riêng tư',
+            'trash' => 'Thùng rác',
+            'missing' => 'Không tìm thấy bài',
+            default => null,
+        };
     }
 
     private function optionalIso(SeoProjectTask $task, string $column): ?string

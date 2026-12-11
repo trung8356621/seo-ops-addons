@@ -11,16 +11,18 @@ use Illuminate\Support\Facades\Schema;
 /**
  * Batch list KPIs "Publishing Queue" and "Đã xuất bản" of a Content Project.
  *
- * "Đã xuất bản" = every article of the project that is canonically published, whatever path
- * published it (Publishing Queue, direct/rewrite update, legacy). Same evidence as
- * {@see ContentProjectPublishedEvidence::fromRow()}:
+ * "Đã xuất bản" = every article of the project that is actually published, whatever path
+ * published it (Publishing Queue, direct/rewrite update, legacy) —
+ * {@see ContentProjectPublishedStatistics::isPublished()} in SQL:
  *  - the observed WordPress status (wordpress_article_links.observed_post_status) wins when
- *    present: publish/future = published, anything else = not published;
+ *    present: only `publish` counts (`future` = scheduled, not live yet; draft/missing/... no);
  *  - without an observed status, the publisher success stamp (publish_published_at) counts only
  *    while the item is still in the Publishing Queue. Queue history alone is never evidence.
  *
  * "Publishing Queue" = articles handed to the queue ({@see SeoProjectTask::scopeInPublishingQueue()})
- * that are not published.
+ * whose queue run has not succeeded yet (no publisher success stamp) and that are not published.
+ * A successful queue run whose post WordPress no longer shows as published (e.g. moved back to
+ * draft) is history, not pending work: it is in neither column.
  *
  * Disjoint: an article counts once (distinct per project, published if any of its items is
  * published) and never in both columns. The editorial columns exclude the same published
@@ -73,7 +75,7 @@ final class ContentProjectPublishingQueueListIndex
 
         $hasLinks = self::hasObservedStatus();
         $publishedExpr = $hasLinks
-            ? "CASE WHEN LOWER(COALESCE(l.observed_post_status, '')) IN ('publish', 'future') THEN 1"
+            ? "CASE WHEN LOWER(COALESCE(l.observed_post_status, '')) = 'publish' THEN 1"
                 ." WHEN COALESCE(l.observed_post_status, '') <> '' THEN 0"
                 .' WHEN t.publishing_queued_at IS NOT NULL AND t.publish_published_at IS NOT NULL THEN 1 ELSE 0 END'
             : 'CASE WHEN t.publishing_queued_at IS NOT NULL AND t.publish_published_at IS NOT NULL THEN 1 ELSE 0 END';
@@ -93,7 +95,8 @@ final class ContentProjectPublishingQueueListIndex
             ->select('t.project_id')
             ->selectRaw('CASE WHEN t.article_id > 0 THEN t.article_id ELSE -t.id END AS article_key')
             ->selectRaw('MAX('.$publishedExpr.') AS is_published')
-            ->selectRaw('MAX(CASE WHEN t.publishing_queued_at IS NOT NULL THEN 1 ELSE 0 END) AS is_queued')
+            // Pending queue work: handed off and the queue run has not succeeded yet.
+            ->selectRaw('MAX(CASE WHEN t.publishing_queued_at IS NOT NULL AND t.publish_published_at IS NULL THEN 1 ELSE 0 END) AS is_queued')
             ->groupBy('t.project_id')
             ->groupByRaw('CASE WHEN t.article_id > 0 THEN t.article_id ELSE -t.id END');
 
@@ -121,13 +124,14 @@ final class ContentProjectPublishingQueueListIndex
     }
 
     /**
-     * Canonically published article ids among the given ones that are NOT in the Publishing
-     * Queue context (observed WordPress status live). Used to keep editorial columns disjoint.
+     * Article ids among the given ones observed as published (`publish`) on WordPress — the
+     * evidence for working-set items (never queued). Keeps the editorial columns disjoint
+     * from "Đã xuất bản".
      *
      * @param  list<int>  $articleIds
      * @return array<int, true>
      */
-    public static function observedLiveArticleIds(array $articleIds): array
+    public static function observedPublishedArticleIds(array $articleIds): array
     {
         $articleIds = array_values(array_unique(array_filter(
             array_map(static fn (mixed $id): int => (int) $id, $articleIds),
@@ -141,7 +145,7 @@ final class ContentProjectPublishingQueueListIndex
         foreach (array_chunk($articleIds, 1000) as $chunk) {
             $ids = DB::connection('omi_seo_ai')->table('wordpress_article_links')
                 ->whereIn('article_id', $chunk)
-                ->whereRaw("LOWER(COALESCE(observed_post_status, '')) IN ('publish', 'future')")
+                ->whereRaw("LOWER(COALESCE(observed_post_status, '')) = 'publish'")
                 ->pluck('article_id');
             foreach ($ids as $id) {
                 $live[(int) $id] = true;

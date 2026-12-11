@@ -265,7 +265,7 @@ final class ContentProjectPublishingQueueListIndexTest extends TestCase
         $editorial = (string) file_get_contents((string) (new ReflectionClass(
             \Omnichannel\Addons\ContentProjects\Support\ContentProject\ContentProjectEditorialListIndex::class,
         ))->getFileName());
-        self::assertStringContainsString('ContentProjectPublishingQueueListIndex::observedLiveArticleIds(', $editorial);
+        self::assertStringContainsString('ContentProjectPublishingQueueListIndex::observedPublishedArticleIds(', $editorial);
 
         foreach (['vi', 'en'] as $locale) {
             $lang = (string) file_get_contents(dirname(__DIR__, 3)."/seo-content-ai-compat/lang/{$locale}/filament.php");
@@ -287,14 +287,14 @@ final class ContentProjectPublishingQueueListIndexTest extends TestCase
 
     public function test_project_with_direct_and_queue_publishes_counts_every_published_article_once(): void
     {
-        // Published through the Publishing Queue (stamp while queued).
+        // Published through the Publishing Queue (stamp while queued, not observed yet).
         $viaQueue = $this->task(1, 101);
         $this->handoff($viaQueue);
         $this->markPublished($viaQueue);
-        // Published directly (rewrite update in place): never queued, observed live.
+        // Published directly (rewrite update in place): never queued, observed published.
         $this->task(1, 102, ['publish_queue_status' => 'published']);
         $this->observed(102, 'publish');
-        // Scheduled on WordPress counts as published (canonical live statuses).
+        // Scheduled on WordPress (`future`) is not actually published yet.
         $this->task(1, 103);
         $this->observed(103, 'future');
         // Queue-published then returned to the project: the stamp alone is no evidence, the
@@ -304,10 +304,12 @@ final class ContentProjectPublishingQueueListIndexTest extends TestCase
         $this->markPublished($returned);
         $this->returnToProject($returned);
         $this->observed(104, 'publish');
-        // Not published: legacy leftover status, observed draft, observed draft wins over a stamp.
+        // Not published: legacy leftover status, observed draft.
         $this->task(1, 105, ['publish_queue_status' => 'published']);
         $this->task(1, 106, ['publish_queue_status' => 'published']);
         $this->observed(106, 'draft');
+        // Successful queue run, WordPress now shows draft (#88 case): queue history, not pending
+        // queue work and not published — in neither column, history untouched.
         $draftInQueue = $this->task(1, 107);
         $this->handoff($draftInQueue);
         $this->markPublished($draftInQueue);
@@ -317,19 +319,54 @@ final class ContentProjectPublishingQueueListIndexTest extends TestCase
         // The same direct-published article on a second item counts once.
         $this->task(1, 102);
 
-        self::assertSame([1 => ['queue' => 2, 'published' => 4]], ContentProjectPublishingQueueListIndex::splitCountsByProject([1]));
+        self::assertSame([1 => ['queue' => 1, 'published' => 3]], ContentProjectPublishingQueueListIndex::splitCountsByProject([1]));
         self::assertSame(
-            [102 => true, 103 => true, 104 => true],
-            ContentProjectPublishingQueueListIndex::observedLiveArticleIds(range(101, 108)),
+            [102 => true, 104 => true],
+            ContentProjectPublishingQueueListIndex::observedPublishedArticleIds(range(101, 108)),
         );
+        self::assertSame('published', DB::connection('omi_seo_ai')->table('seo_project_tasks')->where('id', $draftInQueue)->value('publish_queue_status'));
 
-        // Disjoint with the editorial working set: working-set articles minus observed-live
-        // ones are the editorial scope; published + queue + editorial = distinct articles.
+        // Disjoint with the editorial working set.
         $workingArticles = SeoProjectTask::query()->where('project_id', 1)->planned()->inContentProjectWorkingSet()
             ->pluck('article_id')->map(fn ($v) => (int) $v)->unique()->values()->all();
-        $editorialArticles = array_diff($workingArticles, array_keys(ContentProjectPublishingQueueListIndex::observedLiveArticleIds($workingArticles)));
+        $editorialArticles = array_diff($workingArticles, array_keys(ContentProjectPublishingQueueListIndex::observedPublishedArticleIds($workingArticles)));
         sort($editorialArticles);
-        self::assertSame([105, 106], array_values($editorialArticles));
-        self::assertSame(8, 2 + 4 + count($editorialArticles));
+        self::assertSame([103, 105, 106], array_values($editorialArticles));
+        // published + queue + editorial + queue history only (#107) = distinct articles.
+        self::assertSame(8, 3 + 1 + count($editorialArticles) + 1);
+    }
+
+    public function test_statistics_published_rule_and_detail_editorial_filters(): void
+    {
+        $stat = \Omnichannel\Addons\ContentProjects\Support\ContentProject\ContentProjectPublishedStatistics::class;
+        self::assertTrue($stat::isPublished(['observed_post_status' => 'publish']));
+        self::assertFalse($stat::isPublished(['observed_post_status' => 'future', 'has_published_revision' => true]));
+        self::assertFalse($stat::isPublished(['observed_post_status' => 'draft', 'publish_published_at' => '2026-12-09 03:48:05', 'publishing_queued_at' => '2026-12-01']));
+        self::assertTrue($stat::isPublished(['publish_published_at' => '2026-12-09 03:48:05', 'publishing_queued_at' => '2026-12-01']));
+        self::assertFalse($stat::isPublished(['publish_queue_status' => 'published']));
+
+        // Detail cards/filters: a published article is never in an editorial bucket.
+        $classifier = \Omnichannel\Addons\ContentProjects\Support\ContentProject\ContentProjectOpsStateClassifier::class;
+        $edited = ['editorial_status' => 'edited'];
+        self::assertTrue($classifier::matchesSummaryFilter($edited, 'edited'));
+        self::assertFalse($classifier::matchesSummaryFilter($edited + ['observed_post_status' => 'publish'], 'edited'));
+        self::assertTrue($classifier::matchesSummaryFilter($edited + ['observed_post_status' => 'future'], 'edited'));
+        self::assertTrue($classifier::matchesSummaryFilter($edited + ['observed_post_status' => 'publish'], 'published'));
+        self::assertFalse($classifier::matchesSummaryFilter($edited + ['observed_post_status' => 'future'], 'published'));
+    }
+
+    public function test_queue_row_shows_current_wordpress_status_next_to_history(): void
+    {
+        $model = (new ReflectionClass(\Omnichannel\Addons\ContentProjects\Services\ContentProject\ContentProjectPublishingQueueReadModel::class))->newInstanceWithoutConstructor();
+        $detail = new \ReflectionMethod($model, 'retryAwareStatusDetail');
+        $published = ['publish_state' => 'published', 'publish_status_detail' => 'Đã xuất bản 09/12/2026 10:48'];
+
+        self::assertSame('Đã xuất bản 09/12/2026 10:48', $detail->invoke($model, $published + ['wp_current_status' => 'publish']));
+        self::assertSame('Đã xuất bản 09/12/2026 10:48', $detail->invoke($model, $published + ['wp_current_status' => '']));
+        self::assertSame(
+            'Đã xuất bản 09/12/2026 10:48 · WordPress hiện tại: Bản nháp (không tính là đã xuất bản)',
+            $detail->invoke($model, $published + ['wp_current_status' => 'draft']),
+        );
+        self::assertStringContainsString('Hẹn giờ, chưa hiển thị', $detail->invoke($model, $published + ['wp_current_status' => 'future']));
     }
 }

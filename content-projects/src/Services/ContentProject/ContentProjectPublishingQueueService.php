@@ -1089,11 +1089,14 @@ final class ContentProjectPublishingQueueService
     }
 
     /**
-     * After a confirmed publish, record the live WordPress status on the article link
-     * (wordpress_article_links.observed_*) with the existing observe service — the canonical
-     * Published evidence that survives "Return to Content Project" and also covers items that
-     * never went through the Publishing Queue. Read-only on WordPress, never touches the queue
-     * item, runs after commit and never fails the publish.
+     * After a confirmed publish, record what WordPress shows for the post on the article link
+     * (wordpress_article_links.observed_*): the canonical Published evidence that survives
+     * "Return to Content Project" and also covers items that never went through the queue.
+     *
+     * Read-only GET observe on WordPress; runs after commit; never fails or reverts the publish
+     * and never touches the queue item or its history. Facts are persisted only when WordPress
+     * answers with a status: on timeout, HTTP/auth error, missing post id or an unknown post the
+     * latest evidence is kept as is (no "missing" overwrite, no re-link) and a warning is logged.
      */
     private function recordObservedWordPressStatus(SeoProjectTask $task): void
     {
@@ -1107,23 +1110,48 @@ final class ContentProjectPublishingQueueService
         $taskId = (int) $task->getKey();
 
         \Illuminate\Support\Facades\DB::connection('omi_seo_ai')->afterCommit(static function () use ($articleId, $taskId): void {
+            $context = ['task_id' => $taskId, 'article_id' => $articleId];
             try {
-                $article = \Omnichannel\Addons\Content\Models\SeoArticle::query()->find($articleId);
-                if ($article === null) {
+                $article = SeoArticle::query()->with(['site', 'wordpressLink'])->find($articleId);
+                $site = $article?->site;
+                $wpPostId = (int) ($article?->wordpressLink?->wp_post_id ?? 0);
+                if ($article === null || ! $site instanceof \App\Models\Site || $wpPostId <= 0) {
+                    RuntimeLogger::warning('publishing.observed_status_record_failed', $context + [
+                        'reason' => 'missing_article_site_or_wp_post_id',
+                    ]);
+
                     return;
                 }
-                $result = app(\Omnichannel\Addons\WordPress\Services\WordPressObservedReconcileService::class)
-                    ->observeArticle($article);
-                RuntimeLogger::info('publishing.observed_status_recorded', [
-                    'task_id' => $taskId,
-                    'article_id' => $articleId,
-                    'ok' => (bool) ($result['ok'] ?? false),
-                    'observed_post_status' => (string) ($result['observed_post_status'] ?? ''),
+
+                $probe = app(\Omnichannel\Addons\WordPress\Services\WordPressObservedStateClient::class)
+                    ->observePost($site, $wpPostId);
+                $status = strtolower(trim((string) ($probe['status'] ?? '')));
+                if (($probe['ok'] ?? false) !== true || ($probe['missing'] ?? false) === true || $status === ''
+                    || $status === \Omnichannel\Addons\WordPress\Support\ObservedWordPressPostStatus::MISSING
+                    || ! in_array($status, \Omnichannel\Addons\WordPress\Support\ObservedWordPressPostStatus::values(), true)) {
+                    // Keep the latest evidence; never record "missing" from a post-publish probe.
+                    RuntimeLogger::warning('publishing.observed_status_record_failed', $context + [
+                        'reason' => ($probe['timeout'] ?? false) ? 'timeout' : (($probe['missing'] ?? false) ? 'not_found' : 'observe_failed'),
+                        'message' => (string) ($probe['message'] ?? ''),
+                        'wp_post_id' => $wpPostId,
+                    ]);
+
+                    return;
+                }
+
+                app(\Omnichannel\Addons\WordPress\Services\WordPressObservedStateService::class)->persist($article, [
+                    'observed_wp_post_id' => (int) ($probe['wp_post_id'] ?? $wpPostId) ?: $wpPostId,
+                    'observed_post_status' => $status,
+                    'observed_permalink' => (string) ($probe['permalink'] ?? ''),
+                    'observed_modified_at' => $probe['modified_at'] ?? null,
+                ]);
+                RuntimeLogger::info('publishing.observed_status_recorded', $context + [
+                    'observed_post_status' => $status,
+                    'wp_post_id' => $wpPostId,
                 ]);
             } catch (\Throwable $e) {
-                RuntimeLogger::warning('publishing.observed_status_record_failed', [
-                    'task_id' => $taskId,
-                    'article_id' => $articleId,
+                RuntimeLogger::warning('publishing.observed_status_record_failed', $context + [
+                    'reason' => 'exception',
                     'exception' => $e::class,
                     'message' => $e->getMessage(),
                 ]);

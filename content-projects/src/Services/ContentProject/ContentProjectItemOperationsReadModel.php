@@ -27,6 +27,7 @@ use Omnichannel\Addons\ContentProjects\Support\ContentProject\ContentProjectLife
 use Omnichannel\Addons\ContentProjects\Support\ContentProject\ContentProjectEditorialEvidenceLoader;
 use Omnichannel\Addons\ContentProjects\Support\ContentProject\ContentProjectEditorialStatus;
 use Omnichannel\Addons\ContentProjects\Support\ContentProject\ContentProjectPublishedDefinition;
+use Omnichannel\Addons\ContentProjects\Support\ContentProject\ContentProjectPublishedStatistics;
 use Omnichannel\Addons\ContentProjects\Support\ContentProject\ContentProjectPublishingQueueListIndex;
 use Omnichannel\Addons\ContentProjects\Support\ContentProject\ContentProjectOpsStateClassifier;
 use Omnichannel\Addons\ContentProjects\Support\ContentProject\ContentProjectPublishedEvidence;
@@ -896,6 +897,12 @@ final class ContentProjectItemOperationsReadModel
      */
     private static function applyEditorialCounts(array $stats, array $scopeRows): array
     {
+        // Same rule as the Projects list: published articles are counted in "Đã xuất bản" only,
+        // never in Normal / Cần biên tập / Đã biên tập (the editorial filters exclude them too).
+        $scopeRows = array_values(array_filter(
+            $scopeRows,
+            static fn (array $row): bool => ! ContentProjectPublishedStatistics::isPublished($row),
+        ));
         $editorial = ContentProjectEditorialStatus::count($scopeRows);
         $stats['editorial_scope'] = count($scopeRows);
         $stats['normal'] = $editorial[ContentProjectEditorialStatus::NORMAL];
