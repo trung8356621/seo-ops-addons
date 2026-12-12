@@ -848,6 +848,11 @@ final class TopicReclusterService
             ->pluck('id')
             ->map(static fn ($id): int => (int) $id)
             ->all();
+        // QĐ-6: a Topic carrying Canonical Tags survives a recluster (its remaining memberships stay with it).
+        $tagged = \Omnichannel\Addons\SearchIntelligence\Support\Topic\TopicTagProtectionGate::protectedIds($siteId, $staleIds);
+        if ($tagged !== []) {
+            $staleIds = array_values(array_filter($staleIds, static fn (int $id): bool => ! isset($tagged[$id])));
+        }
 
         if ($staleIds !== []) {
             SeoTopicKeywordDna::query()

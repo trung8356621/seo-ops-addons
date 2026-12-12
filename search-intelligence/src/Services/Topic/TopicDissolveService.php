@@ -52,6 +52,16 @@ final class TopicDissolveService
                 'deleted_dna' => 0,
             ];
         }
+        if (\Omnichannel\Addons\SearchIntelligence\Support\Topic\TopicTagProtectionGate::protectedIds($siteId, [$topicId]) !== []) {
+            return [ // QĐ-6: a Topic that already carries Canonical Tags is never deleted
+                'ok' => false,
+                'error' => 'topic_has_tags',
+                'topic_id' => $topicId,
+                'topic_name' => (string) $topic->name,
+                'deleted_memberships' => 0,
+                'deleted_dna' => 0,
+            ];
+        }
         if ($topic->is_locked) {
             return [
                 'ok' => false,

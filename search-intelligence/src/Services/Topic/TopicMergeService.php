@@ -36,6 +36,9 @@ final class TopicMergeService
         if ($source->is_locked) {
             return ['ok' => false, 'error' => 'source_topic_locked', 'survivor_topic_id' => null];
         }
+        if (\Omnichannel\Addons\SearchIntelligence\Support\Topic\TopicTagProtectionGate::protectedIds($siteId, [$sourceTopicId]) !== []) {
+            return ['ok' => false, 'error' => 'source_topic_has_tags', 'survivor_topic_id' => null]; // QĐ-6
+        }
 
         return DB::connection('omi_seo_ai')->transaction(function () use ($siteId, $survivor, $source, $survivorTopicId, $sourceTopicId): array {
             $sourceMembers = SeoTopicKeyword::query()
