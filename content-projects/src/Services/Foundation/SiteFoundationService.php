@@ -274,7 +274,10 @@ final class SiteFoundationService
     }
 
     /** Survey prompts that map Keywords to Canonical Tags: a new run of them needs a ready Tag index (B2). */
-    public const TAG_SURVEY_PROMPTS = ['kf-survey.v5', 'kf-survey.v5.1'];
+    public const TAG_SURVEY_PROMPTS = ['kf-survey.v5', 'kf-survey.v5.1', 'kf-survey.v5.2'];
+
+    /** Provenance of a Topic proposal derived by the system from the Keyword's Canonical Tags (not by the Agent). */
+    public const TOPIC_SOURCE_CANONICAL_TAG = 'canonical_tag';
 
     /**
      * Starts (or resumes) the survey run. restart=true opens a new run (Foundation Review of a ready website keeps
@@ -501,6 +504,7 @@ final class SiteFoundationService
         $db = DB::connection(self::C);
         $results = [];
         $topicIds = [];
+        $topicFromTags = 0;
         $autoRetrieve = ($meta['auto_retrieve'] ?? false) === true;
         foreach ($items as $it) {
             if (is_array($it) && preg_match('/^topic:([1-9]\d*)$/', (string) ($it['topic_ref'] ?? ''), $m) === 1) {
@@ -598,6 +602,19 @@ final class SiteFoundationService
                     $proposal['topic_from'] = 'topic:'.(int) $current;
                 }
             }
+            if ($decision === 'keep' && ! isset($proposal['topic_ref']) && ! isset($proposal['doubt']) && ! empty($proposal['range_tag_ids'])
+                && ! $db->table('seo_topic_keywords')->where('site_id', $siteId)->where('keyword_id', $kid)->exists()) {
+                // Survey Stability: a Keyword without a Website Topic whose Canonical Tags point to exactly ONE Website
+                // Topic gets a system Topic proposal (same rule as K19 Semantic Scan). Manager reviews it; never forced.
+                $derived = $this->topicFromCanonicalTags($siteId, (array) $proposal['range_tag_ids']);
+                if ($derived !== null) {
+                    $proposal['topic_ref'] = 'topic:'.$derived['topic_id'];
+                    $proposal['topic_source'] = self::TOPIC_SOURCE_CANONICAL_TAG;
+                    $proposal['topic_tag_ids'] = $derived['tag_ids'];
+                    $proposal['reason'] ??= 'Canonical Tag '.implode(', ', array_map(static fn ($t) => '#'.$t, $derived['tag_ids'])).' → Website Topic';
+                    $topicFromTags++;
+                }
+            }
             $actionable = $decision === 'quarantine' || isset($proposal['topic_ref']) || isset($proposal['new_topic']);
             $db->table('seo_foundation_ledger')->where('id', $row->id)->update([
                 'state' => $actionable ? 'proposed' : 'evaluated', 'decision' => $decision,
@@ -608,7 +625,45 @@ final class SiteFoundationService
         $db->table('seo_site_foundations')->where('site_id', $siteId)->where('state', 'surveying')
             ->update(['state' => $this->coverage($siteId, $runRef)['pending'] === 0 ? 'review' : 'surveying', 'updated_at' => now()]);
 
-        return ['run_ref' => $runRef, 'results' => $results, 'counts' => array_count_values(array_column($results, 'state')), 'coverage' => $this->coverage($siteId, $runRef)];
+        return ['run_ref' => $runRef, 'results' => $results, 'counts' => array_count_values(array_column($results, 'state')) + ['topic_from_tags' => $topicFromTags], 'coverage' => $this->coverage($siteId, $runRef)];
+    }
+
+    /**
+     * The single Website Topic of this site that the given Canonical Tags point to, or null when it is not clear:
+     * only ACTIVE tags count (a tag waiting in Tag Review decides nothing), catalog-only tags neither help nor block,
+     * two or more Website Topics = ambiguous (stays Other). Same relation as K19 Semantic Scan; deterministic, no AI.
+     *
+     * @param  array<int, int|string>  $tagIds
+     * @return array{topic_id: int, tag_ids: list<int>}|null
+     */
+    private function topicFromCanonicalTags(int $siteId, array $tagIds): ?array
+    {
+        $tagIds = array_values(array_unique(array_filter(array_map('intval', $tagIds), static fn (int $v): bool => $v > 0)));
+        if ($tagIds === [] || ! RangeTagService::ready()) {
+            return null;
+        }
+        $db = DB::connection(self::C);
+        $active = $db->table('seo_range_tags')->whereIn('id', $tagIds)->where('state', RangeTagService::STATE_ACTIVE)->pluck('id')->map(static fn ($v): int => (int) $v)->all();
+        if ($active === []) {
+            return null;
+        }
+        $byTopic = [];
+        foreach ($db->table('seo_range_tag_topics')->whereIn('tag_id', $active)->where('topic_kind', 'website')->where('site_id', $siteId)->get(['tag_id', 'topic_id']) as $r) {
+            if ((int) $r->topic_id > 0) {
+                $byTopic[(int) $r->topic_id][] = (int) $r->tag_id;
+            }
+        }
+        if (count($byTopic) !== 1) {
+            return null;
+        }
+        $topicId = (int) array_key_first($byTopic);
+        if (! $db->table('seo_topics')->where('site_id', $siteId)->where('id', $topicId)->exists()) {
+            return null;
+        }
+        $tags = array_values(array_unique($byTopic[$topicId]));
+        sort($tags);
+
+        return ['topic_id' => $topicId, 'tag_ids' => $tags];
     }
 
     /**
@@ -773,6 +828,11 @@ final class SiteFoundationService
             $p = json_decode((string) $db->table('seo_foundation_ledger')->where('id', $r->id)->value('proposal'), true) ?: [];
             try {
                 $result = json_decode((string) ($r->result ?? ''), true) ?: [];
+                if (($p['topic_source'] ?? null) === self::TOPIC_SOURCE_CANONICAL_TAG && isset($p['topic_ref'])
+                    && $db->table('seo_topic_keywords')->where('site_id', $siteId)->where('keyword_id', $kid)->exists()) {
+                    unset($p['topic_ref']); // a Topic given meanwhile (user, Semantic Scan) is never overwritten by a system proposal
+                    $result['topic'] = ['state' => 'unchanged', 'reason' => 'keyword_has_topic'];
+                }
                 if (($p['decision'] ?? 'keep') === 'quarantine' && isset($protected[$kid])) {
                     $p['decision'] = 'keep'; // P1: restored by the user after the proposal — the user decision wins
                     $result['quarantine'] = 'blocked_user_protected';
@@ -1881,8 +1941,10 @@ final class SiteFoundationService
     }
 
     /**
-     * P4: keep-only rows (state evaluated) carry Canonical Tag ids too; Apply writes their per-website mapping once all
-     * approved rows are done. Unmerged Pending rows wait for Merge (QĐ-4a). Idempotent (mapKeyword skips existing).
+     * P4: Canonical Tag mapping of every surveyed `keep` row, written by the backend at Apply (K18) once all approved
+     * rows are done. The Tag decision is independent of the Topic review: a Topic proposal still waiting (proposed) or
+     * rejected — Agent or system (Canonical Tag → Website Topic) — never holds back the Keyword's valid Tags. Nghi vấn
+     * rows carry no Tag ids; unmerged Pending rows wait for Merge (QĐ-4a). Idempotent (mapKeyword skips existing).
      */
     private function applyEvaluatedRangeTags(int $siteId, string $runRef): int
     {
@@ -1890,7 +1952,8 @@ final class SiteFoundationService
             return 0;
         }
         $q = DB::connection(self::C)->table('seo_foundation_ledger')->where('run_ref', $runRef)->where('site_id', $siteId)
-            ->whereIn('state', ['evaluated', 'applied'])->where('decision', 'keep')->where('proposal', 'like', '%range_tag_ids%');
+            ->whereIn('state', ['evaluated', 'proposed', 'rejected', 'applied'])
+            ->where('decision', 'keep')->where('proposal', 'like', '%range_tag_ids%');
         if ($this->separatesPending($siteId, $runRef)) {
             $this->acceptance()->whereAccepted($q, $siteId, 'seo_foundation_ledger.keyword_id');
         }

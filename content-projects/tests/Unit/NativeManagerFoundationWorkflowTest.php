@@ -1591,6 +1591,10 @@ final class NativeManagerFoundationWorkflowTest extends TestCase
             ['ref' => 'keyword:'.$k3, 'decision' => 'keep', 'tag_ids' => [1], 'doubt' => true, 'doubt_reason' => 'multiple_nodes'],
         ]])->assertOk();
         self::assertSame(0, $db->table('seo_keyword_range_tags')->where('keyword_id', $k2)->count(), 'nothing mapped before Apply');
+        // Survey Stability: k2's Tags point to one Website Topic ⇒ system Topic proposal. Rejecting it rejects the Topic
+        // only; the Tag mapping is still written at Apply.
+        self::assertSame('canonical_tag', json_decode((string) $db->table('seo_foundation_ledger')->where('run_ref', $run)->where('keyword_id', $k2)->value('proposal'), true)['topic_source'] ?? null);
+        $this->api($key)->postJson($this->url('foundation', 'decide'), ['site_id' => self::SITE, 'run_ref' => $run, 'refs' => ['keyword:'.$k2], 'approve' => false])->assertJsonPath('changed', 1);
         $this->api($key)->postJson($this->url('foundation', 'apply'), ['site_id' => self::SITE, 'run_ref' => $run])->assertOk();
         self::assertSame([1, 2], $db->table('seo_keyword_range_tags')->where('site_id', self::SITE)->where('keyword_id', $k2)->orderBy('tag_id')->pluck('tag_id')->map(fn ($v) => (int) $v)->all());
         self::assertSame(0, $db->table('seo_keyword_range_tags')->where('keyword_id', $k3)->count());
@@ -1846,8 +1850,10 @@ final class NativeManagerFoundationWorkflowTest extends TestCase
         ], null, $this->manager->id);
         \Illuminate\Support\Facades\Http::assertNothingSent();
         $scan = $gen['semantic_scan'][0];
-        self::assertSame(['ok', 4, 2, 1, 0], [$scan['status'], $scan['other_scanned'], $scan['matched'], $scan['moved'], $scan['provider_calls']]);
-        self::assertSame([['ref' => 'keyword:'.$o2, 'tag_ids' => [2], 'other_topics' => ['topic:'.$existing]]], $scan['ambiguous'], 'a Tag shared with another Website Topic is not a unique match');
+        // Survey Stability: o2's Tag pointed to $existing alone at Survey ⇒ it carries a system Topic proposal (in review),
+        // which Semantic Scan leaves to the Manager.
+        self::assertSame(['ok', 3, 1, 1, 0, 1], [$scan['status'], $scan['other_scanned'], $scan['matched'], $scan['moved'], $scan['provider_calls'], $scan['in_review']]);
+        self::assertSame([], $scan['ambiguous']);
         self::assertSame($new, (int) $db->table('seo_topic_keywords')->where('site_id', self::SITE)->where('keyword_id', $o1)->value('topic_id'));
         self::assertSame($existing, (int) $db->table('seo_topic_keywords')->where('site_id', self::SITE)->where('keyword_id', $inTopic)->value('topic_id'), 'a Keyword with a Topic is never moved');
         self::assertFalse($db->table('seo_topic_keywords')->whereIn('keyword_id', [$o2, $o3, $o4])->exists(), 'no match / ambiguous ⇒ stays Other');
@@ -1863,5 +1869,74 @@ final class NativeManagerFoundationWorkflowTest extends TestCase
         self::assertSame([['ref' => 'keyword:'.$o4, 'tag_id' => 1, 'score' => 0.91]], $cand['candidates']);
         self::assertSame(0, $cand['moved']);
         self::assertFalse($db->table('seo_topic_keywords')->where('keyword_id', $o4)->exists());
+    }
+
+    public function test_kf_survey_stability_canonical_tag_topic_proposal_only_when_unique_and_never_overwrites(): void
+    {
+        $tags = $this->bootRangeTags();
+        \App\Models\Site::query()->find(self::SITE)->metas()->updateOrCreate(['meta_key' => 'seo_industry_context_key'], ['meta_value' => 'bags']);
+        $owner = (int) $this->owner->id;
+        $this->activateCatalog('bags', $owner, 1, ['t_mat' => 'Chất liệu']);
+        $db = DB::connection('omi_seo_ai');
+        $has = $this->keyword('balo laptop 15 inch');
+        $t1 = $this->topic('Balo laptop', [$has]);
+        $t2 = $this->topic('Vải dù', []);
+        $k = [];
+        foreach (['unique', 'ambiguous', 'catalog_only', 'with_catalog', 'doubt', 'agent_topic', 'given_meanwhile', 'bad_agent_ref'] as $n) {
+            $k[$n] = $this->keyword('kw '.$n);
+        }
+        $tags->saveGenerated('bags', $owner, [
+            ['label' => 'Balo laptop', 'topics' => ['site:'.self::SITE.':topic:'.$t1]],
+            ['label' => 'Vải', 'topics' => ['site:'.self::SITE.':topic:'.$t1, 'site:'.self::SITE.':topic:'.$t2]],
+            ['label' => 'Chất liệu', 'topics' => ['catalog:t_mat']],
+        ]);
+        $id = fn (string $label): int => (int) $db->table('seo_range_tags')->where('label', $label)->value('id');
+        [$a, $b, $c] = [$id('Balo laptop'), $id('Vải'), $id('Chất liệu')];
+
+        $key = $this->desktopKey($this->manager);
+        $this->confirmOrientations($key);
+        $run = (string) $this->api($key)->postJson($this->url('foundation', 'start'), ['site_id' => self::SITE])->json('run_ref');
+        $this->api($key)->postJson($this->url('foundation', 'batch'), ['site_id' => self::SITE, 'run_ref' => $run])->assertOk();
+        $res = $this->api($key)->postJson($this->url('foundation', 'propose'), ['site_id' => self::SITE, 'run_ref' => $run, 'items' => [
+            ['ref' => 'keyword:'.$has, 'decision' => 'keep', 'tag_ids' => [$a]],
+            ['ref' => 'keyword:'.$k['unique'], 'decision' => 'keep', 'tag_ids' => [$a]],
+            ['ref' => 'keyword:'.$k['ambiguous'], 'decision' => 'keep', 'tag_ids' => [$b]],
+            ['ref' => 'keyword:'.$k['catalog_only'], 'decision' => 'keep', 'tag_ids' => [$c]],
+            ['ref' => 'keyword:'.$k['with_catalog'], 'decision' => 'keep', 'tag_ids' => [$a, $c]],
+            ['ref' => 'keyword:'.$k['doubt'], 'decision' => 'keep', 'tag_ids' => [$a], 'doubt' => true],
+            ['ref' => 'keyword:'.$k['agent_topic'], 'decision' => 'keep', 'tag_ids' => [$a], 'topic_ref' => 'topic:'.$t2, 'reason' => 'agent'],
+            ['ref' => 'keyword:'.$k['given_meanwhile'], 'decision' => 'keep', 'tag_ids' => [$a]],
+            ['ref' => 'keyword:'.$k['bad_agent_ref'], 'decision' => 'keep', 'tag_ids' => [$a], 'topic_ref' => 'catalog:t_mat'],
+        ]])->assertOk();
+        self::assertSame(4, $res->json('counts.topic_from_tags'));
+        $prop = fn (int $kid): array => json_decode((string) $db->table('seo_foundation_ledger')->where('run_ref', $run)->where('keyword_id', $kid)->value('proposal'), true) ?: [];
+        foreach (['unique', 'with_catalog', 'given_meanwhile', 'bad_agent_ref'] as $n) {
+            self::assertSame(['topic:'.$t1, 'canonical_tag', [$a]], [$prop($k[$n])['topic_ref'] ?? null, $prop($k[$n])['topic_source'] ?? null, $prop($k[$n])['topic_tag_ids'] ?? null], $n);
+        }
+        foreach (['ambiguous', 'catalog_only', 'doubt'] as $n) {
+            self::assertArrayNotHasKey('topic_ref', $prop($k[$n]), $n.': not clear ⇒ stays Other, no forced mapping');
+        }
+        self::assertArrayNotHasKey('topic_ref', $prop($has), 'a Keyword with a Topic gets no system proposal');
+        self::assertSame(['topic:'.$t2, null], [$prop($k['agent_topic'])['topic_ref'], $prop($k['agent_topic'])['topic_source'] ?? null], 'the Agent proposal is kept as is');
+
+        // A Topic given meanwhile (user / Semantic Scan) is never overwritten by the approved system proposal.
+        $db->table('seo_topic_keywords')->insert(['site_id' => self::SITE, 'topic_id' => $t2, 'keyword_id' => $k['given_meanwhile'], 'source' => 'manual', 'is_locked' => false, 'created_at' => now(), 'updated_at' => now()]);
+        $refs = array_map(static fn (int $v): string => 'keyword:'.$v, [$k['unique'], $k['with_catalog'], $k['given_meanwhile']]);
+        $this->api($key)->postJson($this->url('foundation', 'decide'), ['site_id' => self::SITE, 'run_ref' => $run, 'refs' => $refs, 'approve' => true])->assertJsonPath('changed', 3);
+        $this->api($key)->postJson($this->url('foundation', 'decide'), ['site_id' => self::SITE, 'run_ref' => $run, 'refs' => ['keyword:'.$k['agent_topic']], 'approve' => false])->assertJsonPath('changed', 1);
+        $this->api($key)->postJson($this->url('foundation', 'apply'), ['site_id' => self::SITE, 'run_ref' => $run])->assertOk();
+        $topicOf = fn (int $kid): ?int => ($v = $db->table('seo_topic_keywords')->where('site_id', self::SITE)->where('keyword_id', $kid)->value('topic_id')) === null ? null : (int) $v;
+        self::assertSame([$t1, $t1, $t2], [$topicOf($k['unique']), $topicOf($k['with_catalog']), $topicOf($k['given_meanwhile'])]);
+        $ledger = $db->table('seo_foundation_ledger')->where('run_ref', $run)->where('keyword_id', $k['given_meanwhile'])->first();
+        self::assertSame('applied', (string) $ledger->state);
+        self::assertSame('keyword_has_topic', json_decode((string) $ledger->result, true)['topic']['reason'] ?? null);
+        self::assertNull($topicOf($k['ambiguous']));
+
+        // Tag mapping is separate from the Topic review: a Topic proposal still waiting (bad_agent_ref, system) or
+        // rejected (agent_topic) never holds back valid Tags; Nghi vấn maps nothing; no Topic is written for them.
+        $tagsOf = fn (int $kid): array => $db->table('seo_keyword_range_tags')->where('site_id', self::SITE)->where('keyword_id', $kid)->orderBy('tag_id')->pluck('tag_id')->map(static fn ($v): int => (int) $v)->all();
+        self::assertSame('proposed', (string) $db->table('seo_foundation_ledger')->where('run_ref', $run)->where('keyword_id', $k['bad_agent_ref'])->value('state'));
+        self::assertSame([[$a], [$a], [$b], [], [$a]], [$tagsOf($k['bad_agent_ref']), $tagsOf($k['agent_topic']), $tagsOf($k['ambiguous']), $tagsOf($k['doubt']), $tagsOf($k['unique'])]);
+        self::assertSame([null, null], [$topicOf($k['bad_agent_ref']), $topicOf($k['agent_topic'])]);
     }
 }
