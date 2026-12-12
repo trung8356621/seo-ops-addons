@@ -37,6 +37,10 @@ final class ContentProjectsServiceProvider extends ServiceProvider
             // Not a singleton: queue workers are long-lived and the per-instance memo must not outlive one operation.
             $this->app->bind(\Omnichannel\Addons\SearchFoundation\Contracts\GrowthScopeProvider::class, \Omnichannel\Addons\ContentProjects\Services\Foundation\GrowthScopeService::class);
         }
+        if (interface_exists(\Omnichannel\Addons\SearchFoundation\Contracts\TopicTagProtection::class)) {
+            // KF P3 / QĐ-6: Website Topics that carry Canonical Tags are protected from dissolve/merge/recluster.
+            $this->app->bind(\Omnichannel\Addons\SearchFoundation\Contracts\TopicTagProtection::class, \Omnichannel\Addons\ContentProjects\Services\Foundation\RangeTagService::class);
+        }
         if (interface_exists(\App\Api\ExternalAgent\Contracts\ExternalAgentManagerWorkflowProvider::class)) {
             $this->app->bind(
                 \App\Api\ExternalAgent\Contracts\ExternalAgentManagerWorkflowProvider::class,

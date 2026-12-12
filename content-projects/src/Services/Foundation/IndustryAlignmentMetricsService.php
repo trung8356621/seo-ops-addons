@@ -66,6 +66,8 @@ final class IndustryAlignmentMetricsService
             'data_completeness' => $completeness,
             'industry_alignment' => $alignment,
             'classification' => $classification,
+            // K19: Other is decided by the Keyword–Topic relation, not by the Skill classification above.
+            'topic_scope' => app(FoundationTopicScopeService::class)->summary($siteId, $runRef),
             'strategy_alignment' => $strategyAlignment,
             'content_distribution' => $distribution,
             'node_coverage' => $nodeCoverage,
@@ -83,6 +85,8 @@ final class IndustryAlignmentMetricsService
                 'target_percentages' => 'none',
                 'other_is_not_radar_axis' => true,
                 'unclassified_ne_unevaluated' => true,
+                'other_source' => 'topic_mapping',
+                'classification_scope' => 'skill_mapping_only',
             ],
         ];
     }
@@ -132,6 +136,9 @@ final class IndustryAlignmentMetricsService
             ->where('site_id', $siteId)
             ->where('run_ref', $runRef)
             ->whereIn('state', ['evaluated', 'proposed', 'approved', 'applied'])
+            // QĐ-4a: Pending keywords of a run do not change Coverage before the user merges them.
+            ->when(app(SiteFoundationService::class)->separatesPending($siteId, $runRef),
+                static fn ($q) => app(FoundationAcceptanceService::class)->whereAccepted($q, $siteId, 'seo_foundation_ledger.keyword_id'))
             ->orderBy('id')
             ->get(['keyword_id', 'proposal', 'state']);
         $out = [];
@@ -175,7 +182,8 @@ final class IndustryAlignmentMetricsService
                 'secondary_node_ids' => array_values(array_filter(array_map('strval', (array) ($mapping['secondary_node_ids'] ?? [])))),
                 'strategy_fit' => (string) ($mapping['strategy_fit'] ?? 'unknown'),
                 'evidence_status' => (string) ($mapping['evidence_status'] ?? 'unavailable'),
-                'expansion_candidate' => ! empty($mapping['expansion_candidate']) || $zone === 'other',
+                // B-KF-13: zone 'other' no longer implies expansion; stored historical flags are read as-is.
+                'expansion_candidate' => ! empty($mapping['expansion_candidate']),
                 'topic_idea_ref' => $ideaRef,
                 'evidence' => $mapping['evidence'] ?? null,
                 'dedupe_key' => $dedupe,
@@ -253,7 +261,8 @@ final class IndustryAlignmentMetricsService
                 'outside' => $counts['outside'] / $denominator,
                 'unclassified' => $counts['unclassified'] / $denominator,
             ] : null,
-            'note' => 'Unclassified ≠ Keyword chưa evaluate. Other ≠ Quarantine / ≠ Radar axis. Denominator = evaluated keywords with skill_mapping.',
+            'scope' => 'skill_mapping',
+            'note' => 'Skill Mapping only (Skill Node fit). Other of the Topic scope (K19) = topic_scope.other. other/outside here are historical Skill buckets, read as-is. Denominator = evaluated keywords with skill_mapping.',
         ];
     }
 

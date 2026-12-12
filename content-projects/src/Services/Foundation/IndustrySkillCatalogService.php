@@ -243,6 +243,8 @@ final class IndustrySkillCatalogService
                 throw new InvalidArgumentException('SKILL_CATALOG_NOT_DRAFT: only a draft catalog can be activated.');
             }
             $nodes = IndustrySkillCatalogSchema::validated(json_decode((string) $row->nodes_json, true) ?: []);
+            // KF P3 / QĐ-1, QĐ-6: a new revision may not drop a Catalog Topic that carries Canonical Tags.
+            app(RangeTagService::class)->assertCatalogKeepsTaggedTopics($industryKey, $accountOwnerId, $nodes['nodes']);
             $provenance = $row->provenance_json ? (json_decode((string) $row->provenance_json, true) ?: []) : [];
             $presented = [
                 'synthesis_mode' => $nodes['synthesis_mode'] ?? null,

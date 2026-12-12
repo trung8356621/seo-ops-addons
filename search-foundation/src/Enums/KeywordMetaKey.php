@@ -61,6 +61,28 @@ enum KeywordMetaKey: string
         return "site.{$siteId}.system_tag.vocabulary";
     }
 
+    /**
+     * Keyword Foundation keys use the `kf.{siteId}.` prefix on purpose: `site.{id}.*` keys are read as website
+     * membership evidence ({@see siteIdFromKey}, KeywordMultiSiteOwnership, InternalVocabularyReuseFilter), and a
+     * Foundation marker must never change which website a keyword belongs to.
+     *
+     * Keyword Foundation acceptance marker (QĐ-3/QĐ-4b): the keyword belongs to a Verified Keyword Audit snapshot of
+     * this website (value = run_ref). Independent of Quarantine. Absent while the website has a baseline ⇒ Pending.
+     */
+    public static function siteFoundationAccepted(int $siteId): string
+    {
+        return "kf.{$siteId}.accepted";
+    }
+
+    /**
+     * System Tag "Quarantine Protected" (QĐ-3): set only when a user restores the keyword from Quarantine; the
+     * Agent can never set it and Foundation never quarantines a protected keyword again. Value = JSON {at, by}.
+     */
+    public static function siteQuarantineProtected(int $siteId): string
+    {
+        return "kf.{$siteId}.quarantine_protected";
+    }
+
     public static function isSiteScopedKey(string $key): bool
     {
         return str_starts_with($key, 'site.');

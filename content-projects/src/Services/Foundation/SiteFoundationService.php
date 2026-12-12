@@ -42,6 +42,17 @@ final class SiteFoundationService
 
     private const DONE_STATES = ['evaluated', 'proposed', 'approved', 'rejected', 'applied', 'failed'];
 
+    /** B-KF-14: the Audit workload leaves out keywords the website has quarantined (user decision wins). */
+    public const WORKLOAD_POLICY = 'inventory.minus_quarantine.v1';
+
+    /** P2 / QĐ-4a audit scopes — one pipeline, different input. */
+    public const AUDIT_FULL = 'full';
+
+    public const AUDIT_PENDING = 'pending';
+
+    /** @var array<string, array<string, mixed>|null> run_ref => audit_scope of snapshot runs (per request) */
+    private array $auditScopes = [];
+
     public const METHODOLOGY_VERSION = FoundationSiteContextService::METHODOLOGY_VERSION;
 
     /** Skill-mapping policy revision — nullable node + Other/Outside/Unclassified (KF Opt V2). */
@@ -262,16 +273,20 @@ final class SiteFoundationService
         ];
     }
 
+    /** Survey prompts that map Keywords to Canonical Tags: a new run of them needs a ready Tag index (B2). */
+    public const TAG_SURVEY_PROMPTS = ['kf-survey.v5', 'kf-survey.v5.1'];
+
     /**
      * Starts (or resumes) the survey run. restart=true opens a new run (Foundation Review of a ready website keeps
-     * the website unlocked; its new decisions still need approval).
+     * the website unlocked; its new decisions still need approval). `surveyPrompt` = the prompt the new run would use.
      *
      * @return array<string, mixed>
      */
-    public function start(int $siteId, int $actorId, bool $restart = false): array
+    public function start(int $siteId, int $actorId, bool $restart = false, string $scope = self::AUDIT_FULL, ?string $surveyPrompt = null): array
     {
         $this->assertReady();
-        DB::connection(self::C)->transaction(function () use ($siteId, $actorId, $restart): void {
+        $scope = $scope === self::AUDIT_PENDING ? self::AUDIT_PENDING : self::AUDIT_FULL;
+        DB::connection(self::C)->transaction(function () use ($siteId, $actorId, $restart, $scope, $surveyPrompt): void {
             $db = DB::connection(self::C);
             $db->table('seo_site_foundations')->insertOrIgnore(['site_id' => $siteId, 'state' => 'not_started', 'created_at' => now(), 'updated_at' => now()]);
             $row = $db->table('seo_site_foundations')->where('site_id', $siteId)->lockForUpdate()->first();
@@ -279,7 +294,16 @@ final class SiteFoundationService
             // Named outdated methodology (RC1/RC2) → new run only on restart. Empty methodology is metadata gap:
             // resume same run_ref (backfill) so Continue after prepare failure never orphans ledger progress.
             $legacyNamed = $row->run_ref && $method !== '' && $method !== self::METHODOLOGY_VERSION;
-            if ($row->run_ref && ! $restart && ! $legacyNamed) {
+            if ($scope === self::AUDIT_PENDING) {
+                // QĐ-4a: Pending Audit = only keywords that arrived after the Verified baseline; never a reset.
+                if ((string) $row->state !== 'ready' || $row->verified_at === null) {
+                    throw new \RuntimeException('PENDING_AUDIT_REQUIRES_VERIFIED_BASELINE: hoàn tất và Verify Keyword Audit hiện tại trước.', 409);
+                }
+                if (! $this->acceptance()->hasBaseline($siteId)) {
+                    throw new \RuntimeException('PENDING_AUDIT_REQUIRES_VERIFIED_BASELINE: chưa có mốc Verify Inventory chính thức.', 409);
+                }
+            }
+            if ($row->run_ref && ! $restart && ! $legacyNamed && $scope !== self::AUDIT_PENDING) {
                 $this->assertAuditStrategyAligned($row);
                 if ($method === '') {
                     $db->table('seo_site_foundations')->where('id', $row->id)->update([
@@ -290,6 +314,19 @@ final class SiteFoundationService
 
                 return; // resume: same run_ref + ledger (idempotent)
             }
+            // B2: a NEW Keyword Survey run of the Canonical Tag pipeline (kf-survey.v5 / v5.1) needs complete Generate Tags
+            // and no pending Tag Review. Checked before the current run is replaced; resuming a run is never gated here.
+            if (in_array((string) $surveyPrompt, self::TAG_SURVEY_PROMPTS, true)) {
+                $tags = app(RangeTagService::class)->statusForSite($siteId);
+                if (! ($tags['ready'] ?? false)) {
+                    throw new \RuntimeException('KF_TAGS_NOT_READY: '.match ($tags['next_step'] ?? null) {
+                        'migrate' => 'Canonical Tags chưa được migrate trên server.',
+                        'skill_catalog' => 'Website chưa có Skill Catalog active để Generate Tags.',
+                        'review_tags' => 'Còn '.(int) ($tags['review_required'] ?? 0).' Tag cần xử lý trong Tag Review.',
+                        default => 'Chạy Generate Tags cho các Topic chưa có Tag trước.',
+                    }, 409);
+                }
+            }
             $confirmedVersion = $row->strategy_confirmed_version !== null ? (int) $row->strategy_confirmed_version : 0;
             if (trim((string) ($row->strategy_init_state ?? '')) !== 'confirmed' || $confirmedVersion <= 0) {
                 throw new \RuntimeException('STRATEGY_ORIENTATION_REQUIRED: Xác nhận định hướng Step 1 trước khi chạy Keyword Audit.', 423);
@@ -299,12 +336,14 @@ final class SiteFoundationService
             }
             $inventory = app(FoundationInventoryQuery::class);
             $breakdown = $inventory->roleBreakdown($siteId, null);
+            $newRunRef = 'fnd_'.Str::lower((string) Str::ulid());
+            $snapshot = $this->writeSnapshot($siteId, $newRunRef, $scope);
             $db->table('seo_site_foundations')->where('id', $row->id)->update([
-                'run_ref' => 'fnd_'.Str::lower((string) Str::ulid()),
+                'run_ref' => $newRunRef,
                 'state' => $row->unlocked_at ? 'ready' : 'surveying',
-                'inventory_total' => $inventory->count($siteId, null),
+                'inventory_total' => $snapshot['snapshot_total'],
                 'methodology_version' => self::METHODOLOGY_VERSION,
-                'inventory_breakdown' => json_encode($breakdown, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES),
+                'inventory_breakdown' => json_encode($breakdown + ['audit_scope' => $snapshot], JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES),
                 'audit_strategy_version' => $confirmedVersion,
                 'started_by' => $actorId,
                 'apply_report' => null,
@@ -328,7 +367,7 @@ final class SiteFoundationService
         $db = DB::connection(self::C);
         $inventory = app(FoundationInventoryQuery::class);
         $done = $db->table('seo_foundation_ledger')->select('keyword_id')->where('run_ref', $runRef)->whereIn('state', self::DONE_STATES);
-        $q = $inventory->baseQuery($siteId, $languageVariants)
+        $q = $this->workloadQuery($siteId, $runRef, $languageVariants)
             ->leftJoin('seo_topic_keywords as ftk', static fn ($j) => $j->on('ftk.keyword_id', '=', 'keywords.id')->where('ftk.site_id', '=', $siteId))
             ->leftJoin('seo_topics as ft', 'ft.id', '=', 'ftk.topic_id')
             ->leftJoin('seo_keyword_group_keywords as fgk', static fn ($j) => $j->on('fgk.keyword_id', '=', 'keywords.id')->where('fgk.site_id', '=', $siteId))
@@ -364,8 +403,8 @@ final class SiteFoundationService
         $this->assertRun($siteId, $runRef);
         $limit = max(1, min(self::MAX_EXPORT_CHUNK, $limit));
         $inventory = app(FoundationInventoryQuery::class);
-        $total = $inventory->count($siteId, $languageVariants);
-        $q = $inventory->baseQuery($siteId, $languageVariants)
+        $total = $this->workloadQuery($siteId, $runRef, $languageVariants)->count();
+        $q = $this->workloadQuery($siteId, $runRef, $languageVariants)
             ->leftJoin('seo_topic_keywords as ftk', static fn ($j) => $j->on('ftk.keyword_id', '=', 'keywords.id')->where('ftk.site_id', '=', $siteId))
             ->leftJoin('seo_topics as ft', 'ft.id', '=', 'ftk.topic_id')
             ->leftJoin('seo_keyword_group_keywords as fgk', static fn ($j) => $j->on('fgk.keyword_id', '=', 'keywords.id')->where('fgk.site_id', '=', $siteId))
@@ -382,6 +421,8 @@ final class SiteFoundationService
             'site_ref' => 'site:'.$siteId,
             'run_ref' => $runRef,
             'inventory_total' => $total,
+            'inventory_all' => $inventory->count($siteId, $languageVariants),
+            'workload_policy' => self::WORKLOAD_POLICY,
             'items' => $items,
             'count' => count($items),
             'after_id' => $afterId,
@@ -416,7 +457,7 @@ final class SiteFoundationService
             return ['run_ref' => $runRef, 'retrieved' => 0, 'batch_no' => null, 'coverage' => $this->coverage($siteId, $runRef)];
         }
         $inventory = app(FoundationInventoryQuery::class);
-        $allowed = array_fill_keys($inventory->baseQuery($siteId, null)->whereIn('keywords.id', $ids)->pluck('keywords.id')->map(static fn ($v): int => (int) $v)->all(), true);
+        $allowed = array_fill_keys($this->workloadQuery($siteId, $runRef, null)->whereIn('keywords.id', $ids)->pluck('keywords.id')->map(static fn ($v): int => (int) $v)->all(), true);
         $db = DB::connection(self::C);
         $phrases = $db->table('keywords')->whereIn('id', $ids)->pluck('phrase', 'id');
         $batchNo = $batchNo ?? ((int) $db->table('seo_foundation_ledger')->where('run_ref', $runRef)->max('batch_no') + 1);
@@ -468,6 +509,13 @@ final class SiteFoundationService
         }
         $validTopics = $topicIds === [] ? [] : array_fill_keys($db->table('seo_topics')->where('site_id', $siteId)->whereIn('id', array_unique($topicIds))->pluck('id')->map(static fn ($v): int => (int) $v)->all(), true);
         $directionKeys = $this->directionKeys($siteId);
+        $itemKids = [];
+        foreach (array_slice($items, 0, self::MAX_BATCH) as $it) {
+            if (is_array($it) && preg_match('/^keyword:([1-9]\d*)$/', (string) ($it['ref'] ?? ''), $mm) === 1) {
+                $itemKids[] = (int) $mm[1];
+            }
+        }
+        $protected = $this->acceptance()->protectedIds($siteId, $itemKids);
         if ($autoRetrieve) {
             $need = [];
             foreach (array_slice($items, 0, self::MAX_BATCH) as $it) {
@@ -491,7 +539,7 @@ final class SiteFoundationService
             }
             $kid = (int) $m[1];
             $row = $db->table('seo_foundation_ledger')->where('run_ref', $runRef)->where('keyword_id', $kid)->first();
-            if (! $row) {
+            if (! $row || (string) $row->state === 'queued') { // queued = in the snapshot but never handed out
                 $results[] = ['ref' => $ref, 'state' => 'rejected', 'reason' => 'not_retrieved_in_run'];
 
                 continue;
@@ -502,6 +550,12 @@ final class SiteFoundationService
                 continue;
             }
             $decision = ($it['decision'] ?? 'keep') === 'quarantine' ? 'quarantine' : 'keep';
+            $blocked = null;
+            if ($decision === 'quarantine' && isset($protected[$kid])) {
+                // P1 / QĐ-3: the user restored this keyword; the Agent cannot quarantine it again.
+                $decision = 'keep';
+                $blocked = 'user_protected';
+            }
             $topicRef = null;
             if (preg_match('/^topic:([1-9]\d*)$/', (string) ($it['topic_ref'] ?? ''), $t) === 1) {
                 $topicRef = isset($validTopics[(int) $t[1]]) ? 'topic:'.(int) $t[1] : null;
@@ -529,6 +583,12 @@ final class SiteFoundationService
                 'idempotency_key' => isset($meta['idempotency_key']) ? mb_substr((string) $meta['idempotency_key'], 0, 120) : null,
                 'skill_mapping' => $skillMapping,
                 'opportunity' => $opportunity,
+                'quarantine_blocked' => $blocked,
+                // P4 (kf-survey.v5): Canonical Tag ids are stored as proposed; the Keyword ↔ Tag relation is written only
+                // at Apply by the backend, inside the website's Industry/owner scope. Nghi vấn carries no mapping.
+                'range_tag_ids' => $decision === 'keep' && empty($it['doubt']) && is_array($it['tag_ids'] ?? null)
+                    ? (array_values(array_slice(array_unique(array_filter(array_map('intval', $it['tag_ids']), static fn (int $v): bool => $v > 0)), 0, 3)) ?: null) : null,
+                'doubt' => ! empty($it['doubt']) ? ['reason' => mb_substr((string) ($it['doubt_reason'] ?? 'unclear_meaning'), 0, 40)] : null,
             ], static fn ($v) => $v !== null);
             if ($topicRef !== null && $decision === 'keep') {
                 $current = $db->table('seo_topic_keywords')->where('site_id', $siteId)->where('keyword_id', $kid)->value('topic_id');
@@ -543,7 +603,7 @@ final class SiteFoundationService
                 'state' => $actionable ? 'proposed' : 'evaluated', 'decision' => $decision,
                 'proposal' => json_encode($proposal, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES), 'evaluated_at' => now(), 'error' => null, 'updated_at' => now(),
             ]);
-            $results[] = ['ref' => $ref, 'state' => $actionable ? 'proposed' : 'evaluated'];
+            $results[] = array_filter(['ref' => $ref, 'state' => $actionable ? 'proposed' : 'evaluated', 'note' => $blocked]);
         }
         $db->table('seo_site_foundations')->where('site_id', $siteId)->where('state', 'surveying')
             ->update(['state' => $this->coverage($siteId, $runRef)['pending'] === 0 ? 'review' : 'surveying', 'updated_at' => now()]);
@@ -706,12 +766,17 @@ final class SiteFoundationService
             $liveRows[] = $r;
         }
         $this->materializeNewTopicApprovals($siteId, $liveRows, $db);
+        $protected = $this->acceptance()->protectedIds($siteId, array_map(static fn ($r): int => (int) $r->keyword_id, $liveRows));
         foreach ($liveRows as $r) {
             $kid = (int) $r->keyword_id;
             $ref = 'keyword:'.$kid;
             $p = json_decode((string) $db->table('seo_foundation_ledger')->where('id', $r->id)->value('proposal'), true) ?: [];
             try {
                 $result = json_decode((string) ($r->result ?? ''), true) ?: [];
+                if (($p['decision'] ?? 'keep') === 'quarantine' && isset($protected[$kid])) {
+                    $p['decision'] = 'keep'; // P1: restored by the user after the proposal — the user decision wins
+                    $result['quarantine'] = 'blocked_user_protected';
+                }
                 if (($p['decision'] ?? 'keep') === 'quarantine') {
                     $this->quarantine->quarantine($siteId, SeoContentQuarantine::TYPE_KEYWORD, [$kid], $p['reason'] ?? 'Foundation: không phù hợp chiến lược', $actorId, SeoContentQuarantine::SOURCE_FOUNDATION);
                     $result['quarantine'] = 'applied';
@@ -736,6 +801,13 @@ final class SiteFoundationService
                     }
                 }
                 $result = $result + $this->applyProposalTags($siteId, $kid, $ref, $p, $prov);
+                if (! empty($p['range_tag_ids']) && ($p['decision'] ?? 'keep') === 'keep' && RangeTagService::ready()) {
+                    try {
+                        $result['range_tags'] = app(RangeTagService::class)->mapKeyword($siteId, $kid, (array) $p['range_tag_ids'], RangeTagService::SOURCE_AUDIT, $runRef);
+                    } catch (\RuntimeException $e) {
+                        $result['range_tags'] = ['mapped' => 0, 'error' => mb_substr($e->getMessage(), 0, 160)]; // keep/topic decisions still apply
+                    }
+                }
                 if (! empty($result['semantic_tags_applied']) || ! empty($result['quality_tags'])) {
                     $counts['tags_applied']++;
                 }
@@ -785,6 +857,9 @@ final class SiteFoundationService
         }
         $this->scope->forget($siteId);
         $remaining = (int) $db->table('seo_foundation_ledger')->where('run_ref', $runRef)->where('state', 'approved')->count();
+        if ($remaining === 0) {
+            $counts['range_tags_mapped'] = $this->applyEvaluatedRangeTags($siteId, $runRef);
+        }
         $verify = $remaining === 0 ? $this->verify($siteId, $runRef, $actorId) : null;
 
         return ['run_ref' => $runRef, 'counts' => $counts, 'remaining' => $remaining, 'verification' => $verify, 'status' => $this->status($siteId)];
@@ -886,6 +961,8 @@ final class SiteFoundationService
                 'apply_report' => json_encode($report, JSON_UNESCAPED_UNICODE), 'updated_at' => $now]);
         });
         $this->scope->forget($siteId);
+        $out['accepted_unmarked'] = $this->acceptance()->unmarkAcceptedRun($siteId,
+            $db->table('seo_foundation_ledger')->where('run_ref', $runRef)->pluck('keyword_id')->map(static fn ($v): int => (int) $v)->all(), $runRef);
 
         return $out + ['coverage' => $this->coverage($siteId, $runRef), 'status' => $this->status($siteId)];
     }
@@ -933,6 +1010,9 @@ final class SiteFoundationService
         $stats = $this->scope->stats($siteId);
         $ok = ! in_array(false, $checks, true);
         $report = ['checked_at' => now()->toIso8601String(), 'checks' => $checks, 'missing_quarantine' => array_slice($missing, 0, 50), 'scope' => $stats];
+        if ($ok) {
+            $report['accepted_marked'] = $this->markVerifiedSnapshot($siteId, $runRef);
+        }
         DB::connection(self::C)->transaction(function () use ($db, $siteId, $ok, $report, $actorId): void {
             $row = $db->table('seo_site_foundations')->where('site_id', $siteId)->lockForUpdate()->first();
             $db->table('seo_site_foundations')->where('id', $row->id)->update([
@@ -953,9 +1033,10 @@ final class SiteFoundationService
     {
         $db = DB::connection(self::C);
         $inventory = app(FoundationInventoryQuery::class);
-        $total = $inventory->count($siteId, $languageVariants);
-        $byState = array_fill_keys(['retrieved', 'evaluated', 'proposed', 'approved', 'rejected', 'applied', 'stale', 'failed'], 0);
-        $inv = $inventory->baseQuery($siteId, $languageVariants)->select('keywords.id')->toBase();
+        $total = $this->workloadQuery($siteId, $runRef, $languageVariants)->count();
+        $all = $inventory->count($siteId, $languageVariants);
+        $byState = array_fill_keys(['queued', 'retrieved', 'evaluated', 'proposed', 'approved', 'rejected', 'applied', 'stale', 'failed'], 0);
+        $inv = $this->workloadQuery($siteId, $runRef, $languageVariants)->select('keywords.id')->toBase();
         foreach ($db->table('seo_foundation_ledger')->where('run_ref', $runRef)->whereIn('keyword_id', $inv)->selectRaw('state, COUNT(*) as n')->groupBy('state')->get() as $r) {
             $byState[(string) $r->state] = (int) $r->n;
         }
@@ -967,6 +1048,8 @@ final class SiteFoundationService
 
         return [
             'inventory_total' => $total,
+            'inventory_all' => $all,
+            'quarantined_excluded' => max(0, $all - $total),
             'inventory_roles' => $inventory->roleBreakdown($siteId, $languageVariants),
             'retrieved' => $retrievedTotal,
             'evaluated' => $done,
@@ -975,6 +1058,7 @@ final class SiteFoundationService
             'applied' => $byState['applied'],
             'pending' => max(0, $total - $done),
             'by_state' => $byState,
+            'audit_sets' => $this->auditSets($siteId, $runRef, $total),
             'percent' => $total > 0 ? round($done * 100 / $total, 1) : 100.0,
         ];
     }
@@ -991,6 +1075,7 @@ final class SiteFoundationService
             ->where('l.decision', 'keep')
             ->whereIn('l.state', ['proposed', 'approved', 'rejected', 'applied', 'evaluated'])
             ->whereNotNull('l.proposal')
+            ->when($this->separatesPending($siteId, $runRef), fn ($q) => $this->acceptance()->whereAccepted($q, $siteId, 'l.keyword_id'))
             ->get(['l.id', 'l.keyword_id', 'k.phrase', 'l.proposal', 'l.state']);
         foreach ($rows as $row) {
             $p = json_decode((string) $row->proposal, true) ?: [];
@@ -1083,13 +1168,19 @@ final class SiteFoundationService
     private function collectGrowthOpportunities(int $siteId, string $runRef): array
     {
         $byTopic = [];
-        foreach (DB::connection(self::C)->table('seo_foundation_ledger')->where('run_ref', $runRef)->whereNotNull('proposal')->get(['proposal', 'keyword_id']) as $row) {
+        $q = DB::connection(self::C)->table('seo_foundation_ledger')->where('run_ref', $runRef)->whereNotNull('proposal');
+        if ($this->separatesPending($siteId, $runRef)) {
+            $this->acceptance()->whereAccepted($q, $siteId, 'seo_foundation_ledger.keyword_id'); // QĐ-4a: Pending stays out until merged
+        }
+        foreach ($q->get(['proposal', 'keyword_id']) as $row) {
             $p = json_decode((string) $row->proposal, true) ?: [];
-            $ops = $p['content_opportunities'] ?? ($p['growth_opportunity'] ?? null);
+            // B-KF-11: propose() stores the normalized opportunity under 'opportunity'; legacy keys stay readable.
+            $ops = $p['content_opportunities'] ?? ($p['growth_opportunity'] ?? ($p['opportunity'] ?? null));
             if ($ops === null || $ops === '') {
                 continue;
             }
-            $list = is_array($ops) ? $ops : [$ops];
+            // A single normalized opportunity is an associative array: wrap it, never iterate its fields.
+            $list = is_array($ops) ? (array_is_list($ops) ? $ops : [$ops]) : [$ops];
             foreach ($list as $op) {
                 if (is_string($op)) {
                     $op = ['idea' => $op];
@@ -1105,7 +1196,9 @@ final class SiteFoundationService
                 $byTopic[$topicKey]['topic'] = (string) ($op['topic'] ?? $op['topic_name'] ?? $p['new_topic'] ?? 'Chung');
                 $byTopic[$topicKey]['ideas'][$idea] = [
                     'idea' => $idea,
-                    'direction_hint' => isset($op['direction']) ? (string) $op['direction'] : null,
+                    'direction_hint' => isset($op['direction']) ? (string) $op['direction']
+                        : (isset($op['direction_name']) ? (string) $op['direction_name']
+                            : (isset($op['direction_id']) ? (string) $op['direction_id'] : null)),
                     'keyword_ref' => 'keyword:'.(int) $row->keyword_id,
                 ];
             }
@@ -1254,7 +1347,9 @@ final class SiteFoundationService
         if ($evidenceStatus === 'insufficient' && $classification === 'matched') {
             $classification = 'unclassified';
         }
-        $expansion = ! empty($raw['expansion_candidate']) || ! empty($raw['candidate_expansion']) || $zone === 'other';
+        // B-KF-13: Other is only the residual of the Range distribution, never an implicit Expansion
+        // Opportunity. Expansion is set only when the Agent says so explicitly.
+        $expansion = ! empty($raw['expansion_candidate']) || ! empty($raw['candidate_expansion']);
 
         return array_filter([
             'industry_zone' => $zone !== '' ? $zone : null,
@@ -1296,6 +1391,8 @@ final class SiteFoundationService
         $targetUrls = $this->keywordMetaMap($ids, KeywordMetaKey::siteTargetUrl($siteId));
         $linkPolicy = $this->keywordMetaMap($ids, KeywordMetaKey::siteLinkPolicySource($siteId));
         $anchorCounts = $this->anchorUsageCounts($siteId, $ids);
+        $protected = $this->acceptance()->protectedIds($siteId, $ids);
+        $accepted = $this->acceptance()->hasBaseline($siteId) ? $this->acceptance()->acceptedIds($siteId, $ids) : null;
         $items = [];
         foreach ($rows as $r) {
             $id = (int) $r->id;
@@ -1313,6 +1410,8 @@ final class SiteFoundationService
                 'target_url' => $targetUrls[$id] ?? null,
                 'anchor_usage' => isset($anchorCounts[$id]) ? ['count' => $anchorCounts[$id]] : null,
                 'link_policy_source' => $linkPolicy[$id] ?? null,
+                'user_protected' => isset($protected[$id]) ? true : null,
+                'pending' => $accepted !== null && ! isset($accepted[$id]) ? true : null,
             ], static fn ($v) => $v !== null && $v !== []);
         }
 
@@ -1735,6 +1834,221 @@ final class SiteFoundationService
         ]);
 
         return $this->status($siteId) + ['strategy' => ['active' => $active], 'legacy_run_ref' => $prevRun];
+    }
+
+    /**
+     * B-KF-14 — Audit workload of a run = Foundation inventory (Focus ∪ Anchor) minus keywords quarantined on this
+     * website, except keywords this run already holds in its ledger (a keyword this run quarantined stays counted as
+     * evaluated, so Coverage of a run in progress does not shift). Quarantined keywords are never handed to the
+     * Provider again; the inventory read model itself ({@see FoundationInventoryQuery}) is unchanged.
+     *
+     * @param  list<string>|null  $languageVariants
+     * @return \Illuminate\Database\Eloquent\Builder<\Omnichannel\Addons\SearchFoundation\Models\Keyword>
+     */
+    private function workloadQuery(int $siteId, string $runRef, ?array $languageVariants): \Illuminate\Database\Eloquent\Builder
+    {
+        $quarantined = $this->quarantine->idSubquery($siteId, SeoContentQuarantine::TYPE_KEYWORD);
+        if ($this->auditScope($siteId, $runRef) !== null) {
+            // P2 snapshot run: the workload is the snapshot written at start(); a keyword that arrives later waits for
+            // the next run. Queued keywords quarantined since the snapshot leave the workload (B-KF-14 rule).
+            $snap = DB::connection(self::C)->table('seo_foundation_ledger')->select('keyword_id')->where('run_ref', $runRef)
+                ->where(static fn ($q) => $q->where('state', '!=', 'queued')->orWhereNotIn('keyword_id', $quarantined));
+            $q = \Omnichannel\Addons\SearchFoundation\Models\Keyword::on(self::C)->whereIn('keywords.id', $snap);
+            if ($languageVariants !== null) {
+                $q->whereIn('keywords.id', app(FoundationInventoryQuery::class)->baseQuery($siteId, $languageVariants)->select('keywords.id')->toBase());
+            }
+
+            return $q;
+        }
+        $inRun = DB::connection(self::C)->table('seo_foundation_ledger')->select('keyword_id')->where('run_ref', $runRef);
+
+        return app(FoundationInventoryQuery::class)->baseQuery($siteId, $languageVariants)
+            ->where(static fn ($q) => $q->whereNotIn('keywords.id', $quarantined)->orWhereIn('keywords.id', $inRun));
+    }
+
+    /**
+     * P4 / QĐ-5 — Semantic Grouping of the whole run workload before batching (Semantic Engine, no Provider).
+     *
+     * @return array<string, mixed>
+     */
+    public function semanticGroups(int $siteId, string $runRef, ?string $language = null): array
+    {
+        $this->assertRun($siteId, $runRef);
+        $keywords = $this->workloadQuery($siteId, $runRef, null)->orderBy('keywords.id')->get(['keywords.id', 'keywords.phrase'])
+            ->map(static fn ($k): array => ['id' => (int) $k->id, 'phrase' => (string) $k->phrase])->all();
+
+        return ['run_ref' => $runRef] + app(FoundationSemanticGroupingService::class)->group($siteId, $runRef, $keywords, $language);
+    }
+
+    /**
+     * P4: keep-only rows (state evaluated) carry Canonical Tag ids too; Apply writes their per-website mapping once all
+     * approved rows are done. Unmerged Pending rows wait for Merge (QĐ-4a). Idempotent (mapKeyword skips existing).
+     */
+    private function applyEvaluatedRangeTags(int $siteId, string $runRef): int
+    {
+        if (! RangeTagService::ready()) {
+            return 0;
+        }
+        $q = DB::connection(self::C)->table('seo_foundation_ledger')->where('run_ref', $runRef)->where('site_id', $siteId)
+            ->whereIn('state', ['evaluated', 'applied'])->where('decision', 'keep')->where('proposal', 'like', '%range_tag_ids%');
+        if ($this->separatesPending($siteId, $runRef)) {
+            $this->acceptance()->whereAccepted($q, $siteId, 'seo_foundation_ledger.keyword_id');
+        }
+        $tags = app(RangeTagService::class);
+        $mapped = 0;
+        foreach ($q->orderBy('id')->get(['keyword_id', 'proposal']) as $r) {
+            $ids = (array) ((json_decode((string) $r->proposal, true) ?: [])['range_tag_ids'] ?? []);
+            if ($ids === []) {
+                continue;
+            }
+            try {
+                $mapped += $tags->mapKeyword($siteId, (int) $r->keyword_id, $ids, RangeTagService::SOURCE_AUDIT, $runRef)['mapped'];
+            } catch (\RuntimeException $e) {
+                report($e);
+
+                return $mapped; // scope missing: nothing more can map in this website
+            }
+        }
+
+        return $mapped;
+    }
+
+    private function acceptance(): FoundationAcceptanceService
+    {
+        return app(FoundationAcceptanceService::class);
+    }
+
+    /**
+     * Audit scope of a snapshot run (P2) or null for runs started before snapshots existed (e.g. the frozen V4.1 run).
+     *
+     * @return array<string, mixed>|null
+     */
+    private function auditScope(int $siteId, string $runRef): ?array
+    {
+        $k = $siteId.':'.$runRef;
+        if (! array_key_exists($k, $this->auditScopes)) {
+            $raw = DB::connection(self::C)->table('seo_site_foundations')->where('site_id', $siteId)->where('run_ref', $runRef)->value('inventory_breakdown');
+            $scope = $raw ? ((json_decode((string) $raw, true) ?: [])['audit_scope'] ?? null) : null;
+            $this->auditScopes[$k] = is_array($scope) && ($scope['snapshot'] ?? false) === true ? $scope : null;
+        }
+
+        return $this->auditScopes[$k];
+    }
+
+    /** Pending rows of this run stay out of official results until merged (a baseline existed when the run started). */
+    public function separatesPending(int $siteId, string $runRef): bool
+    {
+        $scope = $this->auditScope($siteId, $runRef);
+
+        return $scope !== null && ($scope['baseline'] ?? false) === true;
+    }
+
+    /**
+     * P2 — stable snapshot at start(): one `queued` ledger row per workload keyword (idempotent by UNIQUE(run_ref,
+     * keyword_id)). Pending Audit snapshots only keywords without the accepted marker.
+     *
+     * @return array<string, mixed>
+     */
+    private function writeSnapshot(int $siteId, string $runRef, string $scope): array
+    {
+        $db = DB::connection(self::C);
+        $baseline = $this->acceptance()->hasBaseline($siteId);
+        $q = app(FoundationInventoryQuery::class)->baseQuery($siteId, null)
+            ->whereNotIn('keywords.id', $this->quarantine->idSubquery($siteId, SeoContentQuarantine::TYPE_KEYWORD));
+        if ($scope === self::AUDIT_PENDING) {
+            $this->acceptance()->whereAccepted($q, $siteId, 'keywords.id', false);
+        }
+        $rows = $q->orderBy('keywords.id')->get(['keywords.id', 'keywords.phrase']);
+        if ($scope === self::AUDIT_PENDING && $rows->isEmpty()) {
+            throw new \RuntimeException('NO_PENDING_KEYWORDS: không có Keyword mới sau mốc Verify.', 409);
+        }
+        $now = now();
+        foreach ($rows->chunk(500) as $chunk) {
+            $db->table('seo_foundation_ledger')->insertOrIgnore($chunk->map(fn ($r): array => [
+                'run_ref' => $runRef, 'site_id' => $siteId, 'keyword_id' => (int) $r->id, 'phrase_hash' => $this->hash((string) $r->phrase),
+                'batch_no' => null, 'state' => 'queued', 'created_at' => $now, 'updated_at' => $now,
+            ])->values()->all());
+        }
+        $ids = $rows->pluck('id')->map(static fn ($v): int => (int) $v)->all();
+        $pending = 0;
+        if ($baseline) {
+            $acc = $this->acceptance()->acceptedIds($siteId, $ids);
+            $pending = count(array_filter($ids, static fn (int $id): bool => ! isset($acc[$id])));
+        }
+
+        return ['snapshot' => true, 'mode' => $scope, 'baseline' => $baseline, 'snapshot_total' => count($ids), 'pending' => $pending,
+            'snapshot_at' => $now->toIso8601String(), 'policy' => self::WORKLOAD_POLICY];
+    }
+
+    /** @return array<string, mixed>|null */
+    private function auditSets(int $siteId, string $runRef, int $total): ?array
+    {
+        $scope = $this->auditScope($siteId, $runRef);
+        if ($scope === null) {
+            return null;
+        }
+        $pending = 0;
+        if (($scope['baseline'] ?? false) === true) {
+            $q = DB::connection(self::C)->table('seo_foundation_ledger')->where('run_ref', $runRef)
+                ->whereIn('keyword_id', $this->workloadQuery($siteId, $runRef, null)->select('keywords.id')->toBase());
+            $pending = (int) $this->acceptance()->whereAccepted($q, $siteId, 'seo_foundation_ledger.keyword_id', false)->count();
+        }
+
+        return ['mode' => (string) ($scope['mode'] ?? self::AUDIT_FULL), 'official' => max(0, $total - $pending), 'pending' => $pending,
+            'snapshot_at' => $scope['snapshot_at'] ?? null];
+    }
+
+    /**
+     * On a passing verify of a snapshot run: every keyword of the snapshot gets the accepted marker (Quarantine or
+     * not). Rows that were Pending when the run started are left to mergePending(). Pre-snapshot runs mark nothing
+     * (QĐ-8: the V4.1 run is never mixed in; no backfill).
+     */
+    private function markVerifiedSnapshot(int $siteId, string $runRef): int
+    {
+        $scope = $this->auditScope($siteId, $runRef);
+        if ($scope === null || ($scope['mode'] ?? self::AUDIT_FULL) === self::AUDIT_PENDING) {
+            return 0;
+        }
+        $ids = DB::connection(self::C)->table('seo_foundation_ledger')->where('run_ref', $runRef)->pluck('keyword_id')->map(static fn ($v): int => (int) $v)->all();
+        if (($scope['baseline'] ?? false) === true) {
+            $acc = $this->acceptance()->acceptedIds($siteId, $ids);
+            $ids = array_values(array_filter($ids, static fn (int $id): bool => isset($acc[$id])));
+        }
+
+        return $this->acceptance()->markAccepted($siteId, $ids, $runRef);
+    }
+
+    /**
+     * P2 / QĐ-4a — user-approved Merge of Pending keywords of the current run. Only rows with a final decision
+     * (applied / rejected / evaluated) merge; undecided rows wait. Idempotent.
+     *
+     * @return array<string, mixed>
+     */
+    public function mergePending(int $siteId, string $runRef, int $actorId): array
+    {
+        $this->assertRun($siteId, $runRef);
+        if (! $this->separatesPending($siteId, $runRef)) {
+            return ['run_ref' => $runRef, 'merged' => 0, 'waiting' => 0, 'note' => 'Run has no Pending set (no Verified baseline when it started).'];
+        }
+        $db = DB::connection(self::C);
+        $q = $db->table('seo_foundation_ledger')->where('run_ref', $runRef)->where('site_id', $siteId)
+            ->whereIn('keyword_id', $this->workloadQuery($siteId, $runRef, null)->select('keywords.id')->toBase());
+        $rows = $this->acceptance()->whereAccepted($q, $siteId, 'seo_foundation_ledger.keyword_id', false)->get(['keyword_id', 'state']);
+        $ready = [];
+        $waiting = 0;
+        foreach ($rows as $r) {
+            if (in_array((string) $r->state, ['applied', 'rejected', 'evaluated'], true)) {
+                $ready[] = (int) $r->keyword_id;
+            } else {
+                $waiting++;
+            }
+        }
+        $merged = $this->acceptance()->markAccepted($siteId, $ready, $runRef);
+        $report = json_decode((string) $db->table('seo_site_foundations')->where('site_id', $siteId)->value('apply_report'), true) ?: [];
+        $report['pending_merges'] = array_slice(array_merge($report['pending_merges'] ?? [], [['at' => now()->toIso8601String(), 'by' => $actorId, 'run_ref' => $runRef, 'merged' => $merged, 'waiting' => $waiting]]), -20);
+        $db->table('seo_site_foundations')->where('site_id', $siteId)->update(['apply_report' => json_encode($report, JSON_UNESCAPED_UNICODE), 'updated_at' => now()]);
+
+        return ['run_ref' => $runRef, 'merged' => $merged, 'waiting' => $waiting, 'coverage' => $this->coverage($siteId, $runRef)];
     }
 
     private function assertReady(): void

@@ -38,6 +38,19 @@ final class ContentQuarantineService
         }
         $reason = $reason !== null && trim($reason) !== '' ? mb_substr(trim($reason), 0, 1000) : null;
         $count = 0;
+        if ($objectType === SeoContentQuarantine::TYPE_KEYWORD) {
+            $acceptance = app(\Omnichannel\Addons\ContentProjects\Services\Foundation\FoundationAcceptanceService::class);
+            if ($source === SeoContentQuarantine::SOURCE_FOUNDATION) {
+                // P1 / QĐ-3: an Agent-derived (Foundation) quarantine never touches a keyword the user restored.
+                $protected = $acceptance->protectedIds($siteId, $ids);
+                $ids = array_values(array_filter($ids, static fn (int $id): bool => ! isset($protected[$id])));
+                if ($ids === []) {
+                    return ['quarantined' => 0];
+                }
+            } else {
+                $acceptance->unprotect($siteId, $ids); // a new user quarantine replaces the earlier restore decision
+            }
+        }
         DB::connection('omi_seo_ai')->transaction(function () use ($siteId, $objectType, $ids, $reason, $actorId, $source, $planId, &$count): void {
             foreach ($ids as $id) {
                 $row = SeoContentQuarantine::query()
@@ -70,16 +83,25 @@ final class ContentQuarantineService
      * @param  list<int>  $objectIds
      * @return array{restored: int}
      */
-    public function restore(int $siteId, string $objectType, array $objectIds): array
+    public function restore(int $siteId, string $objectType, array $objectIds, ?int $actorId = null): array
     {
         $this->assertType($objectType);
         $ids = $this->ids($objectIds);
         if ($siteId <= 0 || $ids === []) {
             return ['restored' => 0];
         }
+        $restoredIds = SeoContentQuarantine::query()->where('site_id', $siteId)->where('object_type', $objectType)->whereIn('object_id', $ids)
+            ->pluck('object_id')->map(static fn ($v): int => (int) $v)->all();
+        $restored = (int) SeoContentQuarantine::query()
+            ->where('site_id', $siteId)->where('object_type', $objectType)->whereIn('object_id', $ids)->delete();
+        $protected = 0;
+        if ($objectType === SeoContentQuarantine::TYPE_KEYWORD && $restoredIds !== []) {
+            // P1 / QĐ-3: System Tag "Quarantine Protected" — written only here (a user restore). The accepted marker,
+            // if any, is untouched, so a restored keyword never becomes Pending.
+            $protected = app(\Omnichannel\Addons\ContentProjects\Services\Foundation\FoundationAcceptanceService::class)->protect($siteId, $restoredIds, $actorId);
+        }
 
-        return ['restored' => (int) SeoContentQuarantine::query()
-            ->where('site_id', $siteId)->where('object_type', $objectType)->whereIn('object_id', $ids)->delete()];
+        return ['restored' => $restored, 'protected' => $protected];
     }
 
     /**

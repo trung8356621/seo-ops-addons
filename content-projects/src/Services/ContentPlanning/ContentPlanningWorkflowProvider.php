@@ -61,7 +61,10 @@ final class ContentPlanningWorkflowProvider implements ExternalAgentManagerWorkf
             'foundation.metrics' => false,
             'foundation.start' => true, 'foundation.batch' => true, 'foundation.inventory-export' => false, 'foundation.retrieve' => true,
             'foundation.propose' => true, 'foundation.decide' => true, 'foundation.apply' => true,
-            'foundation.retry' => true, 'foundation.verify' => true, 'foundation.strategy-save' => true, 'foundation.strategy-activate' => true,
+            'foundation.retry' => true, 'foundation.verify' => true, 'foundation.merge-pending' => true,
+            'foundation.semantic-groups' => true, 'foundation.tag-index' => false,
+            // B1 V5.1 production wiring: Generate Tags plan/save + Tag Review (website-scoped, ownership re-checked).
+            'foundation.tags-status' => false, 'foundation.tags-plan' => false, 'foundation.tags-save' => true, 'foundation.tags-review' => false, 'foundation.tags-resolve' => true, 'foundation.strategy-save' => true, 'foundation.strategy-activate' => true,
             'foundation.direction' => true, 'foundation.ratio' => true, 'foundation.link-apply' => true, 'foundation.link-sync' => true,
             'foundation.site-context' => false, 'foundation.topic-proposals' => false, 'foundation.synthesize' => true,
             'foundation.orientation-save' => true, 'foundation.orientation-confirm' => true,
@@ -148,7 +151,7 @@ final class ContentPlanningWorkflowProvider implements ExternalAgentManagerWorkf
 
             'quarantine.list' => $this->ok($this->quarantine->list($siteId !== null ? [$siteId] : $siteIds, isset($input['object_type']) ? (string) $input['object_type'] : null, (int) ($input['page'] ?? 1), (int) ($input['per_page'] ?? 50))),
             'quarantine.add' => $this->ok($this->quarantine->quarantine($siteId, (string) ($input['object_type'] ?? 'article'), array_values((array) ($input['ids'] ?? [])), isset($input['reason']) ? (string) $input['reason'] : null, $uid)),
-            'quarantine.restore' => $this->ok($this->quarantine->restore($siteId, (string) ($input['object_type'] ?? 'article'), array_values((array) ($input['ids'] ?? [])))),
+            'quarantine.restore' => $this->ok($this->quarantine->restore($siteId, (string) ($input['object_type'] ?? 'article'), array_values((array) ($input['ids'] ?? [])), $uid)),
 
             'link-pool.list' => $this->ok($this->pool->list($siteId, isset($input['status']) ? (string) $input['status'] : null)),
             'link-pool.candidates' => $this->ok($this->pool->candidates($siteId, $lang, (int) ($input['limit'] ?? 300))),
@@ -232,7 +235,15 @@ final class ContentPlanningWorkflowProvider implements ExternalAgentManagerWorkf
             return match ($action) {
                 'status' => $this->ok($f->status($siteId)),
                 'overview' => $this->ok($f->overview($siteId, (int) ($input['topic_limit'] ?? 300), \Omnichannel\Addons\ContentProjects\Services\Foundation\SiteFoundationService::languageVariants($lang))),
-                'start' => $this->ok($f->start($siteId, $uid, ($input['restart'] ?? false) === true)),
+                'start' => $this->ok($f->start($siteId, $uid, ($input['restart'] ?? false) === true, (string) ($input['scope'] ?? \Omnichannel\Addons\ContentProjects\Services\Foundation\SiteFoundationService::AUDIT_FULL), isset($input['survey_prompt']) ? (string) $input['survey_prompt'] : null)),
+                'merge-pending' => $this->ok($f->mergePending($siteId, $run, $uid)),
+                'semantic-groups' => $this->ok($f->semanticGroups($siteId, $run, $lang)),
+                'tag-index' => $this->ok(['tags' => app(\Omnichannel\Addons\ContentProjects\Services\Foundation\RangeTagService::class)->tagIndexForSite($siteId)]),
+                'tags-status' => $this->ok(app(\Omnichannel\Addons\ContentProjects\Services\Foundation\RangeTagService::class)->statusForSite($siteId)),
+                'tags-plan' => $this->ok(app(\Omnichannel\Addons\ContentProjects\Services\Foundation\RangeTagService::class)->planForSite($siteId)),
+                'tags-save' => $this->ok(app(\Omnichannel\Addons\ContentProjects\Services\Foundation\RangeTagService::class)->saveGeneratedForSite($siteId, array_values(array_filter((array) ($input['lines'] ?? []), 'is_array')), $uid, isset($input['request_ref']) ? (string) $input['request_ref'] : null)),
+                'tags-review' => $this->ok(['tags' => app(\Omnichannel\Addons\ContentProjects\Services\Foundation\RangeTagService::class)->reviewForSite($siteId), 'status' => app(\Omnichannel\Addons\ContentProjects\Services\Foundation\RangeTagService::class)->statusForSite($siteId)]),
+                'tags-resolve' => $this->ok(app(\Omnichannel\Addons\ContentProjects\Services\Foundation\RangeTagService::class)->resolveReview($siteId, (int) ($input['tag_id'] ?? 0), (string) ($input['action'] ?? ''), isset($input['into_tag_id']) && is_numeric($input['into_tag_id']) ? (int) $input['into_tag_id'] : null, $uid) + ['status' => app(\Omnichannel\Addons\ContentProjects\Services\Foundation\RangeTagService::class)->statusForSite($siteId)]),
                 'batch' => $this->ok($f->batch($siteId, $run, (int) ($input['size'] ?? 100), \Omnichannel\Addons\ContentProjects\Services\Foundation\SiteFoundationService::languageVariants($lang))),
                 'inventory-export' => $this->ok($f->inventoryExport(
                     $siteId,

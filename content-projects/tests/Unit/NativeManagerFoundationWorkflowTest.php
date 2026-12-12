@@ -1339,4 +1339,529 @@ final class NativeManagerFoundationWorkflowTest extends TestCase
             }
         };
     }
+
+    // ---------------------------------------------------------------- KF Architecture Revision P0 (B-KF-11/13/14)
+
+    public function test_kf_p0_synthesis_reads_stored_opportunity_and_other_is_not_expansion(): void
+    {
+        $withIdea = $this->keyword('balo chống nước đi mưa');
+        $other = $this->keyword('dịch vụ in logo');
+        $explicit = $this->keyword('balo cho drone');
+        $key = $this->desktopKey($this->manager);
+        $this->confirmOrientations($key);
+        $run = (string) $this->api($key)->postJson($this->url('foundation', 'start'), ['site_id' => self::SITE])->json('run_ref');
+        $this->api($key)->postJson($this->url('foundation', 'batch'), ['site_id' => self::SITE, 'run_ref' => $run])->assertOk();
+        $this->api($key)->postJson($this->url('foundation', 'propose'), ['site_id' => self::SITE, 'run_ref' => $run, 'items' => [
+            ['ref' => 'keyword:'.$withIdea, 'decision' => 'keep', 'industry_zone' => 'core',
+                'opportunity' => ['topic' => 'Balo chống nước', 'idea' => 'Cách chọn balo chống nước', 'direction_name' => 'Kỹ thuật']],
+            ['ref' => 'keyword:'.$other, 'decision' => 'keep', 'industry_zone' => 'other'],
+            ['ref' => 'keyword:'.$explicit, 'decision' => 'keep', 'industry_zone' => 'other', 'expansion_candidate' => true],
+        ]])->assertOk();
+        $proposals = [];
+        foreach (DB::connection('omi_seo_ai')->table('seo_foundation_ledger')->where('run_ref', $run)->get(['keyword_id', 'proposal']) as $r) {
+            $proposals[(int) $r->keyword_id] = json_decode((string) $r->proposal, true);
+        }
+        self::assertSame('other', $proposals[$other]['skill_mapping']['classification']);
+        self::assertArrayNotHasKey('expansion_candidate', $proposals[$other]['skill_mapping'], 'B-KF-13: Other is a residual, not an Expansion Opportunity');
+        self::assertTrue($proposals[$explicit]['skill_mapping']['expansion_candidate'], 'explicit Agent flag is kept');
+
+        $report = app(\Omnichannel\Addons\ContentProjects\Services\Foundation\SiteFoundationService::class)->synthesize(self::SITE, $run);
+        self::assertSame([['topic' => 'Balo chống nước', 'ideas' => [['idea' => 'Cách chọn balo chống nước', 'direction_hint' => 'Kỹ thuật', 'keyword_ref' => 'keyword:'.$withIdea]]]], $report['growth_opportunities'], 'B-KF-11: opportunity stored by propose() reaches Synthesis');
+    }
+
+    public function test_kf_p0_quarantined_keywords_leave_the_audit_workload_but_run_ledger_is_stable(): void
+    {
+        $a = $this->keyword('balo laptop');
+        $b = $this->keyword('balo du lịch');
+        $q = $this->keyword('xyz rác đã cách ly');
+        app(ContentQuarantineService::class)->quarantine(self::SITE, 'keyword', [$q], 'user', $this->manager->id);
+        app(ContentQuarantineService::class)->quarantine(self::OTHER_SITE, 'keyword', [$a], 'other site only', $this->manager->id);
+        $key = $this->desktopKey($this->manager);
+        $this->confirmOrientations($key);
+        $st = $this->api($key)->postJson($this->url('foundation', 'start'), ['site_id' => self::SITE])->assertOk();
+        $run = (string) $st->json('run_ref');
+        $st->assertJsonPath('coverage.inventory_total', 2)->assertJsonPath('coverage.inventory_all', 3)->assertJsonPath('coverage.quarantined_excluded', 1);
+        self::assertSame(2, (int) DB::connection('omi_seo_ai')->table('seo_site_foundations')->where('site_id', self::SITE)->value('inventory_total'));
+
+        $export = $this->api($key)->getJson($this->url('foundation', 'inventory-export', ['site_id' => self::SITE, 'run_ref' => $run]))->assertOk()->json();
+        self::assertSame(['keyword:'.$a, 'keyword:'.$b], array_column($export['items'], 'ref'), 'quarantine on another website does not leak');
+        self::assertSame([2, 3], [$export['inventory_total'], $export['inventory_all']]);
+        $this->api($key)->postJson($this->url('foundation', 'retrieve'), ['site_id' => self::SITE, 'run_ref' => $run, 'keyword_ids' => [$q]])->assertJsonPath('retrieved', 0);
+        $batch = $this->api($key)->postJson($this->url('foundation', 'batch'), ['site_id' => self::SITE, 'run_ref' => $run])->json('items');
+        self::assertNotContains('keyword:'.$q, array_column($batch, 'ref'));
+
+        // A keyword quarantined while the run already holds it stays in this run's Coverage (no shift mid-run).
+        app(ContentQuarantineService::class)->quarantine(self::SITE, 'keyword', [$b], 'user mid-run', $this->manager->id);
+        $this->api($key)->postJson($this->url('foundation', 'propose'), ['site_id' => self::SITE, 'run_ref' => $run, 'items' => [
+            ['ref' => 'keyword:'.$a, 'decision' => 'keep'], ['ref' => 'keyword:'.$b, 'decision' => 'keep'],
+        ]])->assertOk();
+        $cov = app(\Omnichannel\Addons\ContentProjects\Services\Foundation\SiteFoundationService::class)->coverage(self::SITE, $run);
+        self::assertSame([2, 2, 0], [$cov['inventory_total'], $cov['evaluated'], $cov['pending']]);
+    }
+
+    // ---------------------------------------------------------------- KF Architecture Revision P1 (Quarantine Protection)
+
+    public function test_kf_p1_user_restore_protects_keyword_from_agent_quarantine_and_audit(): void
+    {
+        if (! Schema::connection('omi_seo_ai')->hasTable('seo_keyword_quality_tags')) {
+            (require __DIR__.'/../../../search-intelligence/database/migrations/2026_10_15_120000_create_seo_keyword_quality_tables.php')->up();
+        }
+        $a = $this->keyword('nhận báo giá ngay', 10);
+        $noMap = $this->keyword('balo đi phượt');
+        $late = $this->keyword('túi tote canvas');
+        $key = $this->desktopKey($this->manager);
+        $this->confirmOrientations($key);
+        $acc = app(\Omnichannel\Addons\ContentProjects\Services\Foundation\FoundationAcceptanceService::class);
+        $svc = app(\Omnichannel\Addons\ContentProjects\Services\Foundation\SiteFoundationService::class);
+
+        // Run 1: Agent proposes quarantine, user approves, apply quarantines.
+        $run = (string) $this->api($key)->postJson($this->url('foundation', 'start'), ['site_id' => self::SITE])->json('run_ref');
+        $this->api($key)->postJson($this->url('foundation', 'batch'), ['site_id' => self::SITE, 'run_ref' => $run])->assertOk();
+        $this->api($key)->postJson($this->url('foundation', 'propose'), ['site_id' => self::SITE, 'run_ref' => $run, 'items' => [
+            ['ref' => 'keyword:'.$a, 'decision' => 'quarantine', 'reason' => 'CTA', 'user_protected' => true],
+            ['ref' => 'keyword:'.$noMap, 'decision' => 'keep'], ['ref' => 'keyword:'.$late, 'decision' => 'keep'],
+        ]])->assertOk();
+        self::assertSame([], $acc->protectedIds(self::SITE, [$a]), 'the Agent cannot set protection through any input');
+        $this->api($key)->postJson($this->url('foundation', 'decide'), ['site_id' => self::SITE, 'run_ref' => $run, 'category' => 'quarantine', 'approve' => true]);
+        $this->api($key)->postJson($this->url('foundation', 'apply'), ['site_id' => self::SITE, 'run_ref' => $run])->assertJsonPath('verification.ok', true);
+        self::assertTrue(SeoContentQuarantine::query()->where('object_type', 'keyword')->where('object_id', $a)->exists());
+        self::assertSame([$a => true, $noMap => true, $late => true], $acc->acceptedIds(self::SITE, [$a, $noMap, $late]), 'verified snapshot accepted, quarantine included');
+
+        // User restores: protected, accepted marker kept ⇒ not Pending.
+        $r = app(ContentQuarantineService::class)->restore(self::SITE, 'keyword', [$a], $this->manager->id);
+        self::assertSame(['restored' => 1, 'protected' => 1], $r);
+        self::assertSame([$a => true], $acc->protectedIds(self::SITE, [$a]));
+        self::assertSame([], $acc->protectedIds(self::OTHER_SITE, [$a]), 'protection is per website');
+        self::assertArrayHasKey($a, $acc->acceptedIds(self::SITE, [$a]));
+
+        // Foundation (Agent-derived) quarantine path skips it; Full Audit re-run cannot propose it again.
+        self::assertSame(['quarantined' => 0], app(ContentQuarantineService::class)->quarantine(self::SITE, 'keyword', [$a], 'agent', null, SeoContentQuarantine::SOURCE_FOUNDATION));
+        $run2 = (string) $this->api($key)->postJson($this->url('foundation', 'start'), ['site_id' => self::SITE, 'restart' => true])->json('run_ref');
+        $items = $this->api($key)->postJson($this->url('foundation', 'batch'), ['site_id' => self::SITE, 'run_ref' => $run2])->json('items');
+        $byRef = array_column($items, null, 'ref');
+        self::assertTrue($byRef['keyword:'.$a]['user_protected']);
+        self::assertArrayNotHasKey('pending', $byRef['keyword:'.$a], 'restored keyword is not Pending');
+        $res = $this->api($key)->postJson($this->url('foundation', 'propose'), ['site_id' => self::SITE, 'run_ref' => $run2, 'items' => [
+            ['ref' => 'keyword:'.$a, 'decision' => 'quarantine', 'reason' => 'CTA again', 'quality_tags' => ['CTA_ANCHOR']],
+            ['ref' => 'keyword:'.$noMap, 'decision' => 'quarantine', 'reason' => 'off'],
+        ]])->json('results');
+        self::assertSame(['ref' => 'keyword:'.$a, 'state' => 'evaluated', 'note' => 'user_protected'], $res[0]);
+        $p = json_decode((string) DB::connection('omi_seo_ai')->table('seo_foundation_ledger')->where('run_ref', $run2)->where('keyword_id', $a)->value('proposal'), true);
+        self::assertSame(['keep', 'user_protected', ['CTA_ANCHOR']], [$p['decision'], $p['quarantine_blocked'], $p['quality_tags']]);
+
+        // A proposal made before the restore is still blocked at apply (user decision wins).
+        app(ContentQuarantineService::class)->quarantine(self::SITE, 'keyword', [$noMap], 'user', $this->manager->id, SeoContentQuarantine::SOURCE_CONTENT_PLAN);
+        app(ContentQuarantineService::class)->restore(self::SITE, 'keyword', [$noMap], $this->manager->id);
+        $this->api($key)->postJson($this->url('foundation', 'decide'), ['site_id' => self::SITE, 'run_ref' => $run2, 'category' => 'quarantine', 'approve' => true]);
+        $ap = $this->api($key)->postJson($this->url('foundation', 'apply'), ['site_id' => self::SITE, 'run_ref' => $run2]);
+        self::assertSame(200, $ap->status(), (string) $ap->getContent());
+        self::assertFalse(SeoContentQuarantine::query()->where('object_type', 'keyword')->whereIn('object_id', [$a, $noMap])->exists());
+        $result = json_decode((string) DB::connection('omi_seo_ai')->table('seo_foundation_ledger')->where('run_ref', $run2)->where('keyword_id', $noMap)->value('result'), true);
+        self::assertSame('blocked_user_protected', $result['quarantine']);
+
+        // A later user quarantine replaces the restore decision.
+        app(ContentQuarantineService::class)->quarantine(self::SITE, 'keyword', [$a], 'user again', $this->manager->id, SeoContentQuarantine::SOURCE_CONTENT_PLAN);
+        self::assertSame([], $acc->protectedIds(self::SITE, [$a]));
+        self::assertSame(0, (int) DB::connection('omi_seo_ai')->table('keyword_meta')->where('keyword_id', $a)->where('meta_key', 'like', 'site.%')->where('meta_key', 'not like', '%search_volume')->count(), 'markers never use site.* membership keys (only the volume meta)');
+    }
+
+    // ---------------------------------------------------------------- KF Architecture Revision P2 (Pending + audit scope)
+
+    public function test_kf_p2_snapshot_is_stable_pending_is_isolated_until_merge(): void
+    {
+        $k1 = $this->keyword('balo laptop');
+        $k2 = $this->keyword('balo du lịch');
+        $key = $this->desktopKey($this->manager);
+        $this->confirmOrientations($key);
+        $acc = app(\Omnichannel\Addons\ContentProjects\Services\Foundation\FoundationAcceptanceService::class);
+        $svc = app(\Omnichannel\Addons\ContentProjects\Services\Foundation\SiteFoundationService::class);
+
+        $this->api($key)->postJson($this->url('foundation', 'start'), ['site_id' => self::SITE, 'scope' => 'pending'])->assertStatus(409);
+        $run = (string) $this->api($key)->postJson($this->url('foundation', 'start'), ['site_id' => self::SITE])->json('run_ref');
+        $late = $this->keyword('balo chống trộm'); // arrives after the snapshot
+        $items = $this->api($key)->postJson($this->url('foundation', 'batch'), ['site_id' => self::SITE, 'run_ref' => $run])->json('items');
+        self::assertEqualsCanonicalizing(['keyword:'.$k1, 'keyword:'.$k2], array_column($items, 'ref'));
+        self::assertNotContains('keyword:'.$late, array_column($items, 'ref'), 'a keyword after the snapshot waits for the next run');
+        self::assertSame(['full', 2, 0], [$svc->coverage(self::SITE, $run)['audit_sets']['mode'], $svc->coverage(self::SITE, $run)['audit_sets']['official'], $svc->coverage(self::SITE, $run)['audit_sets']['pending']], 'no baseline yet: nothing is Pending');
+        $this->api($key)->postJson($this->url('foundation', 'propose'), ['site_id' => self::SITE, 'run_ref' => $run, 'items' => [
+            ['ref' => 'keyword:'.$k1, 'decision' => 'keep'], ['ref' => 'keyword:'.$k2, 'decision' => 'keep'],
+        ]])->assertOk();
+        $this->api($key)->postJson($this->url('foundation', 'apply'), ['site_id' => self::SITE, 'run_ref' => $run])->assertJsonPath('verification.ok', true)->assertJsonPath('verification.accepted_marked', 2);
+        self::assertSame([], $acc->acceptedIds(self::SITE, [$late]));
+        self::assertSame([], $acc->acceptedIds(self::OTHER_SITE, [$k1, $k2]), 'markers are per website');
+
+        // Statistics of an accepted keyword change: it does not become Pending.
+        $this->keywordMeta($k1, 'site.'.self::SITE.'.search_volume', '900');
+        $k3 = $this->keyword('balo chống nước');
+
+        // Pending Audit: only keywords without the accepted marker; official set untouched.
+        $st = $this->api($key)->postJson($this->url('foundation', 'start'), ['site_id' => self::SITE, 'scope' => 'pending'])->assertOk();
+        $prun = (string) $st->json('run_ref');
+        self::assertNotSame($run, $prun);
+        $st->assertJsonPath('coverage.inventory_total', 2)->assertJsonPath('coverage.audit_sets.mode', 'pending')->assertJsonPath('coverage.audit_sets.pending', 2)->assertJsonPath('unlocked', true);
+        $export = $this->api($key)->getJson($this->url('foundation', 'inventory-export', ['site_id' => self::SITE, 'run_ref' => $prun]))->json('items');
+        self::assertSame(['keyword:'.$late, 'keyword:'.$k3], array_column($export, 'ref'));
+        self::assertTrue($export[0]['pending']);
+        $this->api($key)->postJson($this->url('foundation', 'batch'), ['site_id' => self::SITE, 'run_ref' => $prun]);
+        $this->api($key)->postJson($this->url('foundation', 'propose'), ['site_id' => self::SITE, 'run_ref' => $prun, 'items' => [
+            ['ref' => 'keyword:'.$late, 'decision' => 'keep', 'opportunity' => ['topic' => 'Balo an toàn', 'idea' => 'Balo chống trộm cho dân văn phòng']],
+            ['ref' => 'keyword:'.$k3, 'decision' => 'quarantine', 'reason' => 'test'],
+        ]])->assertOk();
+        self::assertSame([], $svc->synthesize(self::SITE, $prun)['growth_opportunities'], 'Pending does not reach Synthesis before merge');
+
+        $m = $svc->mergePending(self::SITE, $prun, $this->manager->id);
+        self::assertSame([1, 1], [$m['merged'], $m['waiting']], 'evaluated row merges; undecided quarantine proposal waits');
+        self::assertSame(0, $svc->mergePending(self::SITE, $prun, $this->manager->id)['merged'], 'merge is idempotent');
+        self::assertSame('Balo an toàn', $svc->synthesize(self::SITE, $prun)['growth_opportunities'][0]['topic']);
+        self::assertArrayHasKey($k1, $acc->acceptedIds(self::SITE, [$k1]));
+        self::assertSame($run, DB::connection('omi_seo_ai')->table('keyword_meta')->where('keyword_id', $k1)->where('meta_key', 'kf.'.self::SITE.'.accepted')->value('meta_value'), 'official marker untouched by the Pending run');
+    }
+
+    // ---------------------------------------------------------------- KF Architecture Revision P3 (Canonical Tags)
+
+    public function test_kf_p3_canonical_tags_dedup_review_isolation_and_topic_protection(): void
+    {
+        $tags = $this->bootRangeTags();
+        foreach ([self::SITE, self::OTHER_SITE] as $sid) {
+            \App\Models\Site::query()->find($sid)->metas()->updateOrCreate(['meta_key' => 'seo_industry_context_key'], ['meta_value' => 'bags']);
+        }
+        \App\Models\Site::query()->find(self::FOREIGN_SITE)->metas()->updateOrCreate(['meta_key' => 'seo_industry_context_key'], ['meta_value' => 'bags']);
+        $owner = (int) $this->owner->id;
+        $this->activateCatalog('bags', $owner, 1, ['t_mat' => 'Chất liệu', 't_use' => 'Công dụng']);
+        $topic = $this->topic('Balo chống nước', []);
+        $foreignTopic = (int) DB::connection('omi_seo_ai')->table('seo_topics')->insertGetId(['site_id' => self::FOREIGN_SITE, 'name' => 'X', 'source' => 'manual', 'status' => 'active', 'created_at' => now(), 'updated_at' => now()]);
+
+        config(['semantic.enabled' => true, 'semantic.url' => 'http://semantic.test']);
+        \Illuminate\Support\Facades\Http::fake(['semantic.test/v1/concept-matches/analyses' => \Illuminate\Support\Facades\Http::response(['entities' => [
+            ['ref' => 'tag:3', 'concepts' => [['key' => 'tag:1', 'positive_max' => 0.93], ['key' => 'tag:2', 'positive_max' => 0.40]]],
+        ]])]);
+
+        $first = $tags->saveGenerated('bags', $owner, [
+            ['label' => 'Vải chống nước', 'topics' => ['catalog:t_mat', 'site:'.self::SITE.':topic:'.$topic], 'merged' => ['vải kháng nước']],
+            ['label' => 'Ngăn laptop', 'topics' => ['catalog:t_use']],
+        ], 'gen_1');
+        self::assertSame([2, 0, 0, 3], [$first['created'], $first['reused_exact'], $first['review'], $first['relations']]);
+        \Illuminate\Support\Facades\Http::assertNothingSent(); // QĐ-2: in-session dedup is the Agent's; Semantic only compares new vs existing
+
+        // Exact duplicate after normalization in the same scope ⇒ same Tag, all relations kept; near-duplicate ⇒ Review, not merged.
+        $second = $tags->saveGenerated('bags', $owner, [
+            ['label' => '  vải CHỐNG-nước ', 'topics' => ['catalog:t_use']],
+            ['label' => 'Vải chống thấm nước', 'topics' => ['catalog:t_mat']],
+            ['label' => 'Tag ngoài phạm vi', 'topics' => ['catalog:not_in_catalog', 'site:'.self::FOREIGN_SITE.':topic:'.$foreignTopic]],
+        ], 'gen_2');
+        \Illuminate\Support\Facades\Http::assertSentCount(1);
+        self::assertSame([1, 1, 1], [$second['created'], $second['reused_exact'], $second['review']]);
+        self::assertSame('no_valid_topic', end($second['rejected'])['reason'], 'foreign website and unknown Catalog Topic are refused');
+        $db = DB::connection('omi_seo_ai');
+        self::assertSame(3, $db->table('seo_range_tags')->count());
+        self::assertSame(['catalog:t_mat', 'catalog:t_use', 'site:'.self::SITE.':topic:'.$topic], $db->table('seo_range_tag_topics')->where('tag_id', 1)->orderBy('topic_key')->pluck('topic_key')->all());
+        $review = $db->table('seo_range_tags')->where('id', 3)->first();
+        self::assertSame('review', $review->state);
+        self::assertSame(1, json_decode((string) $review->review_note, true)['near_duplicates'][0]['tag_id']);
+        self::assertNotContains(3, array_column($tags->tagIndexForSite(self::SITE), 'id'), 'Review Tags are not offered to Mapping');
+        self::assertArrayNotHasKey('ideas', $tags->tagIndexForSite(self::SITE)[0]);
+
+        // Per-website Keyword mapping; Skill Node is traced through the active catalog, not stored.
+        $kw = $this->keyword('balo vải chống nước');
+        self::assertSame(['mapped' => 1, 'refused' => [999]], $tags->mapKeyword(self::SITE, $kw, [1, 999]));
+        self::assertSame([['node_id' => 'node_1', 'catalog_topic_id' => 't_mat', 'tag_id' => 1], ['node_id' => 'node_1', 'catalog_topic_id' => 't_use', 'tag_id' => 1]],
+            collect($tags->skillNodesForKeyword(self::SITE, $kw))->sortBy('catalog_topic_id')->values()->all());
+        self::assertSame([], $tags->skillNodesForKeyword(self::OTHER_SITE, $kw), 'mapping is site-isolated');
+
+        // QĐ-6: Topics with Tags are protected; adding Topics stays allowed.
+        self::assertSame([$topic => true], \Omnichannel\Addons\SearchIntelligence\Support\Topic\TopicTagProtectionGate::protectedIds(self::SITE, [$topic, $topic + 100]));
+        self::assertSame('topic_has_tags', app(\Omnichannel\Addons\SearchIntelligence\Services\Topic\TopicDissolveService::class)->dissolve(self::SITE, $topic)['error'] ?? null);
+        try {
+            $this->activateCatalog('bags', $owner, 2, ['t_use' => 'Công dụng']);
+            self::fail('a revision that drops a tagged Catalog Topic must be refused');
+        } catch (\InvalidArgumentException $e) {
+            self::assertStringContainsString('CATALOG_TOPIC_HAS_TAGS', $e->getMessage());
+        }
+        $this->activateCatalog('bags', $owner, 3, ['t_mat' => 'Chất liệu vải', 't_use' => 'Công dụng', 't_new' => 'Kiểu dáng']); // rename display + add Topic: allowed
+
+        // P4: v5 tag_ids are stored on the proposal and written to the per-website mapping only at Apply; doubt maps nothing.
+        $this->confirmOrientations($key = $this->desktopKey($this->manager));
+        $k2 = $this->keyword('balo vải bố');
+        $k3 = $this->keyword('balo gì đó');
+        $run = (string) $this->api($key)->postJson($this->url('foundation', 'start'), ['site_id' => self::SITE])->json('run_ref');
+        $this->api($key)->postJson($this->url('foundation', 'batch'), ['site_id' => self::SITE, 'run_ref' => $run]);
+        $this->api($key)->postJson($this->url('foundation', 'propose'), ['site_id' => self::SITE, 'run_ref' => $run, 'items' => [
+            ['ref' => 'keyword:'.$kw, 'decision' => 'keep'],
+            ['ref' => 'keyword:'.$k2, 'decision' => 'keep', 'tag_ids' => [1, 1, 2]],
+            ['ref' => 'keyword:'.$k3, 'decision' => 'keep', 'tag_ids' => [1], 'doubt' => true, 'doubt_reason' => 'multiple_nodes'],
+        ]])->assertOk();
+        self::assertSame(0, $db->table('seo_keyword_range_tags')->where('keyword_id', $k2)->count(), 'nothing mapped before Apply');
+        $this->api($key)->postJson($this->url('foundation', 'apply'), ['site_id' => self::SITE, 'run_ref' => $run])->assertOk();
+        self::assertSame([1, 2], $db->table('seo_keyword_range_tags')->where('site_id', self::SITE)->where('keyword_id', $k2)->orderBy('tag_id')->pluck('tag_id')->map(fn ($v) => (int) $v)->all());
+        self::assertSame(0, $db->table('seo_keyword_range_tags')->where('keyword_id', $k3)->count());
+        self::assertSame(['reason' => 'multiple_nodes'], json_decode((string) $db->table('seo_foundation_ledger')->where('run_ref', $run)->where('keyword_id', $k3)->value('proposal'), true)['doubt']);
+
+        // User resolves Review by merging: relations move, the review Tag disappears.
+        $tags->resolveReview(self::SITE, 3, 'merge', 1, $this->manager->id);
+        self::assertFalse($db->table('seo_range_tags')->where('id', 3)->exists());
+        self::assertSame(1, $db->table('seo_range_tag_topics')->where('tag_id', 1)->where('topic_key', 'catalog:t_mat')->count());
+    }
+
+    private function bootRangeTags(): \Omnichannel\Addons\ContentProjects\Services\Foundation\RangeTagService
+    {
+        foreach (['seo_keyword_range_tags', 'seo_range_tag_topics', 'seo_range_tags'] as $t) {
+            Schema::connection('omi_seo_ai')->dropIfExists($t);
+        }
+        (require dirname(__DIR__, 2).'/database/migrations/2026_12_11_120000_create_kf_range_tag_tables.php')->up();
+        if (! $this->app->bound(\Omnichannel\Addons\SearchFoundation\Contracts\TopicTagProtection::class)) {
+            // Same binding as ContentProjectsServiceProvider (addon providers are not booted by this harness).
+            $this->app->bind(\Omnichannel\Addons\SearchFoundation\Contracts\TopicTagProtection::class, \Omnichannel\Addons\ContentProjects\Services\Foundation\RangeTagService::class);
+        }
+
+        return app(\Omnichannel\Addons\ContentProjects\Services\Foundation\RangeTagService::class);
+    }
+
+    /** @param  array<string, string>  $topics  catalog topic id => name (one node) */
+    private function activateCatalog(string $key, int $owner, int $revision, array $topics): void
+    {
+        $svc = app(\Omnichannel\Addons\ContentProjects\Services\Foundation\IndustrySkillCatalogService::class);
+        $payload = ['schema_version' => \Omnichannel\Addons\ContentProjects\Services\Foundation\IndustrySkillCatalogSchema::VERSION, 'synthesis_mode' => 'semantic', 'nodes' => [[
+            'id' => 'node_1', 'name' => 'Balo', 'topics' => array_map(static fn ($id, $name) => ['id' => $id, 'name' => $name, 'ideas' => [['id' => 'i_'.$id, 'name' => 'Ý tưởng '.$name]]], array_keys($topics), $topics),
+        ]]];
+        $draft = $svc->saveDraft($key, $owner, $payload, $this->owner->id, ['generator' => 'native_semantic', 'synthesis_mode' => 'semantic']);
+        $svc->activate($key, (int) ($draft['catalog_revision'] ?? $revision), $owner, $this->owner->id);
+    }
+
+    // ---------------------------------------------------------------- KF Architecture Revision P4 (grouping + intent guard)
+
+    public function test_kf_p4_semantic_groups_of_workload_keep_every_keyword_and_split_by_intent(): void
+    {
+        $a = $this->keyword('giá balo laptop');
+        $b = $this->keyword('mua balo laptop');
+        $c = $this->keyword('cách chọn balo laptop');
+        $d = $this->keyword('balo du lịch');
+        $q = $this->keyword('nhận báo giá ngay');
+        app(ContentQuarantineService::class)->quarantine(self::SITE, 'keyword', [$q], 'user', $this->manager->id, SeoContentQuarantine::SOURCE_CONTENT_PLAN);
+        $key = $this->desktopKey($this->manager);
+        $this->confirmOrientations($key);
+        $run = (string) $this->api($key)->postJson($this->url('foundation', 'start'), ['site_id' => self::SITE])->json('run_ref');
+        config(['semantic.enabled' => true, 'semantic.url' => 'http://semantic.test']);
+        \Illuminate\Support\Facades\Http::fake(['semantic.test/v1/keyword-groups/analyses' => \Illuminate\Support\Facades\Http::response(['status' => 'completed', 'groups' => [
+            ['group_ref' => 'g-laptop', 'representative_ref' => (string) $a, 'members' => [['ref' => (string) $a], ['ref' => (string) $b], ['ref' => (string) $c]], 'cohesion' => 0.9],
+        ]])]);
+
+        $resp = $this->api($key)->postJson($this->url('foundation', 'semantic-groups'), ['site_id' => self::SITE, 'run_ref' => $run]);
+        self::assertSame(200, $resp->status(), (string) $resp->getContent());
+        $out = $resp->json();
+        \Illuminate\Support\Facades\Http::assertSent(fn ($r) => ! str_contains(json_encode($r->data(), JSON_UNESCAPED_UNICODE), 'nhận báo giá'));
+        self::assertSame(4, $out['keywords'], 'workload = inventory minus quarantine');
+        self::assertSame([['keyword:'.$a, 'keyword:'.$b]], array_column($out['groups'], 'members'), 'informational member split off by the Intent Guard');
+        self::assertSame('transactional', $out['groups'][0]['intent']);
+        self::assertSame(1, $out['intent_splits']);
+        self::assertSame(3, $out['decision_units'], '1 group + 2 singletons; every keyword id kept');
+        self::assertSame(0, (int) DB::connection('omi_seo_ai')->table('seo_foundation_ledger')->where('run_ref', $run)->where('state', '!=', 'queued')->count(), 'grouping writes nothing');
+    }
+
+    public function test_kf_k18_deferred_sync_lands_on_snapshot_run_idempotently_and_keeps_v5_fields(): void
+    {
+        $a = $this->keyword('balo laptop');
+        $b = $this->keyword('balo du lịch');
+        $late = $this->keyword('balo chống trộm');
+        $key = $this->desktopKey($this->manager);
+        $this->confirmOrientations($key);
+        $run = (string) $this->api($key)->postJson($this->url('foundation', 'start'), ['site_id' => self::SITE])->json('run_ref');
+        DB::connection('omi_seo_ai')->table('seo_foundation_ledger')->where('run_ref', $run)->where('keyword_id', $late)->delete(); // simulate: arrived after snapshot
+        $sync = fn () => $this->api($key)->postJson($this->url('foundation', 'propose'), ['site_id' => self::SITE, 'run_ref' => $run, 'items' => [
+            ['ref' => 'keyword:'.$a, 'decision' => 'keep', 'tag_ids' => [7]],
+            ['ref' => 'keyword:'.$b, 'decision' => 'keep', 'doubt' => true, 'doubt_reason' => 'unclear_meaning'],
+            ['ref' => 'keyword:'.$late, 'decision' => 'keep'],
+        ], 'meta' => ['auto_retrieve' => true, 'batch_no' => 1, 'idempotency_key' => 'b1']])->assertOk();
+        $first = $sync()->json('results');
+        self::assertSame(['evaluated', 'evaluated', 'rejected'], array_column($first, 'state'), 'Desktop sync (auto_retrieve) lands on queued snapshot rows; keyword outside the snapshot refused');
+        $sync(); // retry after a lost acknowledgement: same rows, no duplicates
+        $db = DB::connection('omi_seo_ai');
+        self::assertSame(2, $db->table('seo_foundation_ledger')->where('run_ref', $run)->count());
+        $p = fn (int $id) => json_decode((string) $db->table('seo_foundation_ledger')->where('run_ref', $run)->where('keyword_id', $id)->value('proposal'), true);
+        self::assertSame([7], $p($a)['range_tag_ids']);
+        self::assertSame(['reason' => 'unclear_meaning'], $p($b)['doubt']);
+        self::assertArrayNotHasKey('range_tag_ids', $p($b));
+        self::assertSame(0, (int) $db->table('keyword_meta')->where('meta_key', 'like', 'kf.%')->count(), 'sync is not apply/verify');
+    }
+
+    // ---------------------------------------------------------------- K19 (Other = Topic relation, Semantic Scan of Other)
+
+    public function test_kf_b1_b2_generate_tags_workflow_save_dedup_review_guard_incremental_scan_and_isolation(): void
+    {
+        $tags = $this->bootRangeTags();
+        foreach ([self::SITE, self::OTHER_SITE, self::FOREIGN_SITE] as $sid) {
+            \App\Models\Site::query()->find($sid)->metas()->updateOrCreate(['meta_key' => 'seo_industry_context_key'], ['meta_value' => 'bags']);
+        }
+        $owner = (int) $this->owner->id;
+        $this->activateCatalog('bags', $owner, 1, ['t_mat' => 'Chất liệu', 't_use' => 'Công dụng']);
+        $db = DB::connection('omi_seo_ai');
+        $topicA = $this->topic('Balo chống nước', []);
+        $otherSiteTopic = (int) $db->table('seo_topics')->insertGetId(['site_id' => self::OTHER_SITE, 'name' => 'Blog', 'source' => 'manual', 'status' => 'active', 'created_at' => now(), 'updated_at' => now()]);
+        $key = $this->desktopKey($this->manager);
+        $this->confirmOrientations($key);
+        $tagId = static fn (string $label): int => (int) $db->table('seo_range_tags')->where('label', $label)->value('id');
+
+        // Before Generate Tags: not ready, and a NEW v5.1 run is refused before the current run is touched (B2).
+        $st = $this->api($key)->getJson($this->url('foundation', 'tags-status', ['site_id' => self::SITE]))->assertOk()->json();
+        self::assertSame([false, 'generate_tags', 2, 1, 0], [$st['ready'], $st['next_step'], $st['untagged_catalog_topics'], $st['untagged_website_topics'], $st['active_tags']]);
+        $this->api($key)->postJson($this->url('foundation', 'start'), ['site_id' => self::SITE, 'survey_prompt' => 'kf-survey.v5.1'])
+            ->assertStatus(409)->assertJsonPath('error.code', 'kf_tags_not_ready');
+        self::assertNull($db->table('seo_site_foundations')->where('site_id', self::SITE)->value('run_ref'), 'no run created or replaced');
+
+        // Plan = Topic data only (full: nothing tagged yet), then Save. Another website's Topic is refused in this action.
+        $plan = $this->api($key)->getJson($this->url('foundation', 'tags-plan', ['site_id' => self::SITE]))->assertOk()->json();
+        self::assertSame(['full', ['t_mat', 't_use'], ['topic:'.$topicA]], [$plan['mode'], array_column($plan['catalog_topics'], 'id'), array_column($plan['website_topics'], 'id')]);
+        self::assertArrayNotHasKey('ideas', $plan['catalog_topics'][0]);
+        $lines = [
+            ['label' => 'Vải chống nước', 'topics' => ['catalog:t_mat', 'site:'.self::SITE.':topic:'.$topicA], 'merged' => ['vải kháng nước']],
+            ['label' => 'Ngăn laptop', 'topics' => ['catalog:t_use']],
+            ['label' => 'Lấn website khác', 'topics' => ['site:'.self::OTHER_SITE.':topic:'.$otherSiteTopic]],
+        ];
+        $save = $this->api($key)->postJson($this->url('foundation', 'tags-save'), ['site_id' => self::SITE, 'lines' => $lines, 'request_ref' => 'gen-1'])->assertOk()->json();
+        self::assertSame([2, 0, 0], [$save['created'], $save['reused_exact'], $save['review']]);
+        self::assertSame(['topic_out_of_scope', 'no_valid_topic'], array_column($save['rejected'], 'reason'));
+        self::assertTrue($save['status']['ready']);
+        self::assertFalse($db->table('seo_range_tag_topics')->where('site_id', self::OTHER_SITE)->exists());
+
+        // Retry of the same session (network retry): no new Tag, no new relation, no new scan.
+        $counts = [$db->table('seo_range_tags')->count(), $db->table('seo_range_tag_topics')->count()];
+        $retry = $this->api($key)->postJson($this->url('foundation', 'tags-save'), ['site_id' => self::SITE, 'lines' => $lines, 'request_ref' => 'gen-1'])->assertOk()->json();
+        self::assertSame([0, 2, 0, []], [$retry['created'], $retry['reused_exact'], $retry['relations'], $retry['semantic_scan']]);
+        self::assertSame($counts, [$db->table('seo_range_tags')->count(), $db->table('seo_range_tag_topics')->count()]);
+
+        // Cross-account / cross-site: the foreign website is outside the connection; at service level its scope owns nothing.
+        $this->api($key)->getJson($this->url('foundation', 'tags-review', ['site_id' => self::FOREIGN_SITE]))->assertStatus(403);
+        $this->api($key)->postJson($this->url('foundation', 'tags-resolve'), ['site_id' => self::FOREIGN_SITE, 'tag_id' => 1, 'action' => 'keep'])->assertStatus(403);
+        try {
+            $tags->resolveReview(self::FOREIGN_SITE, $tagId('Ngăn laptop'), 'keep', null, $this->manager->id);
+            self::fail('a Tag of another account must not be resolvable');
+        } catch (\RuntimeException $e) {
+            self::assertStringStartsWith('RANGE_TAG_NOT_FOUND', $e->getMessage());
+        }
+        self::assertSame(0, $tags->saveGeneratedForSite(self::FOREIGN_SITE, [['label' => 'Vải chống nước', 'topics' => ['catalog:t_mat']]])['relations'], 'foreign account cannot attach to this catalog');
+        self::assertSame(2, $db->table('seo_range_tags')->where('account_owner_id', $owner)->count());
+
+        // Near-duplicate (Semantic old-vs-new) ⇒ Review, never merged automatically; Review blocks a new v5.1 run.
+        config(['semantic.enabled' => true, 'semantic.url' => 'http://semantic.test']);
+        \Illuminate\Support\Facades\Http::fake(['semantic.test/v1/concept-matches/analyses' => fn ($req) => \Illuminate\Support\Facades\Http::response(['entities' => [
+            ['ref' => $req['entities'][0]['ref'], 'concepts' => [['key' => 'tag:'.$tagId('Vải chống nước'), 'positive_max' => 0.93]]],
+        ]])]);
+        $near = $this->api($key)->postJson($this->url('foundation', 'tags-save'), ['site_id' => self::SITE, 'lines' => [['label' => 'Vải chống thấm nước', 'topics' => ['catalog:t_mat']]]])->assertOk()->json();
+        config(['semantic.enabled' => false]);
+        self::assertSame([1, 1, 'review_tags'], [$near['created'], $near['review'], $near['status']['next_step']]);
+        $review = $this->api($key)->getJson($this->url('foundation', 'tags-review', ['site_id' => self::SITE]))->assertOk()->json();
+        self::assertSame(['Vải chống thấm nước'], array_column($review['tags'], 'label'), 'only the case that needs a decision');
+        self::assertSame($tagId('Vải chống nước'), $review['tags'][0]['near_duplicates'][0]['tag_id']);
+        $this->api($key)->postJson($this->url('foundation', 'start'), ['site_id' => self::SITE, 'survey_prompt' => 'kf-survey.v5.1'])->assertStatus(409);
+        $reviewId = $review['tags'][0]['id'];
+        $this->api($key)->postJson($this->url('foundation', 'tags-resolve'), ['site_id' => self::SITE, 'tag_id' => $reviewId, 'action' => 'merge', 'into_tag_id' => $tagId('Vải chống nước')])
+            ->assertOk()->assertJsonPath('status.ready', true);
+        $this->api($key)->postJson($this->url('foundation', 'tags-resolve'), ['site_id' => self::SITE, 'tag_id' => $reviewId, 'action' => 'merge', 'into_tag_id' => $tagId('Vải chống nước')])
+            ->assertStatus(404); // retry after merge: nothing to resolve, nothing duplicated
+        self::assertSame(1, $db->table('seo_range_tag_topics')->where('tag_id', $tagId('Vải chống nước'))->where('topic_key', 'catalog:t_mat')->count());
+
+        // Ready ⇒ v5.1 run starts; a v5.1 Keyword maps Tags at Apply and stays Other (no Topic).
+        $kOther = $this->keyword('balo có ngăn laptop');
+        $run = (string) $this->api($key)->postJson($this->url('foundation', 'start'), ['site_id' => self::SITE, 'survey_prompt' => 'kf-survey.v5.1'])->assertOk()->json('run_ref');
+        self::assertNotSame('', $run);
+        $this->api($key)->postJson($this->url('foundation', 'batch'), ['site_id' => self::SITE, 'run_ref' => $run])->assertOk();
+        $this->api($key)->postJson($this->url('foundation', 'propose'), ['site_id' => self::SITE, 'run_ref' => $run, 'items' => [
+            ['ref' => 'keyword:'.$kOther, 'decision' => 'keep', 'tag_ids' => [$tagId('Ngăn laptop')]],
+        ]])->assertOk();
+        $this->api($key)->postJson($this->url('foundation', 'apply'), ['site_id' => self::SITE, 'run_ref' => $run])->assertOk();
+        self::assertSame([$kOther], app(\Omnichannel\Addons\ContentProjects\Services\Foundation\FoundationTopicScopeService::class)->otherKeywordIds(self::SITE));
+
+        // User adds a Topic ⇒ incremental plan (only that Topic) ⇒ Save ⇒ Semantic Scan of Other once, no Provider.
+        $topicC = $this->topic('Balo laptop', []);
+        $inc = $this->api($key)->getJson($this->url('foundation', 'tags-plan', ['site_id' => self::SITE]))->assertOk()->json();
+        self::assertSame(['incremental', [], ['topic:'.$topicC], 'generate_tags'], [$inc['mode'], $inc['catalog_topics'], array_column($inc['website_topics'], 'id'), $inc['status']['next_step']]);
+        $this->api($key)->postJson($this->url('foundation', 'start'), ['site_id' => self::SITE, 'restart' => true, 'survey_prompt' => 'kf-survey.v5.1'])->assertStatus(409);
+        self::assertSame($run, $db->table('seo_site_foundations')->where('site_id', self::SITE)->value('run_ref'), 'refused restart keeps the current run');
+        $incLines = [['reuse' => $tagId('Ngăn laptop'), 'topics' => ['site:'.self::SITE.':topic:'.$topicC]]];
+        $scan = $this->api($key)->postJson($this->url('foundation', 'tags-save'), ['site_id' => self::SITE, 'lines' => $incLines])->assertOk()->json('semantic_scan');
+        self::assertSame(['ok', 1, 1, 0], [$scan[0]['status'], $scan[0]['other_scanned'], $scan[0]['moved'], $scan[0]['provider_calls']]);
+        self::assertSame($topicC, (int) $db->table('seo_topic_keywords')->where('site_id', self::SITE)->where('keyword_id', $kOther)->value('topic_id'));
+        self::assertSame([], $this->api($key)->postJson($this->url('foundation', 'tags-save'), ['site_id' => self::SITE, 'lines' => $incLines])->assertOk()->json('semantic_scan'), 'scan runs once per new Topic');
+
+        // Historical runs are never gated: a start without the v5 prompt resumes the current run.
+        self::assertSame($run, (string) $this->api($key)->postJson($this->url('foundation', 'start'), ['site_id' => self::SITE])->assertOk()->json('run_ref'));
+    }
+
+    public function test_kf_k19_other_is_the_topic_relation_and_semantic_scan_moves_only_exact_unique_tag_matches(): void
+    {
+        $tags = $this->bootRangeTags();
+        \App\Models\Site::query()->find(self::SITE)->metas()->updateOrCreate(['meta_key' => 'seo_industry_context_key'], ['meta_value' => 'bags']);
+        $owner = (int) $this->owner->id;
+        $this->activateCatalog('bags', $owner, 1, ['t_mat' => 'Chất liệu']);
+        $db = DB::connection('omi_seo_ai');
+        $inTopic = $this->keyword('balo vải dù laptop');
+        $o1 = $this->keyword('balo vải dù');
+        $o2 = $this->keyword('các loại chất liệu vải');
+        $o3 = $this->keyword('túi tote');
+        $o4 = $this->keyword('balo chống nước');
+        $qk = $this->keyword('click vào đây');
+        $late = $this->keyword('vải dù là gì');
+        $existing = $this->topic('Balo laptop', [$inTopic]);
+        $tags->saveGenerated('bags', $owner, [
+            ['label' => 'Vải dù', 'topics' => ['catalog:t_mat']],
+            ['label' => 'Chất liệu vải', 'topics' => ['catalog:t_mat', 'site:'.self::SITE.':topic:'.$existing]],
+        ]);
+
+        $key = $this->desktopKey($this->manager);
+        $this->confirmOrientations($key);
+        $run = (string) $this->api($key)->postJson($this->url('foundation', 'start'), ['site_id' => self::SITE])->json('run_ref');
+        $this->api($key)->postJson($this->url('foundation', 'batch'), ['site_id' => self::SITE, 'run_ref' => $run])->assertOk();
+        $this->api($key)->postJson($this->url('foundation', 'propose'), ['site_id' => self::SITE, 'run_ref' => $run, 'items' => [
+            ['ref' => 'keyword:'.$inTopic, 'decision' => 'keep', 'tag_ids' => [1]],
+            ['ref' => 'keyword:'.$o1, 'decision' => 'keep', 'tag_ids' => [1], 'industry_zone' => 'outside'],
+            ['ref' => 'keyword:'.$o2, 'decision' => 'keep', 'tag_ids' => [2]],
+            ['ref' => 'keyword:'.$o3, 'decision' => 'keep'],
+            ['ref' => 'keyword:'.$o4, 'decision' => 'keep', 'industry_zone' => 'core', 'skill_node_id' => 'node_1'],
+            ['ref' => 'keyword:'.$qk, 'decision' => 'quarantine', 'reason' => 'CTA'],
+        ]])->assertOk(); // $late: retrieved, never evaluated
+        $this->api($key)->postJson($this->url('foundation', 'apply'), ['site_id' => self::SITE, 'run_ref' => $run])->assertOk();
+
+        $scope = app(\Omnichannel\Addons\ContentProjects\Services\Foundation\FoundationTopicScopeService::class);
+        $sum = $scope->summary(self::SITE, $run);
+        self::assertSame(['in_topic' => 1, 'other' => 4, 'quarantine_proposed' => 1, 'quarantined' => 0], $sum['counts'], 'Other from the Topic relation: Skill matched / zone outside do not decide it; unevaluated and quarantine are not Other');
+        self::assertSame(5, $sum['denominator']);
+        self::assertEqualsCanonicalizing([$o1, $o2, $o3, $o4], $scope->otherKeywordIds(self::SITE));
+        self::assertNotContains($late, $scope->otherKeywordIds(self::SITE));
+        self::assertSame(0, $db->table('seo_topics')->where('site_id', self::SITE)->whereRaw('LOWER(name) IN (?, ?)', ['other', 'khác'])->count(), 'no physical Other Topic');
+        $metrics = app(\Omnichannel\Addons\ContentProjects\Services\Foundation\IndustryAlignmentMetricsService::class)->forSite(self::SITE, 'bags', $owner);
+        self::assertSame(4, $metrics['topic_scope']['counts']['other']);
+        self::assertSame('skill_mapping', $metrics['classification']['scope']);
+
+        // User adds a Topic, then Generate Tags for it (reusing Canonical Tags) → Semantic Scan of Other, no Provider.
+        $new = $this->topic('Vải dù', []);
+        $dry = $scope->scanOtherForTopic(self::SITE, $new, $this->manager->id, true);
+        self::assertSame('no_active_tags', $dry['status'], 'no Tag yet: nothing to compare');
+        // Faked up front (first matching stub wins); Semantic stays disabled until the candidate check below.
+        \Illuminate\Support\Facades\Http::fake(['semantic.test/v1/concept-matches/analyses' => \Illuminate\Support\Facades\Http::response(['entities' => [
+            ['ref' => 'keyword:'.$o4, 'concepts' => [['key' => 'tag:1', 'positive_max' => 0.91]]],
+        ]])]);
+        $gen = $tags->saveGenerated('bags', $owner, [
+            ['reuse' => 1, 'topics' => ['site:'.self::SITE.':topic:'.$new]],
+            ['reuse' => 2, 'topics' => ['site:'.self::SITE.':topic:'.$new]],
+            ['label' => 'Vải dù chống thấm', 'topics' => ['site:'.self::SITE.':topic:'.$new]],
+        ], null, $this->manager->id);
+        \Illuminate\Support\Facades\Http::assertNothingSent();
+        $scan = $gen['semantic_scan'][0];
+        self::assertSame(['ok', 4, 2, 1, 0], [$scan['status'], $scan['other_scanned'], $scan['matched'], $scan['moved'], $scan['provider_calls']]);
+        self::assertSame([['ref' => 'keyword:'.$o2, 'tag_ids' => [2], 'other_topics' => ['topic:'.$existing]]], $scan['ambiguous'], 'a Tag shared with another Website Topic is not a unique match');
+        self::assertSame($new, (int) $db->table('seo_topic_keywords')->where('site_id', self::SITE)->where('keyword_id', $o1)->value('topic_id'));
+        self::assertSame($existing, (int) $db->table('seo_topic_keywords')->where('site_id', self::SITE)->where('keyword_id', $inTopic)->value('topic_id'), 'a Keyword with a Topic is never moved');
+        self::assertFalse($db->table('seo_topic_keywords')->whereIn('keyword_id', [$o2, $o3, $o4])->exists(), 'no match / ambiguous ⇒ stays Other');
+        self::assertSame(['in_topic' => 2, 'other' => 3], array_intersect_key($scope->summary(self::SITE, $run)['counts'], ['in_topic' => 0, 'other' => 0]));
+
+        // Idempotent: a second scan moves nothing; only the newly tagged Topic is scanned on later Generate Tags.
+        self::assertSame(0, $scope->scanOtherForTopic(self::SITE, $new, $this->manager->id)['moved']);
+        self::assertSame([], $tags->saveGenerated('bags', $owner, [['reuse' => 1, 'topics' => ['site:'.self::SITE.':topic:'.$new]]])['semantic_scan']);
+
+        // Semantic similarity alone is a review candidate only — it never moves a Keyword.
+        config(['semantic.enabled' => true, 'semantic.url' => 'http://semantic.test']);
+        $cand =$scope->scanOtherForTopic(self::SITE, $new, $this->manager->id);
+        self::assertSame([['ref' => 'keyword:'.$o4, 'tag_id' => 1, 'score' => 0.91]], $cand['candidates']);
+        self::assertSame(0, $cand['moved']);
+        self::assertFalse($db->table('seo_topic_keywords')->where('keyword_id', $o4)->exists());
+    }
 }
