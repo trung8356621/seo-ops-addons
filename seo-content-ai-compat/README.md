@@ -56,7 +56,6 @@ Also related: `addons/search-foundation`, `addons/agent`, `addons/site-sync`, `a
 | `routes/api.php` | Shim → peer route files |
 | `routes/web.php` | Stub comment only |
 | `README.md` | This doc |
-| `README_ADDON_SEOCONTENTAI.md` | Legacy longform — **not** architecture SoT |
 | `tests/Compat/UsesSeoDatabase.php` | PHPUnit trait for peer addon tests |
 | `database.local.php.example` | Legacy DB example |
 | `Settings.php` | SiteService defaults for SEO service entity |

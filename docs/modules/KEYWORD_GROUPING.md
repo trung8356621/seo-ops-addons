@@ -16,6 +16,12 @@ Keyword Grouping Eligibility Gate (KeywordGroupingEligibilityGate)
     └─ excluded → not sent to grouping
 ```
 
+Transport (also used by Keyword Foundation `FoundationSemanticGroupingService`): up to
+`semantic.keyword_group_batch_size` (default 1000) keywords → one `POST /v1/keyword-groups/analyses`; above it →
+`POST /v1/keyword-groups/embedding-batches` per chunk, then `POST /v1/keyword-groups/analyses/from-cache`.
+In Keyword Foundation, groups only order Survey batches and add membership context; every keyword is still
+evaluated on its own (no workload reduction).
+
 `KeywordGroupCandidateLoader` is the inventory source. It does not decide admission.
 
 The gate decides whether one candidate may enter semantic grouping. Later semantic Match & Research evidence and consumer policies can be added on this boundary without reloading keywords.

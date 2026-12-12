@@ -23,12 +23,11 @@ Laravel/PHP **business logic** for SEO Ops lives in this repo as peer addons.
 
 - Writes must respect the owning addon (`DB_OWNERSHIP_MAP.json`).
 - Before DB refactor: migration → model → writers → readers → jobs → UI/API → tests.
-- Use the `db-impact-audit` skill for the full checklist.
 - Do not keep legacy compatibility solely to satisfy stale tests unless the user asks.
 
 ## Testing
 
-Prefer targeted PHPUnit (`php-addon-test` skill). Avoid full-suite runs unless warranted.
+Prefer targeted PHPUnit from the client repo (`php vendor/bin/phpunit --filter <Test>`). Avoid full-suite runs unless warranted.
 
 ## Out of scope here
 
