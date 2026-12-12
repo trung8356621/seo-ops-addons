@@ -40,8 +40,10 @@ These skills are mandatory unless the user explicitly overrides them.
 | AI/prompt | `ai-prompt/` |
 | Site Sync | `site-sync/` |
 | Agent Workspace (legacy, reference-only) | `agent/` |
-| **Agent Runtime** | `agent-runtime/` — see client `docs/modules/AGENT_RUNTIME.md` |
-| Agent/MCP (Content Project compatibility) | `agent/` HTTP `/api/v1/agent/mcp/*` remains Content Project-owned |
+| **Agent Runtime** (routing, Skill retrieval, typed data; server chat retired D-45) | `agent-runtime/` — see `agent-runtime/README.md` |
+| **External Agent / MCP** capabilities | `agent-runtime/src/ExternalAgent`, `ai-prompt/src/Services/ExternalAgent` |
+| Content Project MCP HTTP `/api/v1/agent/mcp/*` | `content-projects/routes/api-v1.php` |
+| **Keyword Foundation** (Survey ledger, Canonical Tags, Topic scope, Native Manager API) | `content-projects/src/Services/Foundation/` |
 | Social Profile / manual share | `social/` |
 | **Social Automation** (RPA control plane, global) | `social-automation/` |
 | Seeding Topic V2 / Link Intelligence | `seeding/` |

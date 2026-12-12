@@ -28,4 +28,4 @@ No `database/migrations` under compat (empty/absent). Peer migrations live in ow
 
 ## Ownership
 
-See `SEO_CONTENT_AI_COMPAT_SHELL.md` and `OWNERSHIP_MAP.json`.
+See `README.md` (this folder) and `DB_OWNERSHIP_MAP.json` (repo root).
