@@ -341,6 +341,54 @@ final class IndustryContextNativeService
         }
     }
 
+    /** Group-wide input for one Provider turn; authorized sites only. */
+    public function directionContext(string $key, int $ownerId, array $allowedSiteIds): array
+    {
+        $ws = $this->getWorkspace($key, $ownerId, $allowedSiteIds);
+        if (! (($ws['skill_catalog']['semantic_ready'] ?? false) === true)) {
+            throw new RuntimeException('SKILL_CATALOG_REQUIRED: Xác nhận Skill Catalog trước khi Generate định hướng nhóm.', 423);
+        }
+        $ids = array_values(array_filter(array_map('intval', (array) ($ws['membership_site_ids'] ?? [])), static fn (int $id): bool => in_array($id, $allowedSiteIds, true)));
+        $summaries = $this->siteSummaries($ids);
+        $rows = Schema::connection(self::C)->hasColumn('seo_site_foundations', 'group_direction')
+            ? DB::connection(self::C)->table('seo_site_foundations')->whereIn('site_id', $ids)->get()->keyBy('site_id') : collect();
+        $sites = [];
+        foreach ((array) ($summaries['items'] ?? []) as $site) {
+            $sid = (int) ($site['site_id'] ?? 0); $row = $rows->get($sid);
+            $sites[] = $site + ['official_site_context' => $this->siteContext->compose($sid, $ids),
+                'direction_draft' => $row?->group_direction_draft, 'direction' => $row?->group_direction,
+                'direction_confirmed_at' => $row?->group_direction_confirmed_at];
+        }
+        return ['industry_key' => $key, 'industry_context' => $this->payloadForSite($ids[0] ?? 0),
+            'skill_catalog' => $ws['skill_catalog']['active'] ?? null, 'primary_domain' => $summaries['primary_domain'] ?? null, 'sites' => $sites];
+    }
+
+    public function saveDirectionDrafts(string $key, array $items, int $actorId, int $ownerId, array $allowedSiteIds): array
+    {
+        $ctx = $this->directionContext($key, $ownerId, $allowedSiteIds);
+        $members = array_flip(array_map(static fn ($s): int => (int) $s['site_id'], $ctx['sites']));
+        $submitted = array_values(array_unique(array_map(static fn ($item): int => (int) ($item['site_id'] ?? 0), $items)));
+        sort($submitted); $expected = array_map('intval', array_keys($members)); sort($expected);
+        if ($submitted !== $expected) throw new InvalidArgumentException('GROUP_DIRECTION_COVERAGE_REQUIRED: Cần đúng một câu cho toàn bộ website trong nhóm.');
+        $saved = [];
+        foreach ($items as $item) {
+            $sid = (int) ($item['site_id'] ?? 0); $sentence = mb_substr(trim((string) ($item['direction'] ?? '')), 0, 1000);
+            if (! isset($members[$sid]) || $sentence === '') throw new InvalidArgumentException('GROUP_DIRECTION_INVALID: Mỗi website trong nhóm cần đúng một câu định hướng.');
+            DB::connection(self::C)->table('seo_site_foundations')->updateOrInsert(['site_id' => $sid], ['group_direction_draft' => $sentence, 'updated_at' => now()]);
+            $saved[] = ['site_id' => $sid, 'direction' => $sentence];
+        }
+        return ['industry_key' => $key, 'drafts' => $saved, 'actor_id' => $actorId];
+    }
+
+    public function confirmDirections(string $key, array $items, int $actorId, int $ownerId, array $allowedSiteIds): array
+    {
+        $saved = $this->saveDirectionDrafts($key, $items, $actorId, $ownerId, $allowedSiteIds);
+        foreach ($saved['drafts'] as $item) DB::connection(self::C)->table('seo_site_foundations')->where('site_id', $item['site_id'])->update([
+            'group_direction' => $item['direction'], 'group_direction_confirmed_at' => now(), 'group_direction_confirmed_by' => $actorId, 'updated_at' => now(),
+        ]);
+        return ['industry_key' => $key, 'confirmed' => $saved['drafts']];
+    }
+
     /**
      * @param  array<string, mixed>  $proposal
      * @return array<string, mixed>
@@ -1006,6 +1054,10 @@ final class IndustryContextNativeService
             'match' => $this->manager->active($key, IndustryContextProfile::TYPE_MATCH, $ownerId)?->context_json,
             'step0' => $this->siteStatus($siteId),
         ];
+        if (Schema::connection(self::C)->hasColumn('seo_site_foundations', 'group_direction')) {
+            $direction = DB::connection(self::C)->table('seo_site_foundations')->where('site_id', $siteId)->value('group_direction');
+            $payload['confirmed_group_direction'] = is_string($direction) && trim($direction) !== '' ? trim($direction) : null;
+        }
 
         return $payload;
     }

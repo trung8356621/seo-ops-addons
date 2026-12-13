@@ -761,6 +761,7 @@ final class NativeManagerFoundationWorkflowTest extends TestCase
         (require dirname(__DIR__, 2).'/database/migrations/2026_12_08_200000_foundation_rc2_methodology.php')->up();
         (require dirname(__DIR__, 2).'/database/migrations/2026_12_09_080000_foundation_two_stage.php')->up();
         (require dirname(__DIR__, 2).'/database/migrations/2026_12_09_120000_foundation_industry_step0.php')->up();
+        (require dirname(__DIR__, 2).'/database/migrations/2026_12_14_090000_foundation_group_site_directions.php')->up();
         Schema::connection('omi_seo_ai')->dropIfExists('seo_industry_skill_catalogs');
         (require dirname(__DIR__, 2).'/database/migrations/2026_12_09_180000_industry_skill_catalog.php')->up();
     }
@@ -977,6 +978,30 @@ final class NativeManagerFoundationWorkflowTest extends TestCase
             'site_id' => self::SITE,
             'directions' => $directions,
         ])->assertOk();
+    }
+
+    public function test_group_directions_are_group_scoped_confirmed_and_exposed_to_strategy_only_for_the_site(): void
+    {
+        $key = $this->desktopKey($this->manager);
+        $this->confirmIndustry($key, self::SITE, 'bags');
+        $this->confirmIndustry($key, self::OTHER_SITE, 'bags');
+
+        $context = $this->api($key)->getJson($this->url('industry', 'direction-context', ['key' => 'bags']))->assertOk();
+        self::assertSame([self::SITE, self::OTHER_SITE], collect($context->json('sites'))->pluck('site_id')->sort()->values()->all());
+
+        $items = [
+            ['site_id' => self::SITE, 'direction' => 'Phát triển thương hiệu và năng lực tổng thể của hệ sinh thái balo.'],
+            ['site_id' => self::OTHER_SITE, 'direction' => 'Tập trung nhu cầu balo chuyên biệt của khách hàng phụ trợ.'],
+        ];
+        $this->api($key)->postJson($this->url('industry', 'direction-draft-save'), ['key' => 'bags', 'items' => $items])->assertOk();
+        self::assertNull($this->api($key)->getJson($this->url('industry', 'payload', ['site_id' => self::SITE]))->json('confirmed_group_direction'));
+        $this->api($key)->postJson($this->url('industry', 'direction-confirm'), ['key' => 'bags', 'items' => $items])->assertOk();
+        self::assertSame($items[0]['direction'], $this->api($key)->getJson($this->url('industry', 'payload', ['site_id' => self::SITE]))->json('confirmed_group_direction'));
+        self::assertSame($items[1]['direction'], $this->api($key)->getJson($this->url('industry', 'payload', ['site_id' => self::OTHER_SITE]))->json('confirmed_group_direction'));
+
+        $before = DB::connection('omi_seo_ai')->table('seo_master_strategies')->count();
+        $this->api($key)->postJson($this->url('industry', 'direction-confirm'), ['key' => 'bags', 'items' => $items])->assertOk();
+        self::assertSame($before, DB::connection('omi_seo_ai')->table('seo_master_strategies')->count(), 'direction confirmation never regenerates Master Strategy');
     }
 
     public function test_auto_group_proposal_does_not_bind_until_confirm_and_supports_multi_site_reuse(): void
