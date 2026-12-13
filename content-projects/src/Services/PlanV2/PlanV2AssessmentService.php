@@ -18,7 +18,9 @@ final class PlanV2AssessmentService
 {
     public const FIELDS = ['industry', 'product_category', 'semantic_tags', 'relevance', 'search_intent', 'audience', 'priority', 'decision',
         // V0.6 Keyword Foundation: approved Quality Tags (KeywordQualityCode set) and Strategy Direction ids.
-        'quality_tags', 'strategy_directions'];
+        'quality_tags', 'strategy_directions',
+        // KF V6 (D-KF-V6, K18): official Keyword Skill Mapping {classification, skill_node_id, catalog_topic_id, industry_zone}.
+        'skill_mapping'];
 
     public const SOURCE_PLAN = 'native_manager_plan';
 

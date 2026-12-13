@@ -487,7 +487,8 @@ final class FoundationReviewModel
 
     /**
      * Skill Map structure + Skill Coverage. mode preview = this run's Survey results (not applied); official = Keyword ↔
-     * Tag relations written by Apply (seo_keyword_range_tags). Nothing here writes.
+     * Tag relations written by Apply (seo_keyword_range_tags) + the official Skill Mapping written by Apply (KF V6:
+     * Node + nullable Catalog Topic in seo_object_assessments). Nothing here writes.
      *
      * @param  list<string>|null  $strategyNodeIds
      * @return array<string, mixed>
@@ -538,6 +539,7 @@ final class FoundationReviewModel
         $kwCatalogTopic = [];
         $kwState = [];
         $kwProposedTopic = [];
+        $officialUnmatched = [];
         $buckets = ['other' => [], 'unclassified' => [], 'doubt_open' => []];
         $excluded = ['quarantine' => 0, 'pending' => 0, 'stale_or_failed' => 0];
         if ($mode === 'preview') {
@@ -582,7 +584,34 @@ final class FoundationReviewModel
                     $buckets[$eff['classification'] === 'other' ? 'other' : 'unclassified'][] = $kid;
                 }
             }
-        } elseif ($tagsReady) {
+        }
+        if ($mode === 'official') {
+            // KF V6 / K18: official Skill Mapping written by Apply (Node + nullable Catalog Topic) — read directly, no
+            // Website Tag, no topic_idea_ref. Same exclusions as the Tag relations below (quarantine, unmerged Pending).
+            $official = app(FoundationSkillMappingService::class)->current($siteId);
+            if ($official !== []) {
+                $quarantined = array_fill_keys(DB::connection(self::C)->table('seo_content_quarantines')->where('site_id', $siteId)->where('object_type', 'keyword')
+                    ->whereIn('object_id', array_keys($official))->pluck('object_id')->map(static fn ($v): int => (int) $v)->all(), true);
+                $acceptance = app(FoundationAcceptanceService::class);
+                $accepted = $acceptance->hasBaseline($siteId) ? $acceptance->acceptedIds($siteId, array_keys($official)) : null;
+                foreach ($official as $kid => $v) {
+                    if (isset($quarantined[$kid]) || ($accepted !== null && ! isset($accepted[$kid]))) {
+                        continue;
+                    }
+                    $kwTags[$kid] ??= [];
+                    $node = is_string($v['skill_node_id'] ?? null) && $v['skill_node_id'] !== '' ? $v['skill_node_id'] : null;
+                    if ($node !== null) {
+                        $kwNode[$kid] = $node;
+                        if (is_string($v['catalog_topic_id'] ?? null) && $v['catalog_topic_id'] !== '') {
+                            $kwCatalogTopic[$kid] = $v['catalog_topic_id'];
+                        }
+                    } else {
+                        $officialUnmatched[$kid] = ($v['classification'] ?? '') === 'other' ? 'other' : 'unclassified';
+                    }
+                }
+            }
+        }
+        if ($mode === 'official' && $tagsReady) {
             $db = DB::connection(self::C);
             $q = $db->table('seo_keyword_range_tags as kt')->join('keywords as k', 'k.id', '=', 'kt.keyword_id')->where('kt.site_id', $siteId);
             $q->whereNotIn('kt.keyword_id', app(ContentQuarantineService::class)->idSubquery($siteId, 'keyword'));
@@ -595,6 +624,12 @@ final class FoundationReviewModel
                 ->whereIn('keyword_id', app(ContentQuarantineService::class)->idSubquery($siteId, 'keyword'))->distinct()->count('keyword_id');
             foreach ($q->get(['kt.keyword_id', 'kt.tag_id']) as $r) {
                 $kwTags[(int) $r->keyword_id][] = (int) $r->tag_id;
+            }
+        }
+        foreach ($officialUnmatched as $kid => $bucket) {
+            if (($kwTags[$kid] ?? []) === []) {
+                unset($kwTags[$kid]);
+                $buckets[$bucket][] = $kid; // official Other / Unclassified (Skill Mapping only)
             }
         }
 
@@ -705,6 +740,8 @@ final class FoundationReviewModel
         // Output tree + Skill Coverage per Node.
         $outNodes = [];
         $topicsWithoutTags = 0;
+        $topicsWithoutKeyword = 0;
+        $unspecified = 0;
         $catalogTagged = [];
         if ($tagsReady) {
             foreach (DB::connection(self::C)->table('seo_range_tag_topics as tt')->join('seo_range_tags as t', 't.id', '=', 'tt.tag_id')
@@ -715,6 +752,7 @@ final class FoundationReviewModel
             }
         }
         foreach ($nodes as $nid => $n) {
+            $unspecified += count($n['without_tag']);
             $topicsOut = [];
             $active = 0;
             $covered = 0;
@@ -734,7 +772,12 @@ final class FoundationReviewModel
                     $tags[] = ['tag_id' => $tg['tag_id'], 'label' => $tg['label']] + $list($tg['kw']);
                 }
                 usort($tags, static fn ($a, $b) => $b['keywords'] <=> $a['keywords']);
-                $topicsOut[] = ['catalog_topic_id' => $ctid, 'name' => $t['name'], 'status' => $t['status'], 'keywords' => count($t['kw']), 'audit_keywords' => count($t['direct'] ?? []), 'tagged' => isset($catalogTagged[$ctid]), 'tags' => $tags];
+                if ($isActive && $t['kw'] === []) {
+                    $topicsWithoutKeyword++;
+                }
+                $topicsOut[] = ['catalog_topic_id' => $ctid, 'name' => $t['name'], 'status' => $t['status'], 'keywords' => count($t['kw']), 'audit_keywords' => count($t['direct'] ?? []),
+                    // "chưa có Keyword" (a Catalog Topic no Keyword reached) ≠ "Catalog Topic chưa xác định" (a Keyword of the Node without one).
+                    'has_keywords' => $t['kw'] !== [], 'tagged' => isset($catalogTagged[$ctid]), 'tags' => $tags, 'direct' => $list($t['direct'] ?? [])];
             }
             $outNodes[] = [
                 'node_id' => $nid,
@@ -743,6 +786,8 @@ final class FoundationReviewModel
                 'keywords' => count($n['kw']),
                 'catalog_topics' => $topicsOut,
                 'without_tag' => $list($n['without_tag']),
+                // Same set, V6 name: Keywords of this Node whose Catalog Topic is not determined (no Audit Catalog Topic, no Tag path).
+                'catalog_topic_unspecified' => $list($n['without_tag']),
                 'coverage' => [
                     'numerator' => $covered,
                     'denominator' => $active,
@@ -756,8 +801,8 @@ final class FoundationReviewModel
             $noCatalog[] = ['tag_id' => $tg['tag_id'], 'label' => $tg['label']] + $list($tg['kw']);
         }
 
-        $available = ($tagsReady && $mappedAny > 0) || $mappedDirect > 0;
-        $reason = $available ? null : (! $tagsReady ? 'canonical_tags_unavailable' : ($mappedAny === 0 ? ($mode === 'official' ? 'no_applied_mapping' : 'no_tag_mapping') : null));
+        $available = ($tagsReady && $mappedAny > 0) || $mappedDirect > 0 || ($mode === 'official' && $kwNode !== []);
+        $reason = $available ? null : ($mode === 'official' ? 'no_applied_mapping' : (! $tagsReady ? 'canonical_tags_unavailable' : 'no_tag_mapping'));
 
         return $base + [
             'available' => $available,
@@ -776,6 +821,9 @@ final class FoundationReviewModel
                 'keywords_considered' => count($allKw),
                 'keywords_reaching_catalog_topic' => $mappedAny,
                 'keywords_with_audit_catalog_topic' => $mappedDirect,
+                'keywords_catalog_topic_unspecified' => $unspecified,
+                'active_catalog_topics_without_keyword' => $topicsWithoutKeyword,
+                'mapping_source' => $mode === 'official' ? 'applied_skill_mapping+applied_tags' : 'survey_proposal',
                 'tags_without_catalog_topic' => count($noCatalog),
                 'active_catalog_topics_without_any_tag' => $topicsWithoutTags,
                 'node_tag_mismatch' => $mismatch,

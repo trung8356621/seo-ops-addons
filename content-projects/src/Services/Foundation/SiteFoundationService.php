@@ -954,6 +954,8 @@ final class SiteFoundationService
         $remaining = (int) $db->table('seo_foundation_ledger')->where('run_ref', $runRef)->where('state', 'approved')->count();
         if ($remaining === 0) {
             $counts['range_tags_mapped'] = $this->applyEvaluatedRangeTags($siteId, $runRef);
+            // KF V6 / K18: the Audit's Skill Mapping (Node + nullable Catalog Topic) becomes official here, independent of Tags.
+            $counts['skill_mapping'] = app(FoundationSkillMappingService::class)->apply($siteId, $runRef, $actorId);
         }
         $verify = $remaining === 0 ? $this->verify($siteId, $runRef, $actorId) : null;
 
@@ -1102,9 +1104,12 @@ final class SiteFoundationService
         $notExcluded = array_values(array_filter($quarantined, static fn ($id) => ! isset($excluded[$id])));
         $checks['quarantine_recorded'] = $missing === [];
         $checks['clean_scope_verified'] = $notExcluded === [];
+        // KF V6: every decided Skill Mapping of the run is the official value; every official Catalog Topic is in its Node.
+        $skillMapping = app(FoundationSkillMappingService::class)->verify($siteId, $runRef);
+        $checks['skill_mapping_recorded'] = $skillMapping['ok'];
         $stats = $this->scope->stats($siteId);
         $ok = ! in_array(false, $checks, true);
-        $report = ['checked_at' => now()->toIso8601String(), 'checks' => $checks, 'missing_quarantine' => array_slice($missing, 0, 50), 'scope' => $stats];
+        $report = ['checked_at' => now()->toIso8601String(), 'checks' => $checks, 'missing_quarantine' => array_slice($missing, 0, 50), 'skill_mapping' => $skillMapping, 'scope' => $stats];
         if ($ok) {
             $report['accepted_marked'] = $this->markVerifiedSnapshot($siteId, $runRef);
         }
@@ -2146,11 +2151,13 @@ final class SiteFoundationService
             }
         }
         $merged = $this->acceptance()->markAccepted($siteId, $ready, $runRef);
+        // KF V6: merged Keywords get their official Skill Mapping now (they were held out at Apply as Pending).
+        $skillMapping = $ready !== [] ? app(FoundationSkillMappingService::class)->apply($siteId, $runRef, $actorId, $ready) : null;
         $report = json_decode((string) $db->table('seo_site_foundations')->where('site_id', $siteId)->value('apply_report'), true) ?: [];
         $report['pending_merges'] = array_slice(array_merge($report['pending_merges'] ?? [], [['at' => now()->toIso8601String(), 'by' => $actorId, 'run_ref' => $runRef, 'merged' => $merged, 'waiting' => $waiting]]), -20);
         $db->table('seo_site_foundations')->where('site_id', $siteId)->update(['apply_report' => json_encode($report, JSON_UNESCAPED_UNICODE), 'updated_at' => now()]);
 
-        return ['run_ref' => $runRef, 'merged' => $merged, 'waiting' => $waiting, 'coverage' => $this->coverage($siteId, $runRef)];
+        return ['run_ref' => $runRef, 'merged' => $merged, 'waiting' => $waiting, 'skill_mapping' => $skillMapping, 'coverage' => $this->coverage($siteId, $runRef)];
     }
 
     private function assertReady(): void

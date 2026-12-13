@@ -2147,6 +2147,16 @@ final class NativeManagerFoundationWorkflowTest extends TestCase
         self::assertTrue($m['industry_coverage']['available']);
         self::assertGreaterThan(0, $m['industry_coverage']['numerator']);
         self::assertSame(36, $m['skill_coverage']['official']['denominator']);
+        // KF V6 compatibility: a V5.2 run gets its official Skill Node at Apply, never a Catalog Topic (it had none);
+        // the Tag path still places its Keywords and Verify accepts the run.
+        $official = app(\Omnichannel\Addons\ContentProjects\Services\Foundation\FoundationSkillMappingService::class)->current(self::SITE);
+        self::assertNotEmpty($official);
+        self::assertSame([null], array_values(array_unique(array_map(static fn ($v) => $v['catalog_topic_id'] ?? null, $official))));
+        self::assertGreaterThan(0, count(array_filter($official, static fn ($v) => $v['skill_node_id'] !== null)));
+        self::assertSame(0, $off['data_quality']['keywords_with_audit_catalog_topic']);
+        $v = $this->api($key)->postJson($this->url('foundation', 'verify'), ['site_id' => self::SITE, 'run_ref' => $run])->assertOk()->json();
+        self::assertTrue($v['checks']['skill_mapping_recorded']);
+        self::assertSame(0, $v['skill_mapping']['with_catalog_topic']);
     }
 
     // ---------------------------------------------------------------- kf-survey.v6 Semantic-assisted Group Audit
@@ -2247,5 +2257,202 @@ final class NativeManagerFoundationWorkflowTest extends TestCase
         self::assertSame([0, 0], [$topics['t_mat']['keywords'], $topics['t_mat']['audit_keywords']], 'no Website Tag / guess fills Coverage');
         self::assertSame(1, $st['data_quality']['keywords_with_audit_catalog_topic']);
         self::assertSame([1, 2], [$st['nodes'][0]['coverage']['numerator'], $st['nodes'][0]['coverage']['denominator']]);
+    }
+    // ---------------------------------------------------------------- KF V6 offline end-to-end (Desktop fixture → official Skill Map)
+
+    /**
+     * Candidate Groups → Group Audit → Expand (Desktop half, shared fixture kf-v6-e2e-expanded-1168.json, sha256 pinned
+     * on both sides) → Ledger → Review → Apply → Verify → Actual Skill Map, on the 1168 Keywords of the site-2 snapshot.
+     * No Provider, no Semantic call. The Keywords carry no Canonical Tag: the official map stands on the Audit mapping alone.
+     */
+    public function test_kf_v6_e2e_1168_keywords_ledger_review_apply_verify_official_skill_map(): void
+    {
+        $raw = (string) file_get_contents(dirname(__DIR__).'/Fixtures/kf-v6-e2e-expanded-1168.json');
+        self::assertSame('ba873abdec4cfa49a2073070eec3c24f670c3cf7c7136f6b7379073728dfc4c2', hash('sha256', $raw), 'same fixture as the Desktop half');
+        $fx = json_decode($raw, true);
+        $db = DB::connection('omi_seo_ai');
+        $this->bootRangeTags();
+        \App\Models\Site::query()->find(self::SITE)->metas()->updateOrCreate(['meta_key' => 'seo_industry_context_key'], ['meta_value' => 'bags']);
+        $svc = app(\Omnichannel\Addons\ContentProjects\Services\Foundation\IndustrySkillCatalogService::class);
+        $draft = $svc->saveDraft('bags', (int) $this->owner->id, ['schema_version' => \Omnichannel\Addons\ContentProjects\Services\Foundation\IndustrySkillCatalogSchema::VERSION, 'synthesis_mode' => 'semantic',
+            'nodes' => array_map(static fn (array $n): array => ['id' => $n['id'], 'name' => $n['name'], 'topics' => array_map(static fn (array $t): array => ['id' => $t['id'], 'name' => $t['name'], 'ideas' => [['id' => 'i_'.$t['id'], 'name' => 'Ý tưởng '.$t['name']]]], $n['topics'])], $fx['catalog']['nodes'])],
+            $this->owner->id, ['generator' => 'native_semantic', 'synthesis_mode' => 'semantic']);
+        $svc->activate('bags', (int) $draft['catalog_revision'], (int) $this->owner->id, $this->owner->id);
+        $topicNode = [];
+        foreach ($fx['catalog']['nodes'] as $n) {
+            foreach ($n['topics'] as $t) {
+                $topicNode[$t['id']] = $n['id'];
+            }
+        }
+
+        // Inventory: the 1168 snapshot Keywords (new ids, same order); 719 already in a Website Topic.
+        $newId = [];
+        $withTopic = [];
+        foreach ($fx['keywords'] as $k) {
+            $newId[$k['ref']] = $this->keyword('kf v6 '.$k['ref']);
+            if ($k['topic'] !== null) {
+                $withTopic[] = $newId[$k['ref']];
+            }
+        }
+        $current = $this->topic('Website Topic hiện có', $withTopic);
+        $proposed = $this->topic('Balo mầm non', []);
+        $key = $this->desktopKey($this->manager);
+        $this->confirmOrientations($key);
+        // Tags readiness (B2) only: one Tag per Topic. No Keyword is ever mapped to a Tag in this run.
+        $lines = [['label' => 'Nhãn website hiện có', 'topics' => ['site:'.self::SITE.':topic:'.$current]], ['label' => 'Nhãn balo mầm non', 'topics' => ['site:'.self::SITE.':topic:'.$proposed]]];
+        foreach (array_keys($topicNode) as $i => $ct) {
+            $lines[] = ['label' => 'Nhãn catalog '.$i, 'topics' => ['catalog:'.$ct]];
+        }
+        $this->api($key)->postJson($this->url('foundation', 'tags-save'), ['site_id' => self::SITE, 'lines' => $lines])->assertOk();
+        $start = $this->api($key)->postJson($this->url('foundation', 'start'), ['site_id' => self::SITE, 'survey_prompt' => 'kf-survey.v6']);
+        self::assertSame(200, $start->status(), (string) $start->getContent());
+        $run = (string) $start->json('run_ref');
+        self::assertSame(1168, (int) $db->table('seo_foundation_ledger')->where('run_ref', $run)->count(), 'snapshot = 1168 queued rows');
+
+        // Sync: the Desktop records, batch by batch, exactly as the sync worker posts them.
+        $items = array_map(function (array $it) use ($newId, $proposed): array {
+            $it['ref'] = 'keyword:'.$newId[$it['ref']];
+            if (($it['topic_ref'] ?? null) === 'topic:31') {
+                $it['topic_ref'] = 'topic:'.$proposed;
+            }
+            unset($it['skill_mapping']['evidence']);
+            unset($it['quality_tags']); // harness has no Keyword Quality tables (keyword_quality_unavailable); not a V6 concern
+
+            return $it;
+        }, $fx['items']);
+        $rejected = 0;
+        foreach (array_chunk($items, 50) as $i => $chunk) {
+            $rejected += (int) ($this->api($key)->postJson($this->url('foundation', 'propose'), ['site_id' => self::SITE, 'run_ref' => $run, 'items' => $chunk, 'meta' => ['auto_retrieve' => true, 'batch_no' => $i + 1]])->assertOk()->json('counts.catalog_topic_rejected') ?? 0);
+        }
+        self::assertSame(0, $rejected, 'every Audit Catalog Topic belongs to its Node');
+        $ledger = $db->table('seo_foundation_ledger')->where('run_ref', $run)->get(['id', 'keyword_id', 'state', 'decision', 'proposal']);
+        self::assertSame(1168, $ledger->count());
+        self::assertSame(1168, $ledger->pluck('keyword_id')->unique()->count(), 'no duplicate record');
+        self::assertSame(0, $ledger->where('state', 'queued')->count(), 'every Keyword evaluated');
+        $prop = [];
+        foreach ($ledger as $r) {
+            $prop[(int) $r->keyword_id] = json_decode((string) $r->proposal, true) ?: [];
+        }
+        $src = ['group' => 0, 'exception' => 0, 'single' => 0];
+        foreach ($prop as $p) {
+            $src[$p['mapping_source']]++;
+        }
+        self::assertSame([$fx['summary']['group'], $fx['summary']['exception'], $fx['summary']['single']], [$src['group'], $src['exception'], $src['single']]);
+        self::assertSame($fx['summary']['quarantine'], $ledger->where('decision', 'quarantine')->count());
+
+        // Review: approve quarantine + Topic proposals; resolve Nghi vấn (assign / keep / quarantine).
+        $this->api($key)->postJson($this->url('foundation', 'decide'), ['site_id' => self::SITE, 'run_ref' => $run, 'category' => 'quarantine', 'approve' => true])->assertOk();
+        $this->api($key)->postJson($this->url('foundation', 'decide'), ['site_id' => self::SITE, 'run_ref' => $run, 'category' => 'topic', 'approve' => true])->assertOk();
+        $doubts = $ledger->filter(fn ($r) => is_array($prop[(int) $r->keyword_id]['doubt'] ?? null))->values();
+        self::assertSame($fx['summary']['doubt'], $doubts->count());
+        $firstNode = $fx['catalog']['nodes'][0]['id'];
+        $assign = $doubts->slice(0, 20)->pluck('id')->all();
+        $keep = $doubts->slice(20, 10)->pluck('id')->all();
+        $quar = $doubts->slice(30)->pluck('id')->all();
+        $resolve = fn (array $ids, string $action, ?string $node = null) => $this->api($key)->postJson($this->url('foundation', 'doubt-resolve'), ['site_id' => self::SITE, 'run_ref' => $run, 'ledger_ids' => $ids, 'action' => $action] + ($node ? ['skill_node_id' => $node] : []))->assertOk();
+        $resolve($assign, 'assign', $firstNode);
+        $resolve($keep, 'keep');
+        $resolve($quar, 'quarantine');
+
+        // Preview (before Apply) already shows the direct V6 Catalog Topic mapping.
+        $preview = $this->api($key)->getJson($this->url('foundation', 'review-structure', ['site_id' => self::SITE, 'run_ref' => $run]))->assertOk()->json();
+        self::assertTrue($preview['available']);
+        self::assertSame($fx['summary']['matched_with_catalog_topic'], $preview['data_quality']['keywords_with_audit_catalog_topic'], 'every Audit Catalog Topic placed directly, no Tag needed');
+
+        // Apply (chunked) → Verify.
+        $official0 = $this->api($key)->getJson($this->url('foundation', 'review-structure', ['site_id' => self::SITE, 'mode' => 'official']))->assertOk()->json();
+        self::assertFalse($official0['available'], 'nothing official before Apply');
+        for ($i = 0; $i < 30; $i++) {
+            $a = $this->api($key)->postJson($this->url('foundation', 'apply'), ['site_id' => self::SITE, 'run_ref' => $run])->assertOk()->json();
+            if ((int) $a['remaining'] === 0) {
+                break;
+            }
+        }
+        self::assertSame(0, (int) $a['remaining']);
+        self::assertTrue($a['verification']['ok'], json_encode($a['verification']['checks'] ?? null));
+        self::assertTrue($a['verification']['checks']['skill_mapping_recorded']);
+        $sm = $a['counts']['skill_mapping'];
+
+        // Expected official mapping, computed independently from the fixture + Review decisions.
+        $doubtNode = [];
+        foreach ($assign as $lid) {
+            $doubtNode[(int) $ledger->firstWhere('id', $lid)->keyword_id] = $firstNode;
+        }
+        $keptDoubt = array_fill_keys(array_map(fn ($lid) => (int) $ledger->firstWhere('id', $lid)->keyword_id, $keep), true);
+        $quarDoubt = array_fill_keys(array_map(fn ($lid) => (int) $ledger->firstWhere('id', $lid)->keyword_id, $quar), true);
+        $expected = [];
+        foreach ($prop as $kid => $p) {
+            if (($ledger->firstWhere('keyword_id', $kid)->decision) === 'quarantine' || isset($quarDoubt[$kid])) {
+                continue;
+            }
+            $m = $p['skill_mapping'];
+            if (isset($doubtNode[$kid])) {
+                $expected[$kid] = ['node' => $doubtNode[$kid], 'ct' => null];
+            } elseif (isset($keptDoubt[$kid])) {
+                $expected[$kid] = ['node' => null, 'ct' => null];
+            } else {
+                $expected[$kid] = ['node' => $m['skill_node_id'] ?? null, 'ct' => $m['catalog_topic_id'] ?? null];
+            }
+        }
+        $officialRows = app(\Omnichannel\Addons\ContentProjects\Services\Foundation\FoundationSkillMappingService::class)->current(self::SITE);
+        self::assertSame(count($expected), count($officialRows), 'one official Skill Mapping per kept Keyword, none for quarantine');
+        foreach ($expected as $kid => $e) {
+            self::assertSame([$e['node'], $e['ct']], [$officialRows[$kid]['skill_node_id'] ?? null, $officialRows[$kid]['catalog_topic_id'] ?? null], 'keyword '.$kid);
+            if ($e['ct'] !== null) {
+                self::assertSame($topicNode[$e['ct']], $e['node'], 'Catalog Topic inside its Node');
+            }
+        }
+        $withCt = count(array_filter($expected, static fn ($e) => $e['ct'] !== null));
+        $unspecified = count(array_filter($expected, static fn ($e) => $e['node'] !== null && $e['ct'] === null));
+        self::assertSame([$withCt, $unspecified], [$sm['with_catalog_topic'], $sm['catalog_topic_unspecified']]);
+        self::assertSame($fx['summary']['matched_with_catalog_topic'], $withCt, 'quarantine / doubt rows never carried a Catalog Topic');
+
+        // Actual Skill Map (official): reads the applied mapping only — no Keyword ↔ Tag relation exists, no Idea used.
+        self::assertSame(0, (int) $db->table('seo_keyword_range_tags')->count());
+        $official = $this->api($key)->getJson($this->url('foundation', 'review-structure', ['site_id' => self::SITE, 'mode' => 'official']))->assertOk()->json();
+        self::assertTrue($official['available']);
+        self::assertSame('applied_skill_mapping+applied_tags', $official['data_quality']['mapping_source']);
+        self::assertSame($withCt, $official['data_quality']['keywords_with_audit_catalog_topic']);
+        self::assertSame($unspecified, $official['data_quality']['keywords_catalog_topic_unspecified']);
+        $perTopic = [];
+        foreach ($expected as $e) {
+            if ($e['ct'] !== null) {
+                $perTopic[$e['ct']] = ($perTopic[$e['ct']] ?? 0) + 1;
+            }
+        }
+        $emptyTopics = 0;
+        foreach ($official['nodes'] as $n) {
+            $nodeUnspecified = count(array_filter($expected, static fn ($e) => $e['node'] === $n['node_id'] && $e['ct'] === null));
+            self::assertSame($nodeUnspecified, $n['catalog_topic_unspecified']['keywords'], 'Catalog Topic chưa xác định — '.$n['node_id']);
+            $covered = 0;
+            foreach ($n['catalog_topics'] as $ct) {
+                $want = $perTopic[$ct['catalog_topic_id']] ?? 0;
+                self::assertSame([$want, $want, $want > 0], [$ct['keywords'], $ct['audit_keywords'], $ct['has_keywords']], $ct['catalog_topic_id']);
+                self::assertSame($want, $ct['direct']['keywords']);
+                $covered += $want > 0 ? 1 : 0;
+                $emptyTopics += $want === 0 ? 1 : 0;
+            }
+            self::assertSame($covered, $n['coverage']['numerator']);
+        }
+        self::assertSame($emptyTopics, $official['data_quality']['active_catalog_topics_without_keyword'], 'Catalog Topic chưa có Keyword ≠ Catalog Topic chưa xác định');
+        $otherExpected = count(array_filter($prop, static fn ($p) => ($p['skill_mapping']['classification'] ?? null) === 'other'));
+        self::assertSame($otherExpected, $official['buckets']['other']['keywords']);
+
+        // Integrity at the end of the workflow: every snapshot Keyword accounted for exactly once.
+        $quarantined = (int) $db->table('seo_content_quarantines')->where('site_id', self::SITE)->where('object_type', 'keyword')->whereIn('object_id', array_values($newId))->count();
+        self::assertSame(1168, count($officialRows) + $quarantined);
+        self::assertSame(0, (int) $db->table('seo_foundation_ledger')->where('run_ref', $run)->whereIn('state', ['queued', 'approved', 'failed', 'stale'])->count());
+        self::assertSame(count($withTopic), (int) $db->table('seo_topic_keywords')->where('topic_id', $current)->count(), 'existing Website Topics untouched (K19)');
+
+        // Idempotent re-Apply; Verify detects a tampered official Catalog Topic.
+        $again = $this->api($key)->postJson($this->url('foundation', 'apply'), ['site_id' => self::SITE, 'run_ref' => $run])->assertOk()->json('counts.skill_mapping');
+        self::assertSame([0, count($expected)], [$again['written'], $again['unchanged']]);
+        $victim = array_key_first(array_filter($expected, static fn ($e) => $e['ct'] !== null));
+        $wrong = array_values(array_filter(array_keys($topicNode), fn ($t) => $topicNode[$t] !== $expected[$victim]['node']))[0];
+        $db->table('seo_object_assessments')->where('object_id', $victim)->where('field', 'skill_mapping')->whereNull('superseded_at')
+            ->update(['value' => json_encode(['classification' => 'matched', 'skill_node_id' => $expected[$victim]['node'], 'catalog_topic_id' => $wrong, 'industry_zone' => 'core'])]);
+        $v = $this->api($key)->postJson($this->url('foundation', 'verify'), ['site_id' => self::SITE, 'run_ref' => $run])->assertOk()->json();
+        self::assertFalse($v['checks']['skill_mapping_recorded']);
+        self::assertSame([1, 1], [$v['skill_mapping']['mismatch'], $v['skill_mapping']['catalog_topic_not_in_node']]);
     }
 }
