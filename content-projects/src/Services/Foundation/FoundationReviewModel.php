@@ -365,7 +365,7 @@ final class FoundationReviewModel
             $assign = $this->validateAssignment($siteId, $nodeId, $tagIds);
         }
         $db = DB::connection(self::C);
-        $rows = $db->table('seo_foundation_ledger')->where('run_ref', $runRef)->where('site_id', $siteId)->whereIn('id', $ledgerIds)->get(['id', 'state', 'decision', 'proposal']);
+        $rows = $db->table('seo_foundation_ledger')->where('run_ref', $runRef)->where('site_id', $siteId)->whereIn('id', $ledgerIds)->get(['id', 'keyword_id', 'state', 'decision', 'proposal']);
         $changed = 0;
         $skipped = [];
         foreach ($rows as $r) {
@@ -425,8 +425,12 @@ final class FoundationReviewModel
             $skipped[] = ['ledger_id' => (int) $missing, 'reason' => 'not_in_run'];
         }
         $this->forget();
+        // A changed Nghi vấn decision withdraws the official mapping this run wrote from the previous decision; the new
+        // decision becomes official at the next Apply (manual mappings kept).
+        $withdrawn = $changed > 0 ? app(FoundationSkillMappingService::class)->withdrawStale($siteId, $runRef, false,
+            $rows->pluck('keyword_id')->map(static fn ($v): int => (int) $v)->all()) : null;
 
-        return ['run_ref' => $runRef, 'action' => $action, 'changed' => $changed, 'skipped' => $skipped];
+        return ['run_ref' => $runRef, 'action' => $action, 'changed' => $changed, 'skipped' => $skipped, 'mappings_withdrawn' => $withdrawn];
     }
 
     /**

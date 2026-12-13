@@ -26,8 +26,8 @@ final class FoundationSkillMappingService
 {
     public const FIELD = 'skill_mapping';
 
-    /** Rows whose Skill Mapping is final for this run (same set as the Canonical Tag mapping at Apply). */
-    private const DECIDED_STATES = ['evaluated', 'proposed', 'rejected', 'applied'];
+    /** Rows whose Skill Mapping is final for this run (Canonical Tag mapping set at Apply + approved rows waiting for it). */
+    private const DECIDED_STATES = ['evaluated', 'proposed', 'approved', 'rejected', 'applied'];
 
     private const C = 'omi_seo_ai';
 
@@ -53,14 +53,14 @@ final class FoundationSkillMappingService
         $dropped = 0;
         foreach ($q->orderBy('id')->get(['keyword_id', 'proposal', 'decision']) as $r) {
             $p = json_decode((string) $r->proposal, true) ?: [];
-            if (! is_array($p['skill_mapping'] ?? null)) {
-                continue; // runs without a Skill Mapping proposal (legacy) write nothing
+            if (! is_array($p['skill_mapping'] ?? null) && ! is_array($p['doubt']['resolution'] ?? null)) {
+                continue; // legacy rows without any Skill Mapping write nothing; a Manager-resolved Nghi vấn always counts
             }
             $eff = FoundationReviewModel::effective($p, $r->decision !== null ? (string) $r->decision : null);
             if ($eff['doubt_open'] || $eff['quarantine']) {
                 continue;
             }
-            $sm = $p['skill_mapping'];
+            $sm = is_array($p['skill_mapping'] ?? null) ? $p['skill_mapping'] : [];
             $ct = $eff['catalog_topic'];
             if ($ct !== null && ($topicNode === null || ($topicNode[$ct] ?? null) !== $eff['node'])) {
                 $ct = null;
@@ -100,6 +100,102 @@ final class FoundationSkillMappingService
             }
             if ($value['skill_node_id'] !== null) {
                 $out[$value['catalog_topic_id'] !== null ? 'with_catalog_topic' : 'catalog_topic_unspecified']++;
+            }
+        }
+
+        return $out;
+    }
+
+    /**
+     * Withdraws workflow-created mappings that the run no longer supports (Reopen Review, a Nghi vấn reopened or
+     * re-decided, a quarantine): the Skill Mapping assessment (source = workflow, plan_ref foundation:*) is superseded and
+     * the Keyword ↔ Tag relation (source = audit) is deleted. A manual Skill Mapping of the Manager (source manual) and
+     * Tag relations of any other source are never touched. Pending Keywords of the run (waiting for Merge) are left
+     * alone.
+     *
+     * $otherRuns = false: only mappings written by THIS run (safe at any time, also before Apply).
+     * $otherRuns = true (end of Apply): the completed run is the authority for its Keywords — earlier runs' workflow
+     * mappings that it does not confirm are withdrawn too.
+     *
+     * @param  list<int>|null  $keywordIds  restrict to these Keywords (e.g. the rows a doubt-resolve changed)
+     * @return array{skill_mapping_withdrawn: int, tag_mappings_withdrawn: int}
+     */
+    public function withdrawStale(int $siteId, string $runRef, bool $otherRuns = false, ?array $keywordIds = null): array
+    {
+        $out = ['skill_mapping_withdrawn' => 0, 'tag_mappings_withdrawn' => 0];
+        $db = DB::connection(self::C);
+        $runQ = $db->table('seo_foundation_ledger')->where('run_ref', $runRef)->where('site_id', $siteId);
+        if ($keywordIds !== null) {
+            $runQ->whereIn('keyword_id', $keywordIds === [] ? [0] : $keywordIds);
+        }
+        $runIds = $runQ->pluck('keyword_id')->map(static fn ($v): int => (int) $v)->all();
+        if ($runIds === []) {
+            return $out;
+        }
+        if (app(SiteFoundationService::class)->separatesPending($siteId, $runRef)) {
+            $accepted = app(FoundationAcceptanceService::class)->acceptedIds($siteId, $runIds);
+            $runIds = array_values(array_filter($runIds, static fn (int $id): bool => isset($accepted[$id])));
+        }
+        $expected = $this->expected($siteId, $runRef, $runIds)['values'];
+        $expectedTags = $this->expectedTags($siteId, $runRef, $runIds);
+        $now = now();
+        foreach (array_chunk($runIds, 1000) as $chunk) {
+            if (PlanV2AssessmentService::ready()) {
+                $q = $db->table('seo_object_assessments')->where('site_id', $siteId)->where('object_type', 'keyword')->whereIn('object_id', $chunk)
+                    ->where('field', self::FIELD)->whereNull('superseded_at')->where('source', PlanV2AssessmentService::SOURCE_PLAN);
+                $otherRuns ? $q->where('plan_ref', 'like', 'foundation:%') : $q->where('plan_ref', 'foundation:'.$runRef);
+                $stale = [];
+                foreach ($q->get(['id', 'object_id', 'value']) as $row) {
+                    $want = $expected[(int) $row->object_id] ?? null;
+                    if ($want === null || json_decode((string) $row->value, true) !== $want) {
+                        $stale[] = (int) $row->id;
+                    }
+                }
+                if ($stale !== []) {
+                    $out['skill_mapping_withdrawn'] += $db->table('seo_object_assessments')->whereIn('id', $stale)->update(['superseded_at' => $now, 'updated_at' => $now]);
+                }
+            }
+            if (RangeTagService::ready()) {
+                $q = $db->table('seo_keyword_range_tags')->where('site_id', $siteId)->whereIn('keyword_id', $chunk)->where('source', RangeTagService::SOURCE_AUDIT);
+                if (! $otherRuns) {
+                    $q->where('run_ref', $runRef);
+                }
+                $stale = [];
+                foreach ($q->get(['id', 'keyword_id', 'tag_id']) as $row) {
+                    if (! isset($expectedTags[(int) $row->keyword_id][(int) $row->tag_id])) {
+                        $stale[] = (int) $row->id;
+                    }
+                }
+                if ($stale !== []) {
+                    $out['tag_mappings_withdrawn'] += $db->table('seo_keyword_range_tags')->whereIn('id', $stale)->delete();
+                }
+            }
+        }
+
+        return $out;
+    }
+
+    /**
+     * Tags the run supports per Keyword: `range_tag_ids` of decided keep rows (Manager doubt resolution included),
+     * the same set Apply maps; an open Nghi vấn and quarantine support none.
+     *
+     * @param  list<int>  $keywordIds
+     * @return array<int, array<int, true>>
+     */
+    private function expectedTags(int $siteId, string $runRef, array $keywordIds): array
+    {
+        $out = [];
+        foreach (array_chunk($keywordIds, 1000) as $chunk) {
+            foreach (DB::connection(self::C)->table('seo_foundation_ledger')->where('run_ref', $runRef)->where('site_id', $siteId)->whereIn('keyword_id', $chunk)
+                ->whereIn('state', self::DECIDED_STATES)->where('decision', 'keep')->whereNotNull('proposal')->get(['keyword_id', 'proposal', 'decision']) as $r) {
+                $p = json_decode((string) $r->proposal, true) ?: [];
+                $eff = FoundationReviewModel::effective($p, (string) $r->decision);
+                if ($eff['doubt_open'] || $eff['quarantine']) {
+                    continue;
+                }
+                foreach ($eff['tags'] as $tid) {
+                    $out[(int) $r->keyword_id][$tid] = true;
+                }
             }
         }
 

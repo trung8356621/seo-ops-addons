@@ -2271,6 +2271,10 @@ final class NativeManagerFoundationWorkflowTest extends TestCase
         self::assertSame('ba873abdec4cfa49a2073070eec3c24f670c3cf7c7136f6b7379073728dfc4c2', hash('sha256', $raw), 'same fixture as the Desktop half');
         $fx = json_decode($raw, true);
         $db = DB::connection('omi_seo_ai');
+        // Keyword Quality schema (quarantine rows carry quality_tags): same migration as production.
+        if (! Schema::connection('omi_seo_ai')->hasTable('seo_keyword_quality_tags')) {
+            (require __DIR__.'/../../../search-intelligence/database/migrations/2026_10_15_120000_create_seo_keyword_quality_tables.php')->up();
+        }
         $this->bootRangeTags();
         \App\Models\Site::query()->find(self::SITE)->metas()->updateOrCreate(['meta_key' => 'seo_industry_context_key'], ['meta_value' => 'bags']);
         $svc = app(\Omnichannel\Addons\ContentProjects\Services\Foundation\IndustrySkillCatalogService::class);
@@ -2289,7 +2293,7 @@ final class NativeManagerFoundationWorkflowTest extends TestCase
         $newId = [];
         $withTopic = [];
         foreach ($fx['keywords'] as $k) {
-            $newId[$k['ref']] = $this->keyword('kf v6 '.$k['ref']);
+            $newId[$k['ref']] = $this->keyword('kf v6 '.$k['ref'], 10); // site meta ⇒ the Keyword belongs to the website (Keyword Quality)
             if ($k['topic'] !== null) {
                 $withTopic[] = $newId[$k['ref']];
             }
@@ -2316,7 +2320,6 @@ final class NativeManagerFoundationWorkflowTest extends TestCase
                 $it['topic_ref'] = 'topic:'.$proposed;
             }
             unset($it['skill_mapping']['evidence']);
-            unset($it['quality_tags']); // harness has no Keyword Quality tables (keyword_quality_unavailable); not a V6 concern
 
             return $it;
         }, $fx['items']);
@@ -2438,6 +2441,16 @@ final class NativeManagerFoundationWorkflowTest extends TestCase
         $otherExpected = count(array_filter($prop, static fn ($p) => ($p['skill_mapping']['classification'] ?? null) === 'other'));
         self::assertSame($otherExpected, $official['buckets']['other']['keywords']);
 
+        // Quality Tags of the quarantine proposals became official with the quarantine (nothing dropped from the fixture).
+        $withQuality = array_values(array_filter($items, static fn ($it) => ($it['decision'] ?? 'keep') === 'quarantine' && ! empty($it['quality_tags'])));
+        self::assertNotEmpty($withQuality);
+        foreach ($withQuality as $it) {
+            $kid = (int) substr($it['ref'], 8);
+            $codes = $db->table('seo_keyword_quality_tags')->where('site_id', self::SITE)->where('keyword_id', $kid)->pluck('code')->all();
+            self::assertEqualsCanonicalizing($it['quality_tags'], $codes, $it['ref']);
+        }
+        self::assertSame(count($withQuality), (int) $db->table('seo_keyword_quality_tags')->where('site_id', self::SITE)->distinct()->count('keyword_id'), 'no Quality Tag on any other Keyword');
+
         // Integrity at the end of the workflow: every snapshot Keyword accounted for exactly once.
         $quarantined = (int) $db->table('seo_content_quarantines')->where('site_id', self::SITE)->where('object_type', 'keyword')->whereIn('object_id', array_values($newId))->count();
         self::assertSame(1168, count($officialRows) + $quarantined);
@@ -2454,5 +2467,133 @@ final class NativeManagerFoundationWorkflowTest extends TestCase
         $v = $this->api($key)->postJson($this->url('foundation', 'verify'), ['site_id' => self::SITE, 'run_ref' => $run])->assertOk()->json();
         self::assertFalse($v['checks']['skill_mapping_recorded']);
         self::assertSame([1, 1], [$v['skill_mapping']['mismatch'], $v['skill_mapping']['catalog_topic_not_in_node']]);
+    }
+    // ---------------------------------------------------------------- KF V6 mapping withdrawal + Merge Pending
+
+    /**
+     * Changed decisions withdraw only the mappings the workflow wrote: a Nghi vấn reopened / re-decided, Reopen Review,
+     * and a later run that no longer confirms an earlier run's mapping. A manual Skill Mapping of the Manager and a Tag
+     * relation of another source are never touched.
+     */
+    public function test_kf_v6_changed_decisions_withdraw_workflow_mappings_and_keep_manual_ones(): void
+    {
+        $r = $this->bootV6Run(['balo a', 'balo b', 'balo c', 'balo d']);
+        [$a, $b, $c, $d] = array_values($r['ids']);
+        $may = ($r['tag'])('May balo mầm non');
+        $nylon = ($r['tag'])('Vải nylon');
+        $db = DB::connection('omi_seo_ai');
+        $key = $r['key'];
+        $run = $r['run'];
+        $sm = app(\Omnichannel\Addons\ContentProjects\Services\Foundation\FoundationSkillMappingService::class);
+        $keep = static fn (int $id, string $ct, array $tags = []): array => ['ref' => 'keyword:'.$id, 'decision' => 'keep', 'industry_zone' => 'core', 'skill_node_id' => 'node_1', 'catalog_topic_id' => $ct] + ($tags ? ['tag_ids' => $tags] : []);
+        $doubt = static fn (int $id): array => ['ref' => 'keyword:'.$id, 'decision' => 'keep', 'doubt' => true, 'doubt_reason' => 'multiple_nodes'];
+        $this->api($key)->postJson($this->url('foundation', 'propose'), ['site_id' => self::SITE, 'run_ref' => $run, 'meta' => ['auto_retrieve' => true, 'batch_no' => 1], 'items' => [
+            $keep($a, 't_use', [$may]), $doubt($b), $keep($c, 't_mat'), $keep($d, 't_use', [$may]),
+        ]])->assertOk();
+        // Manager's own mappings, written before Apply: manual Skill Mapping (c) and a Tag relation of another source (c).
+        $manual = ['classification' => 'matched', 'skill_node_id' => 'node_1', 'catalog_topic_id' => 't_use', 'industry_zone' => 'core'];
+        $db->table('seo_object_assessments')->insert(['site_id' => self::SITE, 'object_type' => 'keyword', 'object_id' => $c, 'field' => 'skill_mapping', 'value' => json_encode($manual),
+            'source' => 'manual', 'plan_ref' => null, 'created_at' => now(), 'updated_at' => now()]);
+        $db->table('seo_keyword_range_tags')->insert(['site_id' => self::SITE, 'keyword_id' => $c, 'tag_id' => $nylon, 'source' => 'review', 'run_ref' => $run, 'created_at' => now(), 'updated_at' => now()]);
+        $ledgerId = fn (int $kid): int => (int) $db->table('seo_foundation_ledger')->where('run_ref', $run)->where('keyword_id', $kid)->value('id');
+        $resolve = fn (string $action, array $extra = []) => $this->api($key)->postJson($this->url('foundation', 'doubt-resolve'), ['site_id' => self::SITE, 'run_ref' => $run, 'ledger_ids' => [$ledgerId($b)], 'action' => $action] + $extra)->assertOk()->json();
+        $resolve('assign', ['skill_node_id' => 'node_1', 'tag_ids' => [$nylon]]);
+        // System Topic proposals (Canonical Tag → Website Topic) are rejected: the Tag/Skill decision stays independent.
+        $this->api($key)->postJson($this->url('foundation', 'decide'), ['site_id' => self::SITE, 'run_ref' => $run, 'category' => 'topic', 'approve' => false])->assertOk();
+        $tagsOf = fn (int $kid): array => $db->table('seo_keyword_range_tags')->where('keyword_id', $kid)->orderBy('tag_id')->get(['tag_id', 'source'])->map(fn ($x) => $x->tag_id.':'.$x->source)->all();
+
+        $apply = $this->api($key)->postJson($this->url('foundation', 'apply'), ['site_id' => self::SITE, 'run_ref' => $run])->assertOk()->json();
+        self::assertTrue($apply['verification']['ok'], json_encode($apply['verification']['checks']));
+        self::assertSame(1, $apply['counts']['skill_mapping']['kept_manual']);
+        $off = $sm->current(self::SITE);
+        self::assertSame(['node_1', null], [$off[$b]['skill_node_id'], $off[$b]['catalog_topic_id']], 'resolved Nghi vấn: Node, no Catalog Topic');
+        self::assertSame($manual, $off[$c], 'manual mapping wins');
+        self::assertSame([$nylon.':audit'], $tagsOf($b));
+
+        // 1) The Manager reopens the Nghi vấn: the mapping written from the old decision is withdrawn at once.
+        $out = $resolve('reopen');
+        self::assertSame(['skill_mapping_withdrawn' => 1, 'tag_mappings_withdrawn' => 1], $out['mappings_withdrawn']);
+        $off = $sm->current(self::SITE);
+        self::assertArrayNotHasKey($b, $off);
+        self::assertSame([], $tagsOf($b));
+        self::assertSame(['t_use', $manual, 't_use'], [$off[$a]['catalog_topic_id'], $off[$c], $off[$d]['catalog_topic_id']], 'other Keywords untouched');
+        self::assertSame([$nylon.':review'], $tagsOf($c), 'Tag relation of another source kept');
+        $official = $this->api($key)->getJson($this->url('foundation', 'review-structure', ['site_id' => self::SITE, 'mode' => 'official']))->assertOk()->json();
+        $cts = array_column($official['nodes'][0]['catalog_topics'], null, 'catalog_topic_id');
+        self::assertSame([3, 1, 3], [$cts['t_use']['keywords'], $cts['t_mat']['keywords'], $official['nodes'][0]['keywords']], 'a, d (Audit) and c (manual) on t_use, c also on t_mat via its review-source Tag; b gone');
+        $v = $this->api($key)->postJson($this->url('foundation', 'verify'), ['site_id' => self::SITE, 'run_ref' => $run])->assertOk()->json();
+        self::assertTrue($v['checks']['skill_mapping_recorded'], 'open Nghi vấn expects no mapping');
+
+        // 2) Re-decided as Cách ly: nothing official for b after Apply.
+        $resolve('quarantine');
+        $this->api($key)->postJson($this->url('foundation', 'apply'), ['site_id' => self::SITE, 'run_ref' => $run])->assertOk();
+        self::assertArrayNotHasKey($b, $sm->current(self::SITE));
+        self::assertSame([], $tagsOf($b));
+
+        // 3) Reopen Review: workflow mappings the run no longer supports are withdrawn; supported + manual ones kept.
+        $db->table('seo_object_assessments')->insert(['site_id' => self::SITE, 'object_type' => 'keyword', 'object_id' => $b, 'field' => 'skill_mapping', 'value' => json_encode($manual + ['x' => 1]),
+            'source' => 'native_manager_plan', 'plan_ref' => 'foundation:'.$run, 'created_at' => now(), 'updated_at' => now()]); // stale value left by an earlier decision
+        $db->table('seo_keyword_range_tags')->insert(['site_id' => self::SITE, 'keyword_id' => $b, 'tag_id' => $may, 'source' => 'audit', 'run_ref' => $run, 'created_at' => now(), 'updated_at' => now()]);
+        $re = app(\Omnichannel\Addons\ContentProjects\Services\Foundation\SiteFoundationService::class)->reopenReview(self::SITE, 'kiểm tra', $this->manager->id, false);
+        self::assertSame(['skill_mapping_withdrawn' => 1, 'tag_mappings_withdrawn' => 1], $re['mappings_withdrawn']);
+        $off = $sm->current(self::SITE);
+        self::assertEqualsCanonicalizing([$a, $c, $d], array_keys($off));
+        self::assertSame($manual, $off[$c]);
+        self::assertSame([$may.':audit'], $tagsOf($a));
+
+        // 4) A later run that no longer confirms d (open Nghi vấn) withdraws run 1's mapping of d at its Apply.
+        $run2 = (string) $this->api($key)->postJson($this->url('foundation', 'start'), ['site_id' => self::SITE, 'restart' => true, 'survey_prompt' => 'kf-survey.v6'])->assertOk()->json('run_ref');
+        self::assertNotSame($run, $run2);
+        $this->api($key)->postJson($this->url('foundation', 'propose'), ['site_id' => self::SITE, 'run_ref' => $run2, 'meta' => ['auto_retrieve' => true, 'batch_no' => 1], 'items' => [
+            $keep($a, 't_use', [$may]), $keep($c, 't_mat'), $doubt($d),
+        ]])->assertOk();
+        $this->api($key)->postJson($this->url('foundation', 'decide'), ['site_id' => self::SITE, 'run_ref' => $run2, 'category' => 'topic', 'approve' => false])->assertOk();
+        $a2 = $this->api($key)->postJson($this->url('foundation', 'apply'), ['site_id' => self::SITE, 'run_ref' => $run2])->assertOk()->json();
+        self::assertSame(['skill_mapping_withdrawn' => 1, 'tag_mappings_withdrawn' => 1], $a2['counts']['mappings_withdrawn']);
+        $off = $sm->current(self::SITE);
+        self::assertEqualsCanonicalizing([$a, $c], array_keys($off));
+        self::assertSame('t_use', $off[$a]['catalog_topic_id'], 'a confirmed again: kept (unchanged, no rewrite)');
+        self::assertSame($manual, $off[$c], 'manual mapping survives a new run');
+        self::assertSame([], $tagsOf($d));
+        self::assertSame([$may.':audit'], $tagsOf($a));
+        self::assertSame([$nylon.':review'], $tagsOf($c));
+    }
+
+    /** Merge Pending: a Pending Keyword gets its official Skill Mapping only when merged; idempotent; undecided rows wait. */
+    public function test_kf_v6_merge_pending_writes_skill_mapping_only_for_merged_keywords(): void
+    {
+        $r = $this->bootV6Run(['balo cũ 1', 'balo cũ 2']);
+        [$k1, $k2] = array_values($r['ids']);
+        $key = $r['key'];
+        $keep = static fn (int $id, ?string $ct): array => ['ref' => 'keyword:'.$id, 'decision' => 'keep', 'industry_zone' => 'core', 'skill_node_id' => 'node_1', 'catalog_topic_id' => $ct];
+        $this->api($key)->postJson($this->url('foundation', 'propose'), ['site_id' => self::SITE, 'run_ref' => $r['run'], 'meta' => ['auto_retrieve' => true, 'batch_no' => 1], 'items' => [$keep($k1, 't_use'), $keep($k2, null)]])->assertOk();
+        $this->api($key)->postJson($this->url('foundation', 'apply'), ['site_id' => self::SITE, 'run_ref' => $r['run']])->assertJsonPath('verification.ok', true)->assertJsonPath('verification.accepted_marked', 2);
+        $sm = app(\Omnichannel\Addons\ContentProjects\Services\Foundation\FoundationSkillMappingService::class);
+        self::assertSame([$k1, $k2], array_keys($sm->current(self::SITE)));
+
+        $late = $this->keyword('balo mới');
+        $waiting = $this->keyword('balo chờ duyệt');
+        $prun = (string) $this->api($key)->postJson($this->url('foundation', 'start'), ['site_id' => self::SITE, 'scope' => 'pending', 'survey_prompt' => 'kf-survey.v6'])->assertOk()->json('run_ref');
+        $this->api($key)->postJson($this->url('foundation', 'propose'), ['site_id' => self::SITE, 'run_ref' => $prun, 'meta' => ['auto_retrieve' => true, 'batch_no' => 1], 'items' => [
+            $keep($late, 't_mat'), ['ref' => 'keyword:'.$waiting, 'decision' => 'quarantine', 'reason' => 'test'],
+        ]])->assertOk();
+        $this->api($key)->postJson($this->url('foundation', 'apply'), ['site_id' => self::SITE, 'run_ref' => $prun])->assertOk();
+        self::assertArrayNotHasKey($late, $sm->current(self::SITE), 'Pending stays out of the official mapping until merged');
+        $official = $this->api($key)->getJson($this->url('foundation', 'review-structure', ['site_id' => self::SITE, 'mode' => 'official']))->assertOk()->json();
+        self::assertSame(0, array_column($official['nodes'][0]['catalog_topics'], null, 'catalog_topic_id')['t_mat']['keywords']);
+
+        $svc = app(\Omnichannel\Addons\ContentProjects\Services\Foundation\SiteFoundationService::class);
+        $m = $svc->mergePending(self::SITE, $prun, $this->manager->id);
+        self::assertSame([1, 1], [$m['merged'], $m['waiting']]);
+        self::assertSame([1, 1], [$m['skill_mapping']['written'], $m['skill_mapping']['with_catalog_topic']]);
+        $off = $sm->current(self::SITE);
+        self::assertSame(['node_1', 't_mat'], [$off[$late]['skill_node_id'], $off[$late]['catalog_topic_id']]);
+        self::assertArrayNotHasKey($waiting, $off, 'undecided quarantine proposal waits, no mapping');
+        self::assertSame(['t_use', null], [$off[$k1]['catalog_topic_id'], $off[$k2]['catalog_topic_id']], 'official set untouched by the Pending run');
+        $again = $svc->mergePending(self::SITE, $prun, $this->manager->id);
+        self::assertSame([0, null], [$again['merged'], $again['skill_mapping']], 'merge is idempotent');
+        self::assertSame(1, (int) DB::connection('omi_seo_ai')->table('seo_object_assessments')->where('object_id', $late)->where('field', 'skill_mapping')->count(), 'no duplicate record');
+        $official = $this->api($key)->getJson($this->url('foundation', 'review-structure', ['site_id' => self::SITE, 'mode' => 'official']))->assertOk()->json();
+        self::assertSame(1, array_column($official['nodes'][0]['catalog_topics'], null, 'catalog_topic_id')['t_mat']['keywords'], 'merged Keyword now on the official map');
     }
 }

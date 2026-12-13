@@ -956,6 +956,9 @@ final class SiteFoundationService
             $counts['range_tags_mapped'] = $this->applyEvaluatedRangeTags($siteId, $runRef);
             // KF V6 / K18: the Audit's Skill Mapping (Node + nullable Catalog Topic) becomes official here, independent of Tags.
             $counts['skill_mapping'] = app(FoundationSkillMappingService::class)->apply($siteId, $runRef, $actorId);
+            // The completed run is the authority for its Keywords: workflow mappings it no longer supports are withdrawn
+            // (manual Skill Mapping and non-audit Tag relations kept).
+            $counts['mappings_withdrawn'] = app(FoundationSkillMappingService::class)->withdrawStale($siteId, $runRef, true);
         }
         $verify = $remaining === 0 ? $this->verify($siteId, $runRef, $actorId) : null;
 
@@ -1058,6 +1061,8 @@ final class SiteFoundationService
                 'apply_report' => json_encode($report, JSON_UNESCAPED_UNICODE), 'updated_at' => $now]);
         });
         $this->scope->forget($siteId);
+        // Manager decisions withdrawn ⇒ the mappings this run wrote on them are withdrawn too (manual mappings kept).
+        $out['mappings_withdrawn'] = app(FoundationSkillMappingService::class)->withdrawStale($siteId, $runRef);
         $out['accepted_unmarked'] = $this->acceptance()->unmarkAcceptedRun($siteId,
             $db->table('seo_foundation_ledger')->where('run_ref', $runRef)->pluck('keyword_id')->map(static fn ($v): int => (int) $v)->all(), $runRef);
 
