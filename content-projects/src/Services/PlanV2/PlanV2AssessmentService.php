@@ -20,7 +20,9 @@ final class PlanV2AssessmentService
         // V0.6 Keyword Foundation: approved Quality Tags (KeywordQualityCode set) and Strategy Direction ids.
         'quality_tags', 'strategy_directions',
         // KF V6 (D-KF-V6, K18): official Keyword Skill Mapping {classification, skill_node_id, catalog_topic_id, industry_zone}.
-        'skill_mapping'];
+        'skill_mapping',
+        // Keyword Foundation system exclusions. Not a Quality Tag and never Quarantine.
+        'system_tags'];
 
     public const SOURCE_PLAN = 'native_manager_plan';
 

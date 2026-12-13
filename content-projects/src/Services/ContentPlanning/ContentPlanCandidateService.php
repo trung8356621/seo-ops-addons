@@ -407,6 +407,7 @@ final class ContentPlanCandidateService
                 ->select('km.keyword_id')->where('km.meta_key', KeywordMetaKey::MainArticleId->value)->where('la.site_id', $siteId))
             ->whereNotIn('keywords.id', $db->table('keyword_meta')->select('keyword_id')->where('meta_key', KeywordMetaKey::SeoHidden->value)->where('meta_value', '1'))
             ->whereNotIn('keywords.id', $this->quarantine->idSubquery($siteId, SeoContentQuarantine::TYPE_KEYWORD))
+            ->whereNotIn('keywords.id', app(\Omnichannel\Addons\ContentProjects\Services\Foundation\GrowthScopeService::class)->caseStudyKeywordIds($siteId))
             ->whereNotIn('keywords.id', $this->reservedIds($siteId, 'keyword'))
             ->whereRaw('LOWER(TRIM(keywords.phrase)) NOT IN ('.$this->openKeywordSql($siteId, $bindings).')', $bindings);
     }

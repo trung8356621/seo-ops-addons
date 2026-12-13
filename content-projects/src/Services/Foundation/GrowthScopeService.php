@@ -32,9 +32,25 @@ final class GrowthScopeService implements GrowthScopeProvider
 
     public function excludedKeywordIds(int $siteId): array
     {
-        return $this->remember("kw:{$siteId}", fn (): array => DB::connection(self::C)->table('seo_content_quarantines')
-            ->where('site_id', $siteId)->where('object_type', SeoContentQuarantine::TYPE_KEYWORD)
-            ->orderBy('object_id')->pluck('object_id')->map(static fn ($v): int => (int) $v)->unique()->values()->all(), $siteId);
+        return $this->remember("kw:{$siteId}", function () use ($siteId): array {
+            $db = DB::connection(self::C);
+            $ids = $db->table('seo_content_quarantines')->where('site_id', $siteId)->where('object_type', SeoContentQuarantine::TYPE_KEYWORD)->pluck('object_id');
+            $ids = $ids->merge($this->caseStudyKeywordIds($siteId));
+
+            return $ids->map(static fn ($v): int => (int) $v)->unique()->sort()->values()->all();
+        }, $siteId);
+    }
+
+    /** Official Case Study is a Growth exclusion, never a quarantine/quality error. */
+    public function caseStudyKeywordIds(int $siteId): array
+    {
+        if (! \Omnichannel\Addons\ContentProjects\Services\PlanV2\PlanV2AssessmentService::ready()) {
+            return [];
+        }
+
+        return DB::connection(self::C)->table('seo_object_assessments')->where('site_id', $siteId)->where('object_type', 'keyword')
+            ->where('field', 'system_tags')->whereNull('superseded_at')->where('value', 'like', '%CASE_STUDY%')
+            ->pluck('object_id')->map(static fn ($v): int => (int) $v)->unique()->sort()->values()->all();
     }
 
     public function excludedArticleIds(int $siteId, ?string $language = null): array
@@ -167,6 +183,9 @@ final class GrowthScopeService implements GrowthScopeProvider
         $inventory = app(KeywordUiInventoryQuery::class);
         $kwAdmin = $inventory->baseQuery($siteId, $lang !== null ? [$lang] : null)->count();
         $excludedKw = $this->excludedKeywordIds($siteId);
+        $caseStudies = $this->caseStudyKeywordIds($siteId);
+        $quarantinedKeywords = DB::connection(self::C)->table('seo_content_quarantines')->where('site_id', $siteId)
+            ->where('object_type', SeoContentQuarantine::TYPE_KEYWORD)->distinct()->count('object_id');
         $kwExcludedInInventory = 0;
         foreach (array_chunk($excludedKw, 1000) as $chunk) {
             $kwExcludedInInventory += (int) $inventory->baseQuery($siteId, $lang !== null ? [$lang] : null)->whereIn('keywords.id', $chunk)->count();
@@ -185,8 +204,9 @@ final class GrowthScopeService implements GrowthScopeProvider
             'site_ref' => 'site:'.$siteId,
             'data_language' => $lang,
             'admin' => ['keywords' => $kwAdmin, 'articles' => $artAdmin],
-            'quarantine' => ['keywords' => count($excludedKw), 'keywords_in_inventory' => $kwExcludedInInventory, 'articles_quarantined' => $quarantinedArticles,
+            'quarantine' => ['keywords' => (int) $quarantinedKeywords, 'keywords_in_inventory' => $kwExcludedInInventory, 'articles_quarantined' => $quarantinedArticles,
                 'articles_focus_keyword_quarantined' => $focusOnly, 'anchor_links_backlog' => $backlog],
+            'system_tags' => ['case_study' => count($caseStudies)],
             'growth' => ['keywords' => max(0, $kwAdmin - $kwExcludedInInventory), 'articles' => max(0, $artAdmin - count($reasons))],
             'computed_at' => now()->toIso8601String(),
         ];
@@ -221,8 +241,10 @@ final class GrowthScopeService implements GrowthScopeProvider
         }
         $fp = DB::connection(self::C)->table('seo_content_quarantines')->where('site_id', $siteId)
             ->selectRaw('COUNT(*) as n, MAX(id) as m, MAX(updated_at) as u')->first();
+        $systemTagVersion = \Omnichannel\Addons\ContentProjects\Services\PlanV2\PlanV2AssessmentService::ready()
+            ? DB::connection(self::C)->table('seo_object_assessments')->where('site_id', $siteId)->where('field', 'system_tags')->whereNull('superseded_at')->max('updated_at') : null;
         $ver = Cache::get($this->versionKey($siteId), 0);
-        $cacheKey = 'growth_scope:'.$key.':'.md5(json_encode([(int) ($fp->n ?? 0), (int) ($fp->m ?? 0), (string) ($fp->u ?? ''), $ver]));
+        $cacheKey = 'growth_scope:'.$key.':'.md5(json_encode([(int) ($fp->n ?? 0), (int) ($fp->m ?? 0), (string) ($fp->u ?? ''), (string) $systemTagVersion, $ver]));
         try {
             $val = Cache::remember($cacheKey, self::TTL, $fn);
         } catch (\Throwable) {

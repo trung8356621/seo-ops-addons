@@ -27,6 +27,8 @@ use Omnichannel\Addons\ContentProjects\Services\ContentPlanning\ContentPlanCandi
 use Omnichannel\Addons\ContentProjects\Services\ContentPlanning\ContentPlanService;
 use Omnichannel\Addons\ContentProjects\Services\ContentPlanning\ContentQuarantineService;
 use Omnichannel\Addons\ContentProjects\Services\ContentPlanning\InternalLinkPoolService;
+use Omnichannel\Addons\ContentProjects\Services\Foundation\FoundationReviewModel;
+use Omnichannel\Addons\ContentProjects\Services\PlanV2\PlanV2AssessmentService;
 use Omnichannel\Addons\ContentProjects\Services\ContentProject\Draft\PlanningDraftResolver;
 use Omnichannel\Addons\ContentProjects\Support\ContentProject\ContentProjectTaskCanonicalInputBuilder;
 use Omnichannel\Addons\SearchFoundation\Models\Keyword;
@@ -56,6 +58,15 @@ final class NativeManagerFoundationWorkflowTest extends TestCase
 
     /** @var array<int, string|null> */
     private array $ranks = [];
+
+    public function test_case_study_is_a_decidable_system_tag_not_a_quality_or_quarantine_tag(): void
+    {
+        $proposal = ['decision' => 'keep', 'case_study' => ['tag' => 'CASE_STUDY', 'source' => 'semantic_group', 'group_ref' => 'cg:7']];
+        self::assertContains('case_study', FoundationReviewModel::categories('proposed', 'keep', $proposal));
+        self::assertTrue(FoundationReviewModel::isDecidable('proposed', 'keep', $proposal, true));
+        self::assertContains('system_tags', PlanV2AssessmentService::FIELDS);
+        self::assertArrayNotHasKey('quality_tags', $proposal);
+    }
 
     protected function setUp(): void
     {

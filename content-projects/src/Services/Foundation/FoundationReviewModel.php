@@ -26,10 +26,10 @@ final class FoundationReviewModel
     private const C = 'omi_seo_ai';
 
     /** Manager Review tabs. */
-    public const TABS = ['all', 'unchanged', 'quarantine', 'topic', 'doubt'];
+    public const TABS = ['all', 'unchanged', 'quarantine', 'topic', 'doubt', 'case_study'];
 
     /** Only these tabs hold proposals the Manager approves/rejects. */
-    public const DECIDABLE = ['quarantine', 'topic'];
+    public const DECIDABLE = ['quarantine', 'topic', 'case_study'];
 
     /** Historical filters kept for old runs (read only; never decidable). */
     public const LEGACY = ['keep', 'new_topic', 'tags', 'directions'];
@@ -68,7 +68,10 @@ final class FoundationReviewModel
         if ($doubt) {
             $out[] = 'doubt';
         }
-        if (! $quarantine && ! $topic && ! $doubt && $state !== 'retrieved') {
+        if (is_array($p['case_study'] ?? null)) {
+            $out[] = 'case_study';
+        }
+        if (! $quarantine && ! $topic && ! $doubt && ! isset($p['case_study']) && $state !== 'retrieved') {
             $out[] = 'unchanged';
         }
         if (! $quarantine) {
@@ -545,7 +548,7 @@ final class FoundationReviewModel
         $kwProposedTopic = [];
         $officialUnmatched = [];
         $buckets = ['other' => [], 'unclassified' => [], 'doubt_open' => []];
-        $excluded = ['quarantine' => 0, 'pending' => 0, 'stale_or_failed' => 0];
+        $excluded = ['quarantine' => 0, 'case_study' => 0, 'pending' => 0, 'stale_or_failed' => 0];
         if ($mode === 'preview') {
             $pendingIds = $this->pendingIds($siteId, (string) $runRef);
             foreach ($this->rows($siteId, (string) $runRef) as $r) {
@@ -560,6 +563,11 @@ final class FoundationReviewModel
                 $eff = self::effective($r['p'], $r['decision']);
                 if ($eff['quarantine'] && $r['state'] !== 'rejected') {
                     $excluded['quarantine']++;
+
+                    continue;
+                }
+                if (is_array($r['p']['case_study'] ?? null) && in_array($r['state'], ['approved', 'applied'], true)) {
+                    $excluded['case_study']++;
 
                     continue;
                 }

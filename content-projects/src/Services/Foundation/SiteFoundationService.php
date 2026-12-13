@@ -525,6 +525,7 @@ final class SiteFoundationService
             }
         }
         $protected = $this->acceptance()->protectedIds($siteId, $itemKids);
+        $focusForCaseStudy = $this->focusTargets($siteId, $itemKids);
         if ($autoRetrieve) {
             $need = [];
             foreach (array_slice($items, 0, self::MAX_BATCH) as $it) {
@@ -574,6 +575,8 @@ final class SiteFoundationService
             $dirs = array_values(array_unique(array_filter(array_map('strval', (array) ($it['directions'] ?? [])), static fn ($d) => $directionKeys === null || isset($directionKeys[$d]))));
             $skillMapping = $this->normalizeSkillMapping(is_array($it) ? $it : [], $catalogTopicNode, $catalogTopicRejected);
             $opportunity = $this->normalizeOpportunity(is_array($it) ? $it : []);
+            $caseStudy = $decision === 'keep' ? $this->caseStudyProposal((string) ($focusForCaseStudy[$kid][0]['page_type'] ?? ''),
+                (string) ($focusForCaseStudy[$kid][0]['title'] ?? ''), (string) ($it['phrase'] ?? $db->table('keywords')->where('id', $kid)->value('phrase') ?? ''), $it['group_ref'] ?? null) : null;
             $proposal = array_filter([
                 'decision' => $decision,
                 'reason' => mb_substr(trim((string) ($it['reason'] ?? '')), 0, 600) ?: null,
@@ -602,6 +605,7 @@ final class SiteFoundationService
                 'group_ref' => is_string($it['group_ref'] ?? null) && preg_match('/^cg:\d{1,6}$/', $it['group_ref']) === 1 ? $it['group_ref'] : null,
                 'mapping_source' => in_array($it['mapping_source'] ?? null, self::MAPPING_SOURCES, true) ? $it['mapping_source'] : null,
                 'exception_reason' => isset($it['exception_reason']) && is_string($it['exception_reason']) ? mb_substr($it['exception_reason'], 0, 40) : null,
+                'case_study' => $caseStudy,
             ], static fn ($v) => $v !== null);
             if ($topicRef !== null && $decision === 'keep') {
                 $current = $db->table('seo_topic_keywords')->where('site_id', $siteId)->where('keyword_id', $kid)->value('topic_id');
@@ -624,7 +628,7 @@ final class SiteFoundationService
                     $topicFromTags++;
                 }
             }
-            $actionable = $decision === 'quarantine' || isset($proposal['topic_ref']) || isset($proposal['new_topic']);
+            $actionable = $decision === 'quarantine' || isset($proposal['topic_ref']) || isset($proposal['new_topic']) || isset($proposal['case_study']);
             $db->table('seo_foundation_ledger')->where('id', $row->id)->update([
                 'state' => $actionable ? 'proposed' : 'evaluated', 'decision' => $decision,
                 'proposal' => json_encode($proposal, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES), 'evaluated_at' => now(), 'error' => null, 'updated_at' => now(),
@@ -890,6 +894,7 @@ final class SiteFoundationService
                         'strategy_directions' => $p['directions'] ?? null,
                         'relevance' => $p['relevance'] ?? null,
                         'decision' => array_filter(['action' => 'keyword.keep', 'reason' => $p['reason'] ?? null, 'new_topic' => $p['new_topic'] ?? null, 'approved_at' => now()->toIso8601String()]),
+                        'system_tags' => isset($p['case_study']) ? ['CASE_STUDY'] : null,
                     ], static fn ($v) => $v !== null);
                     if ($fields !== []) {
                         $result['enrichment'] = $this->assessments->record($siteId, $ref, $fields, $prov);
@@ -963,6 +968,23 @@ final class SiteFoundationService
         $verify = $remaining === 0 ? $this->verify($siteId, $runRef, $actorId) : null;
 
         return ['run_ref' => $runRef, 'counts' => $counts, 'remaining' => $remaining, 'verification' => $verify, 'status' => $this->status($siteId)];
+    }
+
+    /** Conservative group-assisted suggestion only; Manager approval is required before exclusion. */
+    private function caseStudyProposal(string $pageType, string $title, string $phrase, mixed $groupRef): ?array
+    {
+        if ($groupRef === null || ! in_array(mb_strtolower($pageType), ['product', 'product_page', 'product_cat'], true)) {
+            return null;
+        }
+        $text = trim($phrase !== '' ? $phrase : $title);
+        if ($text === '' || preg_match('/\b(?:mẫu|dự án|đơn hàng|quà tặng|in logo|quảng cáo)\b/ui', $text) !== 1) {
+            return null;
+        }
+        if (preg_match('/\b[A-ZĐ][A-ZĐ0-9]{2,}\b/u', $text) !== 1 && preg_match('/\b(?:cho|của)\s+[\p{Lu}Đ][\p{L}\d.-]+/u', $text) !== 1) {
+            return null;
+        }
+
+        return ['tag' => 'CASE_STUDY', 'source' => 'semantic_group', 'group_ref' => (string) $groupRef];
     }
 
     /**
