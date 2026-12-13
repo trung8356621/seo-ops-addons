@@ -20,7 +20,7 @@ final class IndustryAlignmentMetricsTest extends TestCase
         $this->bootSchemas();
     }
 
-    public function test_coverage_uses_numerator_denominator_and_skips_insufficient_evidence(): void
+    public function test_idea_refs_no_longer_produce_coverage_and_alignment_stays(): void
     {
         $this->activateRun('run_1', 3);
         $catalogSvc = app(IndustrySkillCatalogService::class);
@@ -122,9 +122,14 @@ final class IndustryAlignmentMetricsTest extends TestCase
         ]);
 
         $metrics = app(IndustryAlignmentMetricsService::class)->forSite(4, 'bags-m', 7, ['node_a', 'node_b']);
-        self::assertTrue($metrics['industry_coverage']['available']);
-        self::assertSame(2, $metrics['industry_coverage']['numerator']); // idea_1 + idea_3; idea_2 skipped (insufficient)
-        self::assertSame(3, $metrics['industry_coverage']['denominator']);
+        // KF V5.2 (Architect 2026-12-13): topic_idea_ref no longer produces Coverage. Without Canonical Tag relations
+        // Skill Coverage is unavailable — never 0% and never an idea-based ratio.
+        self::assertFalse($metrics['industry_coverage']['available']);
+        self::assertNull($metrics['industry_coverage']['ratio']);
+        self::assertFalse($metrics['node_coverage']['available']);
+        self::assertSame([null, null], array_column($metrics['node_coverage']['nodes'], 'coverage'));
+        self::assertFalse($metrics['skill_coverage']['official']['available']);
+        self::assertSame(['complete', 3], [$metrics['survey_coverage']['status'], $metrics['survey_coverage']['inventory_total']]);
         self::assertSame('breakout', $metrics['industry_alignment']['counts']['breakout'] > 0 ? 'breakout' : 'x');
         self::assertGreaterThan(0, $metrics['industry_alignment']['counts']['breakout']);
         self::assertSame(0, $metrics['industry_alignment']['counts']['outside']);

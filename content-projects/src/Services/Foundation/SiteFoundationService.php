@@ -679,9 +679,14 @@ final class SiteFoundationService
         $db = DB::connection(self::C);
         $perPage = max(1, min(200, (int) ($filter['per_page'] ?? 50)));
         $page = max(1, (int) ($filter['page'] ?? 1));
-        $q = $db->table('seo_foundation_ledger as l')->join('keywords as k', 'k.id', '=', 'l.keyword_id')->where('l.run_ref', $runRef);
-        $category = (string) ($filter['category'] ?? '');
-        $this->category($q, $category);
+        $q = $db->table('seo_foundation_ledger as l')->join('keywords as k', 'k.id', '=', 'l.keyword_id')->where('l.run_ref', $runRef)
+            ->where('l.site_id', $siteId)->where('l.state', '!=', 'queued');
+        // KF V5.2 Manager Review: categories from structured fields (FoundationReviewModel), never a JSON substring.
+        $model = app(FoundationReviewModel::class);
+        $ids = $model->filterIds($siteId, $runRef, $filter);
+        if ($ids !== null) {
+            $q->whereIn('l.id', $ids === [] ? [-1] : $ids);
+        }
         if (in_array($filter['state'] ?? null, ['retrieved', 'evaluated', 'proposed', 'approved', 'rejected', 'applied', 'stale', 'failed'], true)) {
             $q->where('l.state', $filter['state']);
         }
@@ -741,18 +746,14 @@ final class SiteFoundationService
                 'topic' => $currentTopics[$kid] ?? null,
             ];
         }
-        $summary = [];
-        foreach (['quarantine', 'topic', 'new_topic', 'all', 'tags', 'directions', 'keep'] as $cat) {
-            $cq = $db->table('seo_foundation_ledger as l')->where('l.run_ref', $runRef);
-            $this->category($cq, $cat);
-            $summary[$cat] = $cq->selectRaw('l.state, COUNT(*) as n')->groupBy('l.state')->pluck('n', 'state')->map(static fn ($v): int => (int) $v)->all();
-        }
+        $summary = $model->summary($siteId, $runRef);
 
-        return ['run_ref' => $runRef, 'items' => $items, 'total' => $total, 'page' => $page, 'per_page' => $perPage, 'summary' => $summary, 'coverage' => $this->coverage($siteId, $runRef)];
+        return ['run_ref' => $runRef, 'items' => $model->enrichItems($siteId, $items), 'total' => $total, 'page' => $page, 'per_page' => $perPage, 'summary' => $summary,
+            'doubt_open' => $model->doubtOpenCount($siteId, $runRef), 'decidable' => FoundationReviewModel::DECIDABLE, 'coverage' => $this->coverage($siteId, $runRef)];
     }
 
     /**
-     * Manager decision on selected rows (ledger ids or refs) or a whole category. Only evaluated/proposed rows change;
+     * Manager decision on selected rows (ledger ids or refs) or a whole category. Only valid proposals (FoundationReviewModel::DECIDABLE) change;
      * decided/applied rows are untouched.
      *
      * @param  array<string, mixed>  $input  {ledger_ids?, refs?, category?, approve: bool}
@@ -762,35 +763,16 @@ final class SiteFoundationService
     {
         $this->assertRun($siteId, $runRef);
         $approve = ($input['approve'] ?? true) !== false;
-        $q = DB::connection(self::C)->table('seo_foundation_ledger as l')->where('l.run_ref', $runRef)->whereIn('l.state', ['evaluated', 'proposed', ...($approve ? ['rejected'] : ['approved'])]);
-        $ids = array_values(array_filter(array_map('intval', (array) ($input['ledger_ids'] ?? []))));
-        $refs = array_values(array_filter(array_map(static fn ($r) => preg_match('/^keyword:([1-9]\d*)$/', (string) $r, $m) === 1 ? (int) $m[1] : 0, (array) ($input['refs'] ?? []))));
-        if ($ids !== []) {
-            $q->whereIn('l.id', array_slice($ids, 0, 5000));
-        } elseif ($refs !== []) {
-            $q->whereIn('l.keyword_id', array_slice($refs, 0, 5000));
-        } elseif (in_array($input['category'] ?? null, ['quarantine', 'topic', 'new_topic', 'all', 'tags', 'directions', 'keep'], true)) {
-            $this->category($q, (string) $input['category']);
-        } else {
-            throw new InvalidArgumentException('Select ledger_ids, refs or a category.');
-        }
-        if (($input['category'] ?? '') === 'new_topic' && ($gk = trim((string) ($input['group_key'] ?? ''))) !== '') {
-            $needle = mb_strtolower(TopicNaming::canonicalName($gk));
-            if ($needle !== '') {
-                $matchIds = [];
-                foreach ($q->clone()->get(['l.id', 'l.proposal']) as $row) {
-                    $p = json_decode((string) $row->proposal, true) ?: [];
-                    $name = mb_strtolower(TopicNaming::canonicalName((string) ($p['new_topic'] ?? '')));
-                    if ($name === $needle) {
-                        $matchIds[] = (int) $row->id;
-                    }
-                }
-                $q->whereIn('l.id', $matchIds === [] ? [-1] : $matchIds);
-            }
-        }
-        $n = $q->update(['state' => $approve ? 'approved' : 'rejected', 'decided_by' => $actorId, 'decided_at' => now(), 'updated_at' => now()]);
+        // P0 Review Safety: only valid proposals (Cách ly / Chuyển Topic) of this site + run + tab; Giữ nguyên
+        // (evaluated), Nghi vấn and legacy categories are never changed by approve/reject.
+        $scope = app(FoundationReviewModel::class)->decideScope($siteId, $runRef, $input, $approve);
+        $n = $scope['ids'] === [] ? 0 : DB::connection(self::C)->table('seo_foundation_ledger')
+            ->where('run_ref', $runRef)->where('site_id', $siteId)->whereIn('id', $scope['ids'])
+            ->whereIn('state', $approve ? ['proposed', 'rejected'] : ['proposed', 'approved'])
+            ->update(['state' => $approve ? 'approved' : 'rejected', 'decided_by' => $actorId, 'decided_at' => now(), 'updated_at' => now()]);
+        app(FoundationReviewModel::class)->forget();
 
-        return ['run_ref' => $runRef, 'changed' => $n, 'coverage' => $this->coverage($siteId, $runRef)];
+        return ['run_ref' => $runRef, 'changed' => $n, 'skipped' => $scope['skipped'], 'category' => $scope['category'], 'coverage' => $this->coverage($siteId, $runRef)];
     }
 
     /**
@@ -1281,44 +1263,16 @@ final class SiteFoundationService
         return $lang === '' || $lang === 'all' ? null : KeywordWorkspaceLanguageScope::variantsForCode($lang);
     }
 
-    private function category(\Illuminate\Database\Query\Builder $q, string $category): void
-    {
-        $json = 'l.proposal';
-        match ($category) {
-            'quarantine' => $q->where('l.decision', 'quarantine'),
-            'topic' => $q->where('l.decision', 'keep')->where($json, 'like', '%"topic_ref"%'),
-            'new_topic' => $q->where('l.decision', 'keep')->where($json, 'like', '%"new_topic"%'),
-            'all' => $q->where(static fn ($w) => $w
-                ->where('l.decision', 'quarantine')
-                ->orWhere(static fn ($k) => $k->where('l.decision', 'keep')->where($json, 'like', '%"topic_ref"%'))
-                ->orWhere(static fn ($k) => $k->where('l.decision', 'keep')->where($json, 'like', '%"new_topic"%'))),
-            'tags' => $q->where(static fn ($w) => $w->where($json, 'like', '%"semantic_tags"%')->orWhere($json, 'like', '%"quality_tags"%')),
-            'directions' => $q->where($json, 'like', '%"directions"%'),
-            'keep' => $q->where('l.decision', 'keep'),
-            default => null,
-        };
-    }
-
     private function actionableProposedCount(string $runRef): int
     {
         $n = 0;
         foreach (DB::connection(self::C)->table('seo_foundation_ledger')->where('run_ref', $runRef)->where('state', 'proposed')->whereNotNull('proposal')->get(['proposal', 'decision']) as $row) {
-            if ($this->proposalIsActionable(json_decode((string) $row->proposal, true) ?: [], (string) $row->decision)) {
+            if (FoundationReviewModel::isOpenProposal('proposed', (string) $row->decision, json_decode((string) $row->proposal, true) ?: [])) {
                 $n++;
             }
         }
 
         return $n;
-    }
-
-    /** @param  array<string, mixed>  $proposal */
-    private function proposalIsActionable(array $proposal, string $decision): bool
-    {
-        if ($decision === 'quarantine') {
-            return true;
-        }
-
-        return $decision === 'keep' && (isset($proposal['topic_ref']) || isset($proposal['new_topic']));
     }
 
     /**
@@ -2119,6 +2073,14 @@ final class SiteFoundationService
         if (! self::ready()) {
             throw new \RuntimeException('FOUNDATION_UNAVAILABLE: foundation tables are not migrated.', 409);
         }
+    }
+
+    /** Public guard for read models: the run must be the current run of the website. */
+    public function assertCurrentRun(int $siteId, string $runRef): string
+    {
+        $this->assertRun($siteId, $runRef);
+
+        return $runRef;
     }
 
     private function assertRun(int $siteId, string $runRef): void

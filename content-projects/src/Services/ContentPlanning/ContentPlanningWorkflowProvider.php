@@ -67,6 +67,8 @@ final class ContentPlanningWorkflowProvider implements ExternalAgentManagerWorkf
             'foundation.tags-status' => false, 'foundation.tags-plan' => false, 'foundation.tags-save' => true, 'foundation.tags-review' => false, 'foundation.tags-resolve' => true, 'foundation.strategy-save' => true, 'foundation.strategy-activate' => true,
             'foundation.direction' => true, 'foundation.ratio' => true, 'foundation.link-apply' => true, 'foundation.link-sync' => true,
             'foundation.site-context' => false, 'foundation.topic-proposals' => false, 'foundation.synthesize' => true,
+            // KF V5.2 Manager Review: Skill Map structure (read only) + manual Nghi vấn handling.
+            'foundation.review-structure' => false, 'foundation.doubt-resolve' => true,
             'foundation.orientation-save' => true, 'foundation.orientation-confirm' => true,
             'industry.overview' => false, 'industry.site-summaries' => false, 'industry.workspace' => false,
             'industry.group-proposal' => false, 'industry.site-status' => false, 'industry.payload' => false,
@@ -266,6 +268,8 @@ final class ContentPlanningWorkflowProvider implements ExternalAgentManagerWorkf
                 'propose' => $this->ok($f->propose($siteId, $run, array_values(array_filter((array) ($input['items'] ?? []), 'is_array')), (array) ($input['meta'] ?? []))),
                 'review' => $this->ok($f->review($siteId, $run, $input)),
                 'decide' => $this->ok($f->decide($siteId, $run, $input, $uid)),
+                'review-structure' => $this->ok(app(\Omnichannel\Addons\ContentProjects\Services\Foundation\FoundationReviewModel::class)->structure($siteId, ($input['mode'] ?? 'preview') === 'official' ? null : $f->assertCurrentRun($siteId, $run), (string) ($input['mode'] ?? 'preview'))),
+                'doubt-resolve' => $this->ok(app(\Omnichannel\Addons\ContentProjects\Services\Foundation\FoundationReviewModel::class)->resolveDoubt($siteId, $f->assertCurrentRun($siteId, $run), array_values((array) ($input['ledger_ids'] ?? [])), (string) ($input['action'] ?? ''), isset($input['skill_node_id']) ? (string) $input['skill_node_id'] : null, array_values((array) ($input['tag_ids'] ?? [])), $uid) + ['coverage' => $f->status($siteId)['coverage'] ?? null]),
                 'apply' => $this->ok($f->apply($siteId, $run, $uid)),
                 'retry' => $this->ok($f->retry($siteId, $run)),
                 'verify' => $this->ok($f->verify($siteId, $run, $uid)),

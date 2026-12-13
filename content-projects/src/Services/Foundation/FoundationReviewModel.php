@@ -1,0 +1,803 @@
+<?php
+
+declare(strict_types=1);
+
+namespace Omnichannel\Addons\ContentProjects\Services\Foundation;
+
+use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Schema;
+use InvalidArgumentException;
+use Omnichannel\Addons\ContentProjects\Services\ContentPlanning\ContentQuarantineService;
+
+/**
+ * KF V5.2 Manager Review read model (Architect review 2026-12-13).
+ *
+ * - Categories come from structured proposal fields (top-level keys + ledger columns), never from a substring search
+ *   of the proposal JSON: `skill_mapping.evidence.topic_ref: null` used to put every keep row into "Chuyển Topic".
+ * - Only valid proposals (Cách ly, Chuyển Topic) are decidable; Giữ nguyên is view-only; Nghi vấn is handled manually
+ *   (keep / assign Node+Tag / quarantine) and never blocks the workflow.
+ * - Skill Map structure: Skill Node → Catalog Topic → Canonical Tag → Keyword, Survey Preview (ledger) or official
+ *   (seo_keyword_range_tags after Apply). Website Topic is an independent dimension.
+ * - Skill Coverage = Catalog Topics with ≥ 1 valid Keyword / active Catalog Topics of the Skill Node. Valid = not
+ *   Pending, not Quarantine, not an open Nghi vấn, reaching the Catalog Topic through an active Canonical Tag.
+ */
+final class FoundationReviewModel
+{
+    private const C = 'omi_seo_ai';
+
+    /** Manager Review tabs. */
+    public const TABS = ['all', 'unchanged', 'quarantine', 'topic', 'doubt'];
+
+    /** Only these tabs hold proposals the Manager approves/rejects. */
+    public const DECIDABLE = ['quarantine', 'topic'];
+
+    /** Historical filters kept for old runs (read only; never decidable). */
+    public const LEGACY = ['keep', 'new_topic', 'tags', 'directions'];
+
+    public const DOUBT_ACTIONS = ['keep', 'assign', 'quarantine', 'reopen'];
+
+    /** Ledger states a Keyword result is read from (queued/retrieved = not evaluated yet; stale/failed = invalid). */
+    private const RESULT_STATES = ['evaluated', 'proposed', 'approved', 'rejected', 'applied'];
+
+    private const ITEM_CAP = 400;
+
+    /** @var array<string, list<array<string, mixed>>> */
+    private array $rows = [];
+
+    /**
+     * Categories of one ledger row, from structured fields only.
+     *
+     * @param  array<string, mixed>  $p
+     * @return list<string>
+     */
+    public static function categories(string $state, ?string $decision, array $p): array
+    {
+        if ($state === 'queued') {
+            return [];
+        }
+        $quarantine = $decision === 'quarantine';
+        $topic = ! $quarantine && self::isTopicRef($p['topic_ref'] ?? null);
+        $doubt = is_array($p['doubt'] ?? null);
+        $out = ['all'];
+        if ($quarantine) {
+            $out[] = 'quarantine';
+        }
+        if ($topic) {
+            $out[] = 'topic';
+        }
+        if ($doubt) {
+            $out[] = 'doubt';
+        }
+        if (! $quarantine && ! $topic && ! $doubt && $state !== 'retrieved') {
+            $out[] = 'unchanged';
+        }
+        if (! $quarantine) {
+            $out[] = 'keep';
+            if (is_string($p['new_topic'] ?? null) && trim($p['new_topic']) !== '') {
+                $out[] = 'new_topic';
+            }
+        }
+        if (isset($p['semantic_tags']) || isset($p['quality_tags'])) {
+            $out[] = 'tags';
+        }
+        if (isset($p['directions'])) {
+            $out[] = 'directions';
+        }
+
+        return $out;
+    }
+
+    /**
+     * A valid proposal the Manager can approve (from proposed/rejected) or reject (from proposed/approved).
+     * `evaluated` (Giữ nguyên) is never decidable.
+     *
+     * @param  array<string, mixed>  $p
+     */
+    public static function isDecidable(string $state, ?string $decision, array $p, bool $approve): bool
+    {
+        if (! in_array($state, $approve ? ['proposed', 'rejected'] : ['proposed', 'approved'], true)) {
+            return false;
+        }
+
+        return array_intersect(self::categories($state, $decision, $p), self::DECIDABLE) !== [];
+    }
+
+    /** A proposal still waiting for the Manager (verify gate). Legacy new_topic-only rows no longer block (K19). */
+    public static function isOpenProposal(string $state, ?string $decision, array $p): bool
+    {
+        return $state === 'proposed' && array_intersect(self::categories($state, $decision, $p), self::DECIDABLE) !== [];
+    }
+
+    public static function isTopicRef(mixed $v): bool
+    {
+        return is_string($v) && preg_match('/^topic:[1-9]\d*$/', $v) === 1;
+    }
+
+    /**
+     * Effective Skill mapping of a row: the Agent output, or the Manager's resolution of a Nghi vấn.
+     *
+     * @param  array<string, mixed>  $p
+     * @return array{node: ?string, tags: list<int>, classification: string, doubt_open: bool, quarantine: bool}
+     */
+    public static function effective(array $p, ?string $decision): array
+    {
+        $sm = is_array($p['skill_mapping'] ?? null) ? $p['skill_mapping'] : [];
+        $doubt = is_array($p['doubt'] ?? null) ? $p['doubt'] : null;
+        $res = $doubt !== null && is_array($doubt['resolution'] ?? null) ? $doubt['resolution'] : null;
+        $node = isset($sm['skill_node_id']) && is_string($sm['skill_node_id']) && $sm['skill_node_id'] !== '' ? $sm['skill_node_id'] : null;
+        $classification = (string) ($sm['classification'] ?? 'unclassified');
+        $tags = array_values(array_unique(array_filter(array_map('intval', (array) ($p['range_tag_ids'] ?? [])), static fn (int $v): bool => $v > 0)));
+        if ($res !== null && ($res['action'] ?? null) === 'assign') {
+            $node = isset($res['skill_node_id']) && is_string($res['skill_node_id']) && $res['skill_node_id'] !== '' ? $res['skill_node_id'] : null;
+            $classification = $node !== null || $tags !== [] ? 'matched' : 'unclassified';
+        }
+
+        return [
+            'node' => $node,
+            'tags' => $tags,
+            'classification' => $classification,
+            'doubt_open' => $doubt !== null && $res === null,
+            'quarantine' => $decision === 'quarantine',
+        ];
+    }
+
+    /**
+     * All non-queued ledger rows of a run (decoded once per request).
+     *
+     * @return list<array{id: int, keyword_id: int, state: string, decision: ?string, p: array<string, mixed>, cats: list<string>}>
+     */
+    public function rows(int $siteId, string $runRef): array
+    {
+        $k = $siteId.':'.$runRef;
+        if (! isset($this->rows[$k])) {
+            $out = [];
+            foreach (DB::connection(self::C)->table('seo_foundation_ledger')->where('run_ref', $runRef)->where('site_id', $siteId)
+                ->where('state', '!=', 'queued')->orderBy('id')->get(['id', 'keyword_id', 'state', 'decision', 'proposal']) as $r) {
+                $p = json_decode((string) $r->proposal, true) ?: [];
+                $state = (string) $r->state;
+                $decision = $r->decision !== null ? (string) $r->decision : null;
+                $out[] = ['id' => (int) $r->id, 'keyword_id' => (int) $r->keyword_id, 'state' => $state, 'decision' => $decision, 'p' => $p,
+                    'cats' => self::categories($state, $decision, $p)];
+            }
+            $this->rows[$k] = $out;
+        }
+
+        return $this->rows[$k];
+    }
+
+    public function forget(): void
+    {
+        $this->rows = [];
+    }
+
+    /**
+     * Per-category state counts (tab badges). `pending` = proposals still waiting (proposed) in decidable tabs only.
+     *
+     * @return array<string, array<string, int>>
+     */
+    public function summary(int $siteId, string $runRef): array
+    {
+        $summary = array_fill_keys([...self::TABS, ...self::LEGACY], []);
+        foreach ($this->rows($siteId, $runRef) as $r) {
+            foreach ($r['cats'] as $c) {
+                if (isset($summary[$c])) {
+                    $summary[$c][$r['state']] = ($summary[$c][$r['state']] ?? 0) + 1;
+                }
+            }
+        }
+
+        return $summary;
+    }
+
+    public function doubtOpenCount(int $siteId, string $runRef): int
+    {
+        $n = 0;
+        foreach ($this->rows($siteId, $runRef) as $r) {
+            if (self::effective($r['p'], $r['decision'])['doubt_open']) {
+                $n++;
+            }
+        }
+
+        return $n;
+    }
+
+    /**
+     * Review items get display names: Skill Node name, Canonical Tag labels (effective mapping, incl. Nghi vấn resolution).
+     *
+     * @param  list<array<string, mixed>>  $items
+     * @return list<array<string, mixed>>
+     */
+    public function enrichItems(int $siteId, array $items): array
+    {
+        if ($items === []) {
+            return $items;
+        }
+        $nodeNames = [];
+        try {
+            $scope = app(RangeTagService::class)->scopeForSite($siteId);
+            foreach ((array) ((app(IndustrySkillCatalogService::class)->active($scope['industry_context_key'], $scope['account_owner_id']) ?? [])['nodes'] ?? []) as $n) {
+                if (is_array($n) && isset($n['id'])) {
+                    $nodeNames[(string) $n['id']] = (string) ($n['name'] ?? $n['id']);
+                }
+            }
+        } catch (\RuntimeException) {
+            $nodeNames = [];
+        }
+        $tagIds = [];
+        foreach ($items as $i) {
+            foreach (self::effective((array) ($i['proposal'] ?? []), $i['decision'] ?? null)['tags'] as $t) {
+                $tagIds[$t] = true;
+            }
+        }
+        $labels = $tagIds !== [] && RangeTagService::ready()
+            ? DB::connection(self::C)->table('seo_range_tags')->whereIn('id', array_keys($tagIds))->pluck('label', 'id')->all() : [];
+        foreach ($items as &$i) {
+            $eff = self::effective((array) ($i['proposal'] ?? []), $i['decision'] ?? null);
+            $i['skill'] = ['node_id' => $eff['node'], 'node_name' => $eff['node'] !== null ? ($nodeNames[$eff['node']] ?? null) : null,
+                'classification' => $eff['classification'], 'doubt_open' => $eff['doubt_open']];
+            $i['canonical_tags'] = array_map(static fn (int $t): array => ['id' => $t, 'label' => isset($labels[$t]) ? (string) $labels[$t] : null], $eff['tags']);
+            $i['categories'] = array_values(array_intersect(self::categories((string) $i['state'], $i['decision'] ?? null, (array) ($i['proposal'] ?? [])), self::TABS));
+        }
+        unset($i);
+
+        return $items;
+    }
+
+    /**
+     * Ledger ids matching a review filter, or null when no id restriction is needed (whole run).
+     *
+     * @param  array<string, mixed>  $filter
+     * @return list<int>|null
+     */
+    public function filterIds(int $siteId, string $runRef, array $filter): ?array
+    {
+        $cat = (string) ($filter['category'] ?? '');
+        if ($cat !== '' && ! in_array($cat, [...self::TABS, ...self::LEGACY], true)) {
+            throw new InvalidArgumentException('REVIEW_CATEGORY_INVALID: unknown review category.');
+        }
+        $node = trim((string) ($filter['skill_node_id'] ?? ''));
+        $tag = (int) ($filter['tag_id'] ?? 0);
+        $cls = trim((string) ($filter['classification'] ?? ''));
+        $src = trim((string) ($filter['topic_source'] ?? ''));
+        $doubtState = trim((string) ($filter['doubt_state'] ?? ''));
+        if (($cat === '' || $cat === 'all') && $node === '' && $tag <= 0 && $cls === '' && $src === '' && $doubtState === '') {
+            return null;
+        }
+        $ids = [];
+        foreach ($this->rows($siteId, $runRef) as $r) {
+            if ($cat !== '' && ! in_array($cat, $r['cats'], true)) {
+                continue;
+            }
+            $eff = self::effective($r['p'], $r['decision']);
+            if ($node !== '' && $eff['node'] !== $node) {
+                continue;
+            }
+            if ($tag > 0 && ! in_array($tag, $eff['tags'], true)) {
+                continue;
+            }
+            if ($cls !== '' && $eff['classification'] !== $cls) {
+                continue;
+            }
+            if ($src !== '' && (($src === 'canonical_tag') !== (($r['p']['topic_source'] ?? null) === 'canonical_tag') || ! in_array('topic', $r['cats'], true))) {
+                continue;
+            }
+            if ($doubtState !== '' && ($doubtState === 'open') !== $eff['doubt_open']) {
+                continue;
+            }
+            $ids[] = $r['id'];
+        }
+
+        return $ids;
+    }
+
+    /**
+     * Rows a decide() call may change: valid proposals only, inside the run/site, inside the requested tab, in a state
+     * the action applies to. Explicit ids outside that scope are reported as skipped, never changed.
+     *
+     * @param  array<string, mixed>  $input
+     * @return array{ids: list<int>, skipped: int, category: ?string}
+     */
+    public function decideScope(int $siteId, string $runRef, array $input, bool $approve): array
+    {
+        $cat = isset($input['category']) && $input['category'] !== '' ? (string) $input['category'] : null;
+        if ($cat !== null && ! in_array($cat, self::DECIDABLE, true)) {
+            throw new InvalidArgumentException('REVIEW_CATEGORY_NOT_DECIDABLE: only Cách ly and Chuyển Topic hold proposals to approve or reject.');
+        }
+        $ids = array_values(array_unique(array_filter(array_map('intval', (array) ($input['ledger_ids'] ?? [])), static fn (int $v): bool => $v > 0)));
+        $refs = array_values(array_unique(array_filter(array_map(static fn ($r) => preg_match('/^keyword:([1-9]\d*)$/', (string) $r, $m) === 1 ? (int) $m[1] : 0, (array) ($input['refs'] ?? [])))));
+        if ($ids === [] && $refs === [] && $cat === null) {
+            throw new InvalidArgumentException('Select ledger_ids, refs or a category.');
+        }
+        $wantIds = $ids !== [] ? array_fill_keys(array_slice($ids, 0, 5000), true) : null;
+        $wantRefs = $wantIds === null && $refs !== [] ? array_fill_keys(array_slice($refs, 0, 5000), true) : null;
+        $out = [];
+        $requested = 0;
+        foreach ($this->rows($siteId, $runRef) as $r) {
+            if ($wantIds !== null && ! isset($wantIds[$r['id']])) {
+                continue;
+            }
+            if ($wantRefs !== null && ! isset($wantRefs[$r['keyword_id']])) {
+                continue;
+            }
+            $requested++;
+            if ($cat !== null && ! in_array($cat, $r['cats'], true)) {
+                continue;
+            }
+            if (! self::isDecidable($r['state'], $r['decision'], $r['p'], $approve)) {
+                continue;
+            }
+            $out[] = $r['id'];
+        }
+        $asked = $wantIds !== null ? count($wantIds) : ($wantRefs !== null ? count($wantRefs) : $requested);
+
+        return ['ids' => $out, 'skipped' => max(0, $asked - count($out)), 'category' => $cat];
+    }
+
+    /**
+     * Manual handling of a Nghi vấn by the Manager. The Agent output is kept in `doubt.original`; each action starts
+     * from it, so actions can be changed until Apply. assign → range_tag_ids (written at Apply like any Tag),
+     * quarantine → approved Cách ly, keep → no mapping, reopen → back to the open Nghi vấn.
+     *
+     * @param  list<int>  $ledgerIds
+     * @param  list<int>  $tagIds
+     * @return array<string, mixed>
+     */
+    public function resolveDoubt(int $siteId, string $runRef, array $ledgerIds, string $action, ?string $nodeId, array $tagIds, int $actorId): array
+    {
+        if (! in_array($action, self::DOUBT_ACTIONS, true)) {
+            throw new InvalidArgumentException('DOUBT_ACTION_INVALID: keep | assign | quarantine | reopen.');
+        }
+        $ledgerIds = array_values(array_unique(array_filter(array_map('intval', $ledgerIds), static fn (int $v): bool => $v > 0)));
+        if ($ledgerIds === []) {
+            throw new InvalidArgumentException('Select at least one Nghi vấn.');
+        }
+        $nodeId = $nodeId !== null && trim($nodeId) !== '' ? mb_substr(trim($nodeId), 0, 80) : null;
+        $tagIds = array_values(array_slice(array_unique(array_filter(array_map('intval', $tagIds), static fn (int $v): bool => $v > 0)), 0, 3));
+        $assign = null;
+        if ($action === 'assign') {
+            $assign = $this->validateAssignment($siteId, $nodeId, $tagIds);
+        }
+        $db = DB::connection(self::C);
+        $rows = $db->table('seo_foundation_ledger')->where('run_ref', $runRef)->where('site_id', $siteId)->whereIn('id', $ledgerIds)->get(['id', 'state', 'decision', 'proposal']);
+        $changed = 0;
+        $skipped = [];
+        foreach ($rows as $r) {
+            $p = json_decode((string) $r->proposal, true) ?: [];
+            if (! is_array($p['doubt'] ?? null)) {
+                $skipped[] = ['ledger_id' => (int) $r->id, 'reason' => 'not_doubt'];
+
+                continue;
+            }
+            if (! in_array((string) $r->state, ['evaluated', 'proposed', 'approved', 'rejected'], true)) {
+                $skipped[] = ['ledger_id' => (int) $r->id, 'reason' => 'state_'.$r->state];
+
+                continue;
+            }
+            $orig = is_array($p['doubt']['original'] ?? null) ? $p['doubt']['original'] : [
+                'state' => (string) $r->state,
+                'decision' => $r->decision !== null ? (string) $r->decision : 'keep',
+                'range_tag_ids' => $p['range_tag_ids'] ?? null,
+            ];
+            // Start from the Agent output.
+            $p['decision'] = $orig['decision'];
+            if ($orig['range_tag_ids'] !== null) {
+                $p['range_tag_ids'] = $orig['range_tag_ids'];
+            } else {
+                unset($p['range_tag_ids']);
+            }
+            $state = (string) $orig['state'];
+            $decision = (string) $orig['decision'];
+            unset($p['doubt']['resolution']);
+            if ($action === 'reopen') {
+                unset($p['doubt']['original']);
+            } else {
+                $p['doubt']['original'] = $orig;
+                $resolution = ['action' => $action, 'by' => $actorId, 'at' => now()->toIso8601String()];
+                if ($action === 'assign') {
+                    $resolution['skill_node_id'] = $assign['node_id'];
+                    $resolution['tag_ids'] = $assign['tag_ids'];
+                    if ($assign['tag_ids'] !== []) {
+                        $p['range_tag_ids'] = $assign['tag_ids'];
+                    }
+                } elseif ($action === 'quarantine') {
+                    $p['decision'] = 'quarantine';
+                    unset($p['range_tag_ids']);
+                    $decision = 'quarantine';
+                    $state = 'approved'; // the Manager's own decision: no second approval
+                }
+                $p['doubt']['resolution'] = $resolution;
+            }
+            $update = ['state' => $state, 'decision' => $decision, 'proposal' => json_encode($p, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES), 'updated_at' => now()];
+            if ($action === 'quarantine') {
+                $update += ['decided_by' => $actorId, 'decided_at' => now()];
+            }
+            $db->table('seo_foundation_ledger')->where('id', $r->id)->update($update);
+            $changed++;
+        }
+        foreach (array_diff($ledgerIds, $rows->pluck('id')->map(static fn ($v): int => (int) $v)->all()) as $missing) {
+            $skipped[] = ['ledger_id' => (int) $missing, 'reason' => 'not_in_run'];
+        }
+        $this->forget();
+
+        return ['run_ref' => $runRef, 'action' => $action, 'changed' => $changed, 'skipped' => $skipped];
+    }
+
+    /**
+     * Node must be in the active Skill Catalog; Tags must be active Canonical Tags of the website's scope; when both are
+     * given every Tag must reach a Catalog Topic of that Node.
+     *
+     * @param  list<int>  $tagIds
+     * @return array{node_id: ?string, tag_ids: list<int>}
+     */
+    private function validateAssignment(int $siteId, ?string $nodeId, array $tagIds): array
+    {
+        if ($nodeId === null && $tagIds === []) {
+            throw new InvalidArgumentException('DOUBT_ASSIGN_EMPTY: choose a Skill Node and/or Canonical Tags.');
+        }
+        $scope = app(RangeTagService::class)->scopeForSite($siteId);
+        $catalog = app(IndustrySkillCatalogService::class)->active($scope['industry_context_key'], $scope['account_owner_id']);
+        $topicToNode = [];
+        $nodes = [];
+        foreach ((array) ($catalog['nodes'] ?? []) as $n) {
+            if (is_array($n) && isset($n['id'])) {
+                $nodes[(string) $n['id']] = true;
+                foreach ((array) ($n['topics'] ?? []) as $t) {
+                    if (is_array($t) && isset($t['id'])) {
+                        $topicToNode[(string) $t['id']] = (string) $n['id'];
+                    }
+                }
+            }
+        }
+        if ($nodeId !== null && ! isset($nodes[$nodeId])) {
+            throw new InvalidArgumentException('DOUBT_NODE_UNKNOWN: Skill Node is not in the active Skill Catalog.');
+        }
+        if ($tagIds !== []) {
+            if (! RangeTagService::ready()) {
+                throw new InvalidArgumentException('DOUBT_TAGS_UNAVAILABLE: Canonical Tags are not available.');
+            }
+            $db = DB::connection(self::C);
+            $active = $db->table('seo_range_tags')->whereIn('id', $tagIds)->where('state', RangeTagService::STATE_ACTIVE)
+                ->where('industry_context_key', $scope['industry_context_key'])->where('account_owner_id', $scope['account_owner_id'])
+                ->pluck('id')->map(static fn ($v): int => (int) $v)->all();
+            if (count($active) !== count($tagIds)) {
+                throw new InvalidArgumentException('DOUBT_TAG_INVALID: every Tag must be an active Canonical Tag of this website.');
+            }
+            if ($nodeId !== null) {
+                $byTag = [];
+                foreach ($db->table('seo_range_tag_topics')->whereIn('tag_id', $tagIds)->where('topic_kind', 'catalog')->get(['tag_id', 'catalog_topic_id']) as $tt) {
+                    if (($topicToNode[(string) $tt->catalog_topic_id] ?? null) === $nodeId) {
+                        $byTag[(int) $tt->tag_id] = true;
+                    }
+                }
+                if (count($byTag) !== count($tagIds)) {
+                    throw new InvalidArgumentException('DOUBT_TAG_NODE_MISMATCH: a chosen Tag has no Catalog Topic in the chosen Skill Node.');
+                }
+            }
+        }
+
+        return ['node_id' => $nodeId, 'tag_ids' => $tagIds];
+    }
+
+    /**
+     * Skill Map structure + Skill Coverage. mode preview = this run's Survey results (not applied); official = Keyword ↔
+     * Tag relations written by Apply (seo_keyword_range_tags). Nothing here writes.
+     *
+     * @param  list<string>|null  $strategyNodeIds
+     * @return array<string, mixed>
+     */
+    public function structure(int $siteId, ?string $runRef, string $mode = 'preview', ?string $industryKey = null, ?int $ownerId = null, ?array $strategyNodeIds = null): array
+    {
+        $mode = $mode === 'official' ? 'official' : 'preview';
+        if ($industryKey === null || $ownerId === null) {
+            $scope = app(RangeTagService::class)->scopeForSite($siteId);
+            $industryKey = $scope['industry_context_key'];
+            $ownerId = $scope['account_owner_id'];
+        }
+        $catalog = app(IndustrySkillCatalogService::class)->active($industryKey, $ownerId);
+        $base = ['mode' => $mode, 'run_ref' => $runRef, 'catalog_revision' => $catalog['catalog_revision'] ?? null,
+            'label' => $mode === 'preview' ? 'Survey Preview — chưa Apply' : 'Chính thức — đã Apply'];
+        if ($catalog === null) {
+            return $base + ['available' => false, 'reason' => 'catalog_missing'];
+        }
+        if ($mode === 'preview' && $runRef === null) {
+            return $base + ['available' => false, 'reason' => 'run_missing'];
+        }
+
+        // Catalog skeleton.
+        $nodes = [];
+        $topicToNode = [];
+        foreach ((array) ($catalog['nodes'] ?? []) as $n) {
+            if (! is_array($n) || ! isset($n['id'])) {
+                continue;
+            }
+            $nid = (string) $n['id'];
+            $topics = [];
+            foreach ((array) ($n['topics'] ?? []) as $t) {
+                if (! is_array($t) || ! isset($t['id'])) {
+                    continue;
+                }
+                $status = (string) ($t['status'] ?? 'active');
+                $topics[(string) $t['id']] = ['id' => (string) $t['id'], 'name' => (string) ($t['name'] ?? $t['id']), 'status' => $status, 'tags' => [], 'kw' => []];
+                $topicToNode[(string) $t['id']] = $nid;
+            }
+            $nodes[$nid] = ['node_id' => $nid, 'name' => (string) ($n['name'] ?? $nid), 'topics' => $topics, 'without_tag' => [], 'kw' => [],
+                'applicable' => $strategyNodeIds === null ? true : in_array($nid, $strategyNodeIds, true)];
+        }
+
+        // Keyword → Tags (+ context) for the requested mode.
+        $tagsReady = RangeTagService::ready();
+        $kwTags = [];
+        $kwNode = [];
+        $kwState = [];
+        $kwProposedTopic = [];
+        $buckets = ['other' => [], 'unclassified' => [], 'doubt_open' => []];
+        $excluded = ['quarantine' => 0, 'pending' => 0, 'stale_or_failed' => 0];
+        if ($mode === 'preview') {
+            $pendingIds = $this->pendingIds($siteId, (string) $runRef);
+            foreach ($this->rows($siteId, (string) $runRef) as $r) {
+                if (! in_array($r['state'], self::RESULT_STATES, true)) {
+                    if (in_array($r['state'], ['stale', 'failed'], true)) {
+                        $excluded['stale_or_failed']++;
+                    }
+
+                    continue;
+                }
+                $kid = $r['keyword_id'];
+                $eff = self::effective($r['p'], $r['decision']);
+                if ($eff['quarantine'] && $r['state'] !== 'rejected') {
+                    $excluded['quarantine']++;
+
+                    continue;
+                }
+                if (isset($pendingIds[$kid])) {
+                    $excluded['pending']++;
+
+                    continue;
+                }
+                $kwState[$kid] = ['state' => $r['state'], 'ledger_id' => $r['id']];
+                if (self::isTopicRef($r['p']['topic_ref'] ?? null)) {
+                    $kwProposedTopic[$kid] = (int) substr((string) $r['p']['topic_ref'], 6);
+                }
+                if ($eff['doubt_open']) {
+                    $buckets['doubt_open'][] = $kid;
+
+                    continue;
+                }
+                $kwTags[$kid] = $eff['tags'];
+                if ($eff['node'] !== null) {
+                    $kwNode[$kid] = $eff['node'];
+                }
+                if ($eff['tags'] === [] && $eff['node'] === null) {
+                    $buckets[$eff['classification'] === 'other' ? 'other' : 'unclassified'][] = $kid;
+                }
+            }
+        } elseif ($tagsReady) {
+            $db = DB::connection(self::C);
+            $q = $db->table('seo_keyword_range_tags as kt')->join('keywords as k', 'k.id', '=', 'kt.keyword_id')->where('kt.site_id', $siteId);
+            $q->whereNotIn('kt.keyword_id', app(ContentQuarantineService::class)->idSubquery($siteId, 'keyword'));
+            $acceptance = app(FoundationAcceptanceService::class);
+            if ($acceptance->hasBaseline($siteId)) {
+                $excluded['pending'] = (int) (clone $q)->distinct()->count('kt.keyword_id') - (int) $acceptance->whereAccepted(clone $q, $siteId, 'kt.keyword_id')->distinct()->count('kt.keyword_id');
+                $acceptance->whereAccepted($q, $siteId, 'kt.keyword_id');
+            }
+            $excluded['quarantine'] = (int) $db->table('seo_keyword_range_tags')->where('site_id', $siteId)
+                ->whereIn('keyword_id', app(ContentQuarantineService::class)->idSubquery($siteId, 'keyword'))->distinct()->count('keyword_id');
+            foreach ($q->get(['kt.keyword_id', 'kt.tag_id']) as $r) {
+                $kwTags[(int) $r->keyword_id][] = (int) $r->tag_id;
+            }
+        }
+
+        // Tags: labels + Catalog Topic relations (active Tags of the scope only).
+        $allTagIds = array_values(array_unique(array_merge([], ...array_values($kwTags))));
+        $tagInfo = [];
+        $tagTopics = [];
+        if ($tagsReady && $allTagIds !== []) {
+            $db = DB::connection(self::C);
+            foreach (array_chunk($allTagIds, 1000) as $chunk) {
+                foreach ($db->table('seo_range_tags')->whereIn('id', $chunk)->get(['id', 'label', 'state']) as $t) {
+                    $tagInfo[(int) $t->id] = ['tag_id' => (int) $t->id, 'label' => (string) $t->label, 'state' => (string) $t->state];
+                }
+                foreach ($db->table('seo_range_tag_topics')->whereIn('tag_id', $chunk)->where('topic_kind', 'catalog')->get(['tag_id', 'catalog_topic_id']) as $tt) {
+                    $tagTopics[(int) $tt->tag_id][] = (string) $tt->catalog_topic_id;
+                }
+            }
+        }
+
+        // Place Keywords.
+        $tagsNoCatalog = [];
+        $mismatch = 0;
+        $mappedAny = 0;
+        foreach ($kwTags as $kid => $tags) {
+            $nodesHit = [];
+            foreach ($tags as $tid) {
+                $info = $tagInfo[$tid] ?? null;
+                if ($info === null || $info['state'] !== RangeTagService::STATE_ACTIVE) {
+                    continue; // Review / missing Tag decides nothing
+                }
+                $placed = false;
+                foreach ($tagTopics[$tid] ?? [] as $ctid) {
+                    $nid = $topicToNode[$ctid] ?? null;
+                    if ($nid === null) {
+                        continue;
+                    }
+                    $placed = true;
+                    $nodesHit[$nid] = true;
+                    $nodes[$nid]['topics'][$ctid]['tags'][$tid] ??= ['tag_id' => $tid, 'label' => $info['label'], 'kw' => []];
+                    $nodes[$nid]['topics'][$ctid]['tags'][$tid]['kw'][$kid] = true;
+                    $nodes[$nid]['topics'][$ctid]['kw'][$kid] = true;
+                    $nodes[$nid]['kw'][$kid] = true;
+                }
+                if (! $placed) {
+                    $tagsNoCatalog[$tid] ??= ['tag_id' => $tid, 'label' => $info['label'], 'kw' => []];
+                    $tagsNoCatalog[$tid]['kw'][$kid] = true;
+                }
+            }
+            if ($nodesHit !== []) {
+                $mappedAny++;
+            }
+            $own = $kwNode[$kid] ?? null;
+            if ($own !== null && isset($nodes[$own]) && ! isset($nodesHit[$own])) {
+                $nodes[$own]['without_tag'][$kid] = true;
+                $nodes[$own]['kw'][$kid] = true;
+                if ($nodesHit !== []) {
+                    $mismatch++;
+                }
+            }
+        }
+
+        // Names: keywords + Website Topics (independent dimension).
+        $allKw = array_keys($kwTags + array_fill_keys(array_merge($buckets['other'], $buckets['unclassified'], $buckets['doubt_open']), true));
+        $phrases = [];
+        $current = [];
+        $db = DB::connection(self::C);
+        foreach (array_chunk($allKw, 1000) as $chunk) {
+            $phrases += $db->table('keywords')->whereIn('id', $chunk)->pluck('phrase', 'id')->all();
+            if (Schema::connection(self::C)->hasTable('seo_topic_keywords')) {
+                foreach ($db->table('seo_topic_keywords')->where('site_id', $siteId)->whereIn('keyword_id', $chunk)->get(['keyword_id', 'topic_id']) as $tk) {
+                    $current[(int) $tk->keyword_id] = (int) $tk->topic_id;
+                }
+            }
+        }
+        $topicIds = array_values(array_unique(array_merge(array_values($current), array_values($kwProposedTopic))));
+        $topicNames = $topicIds !== [] ? $db->table('seo_topics')->where('site_id', $siteId)->whereIn('id', $topicIds)->pluck('name', 'id')->all() : [];
+        $item = function (int $kid) use ($phrases, $current, $kwProposedTopic, $topicNames, $kwState): array {
+            $cur = $current[$kid] ?? null;
+            $prop = $kwProposedTopic[$kid] ?? null;
+
+            return array_filter([
+                'ref' => 'keyword:'.$kid,
+                'phrase' => (string) ($phrases[$kid] ?? ''),
+                'topic' => $cur !== null ? ['id' => $cur, 'name' => (string) ($topicNames[$cur] ?? '')] : null,
+                'proposed_topic' => $prop !== null ? ['id' => $prop, 'name' => (string) ($topicNames[$prop] ?? '')] : null,
+                'state' => $kwState[$kid]['state'] ?? null,
+                'ledger_id' => $kwState[$kid]['ledger_id'] ?? null,
+            ], static fn ($v) => $v !== null);
+        };
+        $list = function (array $kwSet) use ($item): array {
+            $ids = array_keys($kwSet);
+            sort($ids);
+
+            return ['keywords' => count($ids), 'items' => array_map($item, array_slice($ids, 0, self::ITEM_CAP)), 'truncated' => count($ids) > self::ITEM_CAP];
+        };
+
+        // Output tree + Skill Coverage per Node.
+        $outNodes = [];
+        $topicsWithoutTags = 0;
+        $catalogTagged = [];
+        if ($tagsReady) {
+            foreach (DB::connection(self::C)->table('seo_range_tag_topics as tt')->join('seo_range_tags as t', 't.id', '=', 'tt.tag_id')
+                ->where('tt.topic_kind', 'catalog')->where('t.state', RangeTagService::STATE_ACTIVE)
+                ->where('t.industry_context_key', $industryKey)->where('t.account_owner_id', $ownerId)
+                ->distinct()->pluck('tt.catalog_topic_id') as $ct) {
+                $catalogTagged[(string) $ct] = true;
+            }
+        }
+        foreach ($nodes as $nid => $n) {
+            $topicsOut = [];
+            $active = 0;
+            $covered = 0;
+            foreach ($n['topics'] as $ctid => $t) {
+                $isActive = $t['status'] === 'active';
+                if ($isActive) {
+                    $active++;
+                    if ($t['kw'] !== []) {
+                        $covered++;
+                    }
+                    if (! isset($catalogTagged[$ctid])) {
+                        $topicsWithoutTags++;
+                    }
+                }
+                $tags = [];
+                foreach ($t['tags'] as $tg) {
+                    $tags[] = ['tag_id' => $tg['tag_id'], 'label' => $tg['label']] + $list($tg['kw']);
+                }
+                usort($tags, static fn ($a, $b) => $b['keywords'] <=> $a['keywords']);
+                $topicsOut[] = ['catalog_topic_id' => $ctid, 'name' => $t['name'], 'status' => $t['status'], 'keywords' => count($t['kw']), 'tagged' => isset($catalogTagged[$ctid]), 'tags' => $tags];
+            }
+            $outNodes[] = [
+                'node_id' => $nid,
+                'name' => $n['name'],
+                'applicable' => $n['applicable'],
+                'keywords' => count($n['kw']),
+                'catalog_topics' => $topicsOut,
+                'without_tag' => $list($n['without_tag']),
+                'coverage' => [
+                    'numerator' => $covered,
+                    'denominator' => $active,
+                    'ratio' => $active > 0 ? $covered / $active : null,
+                    'status' => $active > 0 ? 'ok' : 'unavailable',
+                ],
+            ];
+        }
+        $noCatalog = [];
+        foreach ($tagsNoCatalog as $tg) {
+            $noCatalog[] = ['tag_id' => $tg['tag_id'], 'label' => $tg['label']] + $list($tg['kw']);
+        }
+
+        $available = $tagsReady && $mappedAny > 0;
+        $reason = ! $tagsReady ? 'canonical_tags_unavailable' : ($mappedAny === 0 ? ($mode === 'official' ? 'no_applied_mapping' : 'no_tag_mapping') : null);
+
+        return $base + [
+            'available' => $available,
+            'reason' => $reason,
+            'formula' => 'Skill Coverage = Catalog Topic có ≥ 1 Keyword hợp lệ / Catalog Topic active của Skill Node',
+            'nodes' => $outNodes,
+            'buckets' => [
+                'other' => $list(array_fill_keys($buckets['other'], true)),
+                'unclassified' => $list(array_fill_keys($buckets['unclassified'], true)),
+                'doubt_open' => $list(array_fill_keys($buckets['doubt_open'], true)),
+                'tags_without_catalog_topic' => $noCatalog,
+            ],
+            'excluded' => $excluded,
+            'website_topics' => $this->websiteTopicCounts($siteId, array_keys($kwTags + array_fill_keys(array_merge($buckets['other'], $buckets['unclassified'], $buckets['doubt_open']), true)), $current, $topicNames),
+            'data_quality' => [
+                'keywords_considered' => count($allKw),
+                'keywords_reaching_catalog_topic' => $mappedAny,
+                'tags_without_catalog_topic' => count($noCatalog),
+                'active_catalog_topics_without_any_tag' => $topicsWithoutTags,
+                'node_tag_mismatch' => $mismatch,
+            ],
+        ];
+    }
+
+    /**
+     * @param  list<int>  $kwIds
+     * @param  array<int, int>  $current
+     * @param  array<int|string, string>  $names
+     * @return list<array{id: ?int, name: string, keywords: int}>
+     */
+    private function websiteTopicCounts(int $siteId, array $kwIds, array $current, array $names): array
+    {
+        $counts = [];
+        $none = 0;
+        foreach ($kwIds as $kid) {
+            $t = $current[$kid] ?? null;
+            if ($t === null) {
+                $none++;
+            } else {
+                $counts[$t] = ($counts[$t] ?? 0) + 1;
+            }
+        }
+        arsort($counts);
+        $out = [];
+        foreach ($counts as $id => $n) {
+            $out[] = ['id' => (int) $id, 'name' => (string) ($names[$id] ?? ''), 'keywords' => $n];
+        }
+        $out[] = ['id' => null, 'name' => 'Other (không có Website Topic)', 'keywords' => $none];
+
+        return $out;
+    }
+
+    /** @return array<int, true> keyword ids of this run that are Pending (kept out until merged). */
+    private function pendingIds(int $siteId, string $runRef): array
+    {
+        if (! Schema::connection(self::C)->hasColumn('seo_site_foundations', 'inventory_breakdown')
+            || ! app(SiteFoundationService::class)->separatesPending($siteId, $runRef)) {
+            return [];
+        }
+        $q = DB::connection(self::C)->table('seo_foundation_ledger')->where('run_ref', $runRef)->where('site_id', $siteId);
+        app(FoundationAcceptanceService::class)->whereAccepted($q, $siteId, 'seo_foundation_ledger.keyword_id', false);
+
+        return array_fill_keys($q->pluck('keyword_id')->map(static fn ($v): int => (int) $v)->all(), true);
+    }
+}

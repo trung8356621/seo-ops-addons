@@ -42,6 +42,9 @@ final class IndustryAlignmentMetricsService
         if ($strategyNodeIds === null && $strategy !== null) {
             $strategyNodeIds = $this->nodeIdsFromStrategy($strategy['body'] ?? []);
         }
+        if ($strategyNodeIds === []) {
+            $strategyNodeIds = null; // a Strategy without Skill Node ids does not exclude every Node
+        }
         $mappings = $runRef !== null
             ? $this->loadMappings($siteId, $runRef, $catalog['catalog_revision'] ?? null, $strategy['version'] ?? null)
             : [];
@@ -49,7 +52,14 @@ final class IndustryAlignmentMetricsService
         $alignment = $this->industryAlignment($mappings);
         $classification = $this->classificationBuckets($mappings);
         $distribution = $this->contentDistribution($mappings, $catalog);
-        $nodeCoverage = $this->nodeCoverage($mappings, $catalog, $strategyNodeIds);
+        // KF V5.2 (Architect 2026-12-13): Coverage no longer depends on topic_idea_ref. Skill Coverage = Catalog Topics
+        // with ≥ 1 valid Keyword / active Catalog Topics of the Skill Node, through Canonical Tags. Preview = this run's
+        // Survey (not applied); official = Keyword ↔ Tag written by Apply. Radar/Industry Coverage use official only.
+        $official = $this->skillStructure($siteId, null, 'official', $industryKey, $accountOwnerId, $strategyNodeIds);
+        $preview = $runRef !== null
+            ? $this->skillStructure($siteId, $runRef, 'preview', $industryKey, $accountOwnerId, $strategyNodeIds)
+            : ['available' => false, 'reason' => 'run_missing', 'mode' => 'preview'];
+        $nodeCoverage = $this->nodeCoverageFrom($official, $catalog);
         $industryCoverage = $this->industryCoverage($nodeCoverage, $catalog, $strategyNodeIds);
         $strategyAlignment = $this->strategyAlignment($mappings);
         $completeness = $this->completeness($mappings, $catalog);
@@ -70,6 +80,17 @@ final class IndustryAlignmentMetricsService
             'topic_scope' => app(FoundationTopicScopeService::class)->summary($siteId, $runRef),
             'strategy_alignment' => $strategyAlignment,
             'content_distribution' => $distribution,
+            'survey_coverage' => $survey,
+            'skill_distribution' => [
+                'preview' => $this->distributionFrom($preview),
+                'official' => $this->distributionFrom($official),
+            ],
+            'skill_coverage' => [
+                'formula' => 'Catalog Topic có ≥ 1 Keyword hợp lệ / Catalog Topic active của Skill Node',
+                'valid_keyword' => 'không Pending, không Cách ly, không Nghi vấn chưa xử lý; qua Canonical Tag active → Catalog Topic',
+                'preview' => $this->coverageFrom($preview),
+                'official' => $this->coverageFrom($official),
+            ],
             'node_coverage' => $nodeCoverage,
             'industry_coverage' => $industryCoverage + [
                 'partial' => $surveyPartial,
@@ -159,8 +180,7 @@ final class IndustryAlignmentMetricsService
                 continue;
             }
             $articleRef = is_array($mapping['evidence'] ?? null) ? ($mapping['evidence']['article_ref'] ?? null) : null;
-            $ideaRef = $mapping['topic_idea_ref'] ?? null;
-            $dedupe = $ideaRef ? 'idea:'.$ideaRef : ($articleRef ? 'article:'.$articleRef : 'kw:'.(int) $row->keyword_id);
+            $dedupe = $articleRef ? 'article:'.$articleRef : 'kw:'.(int) $row->keyword_id;
             $zone = (string) ($mapping['industry_zone'] ?? 'unclassified');
             $nodeId = isset($mapping['skill_node_id']) && $mapping['skill_node_id'] !== ''
                 ? (string) $mapping['skill_node_id']
@@ -184,7 +204,6 @@ final class IndustryAlignmentMetricsService
                 'evidence_status' => (string) ($mapping['evidence_status'] ?? 'unavailable'),
                 // B-KF-13: zone 'other' no longer implies expansion; stored historical flags are read as-is.
                 'expansion_candidate' => ! empty($mapping['expansion_candidate']),
-                'topic_idea_ref' => $ideaRef,
                 'evidence' => $mapping['evidence'] ?? null,
                 'dedupe_key' => $dedupe,
             ];
@@ -367,146 +386,122 @@ final class IndustryAlignmentMetricsService
     }
 
     /**
-     * @param  list<array<string, mixed>>  $mappings
-     * @param  array<string, mixed>|null  $catalog
      * @param  list<string>|null  $strategyNodeIds
      * @return array<string, mixed>
      */
-    private function nodeCoverage(array $mappings, ?array $catalog, ?array $strategyNodeIds): array
+    private function skillStructure(int $siteId, ?string $runRef, string $mode, string $industryKey, int $ownerId, ?array $strategyNodeIds): array
+    {
+        try {
+            return app(FoundationReviewModel::class)->structure($siteId, $runRef, $mode, $industryKey, $ownerId, $strategyNodeIds);
+        } catch (\Throwable $e) {
+            report($e);
+
+            return ['available' => false, 'reason' => 'structure_unavailable', 'mode' => $mode];
+        }
+    }
+
+    /**
+     * Radar / Industry Coverage shape from the official Skill Coverage. Unavailable stays unavailable (never 0%).
+     *
+     * @param  array<string, mixed>  $structure
+     * @param  array<string, mixed>|null  $catalog
+     * @return array<string, mixed>
+     */
+    private function nodeCoverageFrom(array $structure, ?array $catalog): array
     {
         if ($catalog === null) {
             return ['available' => false, 'reason' => 'catalog_missing', 'nodes' => []];
         }
-        $scope = $strategyNodeIds !== null
-            ? array_fill_keys(array_map('strval', $strategyNodeIds), true)
-            : null;
-        $exploited = [];
-        foreach ($mappings as $m) {
-            if (($m['evidence_status'] ?? '') === 'insufficient' || ($m['evidence_status'] ?? '') === 'unavailable') {
-                continue;
-            }
-            $idea = $m['topic_idea_ref'] ?? null;
-            $nodeId = $m['skill_node_id'] ?? null;
-            if ($nodeId === null) {
-                continue;
-            }
-            if ($idea) {
-                $exploited[$nodeId][$idea] = true;
-            } else {
-                // Keyword-only evidence does not prove idea exploitation.
-                $exploited[$nodeId]['_kw_evidence_only'] = true;
-            }
-        }
-
-        $surveyed = $this->hasUsableSurveyEvidence($mappings);
+        $available = ($structure['available'] ?? false) === true;
         $nodes = [];
-        foreach ($catalog['nodes'] as $node) {
-            if (! is_array($node)) {
-                continue;
-            }
-            $id = (string) ($node['id'] ?? '');
-            if ($id === '') {
-                continue;
-            }
-            $inScope = $scope === null ? null : isset($scope[$id]);
-            if ($inScope === false) {
-                $nodes[] = [
-                    'node_id' => $id,
-                    'name' => (string) ($node['name'] ?? $id),
-                    'applicable' => false,
-                    'coverage' => null,
-                    'numerator' => null,
-                    'denominator' => null,
-                    'status' => 'out_of_scope',
-                ];
-
-                continue;
-            }
-            $ideaIds = [];
-            foreach (is_array($node['topics'] ?? null) ? $node['topics'] : [] as $topic) {
-                if (! is_array($topic)) {
-                    continue;
-                }
-                foreach (is_array($topic['ideas'] ?? null) ? $topic['ideas'] : [] as $idea) {
-                    if (is_array($idea) && ($idea['status'] ?? 'active') !== 'retired' && isset($idea['id'])) {
-                        $ideaIds[] = (string) $idea['id'];
-                    }
-                }
-            }
-            $denom = count(array_unique($ideaIds));
-            if ($denom === 0) {
-                $nodes[] = [
-                    'node_id' => $id,
-                    'name' => (string) ($node['name'] ?? $id),
-                    'applicable' => true,
-                    'coverage' => null,
-                    'numerator' => null,
-                    'denominator' => 0,
-                    'status' => 'unavailable',
-                    'note' => 'No idea units in catalog node — not treated as 0%.',
-                ];
-
-                continue;
-            }
-            if (! $surveyed) {
-                $nodes[] = [
-                    'node_id' => $id,
-                    'name' => (string) ($node['name'] ?? $id),
-                    'applicable' => true,
-                    'coverage' => null,
-                    'numerator' => null,
-                    'denominator' => $denom,
-                    'status' => 'unavailable',
-                    'note' => 'Not surveyed under current Skill Catalog — unavailable, not 0%.',
-                ];
-
-                continue;
-            }
-            $hit = 0;
-            foreach ($ideaIds as $ideaId) {
-                if (! empty($exploited[$id][$ideaId])) {
-                    $hit++;
-                }
-            }
+        foreach ((array) ($structure['nodes'] ?? []) as $n) {
+            $cov = (array) ($n['coverage'] ?? []);
+            $applicable = ($n['applicable'] ?? true) !== false;
+            $ok = $available && $applicable && ($cov['status'] ?? '') === 'ok';
             $nodes[] = [
-                'node_id' => $id,
-                'name' => (string) ($node['name'] ?? $id),
-                'applicable' => true,
-                // Surveyed + no idea exploitation evidence ⇒ real 0%.
-                'coverage' => $hit / $denom,
-                'numerator' => $hit,
-                'denominator' => $denom,
-                'status' => 'ok',
+                'node_id' => (string) $n['node_id'],
+                'name' => (string) $n['name'],
+                'applicable' => $applicable,
+                'coverage' => $ok ? $cov['ratio'] : null,
+                'numerator' => $ok ? (int) $cov['numerator'] : null,
+                'denominator' => $applicable ? (int) ($cov['denominator'] ?? 0) : null,
+                'status' => ! $applicable ? 'out_of_scope' : ($ok ? 'ok' : 'unavailable'),
+                'keywords' => (int) ($n['keywords'] ?? 0),
                 'catalog_revision' => $catalog['catalog_revision'] ?? null,
             ];
         }
 
         return [
-            'available' => $surveyed,
+            'available' => $available,
+            'reason' => $available ? null : ($structure['reason'] ?? 'unavailable'),
+            'basis' => 'official_catalog_topics',
             'nodes' => $nodes,
-            'scope' => $scope === null ? 'all_catalog_nodes' : 'strategy_nodes',
-            'survey_evidence' => $surveyed ? 'present' : 'absent',
+            'note' => $available ? null : 'Chưa có Keyword ↔ Tag chính thức (sau Apply) — không hiển thị 0%.',
         ];
     }
 
     /**
-     * True only when at least one ledger row carries usable Skill Catalog mapping evidence.
-     *
-     * @param  list<array<string, mixed>>  $mappings
+     * @param  array<string, mixed>  $structure
+     * @return array<string, mixed>
      */
-    private function hasUsableSurveyEvidence(array $mappings): bool
+    private function coverageFrom(array $structure): array
     {
-        foreach ($mappings as $m) {
-            $status = (string) ($m['evidence_status'] ?? 'unavailable');
-            if ($status === 'unavailable' || $status === 'insufficient') {
-                continue;
+        $nodes = [];
+        $num = 0;
+        $den = 0;
+        $available = ($structure['available'] ?? false) === true;
+        foreach ((array) ($structure['nodes'] ?? []) as $n) {
+            $cov = (array) ($n['coverage'] ?? []);
+            $applicable = ($n['applicable'] ?? true) !== false;
+            if ($available && $applicable && ($cov['status'] ?? '') === 'ok') {
+                $num += (int) $cov['numerator'];
+                $den += (int) $cov['denominator'];
             }
-            if (! empty($m['skill_node_id']) || (($m['industry_zone'] ?? 'unclassified') !== 'unclassified')) {
-                return true;
-            }
+            $nodes[] = ['node_id' => (string) $n['node_id'], 'name' => (string) $n['name'], 'applicable' => $applicable,
+                'numerator' => $available ? ($cov['numerator'] ?? null) : null, 'denominator' => $cov['denominator'] ?? null,
+                'coverage' => $available && ($cov['status'] ?? '') === 'ok' ? $cov['ratio'] : null,
+                'status' => ! $applicable ? 'out_of_scope' : ($available ? ($cov['status'] ?? 'unavailable') : 'unavailable')];
         }
 
-        return false;
+        return [
+            'mode' => $structure['mode'] ?? null,
+            'label' => $structure['label'] ?? null,
+            'available' => $available,
+            'reason' => $available ? null : ($structure['reason'] ?? 'unavailable'),
+            'numerator' => $available ? $num : null,
+            'denominator' => $den,
+            'ratio' => $available && $den > 0 ? $num / $den : null,
+            'nodes' => $nodes,
+            'excluded' => $structure['excluded'] ?? null,
+            'data_quality' => $structure['data_quality'] ?? null,
+        ];
+    }
+
+    /**
+     * Skill Distribution: distinct Keywords per Skill Node (+ buckets). Not a Coverage.
+     *
+     * @param  array<string, mixed>  $structure
+     * @return array<string, mixed>
+     */
+    private function distributionFrom(array $structure): array
+    {
+        $byNode = [];
+        foreach ((array) ($structure['nodes'] ?? []) as $n) {
+            $byNode[] = ['node_id' => (string) $n['node_id'], 'name' => (string) $n['name'], 'keywords' => (int) ($n['keywords'] ?? 0)];
+        }
+        $b = (array) ($structure['buckets'] ?? []);
+
+        return [
+            'mode' => $structure['mode'] ?? null,
+            'label' => $structure['label'] ?? null,
+            'available' => isset($structure['nodes']),
+            'reason' => isset($structure['nodes']) ? null : ($structure['reason'] ?? 'unavailable'),
+            'by_node' => $byNode,
+            'other' => (int) ($b['other']['keywords'] ?? 0),
+            'unclassified' => (int) ($b['unclassified']['keywords'] ?? 0),
+            'doubt_open' => (int) ($b['doubt_open']['keywords'] ?? 0),
+            'excluded' => $structure['excluded'] ?? null,
+        ];
     }
 
     /**

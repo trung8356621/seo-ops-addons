@@ -189,7 +189,9 @@ final class NativeManagerFoundationWorkflowTest extends TestCase
             ['ref' => 'keyword:'.$other, 'decision' => 'keep'],
         ]])->assertJsonPath('counts.proposed', 1)->assertJsonPath('counts.evaluated', 2);
         $this->api($key)->postJson($this->url('foundation', 'decide'), ['site_id' => self::SITE, 'run_ref' => $run, 'category' => 'quarantine', 'approve' => true])->assertJsonPath('changed', 1);
-        $this->api($key)->postJson($this->url('foundation', 'decide'), ['site_id' => self::SITE, 'run_ref' => $run, 'refs' => ['keyword:'.$good], 'approve' => true])->assertJsonPath('changed', 1);
+        // KF V5.2 Review Safety: Giữ nguyên (evaluated, no proposal) is view-only — approving it changes nothing.
+        $this->api($key)->postJson($this->url('foundation', 'decide'), ['site_id' => self::SITE, 'run_ref' => $run, 'refs' => ['keyword:'.$good], 'approve' => true])
+            ->assertJsonPath('changed', 0)->assertJsonPath('skipped', 1);
 
         // Two-stage: Step 1 already activated Strategy — apply runs verify and unlocks Growth when checks pass.
         $a = $this->api($key)->postJson($this->url('foundation', 'apply'), ['site_id' => self::SITE, 'run_ref' => $run])->assertOk();
@@ -269,8 +271,8 @@ final class NativeManagerFoundationWorkflowTest extends TestCase
         $this->api($key)->postJson($this->url('foundation', 'propose'), ['site_id' => self::SITE, 'run_ref' => $run, 'items' => [
             ['ref' => 'keyword:'.$restored, 'decision' => 'quarantine', 'reason' => 'CTA', 'quality_tags' => ['CTA_ANCHOR']],
             ['ref' => 'keyword:'.$stillQuarantined, 'decision' => 'quarantine', 'reason' => 'Tên người'],
-            ['ref' => 'keyword:'.$rejected, 'decision' => 'keep', 'semantic_tags' => ['balo']],
-        ]])->assertJsonPath('counts.proposed', 2);
+            ['ref' => 'keyword:'.$rejected, 'decision' => 'keep', 'semantic_tags' => ['balo'], 'topic_ref' => 'topic:'.$this->topic('Balo', []), 'reason' => 'Topic'],
+        ]])->assertJsonPath('counts.proposed', 3);
         $this->api($key)->postJson($this->url('foundation', 'decide'), ['site_id' => self::SITE, 'run_ref' => $run, 'category' => 'quarantine', 'approve' => true])->assertJsonPath('changed', 2);
         $this->api($key)->postJson($this->url('foundation', 'decide'), ['site_id' => self::SITE, 'run_ref' => $run, 'refs' => ['keyword:'.$rejected], 'approve' => false])->assertJsonPath('changed', 1);
         $this->api($key)->postJson($this->url('foundation', 'apply'), ['site_id' => self::SITE, 'run_ref' => $run])->assertJsonPath('counts.applied', 2)->assertJsonPath('status.unlocked', true);
@@ -916,7 +918,7 @@ final class NativeManagerFoundationWorkflowTest extends TestCase
         self::assertSame(0, app(\Omnichannel\Addons\ContentProjects\Services\Foundation\SiteFoundationService::class)->status(self::SITE)['coverage']['by_state']['proposed'] ?? 0);
     }
 
-    public function test_rc2_new_topic_apply_creates_topic_via_manual_create(): void
+    public function test_k19_agent_new_topic_is_not_decidable_and_creates_no_topic(): void
     {
         $this->app->instance(\Omnichannel\Addons\SearchIntelligence\Services\Topic\TopicManualCreateService::class, new class
         {
@@ -942,12 +944,15 @@ final class NativeManagerFoundationWorkflowTest extends TestCase
         $this->api($key)->postJson($this->url('foundation', 'propose'), ['site_id' => self::SITE, 'run_ref' => $run, 'items' => [
             ['ref' => 'keyword:'.$kw, 'decision' => 'keep', 'new_topic' => 'Balo du lịch'],
         ]])->assertJsonPath('results.0.state', 'proposed');
-        $this->api($key)->postJson($this->url('foundation', 'decide'), ['site_id' => self::SITE, 'run_ref' => $run, 'category' => 'new_topic', 'approve' => true]);
-        $this->api($key)->postJson($this->url('foundation', 'apply'), ['site_id' => self::SITE, 'run_ref' => $run])->assertOk();
+        // K19 + KF V5.2 Manager Review: New Topic is manual only — an Agent new_topic is not a decidable proposal and does
+        // not block the verify gate; no Topic is created from it.
+        $this->api($key)->postJson($this->url('foundation', 'decide'), ['site_id' => self::SITE, 'run_ref' => $run, 'category' => 'new_topic', 'approve' => true])
+            ->assertStatus(422)->assertJsonPath('error.code', 'review_category_not_decidable');
+        $this->api($key)->postJson($this->url('foundation', 'decide'), ['site_id' => self::SITE, 'run_ref' => $run, 'refs' => ['keyword:'.$kw], 'approve' => true])->assertJsonPath('changed', 0);
+        $v = $this->api($key)->postJson($this->url('foundation', 'verify'), ['site_id' => self::SITE, 'run_ref' => $run])->json();
+        self::assertTrue($v['checks']['decisions_made']);
         $topicName = \Omnichannel\Addons\SearchIntelligence\Services\Topic\TopicNaming::canonicalName('Balo du lịch');
-        $topicId = DB::connection('omi_seo_ai')->table('seo_topics')->where('site_id', self::SITE)->where('name', $topicName)->value('id');
-        self::assertNotNull($topicId);
-        self::assertSame((int) $topicId, (int) DB::connection('omi_seo_ai')->table('seo_topic_keywords')->where('keyword_id', $kw)->value('topic_id'));
+        self::assertNull(DB::connection('omi_seo_ai')->table('seo_topics')->where('site_id', self::SITE)->where('name', $topicName)->value('id'));
     }
 
     public function test_step0_blocks_orientation_until_industry_confirmed(): void
@@ -1938,5 +1943,209 @@ final class NativeManagerFoundationWorkflowTest extends TestCase
         self::assertSame('proposed', (string) $db->table('seo_foundation_ledger')->where('run_ref', $run)->where('keyword_id', $k['bad_agent_ref'])->value('state'));
         self::assertSame([[$a], [$a], [$b], [], [$a]], [$tagsOf($k['bad_agent_ref']), $tagsOf($k['agent_topic']), $tagsOf($k['ambiguous']), $tagsOf($k['doubt']), $tagsOf($k['unique'])]);
         self::assertSame([null, null], [$topicOf($k['bad_agent_ref']), $topicOf($k['agent_topic'])]);
+    }
+
+    // ---------------------------------------------------------------- KF V5.2 Manager Review (real run snapshot)
+
+    /**
+     * Regression from the real KF V5.2 run of site 2 (1168 Keywords; phrases/Topic names anonymized, Agent output,
+     * Tags and Skill mapping unchanged). Before the fix the JSON-substring predicate put all 1135 keep rows into
+     * "Chuyển Topic" and a bulk approve/reject changed Giữ nguyên rows.
+     */
+    public function test_kf_v52_manager_review_real_run_tabs_bulk_scope_doubt_and_skill_map(): void
+    {
+        $fx = json_decode((string) file_get_contents(dirname(__DIR__).'/Fixtures/kf-v52-manager-review-run.json'), true);
+        $db = DB::connection('omi_seo_ai');
+        $this->bootRangeTags();
+        \App\Models\Site::query()->find(self::SITE)->metas()->updateOrCreate(['meta_key' => 'seo_industry_context_key'], ['meta_value' => 'bags']);
+        $owner = (int) $this->owner->id;
+        $catalogs = app(\Omnichannel\Addons\ContentProjects\Services\Foundation\IndustrySkillCatalogService::class);
+        $draft = $catalogs->saveDraft('bags', $owner, ['schema_version' => \Omnichannel\Addons\ContentProjects\Services\Foundation\IndustrySkillCatalogSchema::VERSION,
+            'synthesis_mode' => 'semantic', 'nodes' => $fx['catalog']['nodes']], $this->owner->id, ['generator' => 'native_semantic', 'synthesis_mode' => 'semantic']);
+        $catalogs->activate('bags', (int) $draft['catalog_revision'], $owner, $this->owner->id);
+
+        // Website Topics (synthetic names), Keywords with their current Topic, Canonical Tags with the run's ids/relations.
+        $topicMap = [];
+        $topicOf = function (?string $ref) use (&$topicMap): ?string {
+            if ($ref === null) {
+                return null;
+            }
+            $topicMap[$ref] ??= $this->topic('Website Topic '.substr($ref, 6), []);
+
+            return 'topic:'.$topicMap[$ref];
+        };
+        $back = [];
+        foreach ($fx['inventory'] as $row) {
+            $kid = $this->keyword('kw '.substr($row['ref'], 8));
+            $back['keyword:'.$kid] = $row['ref'];
+            if (($t = $topicOf($row['topic_ref'])) !== null) {
+                $db->table('seo_topic_keywords')->insert(['site_id' => self::SITE, 'topic_id' => (int) substr($t, 6), 'keyword_id' => $kid, 'source' => 'manual', 'is_locked' => false, 'created_at' => now(), 'updated_at' => now()]);
+            }
+        }
+        $tagNode = [];
+        $topicToNode = [];
+        foreach ($fx['catalog']['nodes'] as $n) {
+            foreach ($n['topics'] as $t) {
+                $topicToNode[$t['id']] = $n['id'];
+            }
+        }
+        foreach ($fx['tags'] as $t) {
+            $norm = \Omnichannel\Addons\ContentProjects\Services\Foundation\RangeTagService::normalize($t['label']);
+            $db->table('seo_range_tags')->insert(['id' => $t['id'], 'industry_context_key' => 'bags', 'account_owner_id' => $owner, 'label' => $norm['label'], 'label_key' => $norm['key'], 'state' => 'active', 'created_at' => now(), 'updated_at' => now()]);
+            foreach ($t['catalog_topics'] as $ct) {
+                $db->table('seo_range_tag_topics')->insert(['tag_id' => $t['id'], 'topic_key' => 'catalog:'.$ct, 'topic_kind' => 'catalog', 'catalog_topic_id' => $ct, 'created_at' => now(), 'updated_at' => now()]);
+                $tagNode[$t['id']] ??= $topicToNode[$ct] ?? null;
+            }
+            foreach ($t['website_topics'] as $wt) {
+                $tid = (int) substr((string) $topicOf($wt), 6);
+                $db->table('seo_range_tag_topics')->insert(['tag_id' => $t['id'], 'topic_key' => 'site:'.self::SITE.':topic:'.$tid, 'topic_kind' => 'website', 'site_id' => self::SITE, 'topic_id' => $tid, 'created_at' => now(), 'updated_at' => now()]);
+            }
+        }
+
+        // Replay the real Agent output through the production propose() path (no Provider).
+        $key = $this->desktopKey($this->manager);
+        $this->confirmOrientations($key);
+        $run = (string) $this->api($key)->postJson($this->url('foundation', 'start'), ['site_id' => self::SITE])->json('run_ref');
+        $byRef = array_column($fx['items'], null, 'ref');
+        for ($i = 0; $i < 20; $i++) {
+            $got = (array) $this->api($key)->postJson($this->url('foundation', 'batch'), ['site_id' => self::SITE, 'run_ref' => $run, 'size' => 200])->json('items');
+            if ($got === []) {
+                break;
+            }
+            $items = [];
+            foreach ($got as $g) {
+                $it = $byRef[$back[$g['ref']]];
+                $it['ref'] = $g['ref'];
+                if (isset($it['topic_ref'])) {
+                    $it['topic_ref'] = $topicOf($it['topic_ref']);
+                }
+                if (isset($it['skill_mapping']['evidence']['keyword_ref'])) {
+                    $it['skill_mapping']['evidence']['keyword_ref'] = $g['ref'];
+                }
+                $items[] = $it;
+            }
+            $this->api($key)->postJson($this->url('foundation', 'propose'), ['site_id' => self::SITE, 'run_ref' => $run, 'items' => $items])->assertOk();
+        }
+        $ledger = fn () => $db->table('seo_foundation_ledger')->where('run_ref', $run);
+        self::assertSame(1168, $ledger()->whereIn('state', ['evaluated', 'proposed'])->count());
+        self::assertSame(1135, $ledger()->where('proposal', 'like', '%"topic_ref"%')->where('decision', 'keep')->count(), 'the old substring predicate matched every keep row');
+        $withTopicKey = $ledger()->get(['proposal'])->filter(static fn ($r) => array_key_exists('topic_ref', json_decode((string) $r->proposal, true) ?: []))->count();
+
+        // P0/P1 tabs: counts from structured fields.
+        $review = fn (array $q) => $this->api($key)->getJson($this->url('foundation', 'review', ['site_id' => self::SITE, 'run_ref' => $run] + $q))->assertOk()->json();
+        $r = $review(['category' => 'topic', 'per_page' => 200]);
+        $s = $r['summary'];
+        $total = static fn (array $c): int => array_sum($c);
+        self::assertSame($withTopicKey, $r['total']);
+        self::assertSame([1168, 33, 11], [$total($s['all']), $total($s['quarantine']), $total($s['doubt'])]);
+        self::assertSame(187, ($s['quarantine']['proposed'] ?? 0) + ($s['topic']['proposed'] ?? 0), '33 Cách ly + Chuyển Topic = 187 proposed of the real run');
+        self::assertSame(187, $total($s['quarantine']) + $total($s['topic']));
+        self::assertSame(['evaluated'], array_keys($s['unchanged']), 'Giữ nguyên = evaluated rows without a proposal');
+        $plainKeep = $ledger()->get(['decision', 'proposal'])->filter(static function ($r): bool {
+            $pp = json_decode((string) $r->proposal, true) ?: [];
+
+            return $r->decision !== 'quarantine' && ! isset($pp['topic_ref']) && ! isset($pp['doubt']);
+        })->count();
+        self::assertSame($plainKeep, $total($s['unchanged']));
+        self::assertSame(0, count(array_filter($r['items'], static fn ($i) => $i['state'] === 'evaluated')), 'no Giữ nguyên row in Chuyển Topic');
+        $topicProposed = (int) $s['topic']['proposed'];
+
+        // P0 bulk scope: tab Chuyển Topic changes only its proposals; Giữ nguyên rows stay untouched.
+        $evaluated = fn () => $ledger()->where('state', 'evaluated')->orderBy('id')->pluck('id')->all();
+        $before = $evaluated();
+        $decide = fn (array $body) => $this->api($key)->postJson($this->url('foundation', 'decide'), ['site_id' => self::SITE, 'run_ref' => $run] + $body);
+        $decide(['category' => 'topic', 'approve' => true])->assertOk()->assertJsonPath('changed', $topicProposed);
+        $decide(['category' => 'topic', 'approve' => false])->assertOk()->assertJsonPath('changed', $topicProposed);
+        $decide(['category' => 'topic', 'approve' => true])->assertOk()->assertJsonPath('changed', $topicProposed);
+        self::assertSame($before, $evaluated());
+        self::assertSame(0, $ledger()->where('state', 'evaluated')->whereNotNull('decided_at')->count());
+        foreach (['all', 'unchanged', 'doubt', 'keep', 'new_topic', 'tags'] as $cat) {
+            $decide(['category' => $cat, 'approve' => true])->assertStatus(422)->assertJsonPath('error.code', 'review_category_not_decidable');
+        }
+        // Explicit ids mixing Cách ly + Giữ nguyên inside the Cách ly tab: only Cách ly changes.
+        $q = array_column($review(['category' => 'quarantine', 'per_page' => 200])['items'], 'ledger_id');
+        $mixed = array_merge($q, array_slice($before, 0, 5));
+        $decide(['ledger_ids' => $mixed, 'category' => 'quarantine', 'approve' => true])->assertOk()->assertJsonPath('changed', 33)->assertJsonPath('skipped', 5);
+        $decide(['ledger_ids' => array_slice($before, 0, 5), 'approve' => false])->assertOk()->assertJsonPath('changed', 0);
+        self::assertSame($before, $evaluated());
+        // Another run's / site's ids are never changed.
+        $decide(['ledger_ids' => [999999], 'approve' => true])->assertJsonPath('changed', 0);
+
+        // P1 Nghi vấn: manual handling, never blocks the workflow.
+        $doubts = $review(['category' => 'doubt'])['items'];
+        self::assertCount(11, $doubts);
+        self::assertNotEmpty($doubts[0]['proposal']['doubt']['reason']);
+        $plain = array_values(array_filter($doubts, static fn ($i) => $i['state'] === 'evaluated'));
+        [$d1, $d2, $d3, $d4] = array_slice($plain, 0, 4);
+        $tag = (int) array_key_first(array_filter($tagNode));
+        $node = $tagNode[$tag];
+        $otherNode = current(array_filter(array_column($fx['catalog']['nodes'], 'id'), static fn ($id) => $id !== $node));
+        $resolve = fn (array $body) => $this->api($key)->postJson($this->url('foundation', 'doubt-resolve'), ['site_id' => self::SITE, 'run_ref' => $run] + $body);
+        $resolve(['ledger_ids' => [$d1['ledger_id']], 'action' => 'assign', 'skill_node_id' => $otherNode, 'tag_ids' => [$tag]])->assertStatus(422)->assertJsonPath('error.code', 'doubt_tag_node_mismatch');
+        $resolve(['ledger_ids' => [$d1['ledger_id']], 'action' => 'assign', 'skill_node_id' => 'not-a-node'])->assertStatus(422)->assertJsonPath('error.code', 'doubt_node_unknown');
+        $resolve(['ledger_ids' => [$d1['ledger_id'], $before[0]], 'action' => 'assign', 'skill_node_id' => $node, 'tag_ids' => [$tag]])->assertOk()
+            ->assertJsonPath('changed', 1)->assertJsonPath('skipped.0.reason', 'not_doubt');
+        $resolve(['ledger_ids' => [$d2['ledger_id']], 'action' => 'quarantine'])->assertOk()->assertJsonPath('changed', 1);
+        $resolve(['ledger_ids' => [$d3['ledger_id']], 'action' => 'keep'])->assertOk()->assertJsonPath('changed', 1);
+        $resolve(['ledger_ids' => [$d4['ledger_id']], 'action' => 'assign', 'tag_ids' => [$tag]])->assertOk();
+        $resolve(['ledger_ids' => [$d4['ledger_id']], 'action' => 'reopen'])->assertOk();
+        $p = fn (int $id): array => json_decode((string) $db->table('seo_foundation_ledger')->where('id', $id)->value('proposal'), true) ?: [];
+        self::assertSame([[$tag], 'assign', 'evaluated'], [$p($d1['ledger_id'])['range_tag_ids'], $p($d1['ledger_id'])['doubt']['resolution']['action'], (string) $db->table('seo_foundation_ledger')->where('id', $d1['ledger_id'])->value('state')]);
+        self::assertSame(['quarantine', 'approved'], [(string) $db->table('seo_foundation_ledger')->where('id', $d2['ledger_id'])->value('decision'), (string) $db->table('seo_foundation_ledger')->where('id', $d2['ledger_id'])->value('state')]);
+        self::assertArrayNotHasKey('resolution', $p($d4['ledger_id'])['doubt']);
+        self::assertArrayNotHasKey('range_tag_ids', $p($d4['ledger_id']));
+        $before = array_values(array_diff($before, [$d2['ledger_id']])); // d2 (a Nghi vấn row) became an approved Cách ly by the Owner
+        self::assertSame($before, $evaluated(), 'd1/d3/d4 stay evaluated; no Giữ nguyên row changed');
+        self::assertSame(8, count(array_filter($review(['category' => 'doubt', 'doubt_state' => 'open'])['items'])));
+        self::assertTrue($this->api($key)->postJson($this->url('foundation', 'verify'), ['site_id' => self::SITE, 'run_ref' => $run])->json('checks.decisions_made'), 'open Nghi vấn do not block');
+
+        // P1 Skill Map: Node → Catalog Topic → Tag → Keyword with names; Survey Preview ≠ official.
+        $st = $this->api($key)->getJson($this->url('foundation', 'review-structure', ['site_id' => self::SITE, 'run_ref' => $run]))->assertOk()->json();
+        self::assertTrue($st['available']);
+        self::assertSame('preview', $st['mode']);
+        self::assertCount(9, $st['nodes']);
+        self::assertSame(36, array_sum(array_map(static fn ($n) => count($n['catalog_topics']), $st['nodes'])));
+        foreach ($st['nodes'] as $n) {
+            self::assertNotSame($n['node_id'], $n['name']);
+            self::assertLessThanOrEqual($n['coverage']['denominator'], $n['coverage']['numerator']);
+            self::assertSame(count($n['catalog_topics']), $n['coverage']['denominator']);
+        }
+        self::assertSame(34, $st['excluded']['quarantine'], '33 Cách ly + 1 Nghi vấn chuyển Cách ly');
+        self::assertSame(8, $st['buckets']['doubt_open']['keywords']);
+        $d1Ref = 'keyword:'.(int) $db->table('seo_foundation_ledger')->where('id', $d1['ledger_id'])->value('keyword_id');
+        $tagRefs = [];
+        foreach ($st['nodes'] as $n) {
+            foreach ($n['catalog_topics'] as $ct) {
+                foreach ($ct['tags'] as $tg) {
+                    self::assertNotSame('', $tg['label']);
+                    if ($tg['tag_id'] === $tag && $n['node_id'] === $node) {
+                        $tagRefs = array_merge($tagRefs, array_column($tg['items'], 'ref'));
+                    }
+                }
+            }
+        }
+        self::assertContains($d1Ref, $tagRefs, 'resolved Nghi vấn shows under its assigned Tag');
+        $off = $this->api($key)->getJson($this->url('foundation', 'review-structure', ['site_id' => self::SITE, 'mode' => 'official']))->assertOk()->json();
+        self::assertSame([false, 'no_applied_mapping'], [$off['available'], $off['reason']]);
+        $m = $this->api($key)->getJson($this->url('foundation', 'metrics', ['site_id' => self::SITE]))->assertOk()->json();
+        self::assertTrue($m['skill_coverage']['preview']['available']);
+        self::assertFalse($m['node_coverage']['available'], 'no official Coverage before Apply — not 0%');
+        self::assertSame([null], array_values(array_unique(array_column($m['node_coverage']['nodes'], 'coverage'))));
+
+        // Apply (test DB only): Giữ nguyên rows stay evaluated, their Tags become official; Coverage then comes from Apply.
+        for ($i = 0; $i < 10; $i++) {
+            if ((int) $this->api($key)->postJson($this->url('foundation', 'apply'), ['site_id' => self::SITE, 'run_ref' => $run])->assertOk()->json('remaining') === 0) {
+                break;
+            }
+        }
+        self::assertSame($before, $evaluated());
+        $off = $this->api($key)->getJson($this->url('foundation', 'review-structure', ['site_id' => self::SITE, 'mode' => 'official']))->assertOk()->json();
+        self::assertTrue($off['available']);
+        self::assertGreaterThan(0, $off['data_quality']['keywords_reaching_catalog_topic']);
+        $m = $this->api($key)->getJson($this->url('foundation', 'metrics', ['site_id' => self::SITE]))->assertOk()->json();
+        self::assertTrue($m['node_coverage']['available']);
+        self::assertTrue($m['industry_coverage']['available']);
+        self::assertGreaterThan(0, $m['industry_coverage']['numerator']);
+        self::assertSame(36, $m['skill_coverage']['official']['denominator']);
     }
 }
