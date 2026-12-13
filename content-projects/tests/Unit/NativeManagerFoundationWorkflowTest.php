@@ -2148,4 +2148,104 @@ final class NativeManagerFoundationWorkflowTest extends TestCase
         self::assertGreaterThan(0, $m['industry_coverage']['numerator']);
         self::assertSame(36, $m['skill_coverage']['official']['denominator']);
     }
+
+    // ---------------------------------------------------------------- kf-survey.v6 Semantic-assisted Group Audit
+
+    /** Catalog with one Node, Tags for every Topic, a v6 run. @return array{key: string, run: string, topic: int, tag: callable} */
+    private function bootV6Run(array $phrases): array
+    {
+        $this->bootRangeTags();
+        \App\Models\Site::query()->find(self::SITE)->metas()->updateOrCreate(['meta_key' => 'seo_industry_context_key'], ['meta_value' => 'bags']);
+        $this->activateCatalog('bags', (int) $this->owner->id, 1, ['t_mat' => 'Chất liệu', 't_use' => 'Công dụng']);
+        $db = DB::connection('omi_seo_ai');
+        $topic = $this->topic('Balo mầm non', []);
+        $ids = [];
+        foreach ($phrases as $p) {
+            $ids[$p] = $this->keyword($p);
+        }
+        $key = $this->desktopKey($this->manager);
+        $this->confirmOrientations($key);
+        $this->api($key)->postJson($this->url('foundation', 'tags-save'), ['site_id' => self::SITE, 'lines' => [
+            ['label' => 'May balo mầm non', 'topics' => ['catalog:t_use', 'site:'.self::SITE.':topic:'.$topic]],
+            ['label' => 'Vải nylon', 'topics' => ['catalog:t_mat']],
+        ]])->assertOk();
+        $run = (string) $this->api($key)->postJson($this->url('foundation', 'start'), ['site_id' => self::SITE, 'survey_prompt' => 'kf-survey.v6'])->assertOk()->json('run_ref');
+
+        return ['key' => $key, 'run' => $run, 'topic' => $topic, 'ids' => $ids, 'tag' => static fn (string $label): int => (int) $db->table('seo_range_tags')->where('label', $label)->value('id')];
+    }
+
+    public function test_kf_v6_candidate_groups_endpoint_keeps_v1_contract_and_proposes_only(): void
+    {
+        $r = $this->bootV6Run(['may balo mầm non', 'Xưởng may balo mầm non', 'balo mầm non hình thú', 'báo giá balo mầm non', 'đánh giá năng lực xưởng may balo', 'vải nylon là gì']);
+        $ids = $r['ids'];
+        config(['semantic.enabled' => true, 'semantic.url' => 'http://semantic.test']);
+        $conceptDown = false;
+        \Illuminate\Support\Facades\Http::fake([
+            'semantic.test/v1/keyword-groups/analyses' => \Illuminate\Support\Facades\Http::response(['status' => 'completed', 'groups' => [
+                ['group_ref' => 'g-1', 'members' => [['ref' => (string) $ids['đánh giá năng lực xưởng may balo']], ['ref' => (string) $ids['báo giá balo mầm non']]]],
+            ]]),
+            'semantic.test/v1/concept-matches/analyses' => function ($req) use (&$conceptDown, $r) { return $conceptDown ? \Illuminate\Support\Facades\Http::response([], 503) : \Illuminate\Support\Facades\Http::response(['entities' => array_map(
+                fn ($e) => ['ref' => $e['ref'], 'concepts' => [['key' => 'tag:'.($r['tag'])('May balo mầm non'), 'positive_max' => 0.9], ['key' => 'ct:t_use', 'positive_max' => 0.7], ['key' => 'ct:t_mat', 'positive_max' => 0.2]]],
+                $req['entities'])]); },
+        ]);
+        $v2 = $this->api($r['key'])->postJson($this->url('foundation', 'semantic-groups'), ['site_id' => self::SITE, 'run_ref' => $r['run'], 'policy' => 'kf.grouping.candidate.v2'])->assertOk()->json();
+        self::assertSame(['kf.grouping.candidate.v2', 'ok', 6], [$v2['policy'], $v2['candidates_status'], $v2['keywords']]);
+        $all = array_merge(array_merge([], ...array_column($v2['groups'], 'members')), array_keys($v2['singletons']));
+        sort($all);
+        $exp = array_map(static fn (int $id): string => 'keyword:'.$id, array_values($ids));
+        sort($exp);
+        self::assertSame($exp, $all, 'every workload Keyword exactly once');
+        $g = $v2['groups'][0];
+        self::assertSame(['keyword:'.$ids['may balo mầm non'], 'keyword:'.$ids['Xưởng may balo mầm non'], 'keyword:'.$ids['balo mầm non hình thú']], $g['members']);
+        self::assertSame(['tag_anchor', 'general', 'node_1'], [$g['kind'], $g['intent'], $g['candidates']['nodes'][0]['id']]);
+        self::assertSame('t_use', $g['candidates']['catalog_topics'][0]['id']);
+        self::assertSame('topic:'.$r['topic'], $g['candidates']['website_topics'][0]['ref']);
+        self::assertSame('informational', $v2['singletons']['keyword:'.$ids['đánh giá năng lực xưởng may balo']]['intent'], '"đánh giá" is not a price intent');
+        self::assertArrayHasKey('keyword:'.$ids['báo giá balo mầm non'], $v2['singletons'], 'different intent: similarity alone never groups');
+        \Illuminate\Support\Facades\Http::assertSent(fn ($req) => str_contains($req->url(), 'concept-matches') && str_contains(json_encode($req->data(), JSON_UNESCAPED_UNICODE), 'Công dụng'));
+        // v1 (V5.2 runs) unchanged: no policy ⇒ the old shape and guard.
+        $v1 = $this->api($r['key'])->postJson($this->url('foundation', 'semantic-groups'), ['site_id' => self::SITE, 'run_ref' => $r['run']])->assertOk()->json();
+        self::assertSame('kf.grouping.hybrid+intent_guard.v1', $v1['policy']);
+        self::assertSame([['keyword:'.$ids['báo giá balo mầm non'], 'keyword:'.$ids['đánh giá năng lực xưởng may balo']]], array_column($v1['groups'], 'members'), 'v1 still reads "đánh giá" as transactional');
+        // Concept matching down: groups still form, candidates empty, nothing written anywhere.
+        $conceptDown = true;
+        $down = $this->api($r['key'])->postJson($this->url('foundation', 'semantic-groups'), ['site_id' => self::SITE, 'run_ref' => $r['run'], 'policy' => 'kf.grouping.candidate.v2'])->assertOk()->json();
+        self::assertSame(['unavailable', 1], [$down['candidates_status'], $down['group_count']], 'Tag-anchored group still forms');
+        self::assertSame(0, (int) DB::connection('omi_seo_ai')->table('seo_foundation_ledger')->where('run_ref', $r['run'])->where('state', '!=', 'queued')->count(), 'Candidate Groups write nothing');
+        self::assertSame(0, (int) DB::connection('omi_seo_ai')->table('seo_keyword_range_tags')->count());
+    }
+
+    public function test_kf_v6_propose_keeps_valid_catalog_topic_drops_foreign_and_skill_map_reads_it_directly(): void
+    {
+        $r = $this->bootV6Run(['may balo mầm non', 'Xưởng may balo mầm non', 'balo nylon đi học', 'balo lạ']);
+        $ids = $r['ids'];
+        $db = DB::connection('omi_seo_ai');
+        $propose = fn (array $items) => $this->api($r['key'])->postJson($this->url('foundation', 'propose'), ['site_id' => self::SITE, 'run_ref' => $r['run'], 'items' => $items, 'meta' => ['auto_retrieve' => true, 'batch_no' => 1]])->assertOk()->json();
+        $out = $propose([
+            ['ref' => 'keyword:'.$ids['may balo mầm non'], 'decision' => 'keep', 'industry_zone' => 'core', 'skill_node_id' => 'node_1', 'catalog_topic_id' => 't_use', 'tag_ids' => [($r['tag'])('May balo mầm non')], 'group_ref' => 'cg:0001', 'mapping_source' => 'group'],
+            ['ref' => 'keyword:'.$ids['Xưởng may balo mầm non'], 'decision' => 'keep', 'industry_zone' => 'core', 'skill_node_id' => 'node_1', 'catalog_topic_id' => 'not-a-topic', 'group_ref' => 'cg:0001', 'mapping_source' => 'exception', 'exception_reason' => 'different_catalog_topic'],
+            ['ref' => 'keyword:'.$ids['balo nylon đi học'], 'decision' => 'keep', 'industry_zone' => 'core', 'skill_node_id' => 'node_1', 'catalog_topic_id' => null, 'mapping_source' => 'single'],
+            ['ref' => 'keyword:'.$ids['balo lạ'], 'decision' => 'keep', 'industry_zone' => 'other', 'catalog_topic_id' => 't_mat', 'group_ref' => 'DROP TABLE', 'mapping_source' => 'agent'],
+        ]);
+        self::assertSame(2, $out['counts']['catalog_topic_rejected'], 'unknown Topic and Topic without a Node are dropped, never moved');
+        $p = fn (int $id): array => json_decode((string) $db->table('seo_foundation_ledger')->where('run_ref', $r['run'])->where('keyword_id', $id)->value('proposal'), true);
+        $a = $p($ids['may balo mầm non']);
+        self::assertSame(['t_use', 'cg:0001', 'group'], [$a['skill_mapping']['catalog_topic_id'], $a['group_ref'], $a['mapping_source']]);
+        $b = $p($ids['Xưởng may balo mầm non']);
+        self::assertArrayNotHasKey('catalog_topic_id', $b['skill_mapping']);
+        self::assertSame(['node_1', 'exception', 'different_catalog_topic'], [$b['skill_mapping']['skill_node_id'], $b['mapping_source'], $b['exception_reason']], 'Skill Node kept without a Catalog Topic');
+        self::assertArrayNotHasKey('catalog_topic_id', $p($ids['balo nylon đi học'])['skill_mapping']);
+        $d = $p($ids['balo lạ']);
+        self::assertArrayNotHasKey('catalog_topic_id', $d['skill_mapping']);
+        self::assertArrayNotHasKey('group_ref', $d);
+        self::assertArrayNotHasKey('mapping_source', $d);
+
+        $st = $this->api($r['key'])->getJson($this->url('foundation', 'review-structure', ['site_id' => self::SITE, 'run_ref' => $r['run']]))->assertOk()->json();
+        self::assertTrue($st['available']);
+        $topics = array_column($st['nodes'][0]['catalog_topics'], null, 'catalog_topic_id');
+        self::assertSame([1, 1], [$topics['t_use']['keywords'], $topics['t_use']['audit_keywords']], 'direct Audit Catalog Topic and the Catalog Tag path name the same Keyword once');
+        self::assertSame([0, 0], [$topics['t_mat']['keywords'], $topics['t_mat']['audit_keywords']], 'no Website Tag / guess fills Coverage');
+        self::assertSame(1, $st['data_quality']['keywords_with_audit_catalog_topic']);
+        self::assertSame([1, 2], [$st['nodes'][0]['coverage']['numerator'], $st['nodes'][0]['coverage']['denominator']]);
+    }
 }

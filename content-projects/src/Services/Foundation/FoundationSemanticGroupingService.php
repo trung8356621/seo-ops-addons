@@ -123,6 +123,122 @@ final class FoundationSemanticGroupingService
     }
 
     /**
+     * kf-survey.v6 Candidate Groups (policy kf.grouping.candidate.v2): Keyword ↔ Keyword groups of the Semantic Engine
+     * (whole workload, same transport as group()), Keyword ↔ Tag and Keyword ↔ Catalog Topic similarity from
+     * `/v1/concept-matches`, combined deterministically by FoundationCandidateGroups. A failed similarity call fails
+     * like group(); failed concept matches only leave the candidates empty (`candidates_status: unavailable`).
+     *
+     * @param  list<array{id: int, phrase: string}>  $keywords
+     * @param  list<array{id: int, label: string, topics?: list<string>}>  $tags
+     * @param  list<array{id: string, name: string, description?: string, node_id: string}>  $catalogTopics
+     * @return array<string, mixed>
+     */
+    public function candidateGroups(int $siteId, string $runRef, array $keywords, ?string $language, array $tags, array $catalogTopics): array
+    {
+        $phrases = [];
+        foreach ($keywords as $k) {
+            $id = (int) ($k['id'] ?? 0);
+            $text = trim((string) ($k['phrase'] ?? ''));
+            if ($id > 0 && $text !== '' && ! isset($phrases[$id])) {
+                $phrases[$id] = $text;
+            }
+        }
+        $topicNode = [];
+        foreach ($catalogTopics as $t) {
+            $topicNode[(string) $t['id']] = (string) $t['node_id'];
+        }
+        $similarity = [];
+        if (count($phrases) >= 2) {
+            $scope = 'kf:'.$siteId.':'.$runRef;
+            $body = ['scope_ref' => mb_substr($scope, 0, 128), 'language' => $language,
+                'keywords' => array_map(static fn (int $id, string $t): array => ['ref' => (string) $id, 'text' => mb_substr($t, 0, 2000)], array_keys($phrases), $phrases)];
+            $response = $this->request($body, $scope);
+            if (($response['status'] ?? '') !== 'completed' || ! is_array($response['groups'] ?? null)) {
+                throw new \RuntimeException('SEMANTIC_GROUPING_FAILED: '.mb_substr((string) ($response['error'] ?? ($response['status'] ?? 'invalid response')), 0, 200), 502);
+            }
+            $seen = [];
+            foreach ($response['groups'] as $i => $g) {
+                $members = [];
+                foreach ((array) ($g['members'] ?? []) as $m) {
+                    $id = (int) (is_array($m) ? ($m['ref'] ?? 0) : $m);
+                    if ($id <= 0 || ! isset($phrases[$id])) {
+                        throw new \RuntimeException('SEMANTIC_GROUPING_FAILED: unknown keyword ref in group '.$i, 502);
+                    }
+                    if (isset($seen[$id])) {
+                        throw new \RuntimeException('SEMANTIC_GROUPING_FAILED: duplicate keyword ref '.$id, 502);
+                    }
+                    $seen[$id] = true;
+                    $members[] = $id;
+                }
+                $similarity[] = $members;
+            }
+        }
+        $scores = $this->conceptScores($siteId, $phrases, $tags, $catalogTopics);
+
+        return FoundationCandidateGroups::build(array_map(static fn (int $id, string $p): array => ['id' => $id, 'phrase' => $p], array_keys($phrases), $phrases),
+            $tags, $similarity, $scores, $topicNode, $siteId);
+    }
+
+    /**
+     * Keyword ↔ Canonical Tag and Keyword ↔ Catalog Topic similarity (positive_max), keyed tag:<id> / ct:<id>.
+     * Semantic unavailable ⇒ [] (Candidate Groups still form; candidates are hints, never required).
+     *
+     * @param  array<int, string>  $phrases
+     * @param  list<array<string, mixed>>  $tags
+     * @param  list<array<string, mixed>>  $catalogTopics
+     * @return array<int, array<string, float>>
+     */
+    private function conceptScores(int $siteId, array $phrases, array $tags, array $catalogTopics): array
+    {
+        if ($phrases === [] || ! (bool) config('semantic.enabled', false)) {
+            return [];
+        }
+        $concepts = [];
+        foreach ($tags as $t) {
+            if ((int) ($t['id'] ?? 0) > 0 && trim((string) ($t['label'] ?? '')) !== '') {
+                $concepts[] = ['key' => 'tag:'.(int) $t['id'], 'positive_examples' => [(string) $t['label']], 'match_mode' => 'semantic', 'matching_strategy' => 'semantic'];
+            }
+        }
+        foreach ($catalogTopics as $t) {
+            $text = trim((string) ($t['name'] ?? '').(trim((string) ($t['description'] ?? '')) !== '' ? '. '.trim((string) $t['description']) : ''));
+            if ($text !== '') {
+                $concepts[] = ['key' => 'ct:'.(string) $t['id'], 'positive_examples' => [$text], 'match_mode' => 'semantic', 'matching_strategy' => 'semantic'];
+            }
+        }
+        if ($concepts === []) {
+            return [];
+        }
+        $client = $this->client ?? app(SemanticAnalyticsClient::class);
+        $out = [];
+        try {
+            foreach (array_chunk($phrases, 100, true) as $n => $chunk) {
+                $entities = [];
+                foreach ($chunk as $id => $phrase) {
+                    $entities[] = ['ref' => 'keyword:'.$id, 'text' => mb_substr($phrase, 0, 2000)];
+                }
+                $response = $client->postJson('/v1/concept-matches/analyses', ['scope_ref' => mb_substr('kf-candidates:site:'.$siteId, 0, 128), 'entities' => $entities, 'concepts' => $concepts], 'kf-candidates-'.$siteId.'-'.($n + 1));
+                foreach ((array) ($response['entities'] ?? []) as $ent) {
+                    $kid = (int) substr((string) ($ent['ref'] ?? ''), 8);
+                    if (! isset($chunk[$kid])) {
+                        continue;
+                    }
+                    foreach ((array) ($ent['concepts'] ?? []) as $c) {
+                        if (isset($c['key'], $c['positive_max']) && is_numeric($c['positive_max'])) {
+                            $out[$kid][(string) $c['key']] = (float) $c['positive_max'];
+                        }
+                    }
+                }
+            }
+        } catch (\Throwable $e) {
+            report($e);
+
+            return [];
+        }
+
+        return $out;
+    }
+
+    /**
      * @param  list<array<string, mixed>>  $groups
      * @param  array<int, string>  $phrases
      * @return array<string, mixed>

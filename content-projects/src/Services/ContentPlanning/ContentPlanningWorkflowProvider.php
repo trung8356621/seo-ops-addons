@@ -239,7 +239,7 @@ final class ContentPlanningWorkflowProvider implements ExternalAgentManagerWorkf
                 'overview' => $this->ok($f->overview($siteId, (int) ($input['topic_limit'] ?? 300), \Omnichannel\Addons\ContentProjects\Services\Foundation\SiteFoundationService::languageVariants($lang))),
                 'start' => $this->ok($f->start($siteId, $uid, ($input['restart'] ?? false) === true, (string) ($input['scope'] ?? \Omnichannel\Addons\ContentProjects\Services\Foundation\SiteFoundationService::AUDIT_FULL), isset($input['survey_prompt']) ? (string) $input['survey_prompt'] : null)),
                 'merge-pending' => $this->ok($f->mergePending($siteId, $run, $uid)),
-                'semantic-groups' => $this->ok($f->semanticGroups($siteId, $run, $lang)),
+                'semantic-groups' => $this->ok($f->semanticGroups($siteId, $run, $lang, isset($input['policy']) ? (string) $input['policy'] : null)),
                 'tag-index' => $this->ok(['tags' => app(\Omnichannel\Addons\ContentProjects\Services\Foundation\RangeTagService::class)->tagIndexForSite($siteId)]),
                 'tags-status' => $this->ok(app(\Omnichannel\Addons\ContentProjects\Services\Foundation\RangeTagService::class)->statusForSite($siteId)),
                 'tags-plan' => $this->ok(app(\Omnichannel\Addons\ContentProjects\Services\Foundation\RangeTagService::class)->planForSite($siteId)),

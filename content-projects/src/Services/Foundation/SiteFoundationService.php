@@ -274,7 +274,10 @@ final class SiteFoundationService
     }
 
     /** Survey prompts that map Keywords to Canonical Tags: a new run of them needs a ready Tag index (B2). */
-    public const TAG_SURVEY_PROMPTS = ['kf-survey.v5', 'kf-survey.v5.1', 'kf-survey.v5.2'];
+    public const TAG_SURVEY_PROMPTS = ['kf-survey.v5', 'kf-survey.v5.1', 'kf-survey.v5.2', 'kf-survey.v6'];
+
+    /** kf-survey.v6 Group Audit: how a per-Keyword record was produced (Desktop Group Expander). */
+    public const MAPPING_SOURCES = ['group', 'exception', 'single'];
 
     /** Provenance of a Topic proposal derived by the system from the Keyword's Canonical Tags (not by the Agent). */
     public const TOPIC_SOURCE_CANONICAL_TAG = 'canonical_tag';
@@ -513,6 +516,8 @@ final class SiteFoundationService
         }
         $validTopics = $topicIds === [] ? [] : array_fill_keys($db->table('seo_topics')->where('site_id', $siteId)->whereIn('id', array_unique($topicIds))->pluck('id')->map(static fn ($v): int => (int) $v)->all(), true);
         $directionKeys = $this->directionKeys($siteId);
+        $catalogTopicNode = $this->catalogTopicNodeMap($siteId, $items);
+        $catalogTopicRejected = 0;
         $itemKids = [];
         foreach (array_slice($items, 0, self::MAX_BATCH) as $it) {
             if (is_array($it) && preg_match('/^keyword:([1-9]\d*)$/', (string) ($it['ref'] ?? ''), $mm) === 1) {
@@ -567,7 +572,7 @@ final class SiteFoundationService
             $qualityTags = array_values(array_unique(array_filter(array_map('strval', (array) ($it['quality_tags'] ?? [])), static fn ($c) => KeywordQualityCode::isKnown($c))));
             $semantic = array_values(array_slice(array_unique(array_filter(array_map(static fn ($t) => mb_substr(trim((string) $t), 0, 60), (array) ($it['semantic_tags'] ?? [])))), 0, 8));
             $dirs = array_values(array_unique(array_filter(array_map('strval', (array) ($it['directions'] ?? [])), static fn ($d) => $directionKeys === null || isset($directionKeys[$d]))));
-            $skillMapping = $this->normalizeSkillMapping(is_array($it) ? $it : []);
+            $skillMapping = $this->normalizeSkillMapping(is_array($it) ? $it : [], $catalogTopicNode, $catalogTopicRejected);
             $opportunity = $this->normalizeOpportunity(is_array($it) ? $it : []);
             $proposal = array_filter([
                 'decision' => $decision,
@@ -593,6 +598,10 @@ final class SiteFoundationService
                 'range_tag_ids' => $decision === 'keep' && empty($it['doubt']) && is_array($it['tag_ids'] ?? null)
                     ? (array_values(array_slice(array_unique(array_filter(array_map('intval', $it['tag_ids']), static fn (int $v): bool => $v > 0)), 0, 3)) ?: null) : null,
                 'doubt' => ! empty($it['doubt']) ? ['reason' => mb_substr((string) ($it['doubt_reason'] ?? 'unclear_meaning'), 0, 40)] : null,
+                // kf-survey.v6: provenance of the expanded per-Keyword record (trace only, never a decision input).
+                'group_ref' => is_string($it['group_ref'] ?? null) && preg_match('/^cg:\d{1,6}$/', $it['group_ref']) === 1 ? $it['group_ref'] : null,
+                'mapping_source' => in_array($it['mapping_source'] ?? null, self::MAPPING_SOURCES, true) ? $it['mapping_source'] : null,
+                'exception_reason' => isset($it['exception_reason']) && is_string($it['exception_reason']) ? mb_substr($it['exception_reason'], 0, 40) : null,
             ], static fn ($v) => $v !== null);
             if ($topicRef !== null && $decision === 'keep') {
                 $current = $db->table('seo_topic_keywords')->where('site_id', $siteId)->where('keyword_id', $kid)->value('topic_id');
@@ -625,7 +634,51 @@ final class SiteFoundationService
         $db->table('seo_site_foundations')->where('site_id', $siteId)->where('state', 'surveying')
             ->update(['state' => $this->coverage($siteId, $runRef)['pending'] === 0 ? 'review' : 'surveying', 'updated_at' => now()]);
 
-        return ['run_ref' => $runRef, 'results' => $results, 'counts' => array_count_values(array_column($results, 'state')) + ['topic_from_tags' => $topicFromTags], 'coverage' => $this->coverage($siteId, $runRef)];
+        return ['run_ref' => $runRef, 'results' => $results, 'counts' => array_count_values(array_column($results, 'state')) + ['topic_from_tags' => $topicFromTags, 'catalog_topic_rejected' => $catalogTopicRejected], 'coverage' => $this->coverage($siteId, $runRef)];
+    }
+
+    /**
+     * kf-survey.v6: Catalog Topic id → Skill Node id of the active catalog, read only when a record carries a
+     * `catalog_topic_id` (V5.2 batches never pay for it). null = catalog unavailable ⇒ every catalog_topic_id is dropped.
+     *
+     * @param  array<int, mixed>  $items
+     * @return array<string, string>|null
+     */
+    private function catalogTopicNodeMap(int $siteId, array $items): ?array
+    {
+        $needed = false;
+        foreach ($items as $it) {
+            $sm = is_array($it) && is_array($it['skill_mapping'] ?? null) ? $it['skill_mapping'] : $it;
+            if (is_array($sm) && isset($sm['catalog_topic_id']) && $sm['catalog_topic_id'] !== null && $sm['catalog_topic_id'] !== '') {
+                $needed = true;
+
+                break;
+            }
+        }
+        if (! $needed) {
+            return [];
+        }
+        try {
+            $scope = app(RangeTagService::class)->scopeForSite($siteId);
+            $catalog = app(IndustrySkillCatalogService::class)->active($scope['industry_context_key'], $scope['account_owner_id']);
+        } catch (Throwable $e) {
+            report($e);
+
+            return null;
+        }
+        if (! is_array($catalog)) {
+            return null;
+        }
+        $map = [];
+        foreach ((array) ($catalog['nodes'] ?? []) as $n) {
+            foreach ((array) (is_array($n) ? ($n['topics'] ?? []) : []) as $t) {
+                if (is_array($t) && isset($t['id'], $n['id'])) {
+                    $map[(string) $t['id']] = (string) $n['id'];
+                }
+            }
+        }
+
+        return $map;
     }
 
     /**
@@ -1313,7 +1366,10 @@ final class SiteFoundationService
      * @param  array<string, mixed>  $it
      * @return array<string, mixed>|null
      */
-    private function normalizeSkillMapping(array $it): ?array
+    /**
+     * @param  array<string, string>|null  $catalogTopicNode  Catalog Topic → Skill Node of the active catalog (null = unavailable)
+     */
+    private function normalizeSkillMapping(array $it, ?array $catalogTopicNode = [], int &$catalogTopicRejected = 0): ?array
     {
         $raw = is_array($it['skill_mapping'] ?? null) ? $it['skill_mapping'] : $it;
         $zone = strtolower(trim((string) ($raw['industry_zone'] ?? $raw['zone'] ?? '')));
@@ -1364,11 +1420,23 @@ final class SiteFoundationService
         // B-KF-13: Other is only the residual of the Range distribution, never an implicit Expansion
         // Opportunity. Expansion is set only when the Agent says so explicitly.
         $expansion = ! empty($raw['expansion_candidate']) || ! empty($raw['candidate_expansion']);
+        // kf-survey.v6: Catalog Topic is an independent, nullable mapping. Kept only when it belongs to the record's own
+        // Skill Node in the catalog; otherwise dropped (counted) — never moved to another Node, never inferred.
+        $catalogTopic = null;
+        $ct = isset($raw['catalog_topic_id']) && is_scalar($raw['catalog_topic_id']) ? trim((string) $raw['catalog_topic_id']) : '';
+        if ($ct !== '') {
+            if ($primary !== null && $classification === 'matched' && $catalogTopicNode !== null && ($catalogTopicNode[$ct] ?? null) === $primary) {
+                $catalogTopic = mb_substr($ct, 0, 120);
+            } else {
+                $catalogTopicRejected++;
+            }
+        }
 
         return array_filter([
             'industry_zone' => $zone !== '' ? $zone : null,
             'classification' => $classification,
             'skill_node_id' => $primary,
+            'catalog_topic_id' => $catalogTopic,
             'secondary_node_ids' => $secondary !== [] ? array_values(array_unique($secondary)) : null,
             'topic_idea_ref' => ($r = trim((string) ($raw['topic_idea_ref'] ?? ''))) !== '' ? mb_substr($r, 0, 120) : null,
             'strategy_fit' => $fit !== '' ? $fit : null,
@@ -1885,11 +1953,28 @@ final class SiteFoundationService
      *
      * @return array<string, mixed>
      */
-    public function semanticGroups(int $siteId, string $runRef, ?string $language = null): array
+    public function semanticGroups(int $siteId, string $runRef, ?string $language = null, ?string $policy = null): array
     {
         $this->assertRun($siteId, $runRef);
         $keywords = $this->workloadQuery($siteId, $runRef, null)->orderBy('keywords.id')->get(['keywords.id', 'keywords.phrase'])
             ->map(static fn ($k): array => ['id' => (int) $k->id, 'phrase' => (string) $k->phrase])->all();
+        if ($policy === FoundationCandidateGroups::POLICY) {
+            // kf-survey.v6 (new runs only): Candidate Groups for the Group Audit. v1 below stays the V5.2 contract.
+            $tags = RangeTagService::ready() ? app(RangeTagService::class)->tagIndexForSite($siteId) : [];
+            $catalogTopics = [];
+            $scope = app(RangeTagService::class)->scopeForSite($siteId);
+            $catalog = app(IndustrySkillCatalogService::class)->active($scope['industry_context_key'], $scope['account_owner_id']);
+            foreach ((array) ($catalog['nodes'] ?? []) as $n) {
+                foreach ((array) (is_array($n) ? ($n['topics'] ?? []) : []) as $t) {
+                    if (is_array($t) && isset($t['id'], $n['id']) && (string) ($t['status'] ?? 'active') === 'active') {
+                        $catalogTopics[] = ['id' => (string) $t['id'], 'name' => (string) ($t['name'] ?? $t['id']), 'description' => (string) ($t['description'] ?? ''), 'node_id' => (string) $n['id']];
+                    }
+                }
+            }
+
+            return ['run_ref' => $runRef, 'catalog_revision' => $catalog['catalog_revision'] ?? null]
+                + app(FoundationSemanticGroupingService::class)->candidateGroups($siteId, $runRef, $keywords, $language, $tags, $catalogTopics);
+        }
 
         return ['run_ref' => $runRef] + app(FoundationSemanticGroupingService::class)->group($siteId, $runRef, $keywords, $language);
     }

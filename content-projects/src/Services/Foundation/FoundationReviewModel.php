@@ -117,7 +117,7 @@ final class FoundationReviewModel
      * Effective Skill mapping of a row: the Agent output, or the Manager's resolution of a Nghi vấn.
      *
      * @param  array<string, mixed>  $p
-     * @return array{node: ?string, tags: list<int>, classification: string, doubt_open: bool, quarantine: bool}
+     * @return array{node: ?string, catalog_topic: ?string, tags: list<int>, classification: string, doubt_open: bool, quarantine: bool}
      */
     public static function effective(array $p, ?string $decision): array
     {
@@ -125,15 +125,22 @@ final class FoundationReviewModel
         $doubt = is_array($p['doubt'] ?? null) ? $p['doubt'] : null;
         $res = $doubt !== null && is_array($doubt['resolution'] ?? null) ? $doubt['resolution'] : null;
         $node = isset($sm['skill_node_id']) && is_string($sm['skill_node_id']) && $sm['skill_node_id'] !== '' ? $sm['skill_node_id'] : null;
+        // kf-survey.v6: Catalog Topic chosen directly by the Audit (nullable, validated against the Node at propose()).
+        $catalogTopic = $node !== null && isset($sm['catalog_topic_id']) && is_string($sm['catalog_topic_id']) && $sm['catalog_topic_id'] !== '' ? $sm['catalog_topic_id'] : null;
         $classification = (string) ($sm['classification'] ?? 'unclassified');
         $tags = array_values(array_unique(array_filter(array_map('intval', (array) ($p['range_tag_ids'] ?? [])), static fn (int $v): bool => $v > 0)));
         if ($res !== null && ($res['action'] ?? null) === 'assign') {
-            $node = isset($res['skill_node_id']) && is_string($res['skill_node_id']) && $res['skill_node_id'] !== '' ? $res['skill_node_id'] : null;
+            $resolved = isset($res['skill_node_id']) && is_string($res['skill_node_id']) && $res['skill_node_id'] !== '' ? $res['skill_node_id'] : null;
+            if ($resolved !== $node) {
+                $catalogTopic = null; // the Manager moved the Keyword to another Node: the Audit's Catalog Topic no longer applies
+            }
+            $node = $resolved;
             $classification = $node !== null || $tags !== [] ? 'matched' : 'unclassified';
         }
 
         return [
             'node' => $node,
+            'catalog_topic' => $catalogTopic,
             'tags' => $tags,
             'classification' => $classification,
             'doubt_open' => $doubt !== null && $res === null,
@@ -528,6 +535,7 @@ final class FoundationReviewModel
         $tagsReady = RangeTagService::ready();
         $kwTags = [];
         $kwNode = [];
+        $kwCatalogTopic = [];
         $kwState = [];
         $kwProposedTopic = [];
         $buckets = ['other' => [], 'unclassified' => [], 'doubt_open' => []];
@@ -566,6 +574,9 @@ final class FoundationReviewModel
                 $kwTags[$kid] = $eff['tags'];
                 if ($eff['node'] !== null) {
                     $kwNode[$kid] = $eff['node'];
+                    if ($eff['catalog_topic'] !== null) {
+                        $kwCatalogTopic[$kid] = $eff['catalog_topic'];
+                    }
                 }
                 if ($eff['tags'] === [] && $eff['node'] === null) {
                     $buckets[$eff['classification'] === 'other' ? 'other' : 'unclassified'][] = $kid;
@@ -607,8 +618,19 @@ final class FoundationReviewModel
         $tagsNoCatalog = [];
         $mismatch = 0;
         $mappedAny = 0;
+        $mappedDirect = 0;
         foreach ($kwTags as $kid => $tags) {
             $nodesHit = [];
+            // kf-survey.v6: the Audit's own Catalog Topic places the Keyword directly (no Tag needed, no Website Tag used).
+            $ownCt = $kwCatalogTopic[$kid] ?? null;
+            if ($ownCt !== null && ($topicToNode[$ownCt] ?? null) === ($kwNode[$kid] ?? null)) {
+                $nid = $topicToNode[$ownCt];
+                $nodesHit[$nid] = true;
+                $nodes[$nid]['topics'][$ownCt]['kw'][$kid] = true;
+                $nodes[$nid]['topics'][$ownCt]['direct'][$kid] = true;
+                $nodes[$nid]['kw'][$kid] = true;
+                $mappedDirect++;
+            }
             foreach ($tags as $tid) {
                 $info = $tagInfo[$tid] ?? null;
                 if ($info === null || $info['state'] !== RangeTagService::STATE_ACTIVE) {
@@ -712,7 +734,7 @@ final class FoundationReviewModel
                     $tags[] = ['tag_id' => $tg['tag_id'], 'label' => $tg['label']] + $list($tg['kw']);
                 }
                 usort($tags, static fn ($a, $b) => $b['keywords'] <=> $a['keywords']);
-                $topicsOut[] = ['catalog_topic_id' => $ctid, 'name' => $t['name'], 'status' => $t['status'], 'keywords' => count($t['kw']), 'tagged' => isset($catalogTagged[$ctid]), 'tags' => $tags];
+                $topicsOut[] = ['catalog_topic_id' => $ctid, 'name' => $t['name'], 'status' => $t['status'], 'keywords' => count($t['kw']), 'audit_keywords' => count($t['direct'] ?? []), 'tagged' => isset($catalogTagged[$ctid]), 'tags' => $tags];
             }
             $outNodes[] = [
                 'node_id' => $nid,
@@ -734,8 +756,8 @@ final class FoundationReviewModel
             $noCatalog[] = ['tag_id' => $tg['tag_id'], 'label' => $tg['label']] + $list($tg['kw']);
         }
 
-        $available = $tagsReady && $mappedAny > 0;
-        $reason = ! $tagsReady ? 'canonical_tags_unavailable' : ($mappedAny === 0 ? ($mode === 'official' ? 'no_applied_mapping' : 'no_tag_mapping') : null);
+        $available = ($tagsReady && $mappedAny > 0) || $mappedDirect > 0;
+        $reason = $available ? null : (! $tagsReady ? 'canonical_tags_unavailable' : ($mappedAny === 0 ? ($mode === 'official' ? 'no_applied_mapping' : 'no_tag_mapping') : null));
 
         return $base + [
             'available' => $available,
@@ -753,6 +775,7 @@ final class FoundationReviewModel
             'data_quality' => [
                 'keywords_considered' => count($allKw),
                 'keywords_reaching_catalog_topic' => $mappedAny,
+                'keywords_with_audit_catalog_topic' => $mappedDirect,
                 'tags_without_catalog_topic' => count($noCatalog),
                 'active_catalog_topics_without_any_tag' => $topicsWithoutTags,
                 'node_tag_mismatch' => $mismatch,
