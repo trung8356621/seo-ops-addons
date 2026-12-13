@@ -93,7 +93,7 @@ final class RangeTagService implements TopicTagProtection
      * @param  list<array<string, mixed>>  $lines
      * @return array<string, mixed>
      */
-    private function saveGeneratedInScope(string $industryKey, int $ownerId, array $lines, ?string $runRef, ?int $actorId): array
+    private function saveGeneratedInScope(string $industryKey, int $ownerId, array $lines, ?string $runRef, ?int $actorId, bool $forceReview = false): array
     {
         $catalogTopics = $this->catalogTopicIds($industryKey, $ownerId);
         // K19: Website Topics without any Tag before this session are the Topics the user added → Semantic Scan after save.
@@ -109,7 +109,7 @@ final class RangeTagService implements TopicTagProtection
             ->whereIn('topic_key', array_keys($websiteKeys))->distinct()->pluck('topic_key')->all(), true);
         $out = ['created' => 0, 'reused_exact' => 0, 'reused' => 0, 'review' => 0, 'relations' => 0, 'rejected' => []];
         $newTags = [];
-        DB::connection(self::C)->transaction(function () use ($industryKey, $ownerId, $lines, $catalogTopics, &$out, &$newTags): void {
+        DB::connection(self::C)->transaction(function () use ($industryKey, $ownerId, $lines, $catalogTopics, $forceReview, &$out, &$newTags): void {
             $db = DB::connection(self::C);
             foreach (array_slice($lines, 0, 2000) as $i => $line) {
                 if (! is_array($line)) {
@@ -162,7 +162,8 @@ final class RangeTagService implements TopicTagProtection
                 $merged = array_values(array_unique(array_filter(array_map(static fn ($m) => self::normalize((string) $m)['label'], (array) ($line['merged'] ?? [])))));
                 $id = (int) $db->table('seo_range_tags')->insertGetId([
                     'industry_context_key' => $industryKey, 'account_owner_id' => $ownerId, 'label' => $n['label'], 'label_key' => $n['key'],
-                    'state' => self::STATE_ACTIVE, 'review_note' => $merged !== [] ? json_encode(['merged_in_session' => $merged], JSON_UNESCAPED_UNICODE) : null,
+                    'state' => $forceReview ? self::STATE_REVIEW : self::STATE_ACTIVE,
+                    'review_note' => ($forceReview || $merged !== []) ? json_encode(array_filter(['regenerated' => $forceReview ?: null, 'merged_in_session' => $merged ?: null]), JSON_UNESCAPED_UNICODE) : null,
                     'created_at' => now(), 'updated_at' => now(),
                 ]);
                 $out['created']++;
@@ -170,7 +171,7 @@ final class RangeTagService implements TopicTagProtection
                 $newTags[$id] = $n['label'];
             }
         });
-        $out['review'] = $this->flagNearDuplicates($industryKey, $ownerId, $newTags);
+        $out['review'] = $forceReview ? count($newTags) : $this->flagNearDuplicates($industryKey, $ownerId, $newTags);
         $newlyTagged = $websiteKeys === [] ? [] : DB::connection(self::C)->table('seo_range_tag_topics')
             ->whereIn('topic_key', array_keys(array_diff_key($websiteKeys, $alreadyTagged)))->distinct()->pluck('topic_key')->all();
         $out['semantic_scan'] = $newlyTagged === [] ? [] : app(FoundationTopicScopeService::class)->scanNewlyTaggedTopics($newlyTagged, $actorId);
@@ -190,14 +191,19 @@ final class RangeTagService implements TopicTagProtection
      * @param  list<array<string, mixed>>  $lines
      * @return array<string, mixed>
      */
-    public function saveGeneratedForSite(int $siteId, array $lines, ?int $actorId = null, ?string $requestRef = null): array
+    public function saveGeneratedForSite(int $siteId, array $lines, ?int $actorId = null, ?string $requestRef = null, bool $forceReview = false): array
     {
         $scope = $this->scopeForSite($siteId);
         if ($lines === []) {
             throw new \InvalidArgumentException('RANGE_TAG_LINES_REQUIRED: Generate Tags output has no Tag line.');
         }
-        $result = $this->saveGenerated($scope['industry_context_key'], $scope['account_owner_id'], array_slice($lines, 0, 2000),
-            $requestRef !== null ? mb_substr($requestRef, 0, 40) : null, $actorId, $siteId);
+        $this->onlySiteId = $siteId;
+        try {
+            $result = $this->saveGeneratedInScope($scope['industry_context_key'], $scope['account_owner_id'], array_slice($lines, 0, 2000),
+                $requestRef !== null ? mb_substr($requestRef, 0, 40) : null, $actorId, $forceReview);
+        } finally {
+            $this->onlySiteId = null;
+        }
 
         return $result + ['status' => $this->statusForSite($siteId)];
     }
@@ -209,23 +215,23 @@ final class RangeTagService implements TopicTagProtection
      *
      * @return array<string, mixed>
      */
-    public function planForSite(int $siteId): array
+    public function planForSite(int $siteId, bool $regenerate = false): array
     {
         $this->assertReady();
         $scope = $this->scopeForSite($siteId);
         [$catalogTopics, $revision] = $this->catalogTopicsForGenerate($scope);
         $tagged = $this->taggedTopicKeys($scope, $siteId);
-        $catalog = array_values(array_filter($catalogTopics, static fn (array $t): bool => ! isset($tagged['catalog:'.$t['id']])));
+        $catalog = $regenerate ? array_values($catalogTopics) : array_values(array_filter($catalogTopics, static fn (array $t): bool => ! isset($tagged['catalog:'.$t['id']])));
         $website = [];
         foreach (DB::connection(self::C)->table('seo_topics')->where('site_id', $siteId)->orderBy('id')->get(['id', 'name']) as $t) {
-            if (! isset($tagged['site:'.$siteId.':topic:'.$t->id])) {
+            if ($regenerate || ! isset($tagged['site:'.$siteId.':topic:'.$t->id])) {
                 $website[] = ['id' => 'topic:'.(int) $t->id, 'name' => (string) $t->name];
             }
         }
 
         return [
             'site_id' => $siteId,
-            'mode' => $tagged === [] ? 'full' : 'incremental',
+            'mode' => $regenerate ? 'regenerate_review' : ($tagged === [] ? 'full' : 'incremental'),
             'catalog_revision' => $revision,
             'catalog_topics' => array_slice($catalog, 0, 400),
             'website_topics' => array_slice($website, 0, 400),
