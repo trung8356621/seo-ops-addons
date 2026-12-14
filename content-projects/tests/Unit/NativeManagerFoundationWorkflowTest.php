@@ -2780,4 +2780,98 @@ final class NativeManagerFoundationWorkflowTest extends TestCase
         $official = $this->api($key)->getJson($this->url('foundation', 'review-structure', ['site_id' => self::SITE, 'mode' => 'official']))->assertOk()->json();
         self::assertSame(1, array_column($official['nodes'][0]['catalog_topics'], null, 'catalog_topic_id')['t_mat']['keywords'], 'merged Keyword now on the official map');
     }
+
+    public function test_kf_02_resolve_review_batch_validates_merge_target_scope_and_already_resolved(): void
+    {
+        $tags = $this->bootRangeTags();
+        \App\Models\Site::query()->find(self::SITE)->metas()->updateOrCreate(['meta_key' => 'seo_industry_context_key'], ['meta_value' => 'bags']);
+        $owner = (int) $this->owner->id;
+        $this->activateCatalog('bags', $owner, 1, ['t_mat' => 'Chất liệu', 't_use' => 'Công dụng']);
+        $key = $this->desktopKey($this->manager);
+        $db = DB::connection('omi_seo_ai');
+
+        $tags->saveGenerated('bags', $owner, [
+            ['label' => 'May balo anh ngữ', 'topics' => ['catalog:t_mat']],
+            ['label' => 'Túi vải không dệt', 'topics' => ['catalog:t_use']],
+        ]);
+        $activeA = (int) $db->table('seo_range_tags')->where('label', 'May balo anh ngữ')->value('id');
+        $activeB = (int) $db->table('seo_range_tags')->where('label', 'Túi vải không dệt')->value('id');
+
+        $revMergeId = (int) $db->table('seo_range_tags')->insertGetId([
+            'industry_context_key' => 'bags',
+            'account_owner_id' => $owner,
+            'label' => 'May balo anh văn',
+            'label_key' => 'may balo anh van',
+            'state' => 'review',
+            'review_note' => json_encode(['near_duplicates' => [['tag_id' => $activeA, 'label' => 'May balo anh ngữ', 'score' => 0.94]]]),
+            'created_at' => now(),
+            'updated_at' => now(),
+        ]);
+        $revKeepId = (int) $db->table('seo_range_tags')->insertGetId([
+            'industry_context_key' => 'bags',
+            'account_owner_id' => $owner,
+            'label' => 'Túi xách nhựa dẻo',
+            'label_key' => 'tui xach nhua deo',
+            'state' => 'review',
+            'review_note' => json_encode(['near_duplicates' => [['tag_id' => $activeB, 'label' => 'Túi vải không dệt', 'score' => 0.88]]]),
+            'created_at' => now(),
+            'updated_at' => now(),
+        ]);
+        $db->table('seo_range_tag_topics')->insert([
+            ['tag_id' => $revMergeId, 'topic_key' => 'catalog:t_mat', 'topic_kind' => 'catalog', 'site_id' => null, 'source' => 'generated', 'created_at' => now(), 'updated_at' => now()],
+            ['tag_id' => $revKeepId, 'topic_key' => 'catalog:t_use', 'topic_kind' => 'catalog', 'site_id' => null, 'source' => 'generated', 'created_at' => now(), 'updated_at' => now()],
+        ]);
+
+        // Foreign tag outside this website/owner scope
+        $foreignId = (int) $db->table('seo_range_tags')->insertGetId([
+            'industry_context_key' => 'other_industry',
+            'account_owner_id' => $owner + 999,
+            'label' => 'Foreign review tag',
+            'label_key' => 'foreign review tag',
+            'state' => 'review',
+            'review_note' => json_encode(['near_duplicates' => []]),
+            'created_at' => now(),
+            'updated_at' => now(),
+        ]);
+
+        // 1) Invalid merge target ($activeB is NOT in revMergeId's near_duplicates) + foreign tag + already-active tag
+        $resInvalid = $this->api($key)->postJson($this->url('foundation', 'tags-resolve-batch'), [
+            'site_id' => self::SITE,
+            'decisions' => [
+                ['tag_id' => $revMergeId, 'decision' => 'merge', 'into_tag_id' => $activeB],
+                ['tag_id' => $foreignId, 'decision' => 'keep'],
+                ['tag_id' => $activeA, 'decision' => 'keep'],
+            ],
+        ])->assertOk()->json();
+        self::assertSame(0, $resInvalid['kept']);
+        self::assertSame(0, $resInvalid['merged']);
+        self::assertCount(3, $resInvalid['failed']);
+        self::assertSame('invalid_merge_target', $resInvalid['failed'][0]['reason']);
+        self::assertSame('not_in_review_or_out_of_scope', $resInvalid['failed'][1]['reason']);
+        self::assertSame('not_in_review_or_out_of_scope', $resInvalid['failed'][2]['reason']);
+
+        // 2) Valid batch: merge $revMergeId into $activeA, keep $revKeepId
+        $resValid = $this->api($key)->postJson($this->url('foundation', 'tags-resolve-batch'), [
+            'site_id' => self::SITE,
+            'decisions' => [
+                ['tag_id' => $revMergeId, 'decision' => 'merge', 'into_tag_id' => $activeA],
+                ['tag_id' => $revKeepId, 'decision' => 'keep'],
+            ],
+        ])->assertOk()->json();
+        self::assertSame(1, $resValid['merged']);
+        self::assertSame(1, $resValid['kept']);
+        self::assertCount(0, $resValid['failed']);
+
+        // 3) Re-submitting already-resolved decisions refuses them without touching active Tags
+        $resReplay = $this->api($key)->postJson($this->url('foundation', 'tags-resolve-batch'), [
+            'site_id' => self::SITE,
+            'decisions' => [
+                ['tag_id' => $revMergeId, 'decision' => 'merge', 'into_tag_id' => $activeA],
+                ['tag_id' => $revKeepId, 'decision' => 'keep'],
+            ],
+        ])->assertOk()->json();
+        self::assertSame(0, $resReplay['merged']);
+        self::assertSame(0, $resReplay['kept']);
+        self::assertCount(2, $resReplay['failed']);
+    }
 }
