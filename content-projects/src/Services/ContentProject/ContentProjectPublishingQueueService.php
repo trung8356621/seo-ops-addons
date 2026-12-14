@@ -1085,6 +1085,7 @@ final class ContentProjectPublishingQueueService
 
         $task->forceFill($payload)->saveQuietly();
         $this->markerClearer()->applySideEffects($task, 'published');
+        app(\Omnichannel\Addons\Publishing\Services\Publishing\PublishingSiteHealthTracker::class)->recordSuccess($task);
         $this->recordObservedWordPressStatus($task);
     }
 
@@ -1200,6 +1201,7 @@ final class ContentProjectPublishingQueueService
 
         if (! $this->retryPolicy()->shouldRetry($classification, $attempt)) {
             $this->markFailedFromClassification($task, $classification);
+            app(\Omnichannel\Addons\Publishing\Services\Publishing\PublishingSiteHealthTracker::class)->recordFailure($task, $classification);
 
             return 'failed';
         }
@@ -1209,6 +1211,7 @@ final class ContentProjectPublishingQueueService
             $classification,
             $nextAt ?? $this->retryPolicy()->nextRetryAt($attempt, $classification->retryAfter),
         );
+        app(\Omnichannel\Addons\Publishing\Services\Publishing\PublishingSiteHealthTracker::class)->recordFailure($task, $classification);
 
         if ($this->retryPolicy()->isProlonged($attempt)) {
             RuntimeLogger::warning('publishing.retry_prolonged', [

@@ -182,6 +182,111 @@ final class PublishingQueueHub extends SeoPanelPage
         return app(ContentProjectQueueHealthService::class)->snapshot($siteIds, $connectionId, $projectId);
     }
 
+    /**
+     * Active/recovering site health incidents for the current Publishing Queue scope.
+     *
+     * @return array{incidents: list<array<string, mixed>>, by_site_id: array<int, array<string, mixed>>}
+     */
+    public function getSiteHealthAlertsProperty(): array
+    {
+        $user = \Illuminate\Support\Facades\Auth::user();
+        if (! $user instanceof \App\Models\User) {
+            return ['incidents' => [], 'by_site_id' => []];
+        }
+
+        $alert = app(\Omnichannel\Addons\SiteSync\Services\SiteHealth\GlobalSiteHealthReadModel::class)->forUser($user);
+        $incidents = is_array($alert['incidents'] ?? null) ? $alert['incidents'] : [];
+        if ($incidents === []) {
+            return ['incidents' => [], 'by_site_id' => []];
+        }
+
+        if ($this->project instanceof SeoProject) {
+            $scopedSiteIds = app(\Omnichannel\Addons\ContentProjects\Services\ContentProject\Application\Support\ContentProjectTenantGuard::class)
+                ->resolveProjectQueueHealthSiteIds($this->project);
+            if ($scopedSiteIds !== []) {
+                $incidents = array_values(array_filter(
+                    $incidents,
+                    static fn (array $item): bool => in_array((int) ($item['site_id'] ?? 0), $scopedSiteIds, true),
+                ));
+            }
+        }
+
+        if ($incidents === []) {
+            return ['incidents' => [], 'by_site_id' => []];
+        }
+
+        $siteIds = array_values(array_map(static fn (array $i): int => (int) ($i['site_id'] ?? 0), $incidents));
+        $fingerprints = [];
+        foreach ($incidents as $i) {
+            $sid = (int) ($i['site_id'] ?? 0);
+            $fingerprints[$sid] = isset($i['fingerprint']) && is_string($i['fingerprint']) ? $i['fingerprint'] : null;
+        }
+
+        $affected = app(\Omnichannel\Addons\Publishing\Services\Publishing\PublishingSiteHealthTracker::class)
+            ->affectedSummaryForSites($siteIds, $fingerprints);
+
+        $enriched = [];
+        $bySiteId = [];
+        foreach ($incidents as $item) {
+            $sid = (int) ($item['site_id'] ?? 0);
+            $status = (string) ($item['status'] ?? 'degraded');
+            $summary = $affected[$sid] ?? ['affected_count' => 0, 'next_retry_at' => null, 'tasks' => []];
+            $nextRetryDisplay = $summary['next_retry_at'] !== null
+                ? SystemDateTime::formatDateTime($summary['next_retry_at'])
+                : null;
+            $lastCheckedDisplay = ! empty($item['last_checked_at'])
+                ? SystemDateTime::formatDateTime($item['last_checked_at'])
+                : null;
+            $detectedDisplay = ! empty($item['detected_at'])
+                ? SystemDateTime::formatDateTime($item['detected_at'])
+                : null;
+
+            $statusLabel = match ($status) {
+                'unreachable', 'down' => 'Unreachable',
+                'action_required' => 'Action Required',
+                'recovering' => 'Recovering',
+                'degraded', 'suspected' => 'Degraded',
+                default => 'Healthy',
+            };
+
+            $row = $item + [
+                'status_label' => $statusLabel,
+                'affected_count' => (int) ($summary['affected_count'] ?? 0),
+                'next_retry_display' => $nextRetryDisplay ?: '—',
+                'last_checked_display' => $lastCheckedDisplay ?: '—',
+                'detected_display' => $detectedDisplay ?: '—',
+                'affected_tasks' => $summary['tasks'] ?? [],
+                'recovery_status_label' => $status === 'recovering'
+                    ? 'Đang phục hồi (chờ xác nhận thành công lần 2)'
+                    : 'Đang theo dõi tự động',
+            ];
+            $enriched[] = $row;
+            $bySiteId[$sid] = [
+                'status' => $status,
+                'label' => $statusLabel,
+                'reason' => (string) ($item['reason'] ?? ''),
+                'error_code' => (string) ($item['error_code'] ?? ''),
+            ];
+        }
+
+        return ['incidents' => $enriched, 'by_site_id' => $bySiteId];
+    }
+
+    public function probeSiteHealth(int $siteId): void
+    {
+        $user = \Illuminate\Support\Facades\Auth::user();
+        abort_unless($user instanceof \App\Models\User && SeoAccessControl::canManageContentProjectWorkflow(), 403);
+        abort_unless(app(\App\Core\Sites\SiteAccess::class)->canAccessSite($siteId, $user), 403);
+
+        $site = \App\Models\Site::query()->findOrFail($siteId);
+        app(\Omnichannel\Addons\SiteSync\Services\SiteHealth\SiteHealthMonitor::class)->check($site);
+
+        Notification::make()
+            ->title('Đã kiểm tra lại sức khỏe website: '.$site->domain)
+            ->success()
+            ->send();
+    }
+
     public function getTimezoneLabelProperty(): string
     {
         return SystemDateTime::timezoneChip();

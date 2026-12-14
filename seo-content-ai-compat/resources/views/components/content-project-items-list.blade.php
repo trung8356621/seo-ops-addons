@@ -189,7 +189,25 @@
                                 <x-seo-content-ai::content-project-item-meta :row="$row" />
                             </td>
                             <td class="cp-ops-muted cp-ops-col-domain">
-                                {{ $row['domain'] ?? '—' }}
+                                <div class="flex flex-wrap items-center gap-1.5">
+                                    <span>{{ $row['domain'] ?? '—' }}</span>
+                                    @if ($isPublishingQueue && ! empty($row['site_health']) && ($row['site_health']['status'] ?? 'healthy') !== 'healthy')
+                                        @php
+                                            $shStatus = (string) ($row['site_health']['status'] ?? 'degraded');
+                                            $shLabel = (string) ($row['site_health']['label'] ?? 'Degraded');
+                                            $shClass = match ($shStatus) {
+                                                'unreachable', 'down', 'action_required' => 'bg-danger-100 text-danger-800 dark:bg-danger-900/60 dark:text-danger-200',
+                                                'recovering' => 'bg-info-100 text-info-800 dark:bg-info-900/60 dark:text-info-200',
+                                                default => 'bg-warning-100 text-warning-800 dark:bg-warning-900/60 dark:text-warning-200',
+                                            };
+                                        @endphp
+                                        <span
+                                            class="inline-flex items-center rounded-full px-1.5 py-0.5 text-[10px] font-semibold {{ $shClass }}"
+                                            title="{{ ($row['site_health']['error_code'] ?? '').' — '.($row['site_health']['reason'] ?? '') }}"
+                                            data-pq-domain-health-badge
+                                        >{{ $shLabel }}</span>
+                                    @endif
+                                </div>
                             </td>
                             @if ($isPublishingQueue)
                                 <td>

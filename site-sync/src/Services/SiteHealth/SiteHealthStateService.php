@@ -8,6 +8,7 @@ use App\Core\Capability\CapabilityRegistry;
 use App\Models\Site;
 use App\Support\RuntimeLogger;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Schema;
 use Omnichannel\Addons\SiteSync\Contracts\SiteHealthNotificationCapability;
 use Omnichannel\Addons\SiteSync\Models\SiteHealthIncident;
 use Omnichannel\Addons\SiteSync\Models\SiteHealthState;
@@ -66,12 +67,16 @@ final class SiteHealthStateService
         $openIncident = $incident instanceof SiteHealthIncident && $incident->resolved_at === null;
 
         if (! $openIncident) {
-            $state->forceFill([
+            $state->forceFill($this->withOptionalColumns('seo_site_health_states', [
                 'active_incident_id' => null, 'status' => 'healthy', 'severity' => null,
                 'error_code' => null, 'reason' => null, 'technical_error' => null,
                 'diagnostic_stages' => $result->stages, 'consecutive_failures' => 0,
                 'first_failure_at' => null, 'last_checked_at' => $now, 'last_success_at' => $now,
-            ])->save();
+            ], [
+                'source' => 'hosting_probe',
+                'fingerprint' => null,
+                'incident_category' => null,
+            ]))->save();
 
             return [$state, null, null];
         }
@@ -95,12 +100,16 @@ final class SiteHealthStateService
 
         // Second consecutive healthy check → close incident and emit recovery once.
         $incident->forceFill(['status' => 'resolved', 'resolved_at' => $now, 'last_occurred_at' => $now])->save();
-        $state->forceFill([
+        $state->forceFill($this->withOptionalColumns('seo_site_health_states', [
             'active_incident_id' => null, 'status' => 'healthy', 'severity' => null,
             'error_code' => null, 'reason' => null, 'technical_error' => null,
             'diagnostic_stages' => $result->stages, 'consecutive_failures' => 0,
             'first_failure_at' => null, 'last_checked_at' => $now, 'last_success_at' => $now,
-        ])->save();
+        ], [
+            'source' => 'hosting_probe',
+            'fingerprint' => null,
+            'incident_category' => null,
+        ]))->save();
 
         return [$state, 'resolved', $incident];
     }
@@ -111,42 +120,84 @@ final class SiteHealthStateService
     private function recordFailure(Site $site, SiteHealthState $state, SiteHealthResult $result, mixed $now): array
     {
         $failures = (int) $state->consecutive_failures + 1;
-        $state->forceFill([
-            'status' => $failures >= self::CONFIRM_FAILURES ? $result->status : 'suspected',
+        $threshold = max(1, (int) ($result->confirmThreshold ?? self::CONFIRM_FAILURES));
+        $evidenceCount = max($failures, (int) ($result->distinctAffectedCount ?? 0));
+        $confirmed = $evidenceCount >= $threshold;
+
+        $state->forceFill($this->withOptionalColumns('seo_site_health_states', [
+            'status' => $confirmed ? $result->status : 'suspected',
             'severity' => $result->severity, 'error_code' => $result->errorCode,
             'reason' => $result->reason, 'technical_error' => SiteHealthSanitizer::clean($result->technicalError),
             'diagnostic_stages' => $result->stages, 'consecutive_failures' => $failures,
             'first_failure_at' => $state->first_failure_at ?? $now, 'last_checked_at' => $now,
-        ])->save();
+        ], [
+            'source' => $result->source,
+            'fingerprint' => $result->fingerprint,
+            'incident_category' => $result->incidentCategory,
+        ]))->save();
 
-        if ($failures < self::CONFIRM_FAILURES) {
+        if (! $confirmed) {
             return [$state, null, null];
         }
 
         $incident = $state->active_incident_id ? SiteHealthIncident::query()->find($state->active_incident_id) : null;
-        $needsNewIncident = ! $incident instanceof SiteHealthIncident || $incident->resolved_at !== null;
+        $hasOpenIncident = $incident instanceof SiteHealthIncident && $incident->resolved_at === null;
+        $sameFingerprint = $hasOpenIncident
+            && ($result->fingerprint === null
+                || ($incident->fingerprint ?? null) === null
+                || (string) $incident->fingerprint === $result->fingerprint);
 
-        if ($needsNewIncident) {
-            $incident = SiteHealthIncident::query()->create([
+        if ($hasOpenIncident && ! $sameFingerprint) {
+            $incident->forceFill(['status' => 'superseded', 'resolved_at' => $now])->save();
+            $hasOpenIncident = false;
+        }
+
+        if (! $hasOpenIncident) {
+            $incident = SiteHealthIncident::query()->create($this->withOptionalColumns('seo_site_health_incidents', [
                 'site_id' => (int) $site->id, 'status' => $result->status, 'severity' => $result->severity,
                 'error_code' => $result->errorCode, 'reason' => $result->reason,
                 'technical_error' => SiteHealthSanitizer::clean($result->technicalError),
                 'diagnostic_stages' => $result->stages, 'detected_at' => $state->first_failure_at ?? $now,
                 'last_occurred_at' => $now,
-            ]);
+            ], [
+                'source' => $result->source,
+                'fingerprint' => $result->fingerprint,
+                'incident_category' => $result->incidentCategory,
+            ]));
             $state->forceFill(['active_incident_id' => $incident->id])->save();
 
-            // Notify only when a new incident is confirmed — never on subsequent cron failures.
+            // Notify only when a new incident is confirmed — never on subsequent cron/task failures.
             return [$state, 'active', $incident];
         }
 
-        $incident->forceFill([
+        $incident->forceFill($this->withOptionalColumns('seo_site_health_incidents', [
             'status' => $result->status, 'severity' => $result->severity, 'error_code' => $result->errorCode,
             'reason' => $result->reason, 'technical_error' => SiteHealthSanitizer::clean($result->technicalError),
             'diagnostic_stages' => $result->stages, 'last_occurred_at' => $now,
-        ])->save();
+        ], [
+            'source' => $result->source,
+            'fingerprint' => $result->fingerprint,
+            'incident_category' => $result->incidentCategory,
+        ]))->save();
 
         return [$state, null, $incident];
+    }
+
+    /**
+     * @param  array<string, mixed>  $base
+     * @param  array<string, mixed>  $optional
+     * @return array<string, mixed>
+     */
+    private function withOptionalColumns(string $table, array $base, array $optional): array
+    {
+        $schema = Schema::connection('omi_seo_ai');
+        foreach ($optional as $col => $value) {
+            if ($schema->hasColumn($table, $col)) {
+                $base[$col] = $value;
+            }
+        }
+
+        return $base;
     }
 
     private function notifier(): ?SiteHealthNotificationCapability

@@ -22,7 +22,7 @@ final class SiteHealthNotificationPublisher implements SiteHealthNotificationCap
 
     public function incidentActive(Site $site, SiteHealthIncident $incident): void
     {
-        $event = $incident->status === 'down'
+        $event = in_array((string) $incident->status, ['down', 'unreachable'], true)
             ? OperationalNotificationEventCode::SiteHealthDown
             : OperationalNotificationEventCode::SiteHealthDegraded;
         $severity = match ($incident->severity) {

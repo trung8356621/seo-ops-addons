@@ -56,6 +56,54 @@ final class WordPressSiteSyncClient
     }
 
     /**
+     * Read-only >16 KB JSON body-size probe for WP_REQUEST_BODY_LOST incidents.
+     * Uses /attachments/usage (read-only) and never writes data to WordPress.
+     *
+     * @return array{ok: bool, status: int, body_lost: bool, auth_error: bool, message: string}
+     */
+    public function probeRequestBodyLimit(Site $site, int $paddingBytes = 17408, int $timeout = 10): array
+    {
+        $auth = $this->authContext($site);
+        if ($auth['error'] !== null) {
+            return ['ok' => false, 'status' => 0, 'body_lost' => false, 'auth_error' => true, 'message' => $auth['error']];
+        }
+
+        try {
+            $response = Http::timeout($timeout)
+                ->acceptJson()
+                ->withToken($auth['token'])
+                ->post($auth['base'].'/wp-json/omi-seo-ai/v1/attachments/usage', [
+                    'attachment_id' => 1,
+                    'probe_padding' => str_repeat('p', max(16385, $paddingBytes)),
+                ]);
+
+            $status = $response->status();
+            $json = $response->json();
+            $bodyText = strtolower((string) $response->body());
+
+            $parsedAttachmentEcho = $status === 404 && is_array($json) && (int) ($json['attachment_id'] ?? 0) === 1;
+            if ($response->successful() || $parsedAttachmentEcho) {
+                return ['ok' => true, 'status' => $status, 'body_lost' => false, 'auth_error' => false, 'message' => 'ok (>16 KB accepted, HTTP '.$status.')'];
+            }
+
+            $bodyLost = in_array($status, [400, 413, 422], true)
+                || str_contains($bodyText, 'attachment_id')
+                || str_contains($bodyText, 'missing parameter')
+                || str_contains($bodyText, 'invalid json');
+
+            return [
+                'ok' => false,
+                'status' => $status,
+                'body_lost' => $bodyLost,
+                'auth_error' => in_array($status, [401, 403], true),
+                'message' => 'HTTP '.$status,
+            ];
+        } catch (Throwable $e) {
+            return ['ok' => false, 'status' => 0, 'body_lost' => false, 'auth_error' => false, 'message' => $e->getMessage()];
+        }
+    }
+
+    /**
      * @return array{success: bool, message: string, manifest?: CapabilityManifestData}
      */
     public function fetchCapabilities(Site $site): array

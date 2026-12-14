@@ -15,17 +15,50 @@ final readonly class SiteHealthResult
         public string $reason,
         public array $stages,
         public ?string $technicalError = null,
+        public string $source = 'hosting_probe',
+        public ?string $fingerprint = null,
+        public ?string $incidentCategory = null,
+        public ?int $confirmThreshold = null,
+        public ?int $distinctAffectedCount = null,
     ) {}
 
     /** @param array<string, array{status: string, detail?: string}> $stages */
-    public static function ok(array $stages): self
-    {
-        return new self(true, 'healthy', 'info', null, 'OK', $stages);
+    public static function ok(
+        array $stages,
+        string $source = 'hosting_probe',
+        ?string $fingerprint = null,
+        ?string $incidentCategory = null,
+    ): self {
+        return new self(true, 'healthy', 'info', null, 'OK', $stages, null, $source, $fingerprint, $incidentCategory);
     }
 
     /** @param array<string, array{status: string, detail?: string}> $stages */
-    public static function failed(string $status, string $severity, string $code, string $reason, array $stages, ?string $technical = null): self
-    {
-        return new self(false, $status, $severity, $code, $reason, $stages, SiteHealthSanitizer::clean($technical));
+    public static function failed(
+        string $status,
+        string $severity,
+        string $code,
+        string $reason,
+        array $stages,
+        ?string $technical = null,
+        string $source = 'hosting_probe',
+        ?string $fingerprint = null,
+        ?string $incidentCategory = null,
+        ?int $confirmThreshold = null,
+        ?int $distinctAffectedCount = null,
+    ): self {
+        return new self(
+            false,
+            $status,
+            $severity,
+            $code,
+            $reason,
+            $stages,
+            SiteHealthSanitizer::clean($technical),
+            $source,
+            $fingerprint,
+            $incidentCategory,
+            $confirmThreshold,
+            $distinctAffectedCount,
+        );
     }
 }

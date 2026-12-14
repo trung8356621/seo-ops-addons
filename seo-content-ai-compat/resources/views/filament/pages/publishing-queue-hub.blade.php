@@ -3,6 +3,19 @@
     $payload = $this->queuePayload;
     $stats = $payload['stats'] ?? [];
     $rows = $payload['rows'] ?? [];
+    $siteHealthAlerts = $this->siteHealthAlerts;
+    $siteIncidents = $siteHealthAlerts['incidents'] ?? [];
+    $siteHealthBySiteId = $siteHealthAlerts['by_site_id'] ?? [];
+    if ($siteHealthBySiteId !== []) {
+        $rows = array_map(static function (array $row) use ($siteHealthBySiteId): array {
+            $sid = (int) ($row['site_id'] ?? 0);
+            if ($sid > 0 && isset($siteHealthBySiteId[$sid])) {
+                $row['site_health'] = $siteHealthBySiteId[$sid];
+            }
+
+            return $row;
+        }, $rows);
+    }
     $active = $this->stateFilter;
     $hasActiveFilters = trim((string) $this->search) !== '' || trim((string) $this->stateFilter) !== '';
     $health = $this->queueHealth;
@@ -171,6 +184,115 @@
             @endif
             <span class="text-gray-500">{{ __('seo-content-ai::filament.projects.publishing_queue_system_tz_note', ['tz' => $tz]) }}</span>
         </div>
+
+        @if ($siteIncidents !== [])
+            <section
+                class="rounded-xl border border-amber-300 bg-amber-50/70 p-3 dark:border-amber-700/60 dark:bg-amber-950/30"
+                data-pq-site-health-alert
+                x-data="{ selectedIncident: null }"
+            >
+                <div class="mb-2 flex items-center justify-between gap-2">
+                    <div class="flex items-center gap-2 text-xs font-semibold text-amber-900 dark:text-amber-200">
+                        <x-filament::icon icon="heroicon-o-shield-exclamation" class="h-4 w-4 text-amber-600 dark:text-amber-400" />
+                        <span>Cảnh báo sức khỏe website ({{ count($siteIncidents) }})</span>
+                    </div>
+                    <span class="text-[11px] text-gray-600 dark:text-gray-400">Tổng hợp theo domain · Click vào sự cố để xem bài bị ảnh hưởng</span>
+                </div>
+
+                <div class="grid gap-2 md:grid-cols-2">
+                    @foreach ($siteIncidents as $incident)
+                        @php
+                            $st = (string) ($incident['status'] ?? 'degraded');
+                            $badgeClass = match ($st) {
+                                'unreachable', 'down', 'action_required' => 'bg-danger-100 text-danger-800 dark:bg-danger-900/60 dark:text-danger-200',
+                                'recovering' => 'bg-info-100 text-info-800 dark:bg-info-900/60 dark:text-info-200',
+                                default => 'bg-warning-100 text-warning-800 dark:bg-warning-900/60 dark:text-warning-200',
+                            };
+                        @endphp
+                        <button
+                            type="button"
+                            class="flex w-full flex-col gap-1.5 rounded-lg border border-gray-200 bg-white p-3 text-left transition hover:border-primary-400 dark:border-gray-700 dark:bg-gray-900 dark:hover:border-primary-500"
+                            @click="selectedIncident = @js($incident)"
+                        >
+                            <div class="flex flex-wrap items-center justify-between gap-2">
+                                <span class="font-semibold text-sm text-gray-900 dark:text-gray-100">{{ $incident['domain'] }}</span>
+                                <span class="inline-flex items-center rounded-full px-2 py-0.5 text-[11px] font-semibold {{ $badgeClass }}">
+                                    {{ $incident['status_label'] }}
+                                </span>
+                            </div>
+                            <p class="text-xs text-gray-700 dark:text-gray-300">
+                                <span class="font-mono font-semibold">{{ $incident['error_code'] }}</span> · {{ $incident['reason'] }}
+                            </p>
+                            <div class="flex flex-wrap gap-x-3 gap-y-1 text-[11px] text-gray-500 dark:text-gray-400">
+                                <span>Ảnh hưởng: <strong class="text-gray-800 dark:text-gray-200">{{ (int) ($incident['affected_count'] ?? 0) }} bài</strong></span>
+                                <span>Phát hiện: {{ $incident['detected_display'] }}</span>
+                                <span>Kiểm tra gần nhất: {{ $incident['last_checked_display'] }}</span>
+                                <span>Retry tiếp theo: {{ $incident['next_retry_display'] }}</span>
+                            </div>
+                            <p class="text-[11px] font-medium text-primary-700 dark:text-primary-300">
+                                {{ $incident['recovery_status_label'] }}
+                            </p>
+                        </button>
+                    @endforeach
+                </div>
+
+                {{-- Affected articles slide-over --}}
+                <div x-show="selectedIncident !== null" x-cloak class="fixed inset-0 z-50" @keydown.escape.window="selectedIncident = null">
+                    <div class="absolute inset-0 bg-gray-950/50" @click="selectedIncident = null"></div>
+                    <aside class="absolute inset-y-0 right-0 flex w-full max-w-xl flex-col bg-white shadow-2xl dark:bg-gray-900" role="dialog" aria-modal="true">
+                        <header class="flex items-start justify-between gap-3 border-b border-gray-200 px-5 py-4 dark:border-gray-700">
+                            <div>
+                                <p class="text-xs font-semibold uppercase tracking-wide text-amber-700 dark:text-amber-300" x-text="selectedIncident?.status_label"></p>
+                                <h2 class="mt-0.5 text-base font-bold text-gray-950 dark:text-white" x-text="selectedIncident?.domain"></h2>
+                            </div>
+                            <button type="button" class="rounded-lg p-1 text-gray-500 hover:bg-gray-100 dark:hover:bg-gray-800" @click="selectedIncident = null">
+                                <x-filament::icon icon="heroicon-m-x-mark" class="h-5 w-5" />
+                            </button>
+                        </header>
+                        <div class="flex-1 space-y-4 overflow-y-auto px-5 py-4 text-xs">
+                            <div class="rounded-lg border border-gray-200 bg-gray-50 p-3 dark:border-gray-700 dark:bg-gray-800/60">
+                                <p class="font-medium text-gray-900 dark:text-gray-100" x-text="selectedIncident?.reason"></p>
+                                <dl class="mt-2 grid grid-cols-2 gap-2 text-[11px] text-gray-600 dark:text-gray-300">
+                                    <div><dt class="text-gray-500">Mã lỗi</dt><dd class="font-mono font-semibold" x-text="selectedIncident?.error_code"></dd></div>
+                                    <div><dt class="text-gray-500">Số bài ảnh hưởng</dt><dd class="font-semibold" x-text="(selectedIncident?.affected_count ?? 0) + ' bài'"></dd></div>
+                                    <div><dt class="text-gray-500">Phát hiện lúc</dt><dd x-text="selectedIncident?.detected_display"></dd></div>
+                                    <div><dt class="text-gray-500">Kiểm tra gần nhất</dt><dd x-text="selectedIncident?.last_checked_display"></dd></div>
+                                    <div><dt class="text-gray-500">Retry tiếp theo</dt><dd x-text="selectedIncident?.next_retry_display"></dd></div>
+                                    <div><dt class="text-gray-500">Phục hồi</dt><dd x-text="selectedIncident?.recovery_status_label"></dd></div>
+                                </dl>
+                            </div>
+
+                            <div>
+                                <h3 class="mb-2 text-xs font-semibold text-gray-900 dark:text-gray-100">Bài viết bị ảnh hưởng</h3>
+                                <template x-if="!selectedIncident?.affected_tasks?.length">
+                                    <p class="text-gray-500">Không có bài viết nào đang chờ retry hoặc lỗi.</p>
+                                </template>
+                                <div class="space-y-1.5">
+                                    <template x-for="t in (selectedIncident?.affected_tasks || [])" :key="t.task_id">
+                                        <div class="flex items-center justify-between gap-2 rounded-lg border border-gray-200 px-3 py-2 dark:border-gray-700">
+                                            <div class="min-w-0">
+                                                <p class="truncate font-medium text-gray-900 dark:text-gray-100" x-text="t.title"></p>
+                                                <p class="truncate text-[11px] text-gray-500" x-text="(t.project_name ? t.project_name + ' · ' : '') + (t.error_code || t.queue_status)"></p>
+                                            </div>
+                                            <template x-if="t.article_edit_url">
+                                                <a :href="t.article_edit_url" target="_blank" rel="noopener noreferrer" class="shrink-0 font-semibold text-primary-600 hover:underline dark:text-primary-400">Mở bài</a>
+                                            </template>
+                                        </div>
+                                    </template>
+                                </div>
+                            </div>
+                        </div>
+                        <footer class="flex items-center justify-end gap-2 border-t border-gray-200 px-5 py-3 dark:border-gray-700">
+                            <button
+                                type="button"
+                                class="fi-btn fi-btn-color-primary fi-size-sm"
+                                @click="$wire.probeSiteHealth(Number(selectedIncident.site_id)); selectedIncident = null;"
+                            >Kiểm tra lại (read-only)</button>
+                        </footer>
+                    </aside>
+                </div>
+            </section>
+        @endif
 
         <x-seo-content-ai::content-project-summary-cards
             :cards="$kpiCards"
