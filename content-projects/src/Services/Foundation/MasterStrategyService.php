@@ -447,6 +447,8 @@ final class MasterStrategyService
             static fn ($x) => mb_substr(trim((string) $x), 0, 80),
             is_array($nodeIds) ? array_slice($nodeIds, 0, 20) : []
         ), static fn ($x) => $x !== '')));
+        $sp = array_key_exists('supports_product', $d) ? $d['supports_product'] : ($prev['supports_product'] ?? null);
+        $out['supports_product'] = is_bool($sp) ? $sp : null;
 
         return $out;
     }

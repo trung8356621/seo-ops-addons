@@ -1126,6 +1126,19 @@ final class NativeManagerFoundationWorkflowTest extends TestCase
         self::assertSame('Site 1 overall', $payload1->json('confirmed_group_direction'));
         self::assertSame('Site 1 overall', $payload1->json('confirmed_website_strategy.direction'));
         self::assertSame($criteriaSite1, $payload1->json('confirmed_website_strategy.criteria'));
+
+        // supports_product: true / false / null (legacy) preserved across orientation-save, orientation-confirm, direction add/update
+        $dirs = [
+            ['name' => 'Gia công OEM', 'goal' => 'B2B', 'supports_product' => false, 'content_ideas' => ['1', '2', '3', '4', '5']],
+            ['name' => 'Balo học đường', 'goal' => 'Retail', 'supports_product' => true, 'content_ideas' => ['1', '2', '3', '4', '5']],
+            ['name' => 'Legacy không đặt', 'goal' => 'Old', 'content_ideas' => ['1', '2', '3', '4', '5']],
+        ];
+        $this->api($key)->postJson($this->url('foundation', 'orientation-save'), ['site_id' => self::SITE, 'directions' => $dirs])->assertOk();
+        $this->api($key)->postJson($this->url('foundation', 'orientation-confirm'), ['site_id' => self::SITE, 'directions' => $dirs])->assertOk();
+        $active = $this->api($key)->getJson($this->url('foundation', 'strategy', ['site_id' => self::SITE]))->assertOk()->json('active.body.directions');
+        self::assertSame(false, $active[0]['supports_product']);
+        self::assertSame(true, $active[1]['supports_product']);
+        self::assertNull($active[2]['supports_product']);
     }
 
     public function test_auto_group_proposal_does_not_bind_until_confirm_and_supports_multi_site_reuse(): void

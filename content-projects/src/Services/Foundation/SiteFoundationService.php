@@ -1993,6 +1993,7 @@ final class SiteFoundationService
                     'keywords_hint' => $d['keywords_hint'] ?? [],
                     'content_ideas' => $d['content_ideas'] ?? [],
                     'skill_node_ids' => $d['skill_node_ids'] ?? [],
+                    'supports_product' => array_key_exists('supports_product', $d) && is_bool($d['supports_product']) ? $d['supports_product'] : null,
                     'status' => 'active',
                     'origin' => 'initialization',
                 ];
@@ -2498,6 +2499,7 @@ final class SiteFoundationService
                 'limits' => mb_substr(trim((string) ($d['limits'] ?? '')), 0, 1500),
                 'content_ideas' => $ideas,
                 'skill_node_ids' => $this->normalizeNodeIdList($d['skill_node_ids'] ?? null),
+                'supports_product' => array_key_exists('supports_product', $d) && is_bool($d['supports_product']) ? $d['supports_product'] : null,
                 'selected' => ($d['selected'] ?? true) !== false,
             ];
         }
