@@ -63,9 +63,6 @@ final class PublishingQueueHub extends SeoPanelPage
 
     public string $searchInput = '';
 
-    /** @var list<int> */
-    public array $selectedTaskIds = [];
-
     public bool $bulkRunning = false;
 
     /** @var list<int> Presentation-only pending row ids */
@@ -77,8 +74,6 @@ final class PublishingQueueHub extends SeoPanelPage
     public ?string $pendingPhase = null;
 
     public ?string $pendingOperationId = null;
-
-    public bool $selectAllMatching = false;
 
     public string $recoverTarget = 'scheduled';
 
@@ -115,22 +110,16 @@ final class PublishingQueueHub extends SeoPanelPage
     public function applySearch(): void
     {
         $this->search = trim($this->searchInput);
-        $this->selectedTaskIds = [];
-        $this->selectAllMatching = false;
     }
 
     public function clearSearch(): void
     {
         $this->searchInput = '';
         $this->search = '';
-        $this->selectedTaskIds = [];
-        $this->selectAllMatching = false;
     }
 
     public function updatedStateFilter(): void
     {
-        $this->selectedTaskIds = [];
-        $this->selectAllMatching = false;
     }
 
     private function resolveProject(): void
@@ -213,28 +202,91 @@ final class PublishingQueueHub extends SeoPanelPage
     }
 
     /**
-     * Eligible (unscheduled) count + estimated completion per cadence — project scope.
+     * Eligible (unscheduled) count + estimated completion per cadence — scoped to current project, scope, and filters.
      *
      * @return array<string, array{eligible: int, first_publish_at: string|null, last_publish_at: string|null}>
      */
     public function getCadencePreviewProperty(): array
     {
         $out = [];
+        $scoped = $this->quickActionTaskIdsByProject();
+        $service = app(ContentProjectAutoScheduleService::class);
+
         foreach (PublishingCadencePolicy::modes() as $mode) {
-            $preview = $this->project instanceof SeoProject
-                ? app(ContentProjectAutoScheduleService::class)->preview($this->project, [], [
+            $eligible = 0;
+            $firstAt = null;
+            $lastAt = null;
+
+            foreach ($scoped as $projectId => $taskIds) {
+                $project = $this->resolveAccessibleProjectById($projectId);
+                if (! $project instanceof SeoProject) {
+                    continue;
+                }
+                $preview = $service->preview($project, $taskIds, [
                     'mode' => $mode,
                     'allow_reschedule' => false,
-                ])
-                : [];
+                ]);
+                $eligible += count($preview['eligible_ids'] ?? []);
+                $pFirst = $preview['first_publish_at'] ?? null;
+                $pLast = $preview['last_publish_at'] ?? null;
+                if (is_string($pFirst) && $pFirst !== '' && ($firstAt === null || strcmp($pFirst, $firstAt) < 0)) {
+                    $firstAt = $pFirst;
+                }
+                if (is_string($pLast) && $pLast !== '' && ($lastAt === null || strcmp($pLast, $lastAt) > 0)) {
+                    $lastAt = $pLast;
+                }
+            }
+
             $out[$mode] = [
-                'eligible' => count($preview['eligible_ids'] ?? []),
-                'first_publish_at' => $preview['first_publish_at'] ?? null,
-                'last_publish_at' => $preview['last_publish_at'] ?? null,
+                'eligible' => $eligible,
+                'first_publish_at' => $firstAt,
+                'last_publish_at' => $lastAt,
             ];
         }
 
         return $out;
+    }
+
+    /**
+     * Map project_id => list<int> task IDs for Quick Actions based on current project, scope, and filters.
+     * Empty taskIds list means "all eligible in that project".
+     *
+     * @return array<int, list<int>>
+     */
+    protected function quickActionTaskIdsByProject(): array
+    {
+        $hasFilter = trim($this->stateFilter) !== '' || trim($this->search) !== '';
+
+        if ($this->project instanceof SeoProject && ! $hasFilter) {
+            return [(int) $this->project->getKey() => []];
+        }
+
+        $grouped = [];
+        foreach ($this->queuePayload['rows'] ?? [] as $row) {
+            $pid = (int) ($row['project_id'] ?? 0);
+            $tid = (int) ($row['task_id'] ?? 0);
+            if ($pid > 0 && $tid > 0) {
+                $grouped[$pid][] = $tid;
+            }
+        }
+
+        return $grouped;
+    }
+
+    private function resolveAccessibleProjectById(int $projectId): ?SeoProject
+    {
+        if ($this->project instanceof SeoProject && (int) $this->project->getKey() === $projectId) {
+            return $this->project;
+        }
+        if ($projectId <= 0) {
+            return null;
+        }
+        $project = SeoProjectResource::getRecordRouteBindingEloquentQuery()->find($projectId);
+        if (! $project instanceof SeoProject || ! SeoProjectResource::canAccessPublishingQueueProject($project)) {
+            return null;
+        }
+
+        return $project;
     }
 
     public function getStuckPublishingIdsProperty(): array
@@ -253,8 +305,6 @@ final class PublishingQueueHub extends SeoPanelPage
     public function applyStateFilter(string $state): void
     {
         $this->stateFilter = $state === $this->stateFilter ? '' : $state;
-        $this->selectedTaskIds = [];
-        $this->selectAllMatching = false;
     }
 
     public function clearFilters(): void
@@ -262,78 +312,11 @@ final class PublishingQueueHub extends SeoPanelPage
         $this->search = '';
         $this->searchInput = '';
         $this->stateFilter = '';
-        $this->selectedTaskIds = [];
-        $this->selectAllMatching = false;
     }
 
     public function clearSelection(): void
     {
-        $this->selectedTaskIds = [];
-        $this->selectAllMatching = false;
-    }
-
-    /**
-     * Client-driven selection sync. skipRender keeps checkbox UX instant.
-     *
-     * @param  list<int|string>  $ids
-     */
-    public function syncSelectedTaskIds(array $ids = []): void
-    {
-        $this->selectedTaskIds = array_values(array_unique(array_filter(
-            array_map(static fn (mixed $id): int => (int) $id, $ids),
-            static fn (int $id): bool => $id > 0,
-        )));
-        $this->selectAllMatching = false;
-        $this->skipRender();
-    }
-
-    public function selectPage(): void
-    {
-        $ids = [];
-        foreach ($this->queuePayload['rows'] ?? [] as $row) {
-            $id = (int) ($row['task_id'] ?? 0);
-            if ($id > 0) {
-                $ids[] = $id;
-            }
-        }
-
-        $this->selectedTaskIds = array_values(array_unique($ids));
-        $this->selectAllMatching = false;
-        $this->skipRender();
-    }
-
-    public function selectAllMatchingResults(): void
-    {
-        $this->selectPage();
-        $this->selectAllMatching = true;
-    }
-
-    public function togglePageSelection(): void
-    {
-        $pageIds = [];
-        foreach ($this->queuePayload['rows'] ?? [] as $row) {
-            $id = (int) ($row['task_id'] ?? 0);
-            if ($id > 0) {
-                $pageIds[] = $id;
-            }
-        }
-
-        if ($pageIds === []) {
-            return;
-        }
-
-        $selected = $this->selectedItemIds();
-        $allSelected = count(array_diff($pageIds, $selected)) === 0;
-        if ($allSelected) {
-            $this->selectedTaskIds = array_values(array_diff($selected, $pageIds));
-            $this->selectAllMatching = false;
-            $this->skipRender();
-
-            return;
-        }
-
-        $this->selectedTaskIds = array_values(array_unique(array_merge($selected, $pageIds)));
-        $this->skipRender();
+        // Selection removed from Publishing Queue; kept for InteractsWithContentProjectPublishingActions.
     }
 
     /**
@@ -341,10 +324,7 @@ final class PublishingQueueHub extends SeoPanelPage
      */
     protected function selectedItemIds(): array
     {
-        return array_values(array_filter(array_map(
-            static fn (mixed $id): int => (int) $id,
-            $this->selectedTaskIds,
-        ), static fn (int $id): bool => $id > 0));
+        return [];
     }
 
     /** Temporary project for row actions when hub filter = all projects. */
@@ -357,113 +337,6 @@ final class PublishingQueueHub extends SeoPanelPage
                 (int) $this->requireProject()->getKey(),
                 [$taskId],
             ), 'return_to_content_project');
-        });
-    }
-
-    public function bulkReturn(): void
-    {
-        $this->withProjectFromItems($this->selectedItemIds(), function (): void {
-            $this->dispatchPublishingCommand(new ReturnToContentProjectCommand(
-                (int) $this->requireProject()->getKey(),
-                $this->selectedItemIds(),
-            ), 'return_to_content_project');
-        });
-    }
-
-    /**
-     * Bulk cadence schedule (urgent | normal). Selected items may be rescheduled.
-     */
-    public function bulkScheduleCadence(string $mode): void
-    {
-        if (! $this->assertCadenceMode($mode)) {
-            return;
-        }
-
-        $this->withProjectFromItems($this->selectedItemIds(), function () use ($mode): void {
-            $this->dispatchPublishingCommand(new AutoScheduleProjectItemsCommand(
-                (int) $this->requireProject()->getKey(),
-                $this->selectedItemIds(),
-                ['mode' => $mode, 'allow_reschedule' => true],
-            ), 'auto_schedule');
-        });
-    }
-
-    /** Legacy entry point — no user-chosen time; maps to Normal cadence. */
-    public function bulkSchedule(?string $at = null): void
-    {
-        $this->bulkScheduleCadence(PublishingCadencePolicy::NORMAL);
-    }
-
-    public function bulkUnschedule(): void
-    {
-        $this->withProjectFromItems($this->selectedItemIds(), function (): void {
-            $this->dispatchPublishingCommand(new UnscheduleProjectItemsCommand(
-                (int) $this->requireProject()->getKey(),
-                $this->selectedItemIds(),
-            ), 'unschedule');
-        });
-    }
-
-    public function bulkPublishNow(): void
-    {
-        $this->withProjectFromItems($this->selectedItemIds(), function (): void {
-            $this->dispatchPublishingCommand(new \Omnichannel\Addons\ContentProjects\Services\ContentProject\Application\Commands\PublishProjectItemsNowCommand(
-                (int) $this->requireProject()->getKey(),
-                $this->selectedItemIds(),
-            ), 'publish_now');
-        });
-    }
-
-    public function bulkRetryPublish(): void
-    {
-        $this->withProjectFromItems($this->selectedItemIds(), function (): void {
-            $this->dispatchPublishingCommand(new \Omnichannel\Addons\ContentProjects\Services\ContentProject\Application\Commands\RetryProjectItemPublishingCommand(
-                (int) $this->requireProject()->getKey(),
-                $this->selectedItemIds(),
-            ), 'retry');
-        });
-    }
-
-    public function bulkReobserveWordPressStatus(): void
-    {
-        $ids = $this->selectedItemIds();
-        if ($ids === []) {
-            Notification::make()->title(__('publishing::filament.queue_hub.select_at_least_one'))->warning()->send();
-
-            return;
-        }
-
-        $action = app(\Omnichannel\Addons\Publishing\Services\Publishing\ObservedWordPressStatusReconcileAction::class);
-        $ok = 0;
-        foreach ($ids as $taskId) {
-            $task = SeoProjectTask::query()->find((int) $taskId);
-            if (! $task instanceof SeoProjectTask) {
-                continue;
-            }
-            $result = $action->forTask($task);
-            if (($result['ok'] ?? false) === true) {
-                $ok++;
-            }
-        }
-
-        Notification::make()
-            ->title(__('publishing::filament.queue_hub.recheck_status_title'))
-            ->body(__('publishing::filament.queue_hub.recheck_status_body', [
-                'ok' => $ok,
-                'total' => count($ids),
-            ]))
-            ->success()
-            ->send();
-        $this->refreshQueueHealth();
-    }
-
-    public function bulkCancelPublish(): void
-    {
-        $this->withProjectFromItems($this->selectedItemIds(), function (): void {
-            $this->dispatchPublishingCommand(new \Omnichannel\Addons\ContentProjects\Services\ContentProject\Application\Commands\CancelProjectItemPublishingCommand(
-                (int) $this->requireProject()->getKey(),
-                $this->selectedItemIds(),
-            ), 'cancel');
         });
     }
 
@@ -532,7 +405,8 @@ final class PublishingQueueHub extends SeoPanelPage
     }
 
     /**
-     * Project-level cadence: every eligible unscheduled item; existing schedules are kept.
+     * Quick Actions cadence: every eligible unscheduled item in current project, scope, and filter;
+     * existing schedules and retry backoff are never overwritten.
      */
     public function scheduleProjectCadence(string $mode): void
     {
@@ -540,11 +414,30 @@ final class PublishingQueueHub extends SeoPanelPage
             return;
         }
 
-        $this->dispatchPublishingCommand(new AutoScheduleProjectItemsCommand(
-            (int) $this->requireProject()->getKey(),
-            [],
-            ['mode' => $mode, 'allow_reschedule' => false],
-        ), 'auto_schedule');
+        $scoped = $this->quickActionTaskIdsByProject();
+        if ($scoped === []) {
+            Notification::make()->warning()->title('Không có bài đủ điều kiện trong phạm vi hiện tại.')->send();
+
+            return;
+        }
+
+        foreach ($scoped as $projectId => $taskIds) {
+            $project = $this->resolveAccessibleProjectById($projectId);
+            if (! $project instanceof SeoProject) {
+                continue;
+            }
+            $previous = $this->actionProjectOverride;
+            $this->actionProjectOverride = $project;
+            try {
+                $this->dispatchPublishingCommand(new AutoScheduleProjectItemsCommand(
+                    (int) $project->getKey(),
+                    $taskIds,
+                    ['mode' => $mode, 'allow_reschedule' => false],
+                ), 'auto_schedule');
+            } finally {
+                $this->actionProjectOverride = $previous;
+            }
+        }
     }
 
     /** Legacy entry point (trait) — maps to Normal cadence, project scope. */
@@ -579,23 +472,6 @@ final class PublishingQueueHub extends SeoPanelPage
         return false;
     }
 
-    public function recoverStuckSelected(): void
-    {
-        $ids = $this->selectedItemIds();
-        if ($ids === []) {
-            $ids = $this->stuckPublishingIds;
-        }
-
-        $this->withProjectFromItems($ids, function () use ($ids): void {
-            $this->dispatchPublishingCommand(new RecoverStuckPublishingCommand(
-                (int) $this->requireProject()->getKey(),
-                $ids,
-                $this->recoverTarget,
-                force: false,
-            ), 'recover_stuck');
-        });
-    }
-
     public function recoverOne(int $taskId): void
     {
         $this->withProjectFromTask($taskId, function () use ($taskId): void {
@@ -614,23 +490,6 @@ final class PublishingQueueHub extends SeoPanelPage
             $this->dispatchPublishingCommand(new RecoverStuckPublishingCommand(
                 (int) $this->requireProject()->getKey(),
                 [$taskId],
-                $this->recoverTarget,
-                force: true,
-            ), 'recover_stuck');
-        });
-    }
-
-    public function forceRecoverStuckSelected(): void
-    {
-        $ids = $this->selectedItemIds();
-        if ($ids === []) {
-            $ids = $this->stuckPublishingIds;
-        }
-
-        $this->withProjectFromItems($ids, function () use ($ids): void {
-            $this->dispatchPublishingCommand(new RecoverStuckPublishingCommand(
-                (int) $this->requireProject()->getKey(),
-                $ids,
                 $this->recoverTarget,
                 force: true,
             ), 'recover_stuck');

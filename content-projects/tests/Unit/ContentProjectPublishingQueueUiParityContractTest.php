@@ -45,15 +45,16 @@ final class ContentProjectPublishingQueueUiParityContractTest extends TestCase
             'content-project-summary-cards',
             'content-project-items-list',
             'content-project-filter-toolbar',
-            'content-project-bulk-selection-toolbar',
         ] as $component) {
             self::assertStringContainsString($component, $hub, 'hub missing '.$component);
             self::assertStringContainsString($component, $ops, 'ops missing '.$component);
         }
+        self::assertStringContainsString('content-project-bulk-selection-toolbar', $ops);
+        self::assertStringNotContainsString('content-project-bulk-selection-toolbar', $hub);
 
         self::assertStringNotContainsString('pq-hub-kpi-grid', $hub);
         self::assertStringContainsString('variant="publishing_queue"', $hub);
-        self::assertStringContainsString(':show-checkbox="true"', $hub);
+        self::assertStringContainsString(':show-checkbox="false"', $hub);
         self::assertStringNotContainsString('pq-hub-project', $hub);
         self::assertStringNotContainsString('selectableProjects', $hub);
         self::assertStringContainsString('variant="content_project"', $ops);
@@ -61,16 +62,10 @@ final class ContentProjectPublishingQueueUiParityContractTest extends TestCase
         $hubClass = (string) file_get_contents(
             ProjectRoot::addonsPath().'/publishing/src/Filament/Pages/PublishingQueueHub.php',
         );
-        foreach ([
-            'bulkScheduleCadence(string $mode)',
-            'bulkUnschedule()',
-            'bulkPublishNow()',
-            'bulkRetryPublish()',
-            'bulkCancelPublish()',
-        ] as $method) {
-            self::assertStringContainsString($method, $hubClass);
-        }
-        self::assertStringContainsString('withProjectFromItems($this->selectedItemIds()', $hubClass);
+        self::assertStringContainsString('quickActionTaskIdsByProject', $hubClass);
+        self::assertStringContainsString('scheduleProjectCadence(string $mode)', $hubClass);
+        self::assertStringNotContainsString('function bulkScheduleCadence', $hubClass);
+        self::assertStringNotContainsString('function bulkPublishNow', $hubClass);
     }
 
     public function test_shared_thumbnail_is_large_enough_for_ops_lists(): void

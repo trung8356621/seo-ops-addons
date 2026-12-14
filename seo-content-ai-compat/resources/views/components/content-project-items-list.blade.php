@@ -12,6 +12,7 @@
 
 @php
     $isPublishingQueue = $variant === 'publishing_queue';
+    $showCheckbox = $isPublishingQueue ? false : (bool) $showCheckbox;
     // CP ops has client-side optimistic row exit (isRowVisible() in the page's Alpine
     // root); the Publishing Queue hub does not implement that state. Callers may pass
     // `useRowVisibility` explicitly; otherwise it defaults by variant.
@@ -50,24 +51,13 @@
                 <div class="cp-ops-mobile-card__row">
                     <x-seo-content-ai::content-project-item-thumbnail :row="$row" class="mt-0.5" />
                     @if ($showCheckbox)
-                                @if ($isPublishingQueue)
-                                    <input
-                                        type="checkbox"
-                                        class="rounded"
-                                        value="{{ $tid }}"
-                                        :checked="$store.pqOpsUi && $store.pqOpsUi.isSelected({{ $tid }})"
-                                        @click.prevent="$store.pqOpsUi && $store.pqOpsUi.toggleRow({{ $tid }})"
-                                        aria-label="Select item {{ $tid }}"
-                                    />
-                                @else
-                                    <input
-                                        type="checkbox"
-                                        class="mt-1 rounded"
-                                        value="{{ $tid }}"
-                                        wire:model.live="selectedTaskIds"
-                                        aria-label="Select item {{ $tid }}"
-                                    />
-                                @endif
+                        <input
+                            type="checkbox"
+                            class="mt-1 rounded"
+                            value="{{ $tid }}"
+                            wire:model.live="selectedTaskIds"
+                            aria-label="Select item {{ $tid }}"
+                        />
                     @endif
                     <div class="cp-ops-mobile-card__body">
                         <x-seo-content-ai::content-project-item-meta :row="$row" />
@@ -79,7 +69,14 @@
                                 <x-seo-content-ai::content-project-item-ai-mode :row="$row" />
                             @endif
                         </div>
-                        @if (! $isPublishingQueue && ! empty($row['runtime_detail']))
+                        @if ($isPublishingQueue)
+                            @if (! empty($row['next_retry_line']))
+                                <div class="mt-1 text-xs font-medium whitespace-normal break-words text-warning-700 dark:text-warning-300">{{ $row['next_retry_line'] }}</div>
+                            @endif
+                            @if (! empty($row['friendly_error_message']))
+                                <div class="mt-0.5 text-xs whitespace-normal break-words {{ ($row['publish_state'] ?? '') === 'retry_wait' ? 'text-warning-700 dark:text-warning-300' : 'text-danger-600 dark:text-danger-400' }}">{{ $row['friendly_error_message'] }}</div>
+                            @endif
+                        @elseif (! empty($row['runtime_detail']))
                             <div class="cp-ops-step" title="{{ $row['runtime_warning'] ?? $row['runtime_detail'] }}">{{ $row['runtime_detail'] }}</div>
                         @endif
                         <div class="cp-ops-mobile-card__meta">
@@ -127,17 +124,7 @@
                     <tr>
                         @if ($showCheckbox)
                             <th class="cp-ops-col-check" scope="col">
-                                @if ($isPublishingQueue)
-                                    <input
-                                        type="checkbox"
-                                        class="rounded"
-                                        :checked="$store.pqOpsUi && $store.pqOpsUi.isPageAllSelected()"
-                                        @click.prevent="$store.pqOpsUi && $store.pqOpsUi.togglePage()"
-                                        aria-label="Select all on page"
-                                    />
-                                @else
-                                    <span class="sr-only">Select</span>
-                                @endif
+                                <span class="sr-only">Select</span>
                             </th>
                         @endif
                         <th class="cp-ops-col-thumb" scope="col">
@@ -185,26 +172,14 @@
                         >
                             @if ($showCheckbox)
                                 <td>
-                                    @if ($isPublishingQueue)
-                                        <input
-                                            type="checkbox"
-                                            class="rounded"
-                                            value="{{ $tid }}"
-                                            :checked="$store.pqOpsUi && $store.pqOpsUi.isSelected({{ $tid }})"
-                                            @click.prevent="$store.pqOpsUi && $store.pqOpsUi.toggleRow({{ $tid }})"
-                                            @disabled($rowPending)
-                                            aria-label="Select item {{ $tid }}"
-                                        />
-                                    @else
-                                        <input
-                                            type="checkbox"
-                                            class="rounded"
-                                            value="{{ $tid }}"
-                                            wire:model.live="selectedTaskIds"
-                                            @disabled($rowPending)
-                                            aria-label="Select item {{ $tid }}"
-                                        />
-                                    @endif
+                                    <input
+                                        type="checkbox"
+                                        class="rounded"
+                                        value="{{ $tid }}"
+                                        wire:model.live="selectedTaskIds"
+                                        @disabled($rowPending)
+                                        aria-label="Select item {{ $tid }}"
+                                    />
                                 </td>
                             @endif
                             <td>
@@ -233,10 +208,31 @@
                                             <x-seo-content-ai::content-project-status-badge :badge="$row['publish_badge'] ?? null" />
                                         @endif
                                     </div>
-                                    @if (! empty($row['publish_status_detail']) && ! $rowPending)
-                                        <div class="cp-ops-step" title="{{ $row['last_publish_error_message'] ?? $row['last_publish_error'] ?? $row['publish_status_detail'] }}">{{ \Illuminate\Support\Str::limit((string) $row['publish_status_detail'], 160) }}</div>
-                                    @elseif (! empty($row['last_publish_error']) && ! $rowPending)
-                                        <div class="cp-ops-step" title="{{ $row['last_publish_error'] }}">{{ \Illuminate\Support\Str::limit((string) $row['last_publish_error'], 60) }}</div>
+                                    @if (! $rowPending)
+                                        @php
+                                            $pqState = (string) ($row['publish_state'] ?? '');
+                                            $pqRetryLine = trim((string) ($row['next_retry_line'] ?? ''));
+                                            $pqFriendlyErr = trim((string) ($row['friendly_error_message'] ?? ''));
+                                            $pqTechErr = trim((string) ($row['technical_error_detail'] ?? $row['last_publish_error_message'] ?? $row['last_publish_error'] ?? ''));
+                                            $pqDetail = trim((string) ($row['publish_status_detail'] ?? ''));
+                                            $isRetryWarning = $pqState === 'retry_wait';
+                                        @endphp
+                                        @if ($pqRetryLine !== '')
+                                            <div class="mt-1 text-xs font-medium whitespace-normal break-words text-warning-700 dark:text-warning-300">{{ $pqRetryLine }}</div>
+                                        @endif
+                                        @if ($pqFriendlyErr !== '')
+                                            <div
+                                                @class([
+                                                    'mt-0.5 text-xs whitespace-normal break-words',
+                                                    'text-warning-700 dark:text-warning-300' => $isRetryWarning,
+                                                    'text-danger-600 dark:text-danger-400' => ! $isRetryWarning && in_array($pqState, ['failed', 'needs_attention'], true),
+                                                    'text-gray-600 dark:text-gray-300' => ! $isRetryWarning && ! in_array($pqState, ['failed', 'needs_attention'], true),
+                                                ])
+                                                @if ($pqTechErr !== '') title="{{ $pqTechErr }}" @endif
+                                            >{{ $pqFriendlyErr }}</div>
+                                        @elseif ($pqRetryLine === '' && $pqDetail !== '')
+                                            <div class="mt-1 text-xs whitespace-normal break-words text-gray-600 dark:text-gray-300" @if ($pqTechErr !== '') title="{{ $pqTechErr }}" @endif>{{ $pqDetail }}</div>
+                                        @endif
                                     @endif
                                 </td>
                                 <td class="cp-ops-muted">

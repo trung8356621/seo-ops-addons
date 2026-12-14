@@ -111,7 +111,32 @@ final class ContentProjectPublishingQueueReadModel
      */
     private function buildPayload(Collection $tasks, array $filters, bool $includeProjectMeta): array
     {
-        $rows = $tasks->map(function (SeoProjectTask $task) use ($includeProjectMeta): array {
+        $siteIds = $tasks->map(static function (SeoProjectTask $task): int {
+            $sid = (int) ($task->site_id ?? 0);
+            if ($sid <= 0 && $task->article !== null) {
+                $sid = (int) ($task->article->site_id ?? 0);
+            }
+            if ($sid <= 0 && $task->relationLoaded('project') && $task->project !== null) {
+                $sid = (int) ($task->project->site_id ?? 0);
+            }
+
+            return $sid;
+        })->filter(static fn (int $id): bool => $id > 0)->unique()->values()->all();
+
+        $domainBySiteId = [];
+        if ($siteIds !== []) {
+            try {
+                $domainBySiteId = \App\Models\Site::query()
+                    ->whereIn('id', $siteIds)
+                    ->pluck('domain', 'id')
+                    ->map(static fn (mixed $d): string => trim((string) $d))
+                    ->all();
+            } catch (\Throwable) {
+                $domainBySiteId = [];
+            }
+        }
+
+        $rows = $tasks->map(function (SeoProjectTask $task) use ($includeProjectMeta, $domainBySiteId): array {
             $article = $task->article;
             $queue = (string) ($task->publish_queue_status ?? 'none');
             $title = (string) ($article?->title ?? $task->keyword ?? ('#'.$task->getKey()));
@@ -120,6 +145,15 @@ final class ContentProjectPublishingQueueReadModel
             if ($keyword === '') {
                 $keyword = $slug;
             }
+
+            $siteId = (int) ($task->site_id ?? 0);
+            if ($siteId <= 0 && $article !== null) {
+                $siteId = (int) ($article->site_id ?? 0);
+            }
+            if ($siteId <= 0 && $task->relationLoaded('project') && $task->project !== null) {
+                $siteId = (int) ($task->project->site_id ?? 0);
+            }
+            $domain = $siteId > 0 ? trim((string) ($domainBySiteId[$siteId] ?? '')) : '';
 
             $thumbnailUrl = null;
             $wpPermalink = null;
@@ -135,7 +169,7 @@ final class ContentProjectPublishingQueueReadModel
             }
 
             $queuedAt = $task->publishing_queued_at;
-            $activityAt = $task->scheduled_publish_at ?? $queuedAt;
+            $activityAt = $this->resolveLastPublishActivityAt($task);
             $lastActivity = SystemDateTime::formatRelative($activityAt) ?? '—';
             $lastActivityFull = SystemDateTime::formatDateTime($activityAt) ?? '';
             $scheduleParts = SystemDateTime::formatScheduleParts($task->scheduled_publish_at);
@@ -145,6 +179,8 @@ final class ContentProjectPublishingQueueReadModel
             $row = [
                 'task_id' => (int) $task->getKey(),
                 'project_id' => (int) ($task->project_id ?? 0),
+                'site_id' => $siteId > 0 ? $siteId : null,
+                'domain' => $domain !== '' ? $domain : '—',
                 'item_type' => SeoProjectTask::normalizeType($task->type ?? null),
                 'article_id' => (int) ($task->article_id ?? 0) ?: null,
                 'primary_label' => $title,
@@ -215,6 +251,9 @@ final class ContentProjectPublishingQueueReadModel
             // Reconciliation "no matching post" is NOT a user-facing error before Published.
             $row['message'] = $this->visiblePublishMessage($row);
             $row['next_retry_display'] = SystemDateTime::formatDateTime($task->next_publish_retry_at);
+            $row['next_retry_line'] = $this->buildNextRetryLine($row);
+            $row['friendly_error_message'] = $this->summarizeUserFriendlyError($row);
+            $row['technical_error_detail'] = $this->buildTechnicalErrorDetail($row);
             // Current WordPress status (observed facts on the article link) — display only; the
             // queue state and its history are never derived from it here.
             $row['wp_current_status'] = $article !== null && $article->relationLoaded('wordpressLink')
@@ -308,21 +347,16 @@ final class ContentProjectPublishingQueueReadModel
         $state = (string) ($row['publish_state'] ?? '');
         $base = (string) ($row['publish_status_detail'] ?? '');
         $attempts = (int) ($row['publish_attempt_count'] ?? 0);
-        $reason = trim((string) ($row['message'] ?? ''));
+        $reason = trim((string) ($row['friendly_error_message'] ?? $row['message'] ?? ''));
 
         if ($state === PublishingQueueStateClassifier::RETRY_WAIT) {
-            $next = trim((string) ($row['next_retry_display'] ?? ''));
-            $parts = [$next !== '' ? 'Tự thử lại lúc '.$next : 'Tự thử lại ở lượt quét kế tiếp'];
-            if ($attempts > 0) {
-                // Transient failures retry without a limit, so no "N/4" denominator.
-                $parts[] = sprintf('lần %d', $attempts);
+            $nextLine = trim((string) ($row['next_retry_line'] ?? ''));
+            if ($nextLine === '') {
+                $next = trim((string) ($row['next_retry_display'] ?? ''));
+                $nextLine = $next !== '' ? 'Tự thử lại lúc '.$next : 'Tự thử lại ở lượt quét kế tiếp';
             }
-            if ($attempts > \Omnichannel\Addons\Publishing\Application\Publishing\PublishingRetryPolicy::PROLONGED_RETRY_WARNING_ATTEMPTS) {
-                $parts[] = 'đang thử lại kéo dài, hãy kiểm tra kết nối site';
-            }
-            $line = implode(' · ', $parts);
 
-            return $reason !== '' ? $line.' — '.$reason : $line;
+            return $reason !== '' ? $nextLine.' — '.$reason : $nextLine;
         }
 
         if ($state === PublishingQueueStateClassifier::FAILED) {
@@ -343,6 +377,146 @@ final class ContentProjectPublishingQueueReadModel
         }
 
         return $base;
+    }
+
+    /**
+     * @param  array<string, mixed>  $row
+     */
+    private function buildNextRetryLine(array $row): string
+    {
+        if ((string) ($row['publish_state'] ?? '') !== PublishingQueueStateClassifier::RETRY_WAIT) {
+            return '';
+        }
+
+        $next = trim((string) ($row['next_retry_display'] ?? ''));
+        $attempts = (int) ($row['publish_attempt_count'] ?? 0);
+        $parts = [$next !== '' ? 'Tự thử lại lúc '.$next : 'Tự thử lại ở lượt quét kế tiếp'];
+        if ($attempts > 0) {
+            $parts[] = sprintf('lần %d', $attempts);
+        }
+        if ($attempts > \Omnichannel\Addons\Publishing\Application\Publishing\PublishingRetryPolicy::PROLONGED_RETRY_WARNING_ATTEMPTS) {
+            $parts[] = 'đang thử lại kéo dài, hãy kiểm tra kết nối site';
+        }
+
+        return implode(' · ', $parts);
+    }
+
+    /**
+     * Short, editor-friendly cause without raw HTTP status/code jargon.
+     *
+     * @param  array<string, mixed>  $row
+     */
+    private function summarizeUserFriendlyError(array $row): string
+    {
+        $raw = trim((string) ($row['message'] ?? ''));
+        if ($raw === '') {
+            return '';
+        }
+
+        $code = strtoupper(trim((string) ($row['last_publish_error_code'] ?? '')));
+        $http = (int) ($row['last_publish_http_status'] ?? 0);
+        $lower = strtolower($raw);
+
+        if ($code === 'WP_REQUEST_BODY_LOST' || str_contains($lower, 'giới hạn body') || str_contains($lower, 'post title is required')) {
+            return 'Website chưa nhận đủ nội dung bài viết (có thể do giới hạn dung lượng hosting).';
+        }
+        if (in_array($http, [401, 403], true) || str_contains($lower, 'unauthorized') || str_contains($lower, 'forbidden')) {
+            return 'Website từ chối quyền đăng bài. Cần kiểm tra lại kết nối WordPress.';
+        }
+        if ($http === 404 || str_contains($lower, '404') || str_contains($lower, 'rest_no_route')) {
+            return 'Không tìm thấy đường dẫn đăng bài trên website WordPress.';
+        }
+        if ($http === 429 || str_contains($lower, 'too many requests')) {
+            return 'Website đang giới hạn tốc độ nhận bài, hệ thống sẽ tự thử lại.';
+        }
+        if ($http >= 500 || str_contains($lower, 'timeout') || str_contains($lower, 'timed out') || str_contains($lower, 'connection')) {
+            return 'Website tạm thời không phản hồi, hệ thống sẽ tự thử lại.';
+        }
+        if (in_array($code, ['DELIVERY_WORKER_STALLED', 'STALE_DISPATCH_CLAIM', 'LEASE_EXPIRED', 'WORKER_KILLED'], true)) {
+            return 'Tiến trình đăng bài bị gián đoạn, hệ thống sẽ tự thử lại.';
+        }
+
+        $cleaned = preg_replace('/^(WordPress\s+trả\s+lỗi\s+HTTP\s+\d+\s*[—:-]\s*)/iu', '', $raw) ?? $raw;
+        $cleaned = preg_replace('/\s*Chi tiết:\s.*$/iu', '', $cleaned) ?? $cleaned;
+        $cleaned = trim($cleaned);
+
+        return \Illuminate\Support\Str::limit($cleaned !== '' ? $cleaned : $raw, 120);
+    }
+
+    /**
+     * Full technical diagnostics (HTTP status, error code, operation key, raw message) for "Xem chi tiết lỗi".
+     *
+     * @param  array<string, mixed>  $row
+     */
+    private function buildTechnicalErrorDetail(array $row): string
+    {
+        $raw = trim((string) ($row['last_publish_error_message'] ?? $row['last_publish_error'] ?? ''));
+        $code = trim((string) ($row['last_publish_error_code'] ?? ''));
+        $http = (int) ($row['last_publish_http_status'] ?? 0);
+        $opKey = trim((string) ($row['publish_operation_key'] ?? ''));
+
+        $lines = [];
+        if ($http > 0) {
+            $lines[] = 'HTTP: '.$http;
+        }
+        if ($code !== '') {
+            $lines[] = 'Error code: '.$code;
+        }
+        if ($opKey !== '') {
+            $lines[] = 'Operation key: '.$opKey;
+        }
+        if ($raw !== '') {
+            $lines[] = 'Diagnostic: '.$raw;
+        }
+
+        return implode("\n", $lines);
+    }
+
+    private function resolveLastPublishActivityAt(SeoProjectTask $task): ?\Carbon\CarbonInterface
+    {
+        $candidates = [
+            $task->publish_published_at,
+            $task->last_publish_attempt_at,
+            $task->last_publish_failed_at,
+            $this->optionalCarbon($task, 'publisher_started_at'),
+            $task->publishing_started_at,
+            $this->optionalCarbon($task, 'delivery_dispatched_at'),
+            $task->publishing_queued_at,
+        ];
+
+        $latest = null;
+        foreach ($candidates as $dt) {
+            if ($dt instanceof \Carbon\CarbonInterface && ($latest === null || $dt->gt($latest))) {
+                $latest = $dt;
+            }
+        }
+
+        return $latest ?? $task->scheduled_publish_at;
+    }
+
+    private function optionalCarbon(SeoProjectTask $task, string $column): ?\Carbon\CarbonInterface
+    {
+        try {
+            if (! Schema::connection('omi_seo_ai')->hasColumn('seo_project_tasks', $column)) {
+                return null;
+            }
+        } catch (\Throwable) {
+            return null;
+        }
+
+        $raw = $task->getAttribute($column);
+        if ($raw instanceof \Carbon\CarbonInterface) {
+            return $raw;
+        }
+        if (is_string($raw) && trim($raw) !== '') {
+            try {
+                return \Carbon\Carbon::parse($raw);
+            } catch (\Throwable) {
+                return null;
+            }
+        }
+
+        return null;
     }
 
     /**

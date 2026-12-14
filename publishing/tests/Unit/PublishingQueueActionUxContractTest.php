@@ -52,9 +52,29 @@ final class PublishingQueueActionUxContractTest extends TestCase
         self::assertTrue($a['retry_now']);
         self::assertFalse($a['publish_now']);
         self::assertTrue($a['schedule']);
-        self::assertTrue($a['remove_from_queue']);
+        self::assertFalse($a['remove_from_queue']);
+        self::assertTrue($a['return_to_content_project']);
+        self::assertTrue($a['view_error']);
+        self::assertFalse($a['view_technical_details']);
         self::assertFalse($a['show_recover_banner']);
         self::assertFalse($a['publish_now'] && $a['retry_now']);
+    }
+
+    public function test_read_only_user_cannot_see_mutating_actions(): void
+    {
+        $a = PublishingQueueItemActionsPresenter::forRow([
+            'publish_state' => 'retry_wait',
+            'last_publish_error' => 'timeout',
+            'article_edit_url' => '/a/1',
+        ], canManage: false);
+
+        self::assertFalse($a['publish_now']);
+        self::assertFalse($a['retry_now']);
+        self::assertFalse($a['schedule']);
+        self::assertFalse($a['unschedule']);
+        self::assertFalse($a['return_to_content_project']);
+        self::assertTrue($a['view_error']);
+        self::assertTrue($a['open_article']);
     }
 
     public function test_failed_shows_retry_and_error_not_recover(): void
@@ -173,11 +193,8 @@ final class PublishingQueueActionUxContractTest extends TestCase
         );
     }
 
-    public function test_bulk_toolbar_has_three_menus_without_legacy_labels(): void
+    public function test_hub_uses_quick_actions_and_row_menu_without_bulk_select(): void
     {
-        $toolbar = (string) file_get_contents(
-            LegacyAddonPath::resolve('resources/views/components/content-project-bulk-selection-toolbar.blade.php'),
-        );
         $menu = (string) file_get_contents(
             LegacyAddonPath::resolve('resources/views/components/publishing-queue-item-actions-menu.blade.php'),
         );
@@ -185,28 +202,12 @@ final class PublishingQueueActionUxContractTest extends TestCase
             LegacyAddonPath::resolve('resources/views/filament/pages/publishing-queue-hub.blade.php'),
         );
 
-        // Only the publishing_queue branch — CP ops variant may still say Lifecycle.
-        $pqStart = strpos($toolbar, "\$variant === 'publishing_queue'");
-        $pqElse = strpos($toolbar, '@else', $pqStart !== false ? $pqStart : 0);
-        self::assertNotFalse($pqStart);
-        self::assertNotFalse($pqElse);
-        $pqToolbar = substr($toolbar, $pqStart, $pqElse - $pqStart);
-
-        self::assertStringContainsString('Xuất bản', $pqToolbar);
-        self::assertStringContainsString('Lịch xuất bản', $pqToolbar);
-        self::assertStringContainsString('Thêm', $pqToolbar);
-        self::assertStringContainsString('Bỏ khỏi Publishing Queue', $pqToolbar);
-        self::assertStringContainsString('Hủy lịch', $pqToolbar);
-
-        self::assertStringNotContainsString('Schedule (+5m)', $pqToolbar);
-        self::assertStringNotContainsString('Publish now', $pqToolbar);
-        self::assertStringNotContainsString('Retry selected', $pqToolbar);
-        self::assertStringNotContainsString('Recover stuck', $pqToolbar);
-        self::assertStringNotContainsString('>Cancel<', $pqToolbar);
-        self::assertStringNotContainsString('Schedule</span>', $pqToolbar);
-        self::assertStringNotContainsString('Publishing</span>', $pqToolbar);
-        self::assertStringNotContainsString('Lifecycle</span>', $pqToolbar);
-
+        self::assertStringContainsString('data-pq-cadence-panel', $hub);
+        self::assertStringContainsString('Đăng gấp', $hub);
+        self::assertStringContainsString('Đăng bình thường', $hub);
+        self::assertStringNotContainsString('content-project-bulk-selection-toolbar', $hub);
+        self::assertStringContainsString(':show-checkbox="false"', $hub);
+        self::assertStringNotContainsString('selectAllMatchingResults', $hub);
         self::assertStringNotContainsString('Recover stuck', $hub);
         self::assertStringNotContainsString('Recover now (', $hub);
         self::assertStringNotContainsString('recoverOpen = true', $hub);
@@ -216,11 +217,10 @@ final class PublishingQueueActionUxContractTest extends TestCase
         self::assertStringContainsString('reposition()', $menu);
         self::assertStringContainsString('Xuất bản ngay', $menu);
         self::assertStringContainsString('Thử lại ngay', $menu);
-        self::assertStringContainsString('Bỏ khỏi Publishing Queue', $menu);
         self::assertStringContainsString('Hủy lịch', $menu);
         self::assertStringContainsString('Quá trình xuất bản bị gián đoạn.', $menu);
         self::assertStringNotContainsString('>Cancel<', $menu);
-        self::assertStringNotContainsString('Publish now', $menu);
+        self::assertStringNotContainsString('>Publish now<', $menu);
         self::assertStringNotContainsString('Retry selected', $menu);
         self::assertStringNotContainsString('cp-ops-menu__heading">Publishing', $menu);
         self::assertStringNotContainsString('cp-ops-menu__heading">Lifecycle', $menu);

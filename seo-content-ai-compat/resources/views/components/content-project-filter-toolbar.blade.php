@@ -74,14 +74,10 @@
             Filters
         </button>
 
-        @if ($isPublishingQueue || ! $contentManager)
+        @if (! $isPublishingQueue && ! $contentManager)
             <button
                 type="button"
-                @if ($isPublishingQueue)
-                    @click="$store.pqOpsUi.selectPage()"
-                @else
-                    wire:click="selectPage"
-                @endif
+                wire:click="selectPage"
                 class="fi-btn fi-btn-color-gray fi-size-sm cp-ops-toolbar__select-page"
                 aria-label="{{ __('seo-content-ai::filament.projects.queue_select_page') }}"
             >

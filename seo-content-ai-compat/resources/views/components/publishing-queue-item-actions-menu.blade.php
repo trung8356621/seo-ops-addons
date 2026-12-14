@@ -7,7 +7,8 @@
     $tid = (int) ($row['task_id'] ?? 0);
     $articleUrl = $row['article_edit_url'] ?? null;
     $wpPermalink = trim((string) ($row['wp_permalink'] ?? ''));
-    $a = \Omnichannel\Addons\Publishing\Support\PublishingQueue\PublishingQueueItemActionsPresenter::forRow($row);
+    $canManage = \Omnichannel\Addons\Seo\Support\SeoAccessControl::canManageContentProjectWorkflow();
+    $a = \Omnichannel\Addons\Publishing\Support\PublishingQueue\PublishingQueueItemActionsPresenter::forRow($row, $canManage);
     $itemClass = 'cp-ops-menu__item';
     $dangerClass = 'cp-ops-menu__item cp-ops-menu__item--danger';
     $tz = \Omnichannel\Addons\Content\Support\SystemDateTime::timezoneChip();
@@ -153,11 +154,11 @@
                         <button
                             role="menuitem"
                             type="button"
-                            @click="open = false; window.alert(@js(\Illuminate\Support\Str::limit((string) ($row['last_publish_error_message'] ?? $row['last_publish_error'] ?? __('No error details.')), 400)))"
+                            @click="open = false; window.alert(@js(\Illuminate\Support\Str::limit((string) ($row['technical_error_detail'] ?? $row['last_publish_error_message'] ?? $row['last_publish_error'] ?? __('No error details.')), 2000)))"
                             class="{{ $itemClass }}"
                         >
                             <x-filament::icon icon="heroicon-o-exclamation-triangle" class="cp-ops-menu__icon" />
-                            <span class="cp-ops-menu__label">Xem lỗi</span>
+                            <span class="cp-ops-menu__label">Xem chi tiết lỗi</span>
                         </button>
                     @endif
 

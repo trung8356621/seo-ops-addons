@@ -48,7 +48,7 @@ final class PublishingQueueItemActionsPresenter
      *     has_other: bool
      * }
      */
-    public static function forRow(array $row): array
+    public static function forRow(array $row, bool $canManage = true): array
     {
         $state = strtolower((string) ($row['publish_state'] ?? PublishingQueueStateClassifier::UNSCHEDULED));
         if ($state === 'awaiting_worker') {
@@ -72,7 +72,8 @@ final class PublishingQueueItemActionsPresenter
             && $wpPermalink !== ''
             && filter_var($wpPermalink, FILTER_VALIDATE_URL) !== false;
 
-        $resyncWordpress = $state === PublishingQueueStateClassifier::PUBLISHED
+        $resyncWordpress = $canManage
+            && $state === PublishingQueueStateClassifier::PUBLISHED
             && ! $activelyPublishing
             && ! $isPublishing;
 
@@ -83,12 +84,12 @@ final class PublishingQueueItemActionsPresenter
             );
 
         // Mutually exclusive immediate actions.
-        $publishNow = ! $activelyPublishing && ! $isAwaiting && ! $isPublishing && in_array($state, [
+        $publishNow = $canManage && ! $activelyPublishing && ! $isAwaiting && ! $isPublishing && in_array($state, [
             PublishingQueueStateClassifier::UNSCHEDULED,
             PublishingQueueStateClassifier::SCHEDULED,
         ], true);
 
-        $retryNow = ! $activelyPublishing && ! $isAwaiting && ! $isPublishing && in_array($state, [
+        $retryNow = $canManage && ! $activelyPublishing && ! $isAwaiting && ! $isPublishing && in_array($state, [
             PublishingQueueStateClassifier::FAILED,
             PublishingQueueStateClassifier::RETRY_WAIT,
             PublishingQueueStateClassifier::NEEDS_ATTENTION,
@@ -97,26 +98,23 @@ final class PublishingQueueItemActionsPresenter
         $immediateDisabled = ($activelyPublishing || $isPublishing) && ! $stuckActive;
         $immediateDisabledReason = $immediateDisabled ? 'Bài đang được xuất bản.' : null;
 
-        $schedule = ! $isUpdateExisting && ! $activelyPublishing && ! $isAwaiting && ! $isPublishing && in_array($state, [
+        $schedule = $canManage && ! $isUpdateExisting && ! $activelyPublishing && ! $isAwaiting && ! $isPublishing && in_array($state, [
             PublishingQueueStateClassifier::UNSCHEDULED,
             PublishingQueueStateClassifier::SCHEDULED,
             PublishingQueueStateClassifier::RETRY_WAIT,
             PublishingQueueStateClassifier::NEEDS_ATTENTION,
         ], true);
 
-        $unschedule = ! $isUpdateExisting && $state === PublishingQueueStateClassifier::SCHEDULED && ! $activelyPublishing;
+        $unschedule = $canManage && ! $isUpdateExisting && $state === PublishingQueueStateClassifier::SCHEDULED && ! $activelyPublishing;
 
-        $cancelPendingDelivery = $isAwaiting;
+        $cancelPendingDelivery = $canManage && $isAwaiting;
 
-        $removeFromQueue = ! $activelyPublishing && in_array($state, [
-            PublishingQueueStateClassifier::FAILED,
-            PublishingQueueStateClassifier::RETRY_WAIT,
-            PublishingQueueStateClassifier::NEEDS_ATTENTION,
-        ], true);
+        // Avoid duplicate leave-queue action alongside return_to_content_project.
+        $removeFromQueue = false;
 
         // Unscheduled + published: one leave-queue action = return to Content Project
         // (undo accidental handoff). Never while an active publisher is in-flight.
-        $returnToContentProject = ! $activelyPublishing && ! $isAwaiting && ! $isPublishing && in_array($state, [
+        $returnToContentProject = $canManage && ! $activelyPublishing && ! $isAwaiting && ! $isPublishing && in_array($state, [
             PublishingQueueStateClassifier::UNSCHEDULED,
             PublishingQueueStateClassifier::SCHEDULED,
             PublishingQueueStateClassifier::FAILED,
@@ -129,12 +127,15 @@ final class PublishingQueueItemActionsPresenter
             PublishingQueueStateClassifier::FAILED,
             PublishingQueueStateClassifier::RETRY_WAIT,
             PublishingQueueStateClassifier::NEEDS_ATTENTION,
-        ], true) && trim((string) ($row['last_publish_error'] ?? $row['last_publish_error_message'] ?? '')) !== '';
+        ], true) && trim((string) ($row['technical_error_detail'] ?? $row['last_publish_error'] ?? $row['last_publish_error_message'] ?? '')) !== '';
 
-        $viewTechnical = $isNeedsAttention || ! empty($row['publish_operation_key']);
+        // Only show technical details separately when view_error is not already present (avoid duplicate detail items).
+        $viewTechnical = ! $viewError
+            && $state !== PublishingQueueStateClassifier::PUBLISHED
+            && ($isNeedsAttention || ! empty($row['publish_operation_key']));
 
         // Recover only after confirmed stuck active publisher — never for retry_wait/failed/scheduled.
-        $showRecoverBanner = $stuckActive
+        $showRecoverBanner = $canManage && $stuckActive
             && ($isPublishing || $activelyPublishing)
             && ! in_array($state, [
                 PublishingQueueStateClassifier::SCHEDULED,

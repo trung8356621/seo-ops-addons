@@ -40,12 +40,11 @@ final class PublishingQueueHubScheduleWithoutProjectContractTest extends TestCas
         self::assertStringNotContainsString('scheduleOneAt', $blade);
         self::assertStringNotContainsString('datetime-local', $blade);
 
-        $toolbar = (string) file_get_contents(
-            LegacyAddonPath::resolve('resources/views/components/content-project-bulk-selection-toolbar.blade.php'),
+        $hubBlade = (string) file_get_contents(
+            LegacyAddonPath::resolve('resources/views/filament/pages/publishing-queue-hub.blade.php'),
         );
-        self::assertStringContainsString("runBulk('bulkScheduleCadence'", $toolbar);
-        self::assertStringNotContainsString('bulkScheduleInMinutes', $toolbar);
-        self::assertStringNotContainsString('bulkScheduleTomorrowMorning', $toolbar);
-        self::assertStringNotContainsString('datetime-local', $toolbar);
+        self::assertStringContainsString('data-pq-cadence-panel', $hubBlade);
+        self::assertStringContainsString('scheduleProjectCadence', $hubBlade);
+        self::assertStringNotContainsString('content-project-bulk-selection-toolbar', $hubBlade);
     }
 }

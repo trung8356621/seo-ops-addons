@@ -190,6 +190,7 @@ final class ContentProjectStatusBadgePresenter
             'approved' => ['key' => 'approved', 'accent' => 'text-success-700 dark:text-success-300', 'icon' => 'heroicon-o-hand-thumb-up', 'ring' => 'border-l-success-500'],
             'unscheduled' => ['key' => 'unscheduled', 'accent' => 'text-gray-700 dark:text-gray-200', 'icon' => 'heroicon-o-clock', 'ring' => 'border-l-gray-400'],
             'scheduled' => ['key' => 'scheduled', 'accent' => 'text-primary-700 dark:text-primary-300', 'icon' => 'heroicon-o-calendar-days', 'ring' => 'border-l-primary-500'],
+            'retry_wait' => ['key' => 'retry_wait', 'accent' => 'text-warning-800 dark:text-warning-300', 'icon' => 'heroicon-o-arrow-uturn-left', 'ring' => 'border-l-warning-500'],
             'publishing' => ['key' => 'publishing', 'accent' => 'text-info-700 dark:text-info-300', 'icon' => 'heroicon-o-arrow-path', 'ring' => 'border-l-info-500'],
             'published' => ['key' => 'published', 'accent' => 'text-success-800 dark:text-success-200', 'icon' => 'heroicon-o-globe-alt', 'ring' => 'border-l-success-600'],
             default => ['key' => 'total', 'accent' => 'text-gray-900 dark:text-white', 'icon' => 'heroicon-o-squares-2x2', 'ring' => 'border-l-gray-500'],
