@@ -1045,6 +1045,23 @@ final class NativeManagerFoundationWorkflowTest extends TestCase
         $before = DB::connection('omi_seo_ai')->table('seo_master_strategies')->count();
         $this->api($key)->postJson($this->url('industry', 'direction-confirm'), ['key' => 'bags', 'items' => $items])->assertOk();
         self::assertSame($before, DB::connection('omi_seo_ai')->table('seo_master_strategies')->count(), 'direction confirmation never regenerates Master Strategy');
+
+        // Report-first summary: counts + statuses + confirmed directions, no revision bodies or site context.
+        $summary = $this->api($key)->getJson($this->url('industry', 'summary', ['key' => 'bags']))->assertOk();
+        self::assertTrue($summary->json('available'));
+        self::assertSame('bags', $summary->json('key'));
+        self::assertTrue($summary->json('completeness.complete'));
+        self::assertTrue($summary->json('skill_catalog.semantic_ready'));
+        self::assertGreaterThan(0, $summary->json('skill_catalog.node_count'));
+        self::assertSame($summary->json('skill_catalog.node_count'), count($summary->json('skill_catalog.nodes')));
+        self::assertIsArray($summary->json('branches.discovery.stats'));
+        self::assertArrayNotHasKey('revisions', $summary->json('branches.core'));
+        self::assertSame([self::SITE, self::OTHER_SITE], collect($summary->json('sites'))->pluck('site_id')->sort()->values()->all());
+        $bySite = collect($summary->json('sites'))->keyBy('site_id');
+        self::assertSame($items[0]['direction'], $bySite[self::SITE]['direction']);
+        self::assertNotNull($bySite[self::SITE]['direction_confirmed_at']);
+        self::assertTrue($bySite[self::SITE]['step0_ready']);
+        self::assertSame('bags', $this->api($key)->getJson($this->url('industry', 'summary'))->assertOk()->json('key'), 'key defaults to the bound Industry');
     }
 
     public function test_auto_group_proposal_does_not_bind_until_confirm_and_supports_multi_site_reuse(): void

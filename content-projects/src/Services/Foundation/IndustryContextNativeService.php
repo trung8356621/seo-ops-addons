@@ -341,6 +341,121 @@ final class IndustryContextNativeService
         }
     }
 
+    /**
+     * Report-first Industry overview: counts and statuses only (no revision bodies, no Official Site Context
+     * composition, no Alignment metrics), so the Desktop overview opens without the heavy workspace read.
+     * Key defaults to the first Industry bound to an authorized site.
+     *
+     * @param  list<int>  $allowedSiteIds
+     * @return array<string, mixed>
+     */
+    public function summary(string $key, int $ownerId, array $allowedSiteIds): array
+    {
+        $allowed = array_values(array_unique(array_filter(array_map('intval', $allowedSiteIds), static fn (int $id): bool => $id > 0)));
+        $ownerId = $ownerId > 0 ? $ownerId : $this->accountOwnerIdForSites($allowed);
+        $bindings = $this->bindingsForSites($allowed);
+        $keys = array_values(array_unique(array_filter($bindings, static fn (string $k): bool => $k !== '')));
+        $key = trim($key) !== '' ? trim($key) : ($keys[0] ?? '');
+        $industries = [];
+        foreach ($keys as $k) {
+            $c = $ownerId > 0 ? $this->manager->active($k, IndustryContextProfile::TYPE_CORE, $ownerId) : null;
+            $industries[] = ['key' => $k, 'name' => $c?->name ?? $k];
+        }
+        if ($key === '') {
+            return ['available' => false, 'reason' => 'no_industry', 'industries' => $industries];
+        }
+        $this->assertCanAccessIndustryKey($key, $ownerId, $allowed);
+        $core = $this->manager->active($key, IndustryContextProfile::TYPE_CORE, $ownerId);
+        $branches = [];
+        foreach ([IndustryContextProfile::TYPE_CORE, IndustryContextProfile::TYPE_DISCOVERY, IndustryContextProfile::TYPE_BREAKOUT, IndustryContextProfile::TYPE_MATCH] as $type) {
+            $active = $this->manager->active($key, $type, $ownerId);
+            $branches[$type] = [
+                'active_id' => $active?->getKey(),
+                'updated_at' => $active?->updated_at?->toIso8601String(),
+                'expiry_status' => IndustryContextExpiry::status($active?->expires_at),
+                'stale' => $active !== null && $type !== IndustryContextProfile::TYPE_CORE ? $this->manager->isStale($active) : false,
+                'stats' => $active !== null ? $this->branchStats($type, (array) $active->context_json) : null,
+            ];
+        }
+        $completeness = $this->industryCompleteness($key, $ownerId);
+        $catalogService = app(IndustrySkillCatalogService::class);
+        $catalogFlags = $catalogService->workspaceSummary($key, $ownerId, (bool) ($completeness['complete'] ?? false));
+        $active = $catalogFlags['active'] ?? null;
+        $nodes = [];
+        $topicTotal = 0;
+        $ideaTotal = 0;
+        foreach ((array) ($active['nodes'] ?? []) as $node) {
+            if (! is_array($node)) {
+                continue;
+            }
+            $topics = array_values(array_filter((array) ($node['topics'] ?? []), 'is_array'));
+            $ideas = array_sum(array_map(static fn (array $t): int => count((array) ($t['ideas'] ?? [])), $topics));
+            $topicTotal += count($topics);
+            $ideaTotal += $ideas;
+            $nodes[] = ['id' => (string) ($node['id'] ?? ''), 'name' => (string) ($node['name'] ?? ''), 'topic_count' => count($topics), 'idea_count' => $ideas];
+        }
+        $siteIds = array_values(array_filter($allowed, static fn (int $sid): bool => ($bindings[$sid] ?? '') === $key));
+        $rows = Schema::connection(self::C)->hasColumn('seo_site_foundations', 'group_direction')
+            ? DB::connection(self::C)->table('seo_site_foundations')->whereIn('site_id', $siteIds)->get()->keyBy('site_id') : collect();
+        $sites = [];
+        foreach ($siteIds as $sid) {
+            $site = Site::query()->find($sid);
+            $row = $rows->get($sid);
+            $sites[] = [
+                'site_id' => $sid,
+                'domain' => $site?->domain,
+                'is_primary_domain' => $site instanceof Site ? $this->mainDomain->isMain($site) : false,
+                'step0_ready' => (bool) ($this->siteStatus($sid)['step0_ready'] ?? false),
+                'direction_draft' => $row?->group_direction_draft,
+                'direction' => $row?->group_direction,
+                'direction_confirmed_at' => $row?->group_direction_confirmed_at,
+            ];
+        }
+        usort($sites, static fn (array $a, array $b): int => ((int) $b['is_primary_domain'] <=> (int) $a['is_primary_domain']) ?: ($a['site_id'] <=> $b['site_id']));
+
+        return [
+            'available' => $core !== null,
+            'key' => $key,
+            'name' => $core?->name ?? $key,
+            'industries' => $industries,
+            'completeness' => $completeness,
+            'branches' => $branches,
+            'skill_catalog' => [
+                'status' => $catalogFlags['status'] ?? null,
+                'semantic_ready' => (bool) ($catalogFlags['semantic_ready'] ?? false),
+                'has_draft' => ($catalogFlags['draft'] ?? null) !== null,
+                'catalog_revision' => $active['catalog_revision'] ?? null,
+                'activated_at' => $active['activated_at'] ?? null,
+                'node_count' => count($nodes),
+                'topic_count' => $topicTotal,
+                'idea_count' => $ideaTotal,
+                'nodes' => $nodes,
+            ],
+            'sites' => $sites,
+        ];
+    }
+
+    /** @param  array<string, mixed>  $ctx @return array<string, int> */
+    private function branchStats(string $type, array $ctx): array
+    {
+        $n = static fn ($v): int => is_array($v) ? count($v) : 0;
+        return match ($type) {
+            IndustryContextProfile::TYPE_CORE => [
+                'audiences' => $n($ctx['audiences'] ?? null),
+                'product_families' => $n($ctx['offerings']['product_families'] ?? null),
+                'customer_needs' => array_sum(array_map($n, array_values((array) ($ctx['customer_needs'] ?? [])))),
+                'content_territories' => $n($ctx['content_universe']['content_territories'] ?? null),
+                'authority_topics' => $n($ctx['content_universe']['authority_topics'] ?? null),
+            ],
+            IndustryContextProfile::TYPE_MATCH => [
+                'aliases' => $n($ctx['aliases'] ?? null),
+                'ambiguities' => $n($ctx['ambiguities'] ?? null),
+                'taxonomy' => $n($ctx['taxonomy'] ?? null),
+            ],
+            default => ['items' => $n($ctx['items'] ?? null)],
+        };
+    }
+
     /** Group-wide input for one Provider turn; authorized sites only. */
     public function directionContext(string $key, int $ownerId, array $allowedSiteIds): array
     {
