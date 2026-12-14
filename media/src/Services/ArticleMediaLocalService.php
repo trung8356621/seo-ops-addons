@@ -30,7 +30,8 @@ final class ArticleMediaLocalService
     public function applyFeaturedLocal(SeoArticle $article, int $attachmentId, string $url): void
     {
         $url = trim($url);
-        if ($attachmentId <= 0 || $url === '') {
+        $isRemoteHttp = (bool) preg_match('#^https?://#i', $url);
+        if ($url === '' || ($attachmentId <= 0 && ! $isRemoteHttp)) {
             return;
         }
 
@@ -40,13 +41,15 @@ final class ArticleMediaLocalService
         $existingId = (int) ($article->articleMetas
             ->firstWhere('meta_key', self::META_FEATURED_ATTACHMENT_ID)?->meta_value ?? 0);
 
-        if ($existingUrl === $url && $existingId === $attachmentId) {
+        if ($existingUrl === $url && $existingId === max(0, $attachmentId)) {
             $this->markMediaPendingSync($article);
             app(ArticleFeaturedImageProjection::class)->syncAvailable(
                 $article,
                 $url,
-                $attachmentId,
-                \Omnichannel\Addons\Content\Support\ArticleFeaturedImageSource::EDITOR_LOCAL,
+                $attachmentId > 0 ? $attachmentId : null,
+                $attachmentId > 0
+                    ? \Omnichannel\Addons\Content\Support\ArticleFeaturedImageSource::EDITOR_LOCAL
+                    : \Omnichannel\Addons\Content\Support\ArticleFeaturedImageSource::WP_SNAPSHOT,
             );
 
             return;
@@ -56,10 +59,14 @@ final class ArticleMediaLocalService
             ['meta_key' => self::META_FEATURED_URL],
             ['meta_value' => $url],
         );
-        $article->articleMetas()->updateOrCreate(
-            ['meta_key' => self::META_FEATURED_ATTACHMENT_ID],
-            ['meta_value' => (string) $attachmentId],
-        );
+        if ($attachmentId > 0) {
+            $article->articleMetas()->updateOrCreate(
+                ['meta_key' => self::META_FEATURED_ATTACHMENT_ID],
+                ['meta_value' => (string) $attachmentId],
+            );
+        } else {
+            $article->articleMetas()->where('meta_key', self::META_FEATURED_ATTACHMENT_ID)->delete();
+        }
         $article->articleMetas()->where('meta_key', self::META_FEATURED_CLEAR_PENDING)->delete();
         $this->markMediaPendingSync($article);
         $article->unsetRelation('articleMetas');

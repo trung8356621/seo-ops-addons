@@ -265,48 +265,86 @@ final class ArticleFeaturedImageResolver
 
     private function findSeoMedia(int $siteId, int $refId, string $url): ?SeoMedia
     {
+        if ($refId > 0 && $siteId > 0) {
+            $byWp = SeoMedia::query()
+                ->where('site_id', $siteId)
+                ->where('wp_attachment_id', $refId)
+                ->orderByDesc('id')
+                ->first();
+            if ($byWp instanceof SeoMedia) {
+                return $byWp;
+            }
+        }
+
+        if ($siteId > 0 && $url !== '') {
+            $path = (string) parse_url($url, PHP_URL_PATH);
+            $relativePath = str_starts_with($path, '/storage/')
+                ? ltrim(substr($path, strlen('/storage/')), '/')
+                : '';
+
+            $byUrl = SeoMedia::query()
+                ->where('site_id', $siteId)
+                ->where(function ($q) use ($url, $path, $relativePath): void {
+                    $q->where('url', $url);
+                    if ($path !== '') {
+                        $q->orWhere('url', $path);
+                    }
+                    if ($relativePath !== '') {
+                        $q->orWhere('path', $relativePath);
+                    }
+                })
+                ->orderByDesc('id')
+                ->first();
+
+            if ($byUrl instanceof SeoMedia) {
+                return $byUrl;
+            }
+        }
+
         if ($refId > 0) {
             $byPk = SeoMedia::query()->whereKey($refId)->first();
-            if ($byPk instanceof SeoMedia) {
+            if ($byPk instanceof SeoMedia && $this->isCompatibleSeoMedia($byPk, $siteId, $url)) {
                 return $byPk;
             }
-
-            if ($siteId > 0) {
-                $byWp = SeoMedia::query()
-                    ->where('site_id', $siteId)
-                    ->where('wp_attachment_id', $refId)
-                    ->orderByDesc('id')
-                    ->first();
-                if ($byWp instanceof SeoMedia) {
-                    return $byWp;
-                }
-            }
         }
 
-        if ($siteId <= 0 || $url === '') {
-            return null;
+        return null;
+    }
+
+    private function isCompatibleSeoMedia(SeoMedia $media, int $siteId, string $url): bool
+    {
+        $mediaSiteId = app()->bound('db')
+            ? (int) ($media->site_id ?? 0)
+            : (int) ($media->getAttributes()['site_id'] ?? 0);
+        if ($siteId > 0 && $mediaSiteId > 0 && $mediaSiteId !== $siteId) {
+            return false;
         }
 
-        $path = (string) parse_url($url, PHP_URL_PATH);
-        $relativePath = str_starts_with($path, '/storage/')
-            ? ltrim(substr($path, strlen('/storage/')), '/')
-            : '';
+        $url = trim($url);
+        if ($url === '') {
+            return true;
+        }
 
-        $byUrl = SeoMedia::query()
-            ->where('site_id', $siteId)
-            ->where(function ($q) use ($url, $path, $relativePath): void {
-                $q->where('url', $url);
-                if ($path !== '') {
-                    $q->orWhere('url', $path);
-                }
-                if ($relativePath !== '') {
-                    $q->orWhere('path', $relativePath);
-                }
-            })
-            ->orderByDesc('id')
-            ->first();
+        $urlPath = strtolower((string) parse_url($url, PHP_URL_PATH));
+        $mediaUrl = strtolower(trim((string) ($media->url ?? '')));
+        $mediaPath = strtolower(ltrim(trim((string) ($media->path ?? '')), '/'));
+        $relativeUrlPath = str_starts_with($urlPath, '/storage/')
+            ? ltrim(substr($urlPath, strlen('/storage/')), '/')
+            : ltrim($urlPath, '/');
 
-        return $byUrl instanceof SeoMedia ? $byUrl : null;
+        if ($mediaUrl !== '' && ($mediaUrl === strtolower($url) || $mediaUrl === $urlPath)) {
+            return true;
+        }
+
+        if ($mediaPath !== '' && ($mediaPath === $relativeUrlPath || '/storage/'.$mediaPath === $urlPath)) {
+            return true;
+        }
+
+        // Allow matching by basename/slug only when URL is local storage or shares the exact filename stem.
+        $urlStem = strtolower(pathinfo($urlPath, PATHINFO_FILENAME));
+        $mediaStem = strtolower(pathinfo($mediaPath !== '' ? $mediaPath : $mediaUrl, PATHINFO_FILENAME));
+
+        return $urlStem !== '' && $mediaStem !== '' && $urlStem === $mediaStem;
     }
 
     private function supportsProductGallery(SeoArticle $article): bool

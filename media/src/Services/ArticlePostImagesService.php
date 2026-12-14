@@ -129,7 +129,7 @@ final class ArticlePostImagesService
             $alt = trim((string) ($row['alt'] ?? ''));
 
             $mapped[] = [
-                'id' => $wpId > 0 ? $wpId : ($seoMediaId > 0 ? $seoMediaId : $index + 1),
+                'id' => $wpId > 0 ? $wpId : ($seoMediaId > 0 ? $seoMediaId : 0),
                 'seo_media_id' => $seoMediaId > 0 ? $seoMediaId : null,
                 'wp_attachment_id' => $wpId > 0 ? $wpId : null,
                 'slug' => $slug,

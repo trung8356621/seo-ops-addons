@@ -55,7 +55,7 @@ final class ArticleEditorMediaMutationService
         }
 
         $refId = $this->resolveRefId($article, $item, $url);
-        if ($refId <= 0) {
+        if ($refId <= 0 && ! $this->isValidRemoteImageUrl($url)) {
             throw ArticleEditorSessionException::make(
                 'featured_media_id_required',
                 'Featured media identity is required. Chọn ảnh từ tab Local/WordPress (có ID), không dùng ảnh trong bài thiếu identity.',
@@ -250,12 +250,30 @@ final class ArticleEditorMediaMutationService
             ?? 0
         ));
         $rawId = max(0, (int) ($item['id'] ?? 0));
-        $refId = $wpAttachmentId > 0 ? $wpAttachmentId : ($seoMediaId > 0 ? $seoMediaId : $rawId);
-        if ($refId > 0) {
-            return $refId;
+        if ($wpAttachmentId > 0) {
+            return $wpAttachmentId;
+        }
+        if ($seoMediaId > 0) {
+            return $seoMediaId;
         }
 
-        return $this->mediaLocal->resolveLocalRefIdFromImageUrl((int) ($article->site_id ?? 0), $url);
+        $localResolved = $this->mediaLocal->resolveLocalRefIdFromImageUrl((int) ($article->site_id ?? 0), $url);
+        if ($localResolved > 0) {
+            return $localResolved;
+        }
+
+        // Only trust untyped raw id when caller explicitly comes from a keyed source.
+        $source = strtolower(trim((string) ($item['source'] ?? '')));
+        if ($rawId > 0 && in_array($source, ['wordpress', 'wp', 'local', 'generated', 'uploaded', 'seo_media'], true)) {
+            return $rawId;
+        }
+
+        return 0;
+    }
+
+    private function isValidRemoteImageUrl(string $url): bool
+    {
+        return (bool) preg_match('#^https?://#i', trim($url));
     }
 
     /**
