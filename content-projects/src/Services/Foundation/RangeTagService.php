@@ -446,6 +446,83 @@ final class RangeTagService implements TopicTagProtection
         return $result;
     }
 
+    /**
+     * Batch-resolve pending Review Tags (e.g. from Automated Agent Review).
+     * Validates every decision against reviewForSite($siteId) and near_duplicates candidates,
+     * then reuses resolveReview() for each valid item. Invalid items are refused without touching other Tags.
+     *
+     * @param  list<array<string, mixed>>  $decisions
+     * @return array<string, mixed>
+     */
+    public function resolveReviewBatch(int $siteId, array $decisions, int $actorId): array
+    {
+        $this->assertReady();
+        $pending = $this->reviewForSite($siteId);
+        $pendingById = [];
+        foreach ($pending as $row) {
+            $pendingById[(int) $row['id']] = $row;
+        }
+
+        $kept = 0;
+        $merged = 0;
+        $applied = [];
+        $failed = [];
+        $semanticScan = [];
+        $seen = [];
+
+        foreach ($decisions as $item) {
+            $tagId = isset($item['tag_id']) && is_numeric($item['tag_id']) ? (int) $item['tag_id'] : 0;
+            $decision = strtolower(trim((string) ($item['decision'] ?? $item['action'] ?? '')));
+            if ($tagId <= 0 || isset($seen[$tagId])) {
+                continue;
+            }
+            $seen[$tagId] = true;
+
+            if (! isset($pendingById[$tagId])) {
+                $failed[] = ['tag_id' => $tagId, 'decision' => $decision, 'reason' => 'not_in_review_or_out_of_scope'];
+                continue;
+            }
+            if (! in_array($decision, ['keep', 'merge'], true)) {
+                $failed[] = ['tag_id' => $tagId, 'decision' => $decision, 'reason' => 'invalid_decision'];
+                continue;
+            }
+
+            $intoTagId = null;
+            if ($decision === 'merge') {
+                $intoTagId = isset($item['into_tag_id']) && is_numeric($item['into_tag_id']) ? (int) $item['into_tag_id'] : 0;
+                $allowed = array_map(static fn ($c): int => (int) ($c['tag_id'] ?? 0), (array) ($pendingById[$tagId]['near_duplicates'] ?? []));
+                if ($intoTagId <= 0 || $intoTagId === $tagId || ! in_array($intoTagId, $allowed, true)) {
+                    $failed[] = ['tag_id' => $tagId, 'decision' => $decision, 'into_tag_id' => $intoTagId, 'reason' => 'invalid_merge_target'];
+                    continue;
+                }
+            }
+
+            try {
+                $res = $this->resolveReview($siteId, $tagId, $decision, $intoTagId, $actorId);
+                if ($decision === 'keep') {
+                    $kept++;
+                } else {
+                    $merged++;
+                }
+                if (isset($res['semantic_scan']) && is_array($res['semantic_scan'])) {
+                    $semanticScan[] = $res['semantic_scan'];
+                }
+                $applied[] = ['tag_id' => $tagId, 'decision' => $decision, 'into_tag_id' => $intoTagId, 'result' => $res];
+            } catch (\Throwable $e) {
+                $failed[] = ['tag_id' => $tagId, 'decision' => $decision, 'into_tag_id' => $intoTagId, 'reason' => $e->getMessage()];
+            }
+        }
+
+        return [
+            'kept' => $kept,
+            'merged' => $merged,
+            'applied' => $applied,
+            'failed' => $failed,
+            'semantic_scan' => $semanticScan,
+            'status' => $this->statusForSite($siteId),
+        ];
+    }
+
     /** @return array<string, mixed> */
     private function resolveReviewTx(int $tagId, string $action, ?int $intoTagId, int $actorId): array
     {
