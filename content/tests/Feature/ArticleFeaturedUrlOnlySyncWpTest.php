@@ -223,6 +223,28 @@ final class ArticleFeaturedUrlOnlySyncWpTest extends TestCase
         self::assertSame(1, $clearCalled);
     }
 
+    public function test_url_only_featured_blocks_ssrf_private_and_loopback_urls(): void
+    {
+        [$site, $article] = $this->createSiteAndArticle('https://wp-url-ssrf.test');
+        Http::fake();
+
+        foreach ([
+            'http://127.0.0.1/secret.png',
+            'http://169.254.169.254/latest/meta-data',
+            'http://localhost/admin.png',
+        ] as $ssrfUrl) {
+            app(ArticleMediaLocalService::class)->applyFeaturedLocal($article, 0, $ssrfUrl);
+            $push = app(ArticleMediaLocalService::class)->pushPendingMediaToWordPress($article->fresh() ?? $article);
+
+            self::assertTrue($push['attempted']);
+            self::assertFalse($push['success']);
+            self::assertStringContainsString('SSRF', (string) ($push['message'] ?? ''));
+            self::assertSame('1', $article->fresh()->articleMetas()->where('meta_key', ArticleMediaLocalService::META_MEDIA_PENDING_SYNC)->value('meta_value'));
+        }
+
+        Http::assertNothingSent();
+    }
+
     /**
      * @return array{0: Site, 1: SeoArticle}
      */

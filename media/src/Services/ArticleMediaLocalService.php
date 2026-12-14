@@ -712,13 +712,13 @@ final class ArticleMediaLocalService
             ];
         }
 
-        if (! filter_var($url, FILTER_VALIDATE_URL) || ! preg_match('#^https?://#i', $url)) {
+        if (! $this->isSafeRemoteImageUrl($url)) {
             return [
                 'success' => false,
                 'attachment_id' => 0,
                 'seo_media_id' => null,
                 'wp_url' => '',
-                'message' => 'URL ảnh đại diện không hợp lệ.',
+                'message' => 'URL ảnh đại diện không hợp lệ hoặc bị chặn (SSRF).',
             ];
         }
 
@@ -788,6 +788,47 @@ final class ArticleMediaLocalService
             'wp_url' => trim((string) ($syncResult['wp_url'] ?? '')),
             'message' => (string) ($syncResult['message'] ?? ''),
         ];
+    }
+
+    private function isSafeRemoteImageUrl(string $url): bool
+    {
+        if (! filter_var($url, FILTER_VALIDATE_URL)) {
+            return false;
+        }
+
+        $parts = parse_url($url);
+        if (! is_array($parts)) {
+            return false;
+        }
+
+        $scheme = strtolower((string) ($parts['scheme'] ?? ''));
+        if (! in_array($scheme, ['http', 'https'], true)) {
+            return false;
+        }
+
+        if (isset($parts['user']) || isset($parts['pass'])) {
+            return false;
+        }
+
+        $host = strtolower(trim((string) ($parts['host'] ?? ''), '[]'));
+        if ($host === '' || $host === 'localhost' || str_ends_with($host, '.local') || str_ends_with($host, '.internal')) {
+            return false;
+        }
+
+        if (filter_var($host, FILTER_VALIDATE_IP)) {
+            return (bool) filter_var($host, FILTER_VALIDATE_IP, FILTER_FLAG_NO_PRIV_RANGE | FILTER_FLAG_NO_RES_RANGE);
+        }
+
+        $resolved = @gethostbynamel($host);
+        if (is_array($resolved)) {
+            foreach ($resolved as $ip) {
+                if (! filter_var($ip, FILTER_VALIDATE_IP, FILTER_FLAG_NO_PRIV_RANGE | FILTER_FLAG_NO_RES_RANGE)) {
+                    return false;
+                }
+            }
+        }
+
+        return true;
     }
 
     public function hasPendingMediaSync(SeoArticle $article): bool
