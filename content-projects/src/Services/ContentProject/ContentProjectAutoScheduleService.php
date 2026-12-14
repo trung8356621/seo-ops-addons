@@ -322,10 +322,12 @@ final class ContentProjectAutoScheduleService
 
         $excluded = [];
         $eligible = [];
+        $classifier = app(\Omnichannel\Addons\Publishing\Application\Publishing\PublishFailureClassifier::class);
+        $activeProcessing = app(\Omnichannel\Addons\Publishing\Services\Publishing\PublishingActiveProcessing::class);
 
         foreach ($q->get() as $task) {
             $id = (int) $task->getKey();
-            if ($this->strategyResolver->resolve($task)->isImmediateUpdate()) {
+            if ($this->strategyResolver->resolve($task, $task->article)->isImmediateUpdate()) {
                 $excluded[] = ['id' => $id, 'reason' => 'update_existing_immediate'];
                 continue;
             }
@@ -333,35 +335,61 @@ final class ContentProjectAutoScheduleService
             $status = ContentProjectPublishQueueStatus::tryFrom((string) ($task->publish_queue_status ?? ''))
                 ?? ContentProjectPublishQueueStatus::None;
 
-            if ($status === ContentProjectPublishQueueStatus::Processing) {
-                $excluded[] = ['id' => $id, 'reason' => 'publishing'];
-                continue;
-            }
             if ($status === ContentProjectPublishQueueStatus::Published || $task->publish_published_at !== null) {
                 $excluded[] = ['id' => $id, 'reason' => 'published'];
                 continue;
+            }
+            if ($status === ContentProjectPublishQueueStatus::Cancelled || strtolower((string) ($task->status ?? '')) === 'cancelled') {
+                $excluded[] = ['id' => $id, 'reason' => 'cancelled'];
+                continue;
+            }
+            if ($status === ContentProjectPublishQueueStatus::Processing
+                || $status === ContentProjectPublishQueueStatus::QueuedForDelivery
+                || $activeProcessing->isActivelyPublishing($task)
+            ) {
+                $excluded[] = ['id' => $id, 'reason' => 'publishing'];
+                continue;
+            }
+
+            if (in_array($status, [ContentProjectPublishQueueStatus::Failed, ContentProjectPublishQueueStatus::Skipped], true)) {
+                if ($task->article === null) {
+                    $excluded[] = ['id' => $id, 'reason' => 'blocked_error'];
+                    continue;
+                }
+                $errCode = trim((string) ($task->last_publish_error_code ?? ''));
+                $errMsg = trim((string) ($task->last_publish_error ?? ''));
+                if ($errCode !== '' || $errMsg !== '') {
+                    $classification = $classifier->classify(null, [
+                        'code' => $errCode !== '' ? $errCode : null,
+                        'message' => $errMsg,
+                    ]);
+                    if (! $classification->retryable) {
+                        $excluded[] = ['id' => $id, 'reason' => 'blocked_error'];
+                        continue;
+                    }
+                }
             }
 
             $hasSchedule = $task->scheduled_publish_at !== null;
             $isUnscheduled = ! $hasSchedule && in_array($status, [
                 ContentProjectPublishQueueStatus::None,
                 ContentProjectPublishQueueStatus::Failed,
-                ContentProjectPublishQueueStatus::Cancelled,
                 ContentProjectPublishQueueStatus::Skipped,
             ], true);
 
-            $isScheduledPlan = $hasSchedule && in_array($status, [
+            $isReschedulable = in_array($status, [
                 ContentProjectPublishQueueStatus::None,
                 ContentProjectPublishQueueStatus::Waiting,
                 ContentProjectPublishQueueStatus::Retrying,
                 ContentProjectPublishQueueStatus::Failed,
+                ContentProjectPublishQueueStatus::Skipped,
             ], true);
 
             if ($isUnscheduled) {
                 $eligible[] = $id;
                 continue;
             }
-            if ($allowReschedule && $isScheduledPlan) {
+            if ($allowReschedule && $isReschedulable) {
                 $eligible[] = $id;
                 continue;
             }

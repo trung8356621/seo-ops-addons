@@ -603,4 +603,72 @@ final class PublishingQueueAutoRecoveryTest extends TestCase
         self::assertInstanceOf(SeoProject::class, $task->project);
         self::assertSame(6, (int) $task->project->site_id);
     }
+
+    public function test_quick_actions_eligibility_handles_all_queue_states_and_blocks_permanent_errors(): void
+    {
+        $schema = Schema::connection('omi_seo_ai');
+        if (! $schema->hasTable('seo_articles')) {
+            $schema->create('seo_articles', static function (Blueprint $t): void {
+                $t->id();
+                $t->unsignedBigInteger('site_id')->default(6);
+                $t->string('title')->default('');
+                $t->string('status')->default('draft');
+                $t->timestamps();
+            });
+        }
+        if (! $schema->hasTable('wordpress_article_links')) {
+            $schema->create('wordpress_article_links', static function (Blueprint $t): void {
+                $t->id();
+                $t->unsignedBigInteger('article_id')->index();
+                $t->unsignedBigInteger('wp_post_id')->nullable();
+                $t->timestamps();
+            });
+        }
+        $mkArticle = static function (int $id): int {
+            DB::connection('omi_seo_ai')->table('seo_articles')->insertOrIgnore([
+                'id' => $id, 'site_id' => 6, 'title' => "Article {$id}", 'status' => 'draft', 'created_at' => now(), 'updated_at' => now(),
+            ]);
+            return $id;
+        };
+
+        $unscheduled = $this->task(['article_id' => $mkArticle(2001), 'publish_queue_status' => 'none', 'scheduled_publish_at' => null]);
+        $project = $unscheduled->project;
+        $pid = (int) $project->id;
+        $scheduled = $this->task(['project_id' => $pid, 'article_id' => $mkArticle(2002), 'publish_queue_status' => 'waiting', 'scheduled_publish_at' => now()->addHours(2)]);
+        $retryWait = $this->task([
+            'project_id' => $pid, 'article_id' => $mkArticle(2003), 'publish_queue_status' => 'retrying', 'scheduled_publish_at' => now()->subDay(),
+            'last_publish_error_code' => 'WP_REQUEST_BODY_LOST', 'last_publish_error' => 'HTTP 422 Post title is required',
+        ]);
+        $skippedNoErr = $this->task([
+            'project_id' => $pid, 'article_id' => $mkArticle(2004), 'publish_queue_status' => 'skipped', 'scheduled_publish_at' => now()->subDays(5),
+            'last_publish_error_code' => null, 'last_publish_error' => '',
+        ]);
+        $failedPerm = $this->task([
+            'project_id' => $pid, 'article_id' => $mkArticle(2005), 'publish_queue_status' => 'failed', 'scheduled_publish_at' => now()->subDay(),
+            'last_publish_error_code' => 'featured_media_sync_failed', 'last_publish_error' => 'Ảnh #1577: không tìm thấy file local hoặc file ảnh hỏng.',
+        ]);
+        $cancelled = $this->task(['project_id' => $pid, 'article_id' => $mkArticle(2006), 'publish_queue_status' => 'cancelled', 'scheduled_publish_at' => null]);
+        $published = $this->task(['project_id' => $pid, 'article_id' => $mkArticle(2007), 'publish_queue_status' => 'published', 'publish_published_at' => now()->subHour()]);
+        $processing = $this->task(['project_id' => $pid, 'article_id' => $mkArticle(2008), 'publish_queue_status' => 'processing', 'publishing_started_at' => now()]);
+
+        $svc = app(\Omnichannel\Addons\ContentProjects\Services\ContentProject\ContentProjectAutoScheduleService::class);
+        $preview = $svc->preview($project, [], ['mode' => 'urgent', 'allow_reschedule' => true]);
+
+        $eligible = $preview['eligible_ids'];
+        self::assertContains((int) $unscheduled->id, $eligible);
+        self::assertContains((int) $scheduled->id, $eligible);
+        self::assertContains((int) $retryWait->id, $eligible);
+        self::assertContains((int) $skippedNoErr->id, $eligible);
+
+        self::assertNotContains((int) $failedPerm->id, $eligible);
+        self::assertNotContains((int) $cancelled->id, $eligible);
+        self::assertNotContains((int) $published->id, $eligible);
+        self::assertNotContains((int) $processing->id, $eligible);
+
+        $reasons = collect($preview['excluded'])->pluck('reason', 'id')->all();
+        self::assertSame('blocked_error', $reasons[(int) $failedPerm->id] ?? null);
+        self::assertSame('cancelled', $reasons[(int) $cancelled->id] ?? null);
+        self::assertSame('published', $reasons[(int) $published->id] ?? null);
+        self::assertSame('publishing', $reasons[(int) $processing->id] ?? null);
+    }
 }

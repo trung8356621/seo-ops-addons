@@ -214,6 +214,8 @@ final class PublishingQueueHub extends SeoPanelPage
 
         foreach (PublishingCadencePolicy::modes() as $mode) {
             $eligible = 0;
+            $blockedError = 0;
+            $activePublishing = 0;
             $firstAt = null;
             $lastAt = null;
 
@@ -224,9 +226,17 @@ final class PublishingQueueHub extends SeoPanelPage
                 }
                 $preview = $service->preview($project, $taskIds, [
                     'mode' => $mode,
-                    'allow_reschedule' => false,
+                    'allow_reschedule' => true,
                 ]);
                 $eligible += count($preview['eligible_ids'] ?? []);
+                foreach ($preview['excluded'] ?? [] as $ex) {
+                    $reason = (string) ($ex['reason'] ?? '');
+                    if ($reason === 'blocked_error') {
+                        $blockedError++;
+                    } elseif ($reason === 'publishing') {
+                        $activePublishing++;
+                    }
+                }
                 $pFirst = $preview['first_publish_at'] ?? null;
                 $pLast = $preview['last_publish_at'] ?? null;
                 if (is_string($pFirst) && $pFirst !== '' && ($firstAt === null || strcmp($pFirst, $firstAt) < 0)) {
@@ -239,6 +249,8 @@ final class PublishingQueueHub extends SeoPanelPage
 
             $out[$mode] = [
                 'eligible' => $eligible,
+                'blocked_error' => $blockedError,
+                'unpublished_total' => $eligible + $blockedError + $activePublishing,
                 'first_publish_at' => $firstAt,
                 'last_publish_at' => $lastAt,
             ];
@@ -248,25 +260,29 @@ final class PublishingQueueHub extends SeoPanelPage
     }
 
     /**
-     * Map project_id => list<int> task IDs for Quick Actions based on current project, scope, and filters.
-     * Empty taskIds list means "all eligible in that project".
+     * Map project_id => list<int> task IDs for Quick Actions across the whole project/site scope
+     * (independent of table stateFilter, search, or pagination). Empty taskIds list = all eligible in project.
      *
      * @return array<int, list<int>>
      */
     protected function quickActionTaskIdsByProject(): array
     {
-        $hasFilter = trim($this->stateFilter) !== '' || trim($this->search) !== '';
-
-        if ($this->project instanceof SeoProject && ! $hasFilter) {
+        if ($this->project instanceof SeoProject) {
             return [(int) $this->project->getKey() => []];
         }
 
         $grouped = [];
-        foreach ($this->queuePayload['rows'] ?? [] as $row) {
-            $pid = (int) ($row['project_id'] ?? 0);
-            $tid = (int) ($row['task_id'] ?? 0);
-            if ($pid > 0 && $tid > 0) {
-                $grouped[$pid][] = $tid;
+        $projectIds = \Omnichannel\Addons\ContentProjects\Models\SeoProjectTask::query()
+            ->active()
+            ->whereNotNull('publishing_queued_at')
+            ->whereNull('publish_published_at')
+            ->distinct()
+            ->pluck('project_id');
+
+        foreach ($projectIds as $rawPid) {
+            $pid = (int) $rawPid;
+            if ($pid > 0 && $this->resolveAccessibleProjectById($pid) instanceof SeoProject) {
+                $grouped[$pid] = [];
             }
         }
 
@@ -432,7 +448,7 @@ final class PublishingQueueHub extends SeoPanelPage
                 $this->dispatchPublishingCommand(new AutoScheduleProjectItemsCommand(
                     (int) $project->getKey(),
                     $taskIds,
-                    ['mode' => $mode, 'allow_reschedule' => false],
+                    ['mode' => $mode, 'allow_reschedule' => true],
                 ), 'auto_schedule');
             } finally {
                 $this->actionProjectOverride = $previous;

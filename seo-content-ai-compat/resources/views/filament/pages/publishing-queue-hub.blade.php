@@ -201,8 +201,10 @@
                     'normal' => ['label' => 'Đăng bình thường', 'hint' => 'Mỗi ngày một bài', 'icon' => 'heroicon-o-calendar-days'],
                 ] as $cadenceMode => $cadence)
                     @php
-                        $cp = $cadencePreview[$cadenceMode] ?? ['eligible' => 0, 'last_publish_at' => null];
+                        $cp = $cadencePreview[$cadenceMode] ?? ['eligible' => 0, 'blocked_error' => 0, 'unpublished_total' => 0, 'last_publish_at' => null];
                         $cpEligible = (int) ($cp['eligible'] ?? 0);
+                        $cpBlocked = (int) ($cp['blocked_error'] ?? 0);
+                        $cpUnpublished = (int) ($cp['unpublished_total'] ?? $cpEligible);
                         $cpEta = ! empty($cp['last_publish_at']) ? \Omnichannel\Addons\Content\Support\SystemDateTime::formatDateTime($cp['last_publish_at']) : '—';
                     @endphp
                     <div class="flex min-w-[16rem] flex-1 items-center gap-3 rounded-lg border border-gray-200 bg-white px-3 py-2 dark:border-gray-700 dark:bg-gray-900">
@@ -210,7 +212,7 @@
                         <div class="min-w-0 flex-1 text-xs">
                             <p class="text-sm font-semibold text-gray-800 dark:text-gray-100">{{ $cadence['label'] }} <span class="font-normal text-gray-500">· {{ $cadence['hint'] }}</span></p>
                             <p class="text-gray-600 dark:text-gray-300">
-                                Sẽ áp dụng cho <strong>{{ $cpEligible }}</strong> bài đủ điều kiện{{ $hasActiveFilters ? ' (theo bộ lọc)' : '' }} · Dự kiến xong: <strong>{{ $cpEta }}</strong>
+                                Chưa xuất bản: <strong>{{ $cpUnpublished }}</strong> · Có thể lên lịch: <strong>{{ $cpEligible }}</strong>@if ($cpBlocked > 0) · Bị chặn lỗi: <strong class="text-danger-600 dark:text-danger-400">{{ $cpBlocked }}</strong>@endif · Dự kiến xong: <strong>{{ $cpEta }}</strong>
                             </p>
                         </div>
                         <button
