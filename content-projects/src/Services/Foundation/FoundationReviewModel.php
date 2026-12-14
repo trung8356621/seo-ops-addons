@@ -108,7 +108,11 @@ final class FoundationReviewModel
     /** A proposal still waiting for the Manager (verify gate). Legacy new_topic-only rows no longer block (K19). */
     public static function isOpenProposal(string $state, ?string $decision, array $p): bool
     {
-        return $state === 'proposed' && array_intersect(self::categories($state, $decision, $p), self::DECIDABLE) !== [];
+        if (($p['case_study']['review_state'] ?? null) === 'proposed') {
+            return true;
+        }
+
+        return $state === 'proposed' && array_intersect(self::categories($state, $decision, $p), ['quarantine', 'topic']) !== [];
     }
 
     public static function isTopicRef(mixed $v): bool
@@ -191,7 +195,8 @@ final class FoundationReviewModel
         foreach ($this->rows($siteId, $runRef) as $r) {
             foreach ($r['cats'] as $c) {
                 if (isset($summary[$c])) {
-                    $summary[$c][$r['state']] = ($summary[$c][$r['state']] ?? 0) + 1;
+                    $state = $c === 'case_study' ? (string) ($r['p']['case_study']['review_state'] ?? 'proposed') : $r['state'];
+                    $summary[$c][$state] = ($summary[$c][$state] ?? 0) + 1;
                 }
             }
         }

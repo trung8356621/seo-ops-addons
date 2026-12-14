@@ -605,7 +605,7 @@ final class SiteFoundationService
                 'group_ref' => is_string($it['group_ref'] ?? null) && preg_match('/^cg:\d{1,6}$/', $it['group_ref']) === 1 ? $it['group_ref'] : null,
                 'mapping_source' => in_array($it['mapping_source'] ?? null, self::MAPPING_SOURCES, true) ? $it['mapping_source'] : null,
                 'exception_reason' => isset($it['exception_reason']) && is_string($it['exception_reason']) ? mb_substr($it['exception_reason'], 0, 40) : null,
-                'case_study' => $caseStudy,
+                'case_study' => $caseStudy !== null ? $caseStudy + ['review_state' => 'proposed'] : null,
             ], static fn ($v) => $v !== null);
             if ($topicRef !== null && $decision === 'keep') {
                 $current = $db->table('seo_topic_keywords')->where('site_id', $siteId)->where('keyword_id', $kid)->value('topic_id');
@@ -820,6 +820,9 @@ final class SiteFoundationService
     {
         $this->assertRun($siteId, $runRef);
         $approve = ($input['approve'] ?? true) !== false;
+        if (($input['category'] ?? null) === 'case_study') {
+            return $this->decideCaseStudies($siteId, $runRef, $input, $approve, $actorId);
+        }
         // P0 Review Safety: only valid proposals (Cách ly / Chuyển Topic) of this site + run + tab; Giữ nguyên
         // (evaluated), Nghi vấn and legacy categories are never changed by approve/reject.
         $scope = app(FoundationReviewModel::class)->decideScope($siteId, $runRef, $input, $approve);
@@ -830,6 +833,75 @@ final class SiteFoundationService
         app(FoundationReviewModel::class)->forget();
 
         return ['run_ref' => $runRef, 'changed' => $n, 'skipped' => $scope['skipped'], 'category' => $scope['category'], 'coverage' => $this->coverage($siteId, $runRef)];
+    }
+
+    /** Reuses the Web Quality Tag classifier and scans Case Study candidates without a Provider call. */
+    public function scanTags(int $siteId, string $runRef): array
+    {
+        $this->assertRun($siteId, $runRef);
+        $quality = app(KeywordQualityService::class);
+        $quality->scanSite($siteId, false);
+
+        $db = DB::connection(self::C);
+        $rows = $db->table('seo_foundation_ledger as l')->join('keywords as k', 'k.id', '=', 'l.keyword_id')
+            ->where('l.site_id', $siteId)->where('l.run_ref', $runRef)
+            ->whereIn('l.state', ['retrieved', 'evaluated', 'proposed', 'approved', 'rejected'])
+            ->get(['l.id', 'l.keyword_id', 'l.decision', 'l.proposal', 'k.phrase']);
+        $focus = $this->focusTargets($siteId, $rows->pluck('keyword_id')->map(static fn ($v): int => (int) $v)->all());
+        $counts = ['scanned' => $rows->count(), 'matched' => 0, 'proposed' => 0, 'preserved' => 0];
+        foreach ($rows as $row) {
+            $p = json_decode((string) $row->proposal, true) ?: [];
+            if (($row->decision ?? 'keep') === 'quarantine') {
+                continue;
+            }
+            $target = $focus[(int) $row->keyword_id][0] ?? [];
+            $candidate = $this->caseStudyProposal((string) ($target['page_type'] ?? ''), (string) ($target['title'] ?? ''), (string) $row->phrase, $p['group_ref'] ?? null);
+            if ($candidate === null) {
+                continue;
+            }
+            $counts['matched']++;
+            $old = is_array($p['case_study'] ?? null) ? $p['case_study'] : null;
+            if ($old !== null && in_array($old['review_state'] ?? null, ['approved', 'rejected'], true)) {
+                $counts['preserved']++;
+                continue;
+            }
+            $p['case_study'] = $candidate + ['review_state' => 'proposed'];
+            $db->table('seo_foundation_ledger')->where('id', $row->id)->update(['proposal' => json_encode($p, JSON_UNESCAPED_UNICODE), 'updated_at' => now()]);
+            $counts['proposed']++;
+        }
+        app(FoundationReviewModel::class)->forget();
+        $qp = $quality->scanProgress($siteId);
+
+        return ['quality' => ['status' => $qp['status'], 'processed' => $qp['processed'], 'total' => $qp['total']], 'case_study' => $counts];
+    }
+
+    /** Case Study review changes only its System Tag proposal, never the Survey row or Canonical Tag mapping. */
+    private function decideCaseStudies(int $siteId, string $runRef, array $input, bool $approve, int $actorId): array
+    {
+        $ids = array_values(array_unique(array_filter(array_map('intval', (array) ($input['ledger_ids'] ?? [])), static fn (int $v): bool => $v > 0)));
+        $q = DB::connection(self::C)->table('seo_foundation_ledger')->where('site_id', $siteId)->where('run_ref', $runRef);
+        if ($ids !== []) {
+            $q->whereIn('id', array_slice($ids, 0, 5000));
+        }
+        $changed = 0;
+        foreach ($q->get(['id', 'proposal']) as $row) {
+            $p = json_decode((string) $row->proposal, true) ?: [];
+            if (! is_array($p['case_study'] ?? null)) {
+                continue;
+            }
+            $current = (string) ($p['case_study']['review_state'] ?? 'proposed');
+            if (! in_array($current, $approve ? ['proposed', 'rejected'] : ['proposed', 'approved'], true)) {
+                continue;
+            }
+            $p['case_study']['review_state'] = $approve ? 'approved' : 'rejected';
+            $p['case_study']['decided_by'] = $actorId;
+            $p['case_study']['decided_at'] = now()->toIso8601String();
+            DB::connection(self::C)->table('seo_foundation_ledger')->where('id', $row->id)->update(['proposal' => json_encode($p, JSON_UNESCAPED_UNICODE), 'updated_at' => now()]);
+            $changed++;
+        }
+        app(FoundationReviewModel::class)->forget();
+
+        return ['run_ref' => $runRef, 'changed' => $changed, 'skipped' => max(0, count($ids) - $changed), 'category' => 'case_study', 'coverage' => $this->coverage($siteId, $runRef)];
     }
 
     /**
@@ -894,7 +966,7 @@ final class SiteFoundationService
                         'strategy_directions' => $p['directions'] ?? null,
                         'relevance' => $p['relevance'] ?? null,
                         'decision' => array_filter(['action' => 'keyword.keep', 'reason' => $p['reason'] ?? null, 'new_topic' => $p['new_topic'] ?? null, 'approved_at' => now()->toIso8601String()]),
-                        'system_tags' => isset($p['case_study']) ? ['CASE_STUDY'] : null,
+                        'system_tags' => (($p['case_study']['review_state'] ?? null) === 'approved') ? ['CASE_STUDY'] : null,
                     ], static fn ($v) => $v !== null);
                     if ($fields !== []) {
                         $result['enrichment'] = $this->assessments->record($siteId, $ref, $fields, $prov);
@@ -958,6 +1030,7 @@ final class SiteFoundationService
         $this->scope->forget($siteId);
         $remaining = (int) $db->table('seo_foundation_ledger')->where('run_ref', $runRef)->where('state', 'approved')->count();
         if ($remaining === 0) {
+            $counts['case_study_tags'] = $this->applyApprovedCaseStudies($siteId, $runRef, $prov);
             $counts['range_tags_mapped'] = $this->applyEvaluatedRangeTags($siteId, $runRef);
             // KF V6 / K18: the Audit's Skill Mapping (Node + nullable Catalog Topic) becomes official here, independent of Tags.
             $counts['skill_mapping'] = app(FoundationSkillMappingService::class)->apply($siteId, $runRef, $actorId);
@@ -968,6 +1041,30 @@ final class SiteFoundationService
         $verify = $remaining === 0 ? $this->verify($siteId, $runRef, $actorId) : null;
 
         return ['run_ref' => $runRef, 'counts' => $counts, 'remaining' => $remaining, 'verification' => $verify, 'status' => $this->status($siteId)];
+    }
+
+    /** Applies only reviewed System Tags; it never changes Product, SEO Target, Topic, Skill or Canonical mappings. */
+    private function applyApprovedCaseStudies(int $siteId, string $runRef, array $provenance): int
+    {
+        $db = DB::connection(self::C);
+        $applied = 0;
+        foreach ($db->table('seo_foundation_ledger')->where('site_id', $siteId)->where('run_ref', $runRef)->get(['keyword_id', 'proposal', 'result']) as $row) {
+            $p = json_decode((string) $row->proposal, true) ?: [];
+            if (($p['case_study']['review_state'] ?? null) !== 'approved') {
+                continue;
+            }
+            $result = json_decode((string) $row->result, true) ?: [];
+            if (($result['case_study'] ?? null) === 'applied') {
+                continue;
+            }
+            $this->assessments->record($siteId, 'keyword:'.(int) $row->keyword_id, ['system_tags' => ['CASE_STUDY']], $provenance);
+            $result['case_study'] = 'applied';
+            $db->table('seo_foundation_ledger')->where('run_ref', $runRef)->where('keyword_id', $row->keyword_id)
+                ->update(['result' => json_encode($result, JSON_UNESCAPED_UNICODE), 'updated_at' => now()]);
+            $applied++;
+        }
+
+        return $applied;
     }
 
     /** Conservative group-assisted suggestion only; Manager approval is required before exclusion. */

@@ -64,7 +64,7 @@ final class ContentPlanningWorkflowProvider implements ExternalAgentManagerWorkf
             'foundation.retry' => true, 'foundation.verify' => true, 'foundation.merge-pending' => true,
             'foundation.semantic-groups' => true, 'foundation.tag-index' => false,
             // B1 V5.1 production wiring: Generate Tags plan/save + Tag Review (website-scoped, ownership re-checked).
-            'foundation.tags-status' => false, 'foundation.tags-plan' => false, 'foundation.tags-save' => true, 'foundation.tags-review' => false, 'foundation.tags-resolve' => true, 'foundation.strategy-save' => true, 'foundation.strategy-activate' => true,
+            'foundation.tags-status' => false, 'foundation.tags-plan' => false, 'foundation.tags-scan' => true, 'foundation.tags-save' => true, 'foundation.tags-review' => false, 'foundation.tags-resolve' => true, 'foundation.strategy-save' => true, 'foundation.strategy-activate' => true,
             'foundation.direction' => true, 'foundation.ratio' => true, 'foundation.link-apply' => true, 'foundation.link-sync' => true,
             'foundation.site-context' => false, 'foundation.topic-proposals' => false, 'foundation.synthesize' => true,
             // KF V5.2 Manager Review: Skill Map structure (read only) + manual Nghi vấn handling.
@@ -245,6 +245,7 @@ final class ContentPlanningWorkflowProvider implements ExternalAgentManagerWorkf
                 'tag-index' => $this->ok(['tags' => app(\Omnichannel\Addons\ContentProjects\Services\Foundation\RangeTagService::class)->tagIndexForSite($siteId)]),
                 'tags-status' => $this->ok(app(\Omnichannel\Addons\ContentProjects\Services\Foundation\RangeTagService::class)->statusForSite($siteId)),
                 'tags-plan' => $this->ok(app(\Omnichannel\Addons\ContentProjects\Services\Foundation\RangeTagService::class)->planForSite($siteId, ($input['mode'] ?? null) === 'regenerate_review')),
+                'tags-scan' => $this->ok($f->scanTags($siteId, $f->assertCurrentRun($siteId, $run))),
                 'tags-save' => $this->ok(app(\Omnichannel\Addons\ContentProjects\Services\Foundation\RangeTagService::class)->saveGeneratedForSite($siteId, array_values(array_filter((array) ($input['lines'] ?? []), 'is_array')), $uid, isset($input['request_ref']) ? (string) $input['request_ref'] : null, ($input['mode'] ?? null) === 'regenerate_review')),
                 'tags-review' => $this->ok(['tags' => app(\Omnichannel\Addons\ContentProjects\Services\Foundation\RangeTagService::class)->reviewForSite($siteId), 'status' => app(\Omnichannel\Addons\ContentProjects\Services\Foundation\RangeTagService::class)->statusForSite($siteId)]),
                 'tags-resolve' => $this->ok(app(\Omnichannel\Addons\ContentProjects\Services\Foundation\RangeTagService::class)->resolveReview($siteId, (int) ($input['tag_id'] ?? 0), (string) ($input['action'] ?? ''), isset($input['into_tag_id']) && is_numeric($input['into_tag_id']) ? (int) $input['into_tag_id'] : null, $uid) + ['status' => app(\Omnichannel\Addons\ContentProjects\Services\Foundation\RangeTagService::class)->statusForSite($siteId)]),

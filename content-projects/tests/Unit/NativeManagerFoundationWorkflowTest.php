@@ -61,8 +61,9 @@ final class NativeManagerFoundationWorkflowTest extends TestCase
 
     public function test_case_study_is_a_decidable_system_tag_not_a_quality_or_quarantine_tag(): void
     {
-        $proposal = ['decision' => 'keep', 'case_study' => ['tag' => 'CASE_STUDY', 'source' => 'semantic_group', 'group_ref' => 'cg:7']];
-        self::assertContains('case_study', FoundationReviewModel::categories('proposed', 'keep', $proposal));
+        $proposal = ['decision' => 'keep', 'case_study' => ['tag' => 'CASE_STUDY', 'source' => 'semantic_group', 'group_ref' => 'cg:7', 'review_state' => 'proposed']];
+        self::assertContains('case_study', FoundationReviewModel::categories('evaluated', 'keep', $proposal));
+        self::assertTrue(FoundationReviewModel::isOpenProposal('evaluated', 'keep', $proposal));
         self::assertTrue(FoundationReviewModel::isDecidable('proposed', 'keep', $proposal, true));
         self::assertContains('system_tags', PlanV2AssessmentService::FIELDS);
         self::assertArrayNotHasKey('quality_tags', $proposal);
