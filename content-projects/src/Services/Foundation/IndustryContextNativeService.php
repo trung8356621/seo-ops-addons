@@ -27,6 +27,9 @@ final class IndustryContextNativeService
 {
     public const C = 'omi_seo_ai';
 
+    /** @var list<string> */
+    public const DIRECTION_CRITERIA_IDS = ['core', 'geo', 'traffic', 'engagement', 'expansion'];
+
     public function __construct(
         private readonly IndustryContextProfileManager $manager,
         private readonly FoundationSiteContextService $siteContext,
@@ -395,7 +398,9 @@ final class IndustryContextNativeService
             $nodes[] = ['id' => (string) ($node['id'] ?? ''), 'name' => (string) ($node['name'] ?? ''), 'topic_count' => count($topics), 'idea_count' => $ideas];
         }
         $siteIds = array_values(array_filter($allowed, static fn (int $sid): bool => ($bindings[$sid] ?? '') === $key));
-        $rows = Schema::connection(self::C)->hasColumn('seo_site_foundations', 'group_direction')
+        $hasDirection = Schema::connection(self::C)->hasColumn('seo_site_foundations', 'group_direction');
+        $hasCriteria = Schema::connection(self::C)->hasColumn('seo_site_foundations', 'group_direction_criteria');
+        $rows = $hasDirection
             ? DB::connection(self::C)->table('seo_site_foundations')->whereIn('site_id', $siteIds)->get()->keyBy('site_id') : collect();
         $sites = [];
         foreach ($siteIds as $sid) {
@@ -409,6 +414,8 @@ final class IndustryContextNativeService
                 'direction_draft' => $row?->group_direction_draft,
                 'direction' => $row?->group_direction,
                 'direction_confirmed_at' => $row?->group_direction_confirmed_at,
+                'criteria_draft' => $hasCriteria ? $this->decodeDirectionCriteria($row?->group_direction_criteria_draft) : null,
+                'criteria' => $hasCriteria ? $this->decodeDirectionCriteria($row?->group_direction_criteria) : null,
             ];
         }
         usort($sites, static fn (array $a, array $b): int => ((int) $b['is_primary_domain'] <=> (int) $a['is_primary_domain']) ?: ($a['site_id'] <=> $b['site_id']));
@@ -465,14 +472,21 @@ final class IndustryContextNativeService
         }
         $ids = array_values(array_filter(array_map('intval', (array) ($ws['membership_site_ids'] ?? [])), static fn (int $id): bool => in_array($id, $allowedSiteIds, true)));
         $summaries = $this->siteSummaries($ids);
-        $rows = Schema::connection(self::C)->hasColumn('seo_site_foundations', 'group_direction')
+        $hasDirection = Schema::connection(self::C)->hasColumn('seo_site_foundations', 'group_direction');
+        $hasCriteria = Schema::connection(self::C)->hasColumn('seo_site_foundations', 'group_direction_criteria');
+        $rows = $hasDirection
             ? DB::connection(self::C)->table('seo_site_foundations')->whereIn('site_id', $ids)->get()->keyBy('site_id') : collect();
         $sites = [];
         foreach ((array) ($summaries['items'] ?? []) as $site) {
             $sid = (int) ($site['site_id'] ?? 0); $row = $rows->get($sid);
-            $sites[] = $site + ['official_site_context' => $this->siteContext->compose($sid, $ids),
-                'direction_draft' => $row?->group_direction_draft, 'direction' => $row?->group_direction,
-                'direction_confirmed_at' => $row?->group_direction_confirmed_at];
+            $sites[] = $site + [
+                'official_site_context' => $this->siteContext->compose($sid, $ids),
+                'direction_draft' => $row?->group_direction_draft,
+                'direction' => $row?->group_direction,
+                'direction_confirmed_at' => $row?->group_direction_confirmed_at,
+                'criteria_draft' => $hasCriteria ? $this->decodeDirectionCriteria($row?->group_direction_criteria_draft) : null,
+                'criteria' => $hasCriteria ? $this->decodeDirectionCriteria($row?->group_direction_criteria) : null,
+            ];
         }
         return ['industry_key' => $key, 'industry_context' => $this->payloadForSite($ids[0] ?? 0),
             'skill_catalog' => $ws['skill_catalog']['active'] ?? null, 'primary_domain' => $summaries['primary_domain'] ?? null, 'sites' => $sites];
@@ -485,12 +499,20 @@ final class IndustryContextNativeService
         $submitted = array_values(array_unique(array_map(static fn ($item): int => (int) ($item['site_id'] ?? 0), $items)));
         sort($submitted); $expected = array_map('intval', array_keys($members)); sort($expected);
         if ($submitted !== $expected) throw new InvalidArgumentException('GROUP_DIRECTION_COVERAGE_REQUIRED: Cần đúng một câu cho toàn bộ website trong nhóm.');
+        $hasCriteria = Schema::connection(self::C)->hasColumn('seo_site_foundations', 'group_direction_criteria_draft');
         $saved = [];
         foreach ($items as $item) {
             $sid = (int) ($item['site_id'] ?? 0); $sentence = mb_substr(trim((string) ($item['direction'] ?? '')), 0, 1000);
             if (! isset($members[$sid]) || $sentence === '') throw new InvalidArgumentException('GROUP_DIRECTION_INVALID: Mỗi website trong nhóm cần đúng một câu định hướng.');
-            DB::connection(self::C)->table('seo_site_foundations')->updateOrInsert(['site_id' => $sid], ['group_direction_draft' => $sentence, 'updated_at' => now()]);
-            $saved[] = ['site_id' => $sid, 'direction' => $sentence];
+            $criteria = array_key_exists('criteria', $item) && $item['criteria'] !== null
+                ? $this->validateDirectionCriteria($item['criteria'])
+                : null;
+            $update = ['group_direction_draft' => $sentence, 'updated_at' => now()];
+            if ($hasCriteria && $criteria !== null) {
+                $update['group_direction_criteria_draft'] = json_encode($criteria, JSON_UNESCAPED_UNICODE);
+            }
+            DB::connection(self::C)->table('seo_site_foundations')->updateOrInsert(['site_id' => $sid], $update);
+            $saved[] = ['site_id' => $sid, 'direction' => $sentence, 'criteria' => $criteria];
         }
         return ['industry_key' => $key, 'drafts' => $saved, 'actor_id' => $actorId];
     }
@@ -498,10 +520,98 @@ final class IndustryContextNativeService
     public function confirmDirections(string $key, array $items, int $actorId, int $ownerId, array $allowedSiteIds): array
     {
         $saved = $this->saveDirectionDrafts($key, $items, $actorId, $ownerId, $allowedSiteIds);
-        foreach ($saved['drafts'] as $item) DB::connection(self::C)->table('seo_site_foundations')->where('site_id', $item['site_id'])->update([
-            'group_direction' => $item['direction'], 'group_direction_confirmed_at' => now(), 'group_direction_confirmed_by' => $actorId, 'updated_at' => now(),
-        ]);
+        $hasCriteria = Schema::connection(self::C)->hasColumn('seo_site_foundations', 'group_direction_criteria');
+        foreach ($saved['drafts'] as $item) {
+            $update = [
+                'group_direction' => $item['direction'],
+                'group_direction_confirmed_at' => now(),
+                'group_direction_confirmed_by' => $actorId,
+                'updated_at' => now(),
+            ];
+            if ($hasCriteria && $item['criteria'] !== null) {
+                $update['group_direction_criteria'] = json_encode($item['criteria'], JSON_UNESCAPED_UNICODE);
+            }
+            DB::connection(self::C)->table('seo_site_foundations')->where('site_id', $item['site_id'])->update($update);
+        }
         return ['industry_key' => $key, 'confirmed' => $saved['drafts']];
+    }
+
+    /** @return list<array{id: string, direction: string, weight: int}>|null */
+    private function decodeDirectionCriteria(mixed $raw): ?array
+    {
+        if (! is_string($raw) || trim($raw) === '') {
+            return null;
+        }
+        $decoded = json_decode($raw, true);
+        if (! is_array($decoded) || count($decoded) !== count(self::DIRECTION_CRITERIA_IDS)) {
+            return null;
+        }
+        $byId = [];
+        foreach ($decoded as $row) {
+            if (! is_array($row)) {
+                return null;
+            }
+            $id = (string) ($row['id'] ?? '');
+            if (! in_array($id, self::DIRECTION_CRITERIA_IDS, true) || isset($byId[$id])) {
+                return null;
+            }
+            $byId[$id] = [
+                'id' => $id,
+                'direction' => trim((string) ($row['direction'] ?? '')),
+                'weight' => (int) ($row['weight'] ?? 0),
+            ];
+        }
+        if (count($byId) !== count(self::DIRECTION_CRITERIA_IDS)) {
+            return null;
+        }
+        $ordered = [];
+        foreach (self::DIRECTION_CRITERIA_IDS as $id) {
+            $ordered[] = $byId[$id];
+        }
+
+        return $ordered;
+    }
+
+    /** @return list<array{id: string, direction: string, weight: int}> */
+    private function validateDirectionCriteria(mixed $criteria): array
+    {
+        if (! is_array($criteria) || count($criteria) !== count(self::DIRECTION_CRITERIA_IDS)) {
+            throw new InvalidArgumentException('WEBSITE_STRATEGY_CRITERIA_INVALID: Mỗi website cần đủ 5 tiêu chí chiến lược.');
+        }
+        $byId = [];
+        $sum = 0;
+        foreach ($criteria as $row) {
+            if (! is_array($row)) {
+                throw new InvalidArgumentException('WEBSITE_STRATEGY_CRITERIA_INVALID: Định dạng tiêu chí không hợp lệ.');
+            }
+            $id = trim((string) ($row['id'] ?? ''));
+            if (! in_array($id, self::DIRECTION_CRITERIA_IDS, true) || isset($byId[$id])) {
+                throw new InvalidArgumentException('WEBSITE_STRATEGY_CRITERIA_INVALID: ID tiêu chí không hợp lệ hoặc bị trùng.');
+            }
+            $direction = mb_substr(trim((string) ($row['direction'] ?? '')), 0, 1000);
+            if ($direction === '') {
+                throw new InvalidArgumentException('WEBSITE_STRATEGY_CRITERIA_INVALID: Mỗi tiêu chí cần có một câu định hướng.');
+            }
+            $rawWeight = $row['weight'] ?? null;
+            if (! is_int($rawWeight) && ! (is_string($rawWeight) && preg_match('/^\d+$/', trim($rawWeight)) === 1)) {
+                throw new InvalidArgumentException('WEBSITE_STRATEGY_CRITERIA_INVALID: Tỷ trọng tiêu chí phải là số nguyên từ 0 đến 100.');
+            }
+            $weight = (int) $rawWeight;
+            if ($weight < 0 || $weight > 100) {
+                throw new InvalidArgumentException('WEBSITE_STRATEGY_CRITERIA_INVALID: Tỷ trọng tiêu chí phải nằm trong khoảng 0–100%.');
+            }
+            $sum += $weight;
+            $byId[$id] = ['id' => $id, 'direction' => $direction, 'weight' => $weight];
+        }
+        if ($sum !== 100) {
+            throw new InvalidArgumentException('WEBSITE_STRATEGY_WEIGHT_SUM_INVALID: Tổng tỷ trọng 5 tiêu chí của mỗi website phải bằng 100%.');
+        }
+        $ordered = [];
+        foreach (self::DIRECTION_CRITERIA_IDS as $id) {
+            $ordered[] = $byId[$id];
+        }
+
+        return $ordered;
     }
 
     /**
@@ -1170,8 +1280,17 @@ final class IndustryContextNativeService
             'step0' => $this->siteStatus($siteId),
         ];
         if (Schema::connection(self::C)->hasColumn('seo_site_foundations', 'group_direction')) {
-            $direction = DB::connection(self::C)->table('seo_site_foundations')->where('site_id', $siteId)->value('group_direction');
-            $payload['confirmed_group_direction'] = is_string($direction) && trim($direction) !== '' ? trim($direction) : null;
+            $row = DB::connection(self::C)->table('seo_site_foundations')->where('site_id', $siteId)->first();
+            $direction = $row?->group_direction;
+            $cleanDirection = is_string($direction) && trim($direction) !== '' ? trim($direction) : null;
+            $payload['confirmed_group_direction'] = $cleanDirection;
+            $hasCriteria = Schema::connection(self::C)->hasColumn('seo_site_foundations', 'group_direction_criteria');
+            $criteria = $hasCriteria ? $this->decodeDirectionCriteria($row?->group_direction_criteria) : null;
+            $payload['confirmed_website_strategy'] = $cleanDirection !== null ? [
+                'direction' => $cleanDirection,
+                'criteria' => $criteria,
+                'confirmed_at' => $row?->group_direction_confirmed_at,
+            ] : null;
         }
 
         return $payload;

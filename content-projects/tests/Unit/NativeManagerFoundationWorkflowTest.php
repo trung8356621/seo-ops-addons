@@ -805,6 +805,7 @@ final class NativeManagerFoundationWorkflowTest extends TestCase
         (require dirname(__DIR__, 2).'/database/migrations/2026_12_09_080000_foundation_two_stage.php')->up();
         (require dirname(__DIR__, 2).'/database/migrations/2026_12_09_120000_foundation_industry_step0.php')->up();
         (require dirname(__DIR__, 2).'/database/migrations/2026_12_14_090000_foundation_group_site_directions.php')->up();
+        (require dirname(__DIR__, 2).'/database/migrations/2026_12_14_120000_foundation_group_direction_criteria.php')->up();
         Schema::connection('omi_seo_ai')->dropIfExists('seo_industry_skill_catalogs');
         (require dirname(__DIR__, 2).'/database/migrations/2026_12_09_180000_industry_skill_catalog.php')->up();
     }
@@ -1062,6 +1063,69 @@ final class NativeManagerFoundationWorkflowTest extends TestCase
         self::assertNotNull($bySite[self::SITE]['direction_confirmed_at']);
         self::assertTrue($bySite[self::SITE]['step0_ready']);
         self::assertSame('bags', $this->api($key)->getJson($this->url('industry', 'summary'))->assertOk()->json('key'), 'key defaults to the bound Industry');
+        self::assertNull($bySite[self::SITE]['criteria'], 'legacy 1-sentence rows do not fabricate 5 criteria weights');
+    }
+
+    public function test_website_strategy_criteria_validation_persistence_and_legacy_compatibility(): void
+    {
+        $key = $this->desktopKey($this->manager);
+        $this->confirmIndustry($key, self::SITE, 'bags');
+        $this->confirmIndustry($key, self::OTHER_SITE, 'bags');
+
+        $criteriaSite1 = [
+            ['id' => 'core', 'direction' => 'Sản phẩm chủ lực balo may theo yêu cầu.', 'weight' => 35],
+            ['id' => 'geo', 'direction' => 'Chuyên môn sản xuất toàn ngành để AI trích dẫn.', 'weight' => 25],
+            ['id' => 'traffic', 'direction' => 'Mở rộng truy cập tự nhiên nhóm doanh nghiệp.', 'weight' => 15],
+            ['id' => 'engagement', 'direction' => 'Hướng dẫn chọn chất liệu và quy trình đặt may.', 'weight' => 15],
+            ['id' => 'expansion', 'direction' => 'Phát triển dòng balo thông minh và phụ kiện.', 'weight' => 10],
+        ];
+        $criteriaSite2 = [
+            ['id' => 'core', 'direction' => 'Gia công balo B2B số lượng lớn.', 'weight' => 40],
+            ['id' => 'geo', 'direction' => 'Thông số kỹ thuật xưởng may cho AI.', 'weight' => 20],
+            ['id' => 'traffic', 'direction' => 'Từ khóa xưởng may balo theo tỉnh thành.', 'weight' => 20],
+            ['id' => 'engagement', 'direction' => 'So sánh báo giá và thời gian sản xuất.', 'weight' => 10],
+            ['id' => 'expansion', 'direction' => 'Mở rộng sang túi chuyên dụng sự kiện.', 'weight' => 10],
+        ];
+
+        // Reject sum != 100
+        $badSum = $criteriaSite1;
+        $badSum[0]['weight'] = 30;
+        $this->api($key)->postJson($this->url('industry', 'direction-draft-save'), [
+            'key' => 'bags',
+            'items' => [
+                ['site_id' => self::SITE, 'direction' => 'Site 1 overall', 'criteria' => $badSum],
+                ['site_id' => self::OTHER_SITE, 'direction' => 'Site 2 overall', 'criteria' => $criteriaSite2],
+            ],
+        ])->assertStatus(422);
+
+        // Reject invalid criterion id
+        $badId = $criteriaSite1;
+        $badId[0]['id'] = 'unknown_id';
+        $this->api($key)->postJson($this->url('industry', 'direction-draft-save'), [
+            'key' => 'bags',
+            'items' => [
+                ['site_id' => self::SITE, 'direction' => 'Site 1 overall', 'criteria' => $badId],
+                ['site_id' => self::OTHER_SITE, 'direction' => 'Site 2 overall', 'criteria' => $criteriaSite2],
+            ],
+        ])->assertStatus(422);
+
+        // Save drafts & confirm
+        $items = [
+            ['site_id' => self::SITE, 'direction' => 'Site 1 overall', 'criteria' => $criteriaSite1],
+            ['site_id' => self::OTHER_SITE, 'direction' => 'Site 2 overall', 'criteria' => $criteriaSite2],
+        ];
+        $this->api($key)->postJson($this->url('industry', 'direction-draft-save'), ['key' => 'bags', 'items' => $items])->assertOk();
+        $this->api($key)->postJson($this->url('industry', 'direction-confirm'), ['key' => 'bags', 'items' => $items])->assertOk();
+
+        $summary = $this->api($key)->getJson($this->url('industry', 'summary', ['key' => 'bags']))->assertOk();
+        $bySite = collect($summary->json('sites'))->keyBy('site_id');
+        self::assertSame($criteriaSite1, $bySite[self::SITE]['criteria']);
+        self::assertSame($criteriaSite2, $bySite[self::OTHER_SITE]['criteria']);
+
+        $payload1 = $this->api($key)->getJson($this->url('industry', 'payload', ['site_id' => self::SITE]))->assertOk();
+        self::assertSame('Site 1 overall', $payload1->json('confirmed_group_direction'));
+        self::assertSame('Site 1 overall', $payload1->json('confirmed_website_strategy.direction'));
+        self::assertSame($criteriaSite1, $payload1->json('confirmed_website_strategy.criteria'));
     }
 
     public function test_auto_group_proposal_does_not_bind_until_confirm_and_supports_multi_site_reuse(): void
