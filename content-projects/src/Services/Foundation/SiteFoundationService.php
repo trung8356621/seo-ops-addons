@@ -14,6 +14,9 @@ use Omnichannel\Addons\ContentProjects\Services\ContentPlanning\ContentQuarantin
 use Omnichannel\Addons\ContentProjects\Services\PlanV2\PlanV2ApplyService;
 use Omnichannel\Addons\ContentProjects\Services\PlanV2\PlanV2AssessmentService;
 use Omnichannel\Addons\SearchFoundation\Enums\KeywordMetaKey;
+use Omnichannel\Addons\SearchFoundation\Models\Keyword;
+use Omnichannel\Addons\SearchFoundation\Services\KeywordPersistenceService;
+use Omnichannel\Addons\SearchFoundation\Services\KeywordPhraseUpdateService;
 use Omnichannel\Addons\SearchIntelligence\Services\KeywordQuality\KeywordQualityService;
 use Omnichannel\Addons\SearchIntelligence\Support\KeywordQuality\KeywordQualityCode;
 use Omnichannel\Addons\SearchIntelligence\Services\Topic\TopicManualCreateService;
@@ -833,6 +836,46 @@ final class SiteFoundationService
         app(FoundationReviewModel::class)->forget();
 
         return ['run_ref' => $runRef, 'changed' => $n, 'skipped' => $scope['skipped'], 'category' => $scope['category'], 'coverage' => $this->coverage($siteId, $runRef)];
+    }
+
+    /** Edits one Cách ly/Nghi vấn Keyword in place and invalidates only its old Audit result. */
+    public function editReviewKeyword(int $siteId, string $runRef, int $ledgerId, string $phrase): array
+    {
+        $this->assertRun($siteId, $runRef);
+        $phrase = Keyword::preparePhraseForStorage($phrase);
+        if ($phrase === '') {
+            throw new InvalidArgumentException('KEYWORD_PHRASE_REQUIRED: Keyword phrase is required.');
+        }
+        $db = DB::connection(self::C);
+        $row = $db->table('seo_foundation_ledger')->where('site_id', $siteId)->where('run_ref', $runRef)->where('id', $ledgerId)->first();
+        if ($row === null) {
+            throw new InvalidArgumentException('REVIEW_KEYWORD_NOT_FOUND: Keyword is outside this Survey run.');
+        }
+        $proposal = json_decode((string) $row->proposal, true) ?: [];
+        if ((string) ($row->decision ?? '') !== 'quarantine' && ! is_array($proposal['doubt'] ?? null)) {
+            throw new InvalidArgumentException('REVIEW_KEYWORD_EDIT_SCOPE: Only Cách ly or Nghi vấn can be edited here.');
+        }
+        $keyword = Keyword::query()->whereKey((int) $row->keyword_id)->first();
+        if (! $keyword instanceof Keyword) {
+            throw new InvalidArgumentException('REVIEW_KEYWORD_NOT_FOUND: Keyword no longer exists.');
+        }
+        $duplicate = app(KeywordPersistenceService::class)->findByPhrase($phrase);
+        if ($duplicate instanceof Keyword && (int) $duplicate->id !== (int) $keyword->id) {
+            throw new InvalidArgumentException('KEYWORD_PHRASE_DUPLICATE: Another Keyword already has this phrase.');
+        }
+        $previous = (string) $keyword->phrase;
+        if ($previous === $phrase) {
+            return ['ledger_id' => $ledgerId, 'keyword_id' => (int) $keyword->id, 'phrase' => $phrase, 'changed' => false, 'state' => (string) $row->state];
+        }
+        $keyword->forceFill(['phrase' => $phrase])->saveQuietly();
+        app(KeywordPhraseUpdateService::class)->propagate($keyword->fresh(), $previous);
+        $db->table('seo_foundation_ledger')->where('id', $ledgerId)->update([
+            'phrase_hash' => $this->hash($phrase), 'state' => 'stale', 'proposal' => null, 'decision' => null,
+            'result' => null, 'error' => 'phrase_changed_since_survey', 'decided_by' => null, 'decided_at' => null, 'updated_at' => now(),
+        ]);
+        app(FoundationReviewModel::class)->forget();
+
+        return ['ledger_id' => $ledgerId, 'keyword_id' => (int) $keyword->id, 'phrase' => $phrase, 'changed' => true, 'state' => 'stale', 'needs_resurvey' => true];
     }
 
     /** Reuses the Web Quality Tag classifier and scans Case Study candidates without a Provider call. */

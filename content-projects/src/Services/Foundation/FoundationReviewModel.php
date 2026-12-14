@@ -320,6 +320,9 @@ final class FoundationReviewModel
         }
         $ids = array_values(array_unique(array_filter(array_map('intval', (array) ($input['ledger_ids'] ?? [])), static fn (int $v): bool => $v > 0)));
         $refs = array_values(array_unique(array_filter(array_map(static fn ($r) => preg_match('/^keyword:([1-9]\d*)$/', (string) $r, $m) === 1 ? (int) $m[1] : 0, (array) ($input['refs'] ?? [])))));
+        if ($cat === 'quarantine' && count($ids) + count($refs) !== 1) {
+            throw new InvalidArgumentException('QUARANTINE_REVIEW_SINGLE_ONLY: Cách ly must be reviewed one Keyword at a time.');
+        }
         if ($ids === [] && $refs === [] && $cat === null) {
             throw new InvalidArgumentException('Select ledger_ids, refs or a category.');
         }
@@ -365,6 +368,9 @@ final class FoundationReviewModel
         $ledgerIds = array_values(array_unique(array_filter(array_map('intval', $ledgerIds), static fn (int $v): bool => $v > 0)));
         if ($ledgerIds === []) {
             throw new InvalidArgumentException('Select at least one Nghi vấn.');
+        }
+        if (count($ledgerIds) !== 1) {
+            throw new InvalidArgumentException('DOUBT_REVIEW_SINGLE_ONLY: Nghi vấn must be handled one Keyword at a time.');
         }
         $nodeId = $nodeId !== null && trim($nodeId) !== '' ? mb_substr(trim($nodeId), 0, 80) : null;
         $tagIds = array_values(array_slice(array_unique(array_filter(array_map('intval', $tagIds), static fn (int $v): bool => $v > 0)), 0, 3));

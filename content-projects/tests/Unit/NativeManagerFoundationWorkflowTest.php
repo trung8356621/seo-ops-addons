@@ -69,6 +69,37 @@ final class NativeManagerFoundationWorkflowTest extends TestCase
         self::assertArrayNotHasKey('quality_tags', $proposal);
     }
 
+    public function test_manager_review_keyword_edit_is_single_row_scoped_preserves_identity_and_invalidates_old_audit(): void
+    {
+        $keywordId = $this->keyword('Tư Vấn Kích Thước');
+        $duplicateId = $this->keyword('Từ khóa đã có');
+        $articleId = $this->article('Balo Laptop Mẫu', meta: ['content_type' => 'product']);
+        $this->keywordMeta($keywordId, 'site.'.self::SITE.'.main_article_id', (string) $articleId);
+        $this->keywordMeta($keywordId, 'site.'.self::SITE.'.target_url', 'https://shop.test/balo-laptop/');
+        $key = $this->desktopKey($this->manager);
+        $this->confirmOrientations($key);
+        $run = (string) $this->api($key)->postJson($this->url('foundation', 'start'), ['site_id' => self::SITE])->assertOk()->json('run_ref');
+        $this->api($key)->postJson($this->url('foundation', 'batch'), ['site_id' => self::SITE, 'run_ref' => $run])->assertOk();
+        $this->api($key)->postJson($this->url('foundation', 'propose'), ['site_id' => self::SITE, 'run_ref' => $run, 'items' => [
+            ['ref' => 'keyword:'.$keywordId, 'decision' => 'keep', 'doubt' => true, 'doubt_reason' => 'unclear_meaning'],
+            ['ref' => 'keyword:'.$duplicateId, 'decision' => 'keep'],
+        ]])->assertOk();
+        $ledgerId = (int) DB::connection('omi_seo_ai')->table('seo_foundation_ledger')->where('run_ref', $run)->where('keyword_id', $keywordId)->value('id');
+
+        $this->api($key)->postJson($this->url('foundation', 'keyword-edit'), [
+            'site_id' => self::SITE, 'run_ref' => $run, 'ledger_id' => $ledgerId, 'phrase' => 'Từ khóa đã có',
+        ])->assertStatus(422)->assertJsonPath('error.code', 'keyword_phrase_duplicate');
+        $this->api($key)->postJson($this->url('foundation', 'keyword-edit'), [
+            'site_id' => self::SITE, 'run_ref' => $run, 'ledger_id' => $ledgerId, 'phrase' => 'Tư Vấn Kích Thước Balo Laptop',
+        ])->assertOk()->assertJsonPath('keyword_id', $keywordId)->assertJsonPath('state', 'stale')->assertJsonPath('needs_resurvey', true);
+
+        self::assertSame('Tư Vấn Kích Thước Balo Laptop', Keyword::query()->findOrFail($keywordId)->phrase);
+        self::assertSame((string) $articleId, DB::connection('omi_seo_ai')->table('keyword_meta')->where('keyword_id', $keywordId)->where('meta_key', 'site.'.self::SITE.'.main_article_id')->value('meta_value'));
+        self::assertSame('https://shop.test/balo-laptop/', DB::connection('omi_seo_ai')->table('keyword_meta')->where('keyword_id', $keywordId)->where('meta_key', 'site.'.self::SITE.'.target_url')->value('meta_value'));
+        $row = DB::connection('omi_seo_ai')->table('seo_foundation_ledger')->where('id', $ledgerId)->first();
+        self::assertSame(['stale', null, null, 'phrase_changed_since_survey'], [$row->state, $row->proposal, $row->result, $row->error]);
+    }
+
     protected function setUp(): void
     {
         parent::setUp();
@@ -200,7 +231,7 @@ final class NativeManagerFoundationWorkflowTest extends TestCase
             ['ref' => 'keyword:'.$good, 'decision' => 'keep', 'semantic_tags' => ['balo', 'laptop']],
             ['ref' => 'keyword:'.$other, 'decision' => 'keep'],
         ]])->assertJsonPath('counts.proposed', 1)->assertJsonPath('counts.evaluated', 2);
-        $this->api($key)->postJson($this->url('foundation', 'decide'), ['site_id' => self::SITE, 'run_ref' => $run, 'category' => 'quarantine', 'approve' => true])->assertJsonPath('changed', 1);
+        self::assertSame(1, $this->reviewQuarantineIndividually($key, $run));
         // KF V5.2 Review Safety: Giữ nguyên (evaluated, no proposal) is view-only — approving it changes nothing.
         $this->api($key)->postJson($this->url('foundation', 'decide'), ['site_id' => self::SITE, 'run_ref' => $run, 'refs' => ['keyword:'.$good], 'approve' => true])
             ->assertJsonPath('changed', 0)->assertJsonPath('skipped', 1);
@@ -242,7 +273,7 @@ final class NativeManagerFoundationWorkflowTest extends TestCase
         $this->api($key)->postJson($this->url('foundation', 'batch'), ['site_id' => self::SITE, 'run_ref' => $run]);
         $this->api($key)->postJson($this->url('foundation', 'propose'), ['site_id' => self::SITE, 'run_ref' => $run, 'items' => [
             ['ref' => 'keyword:'.$a, 'decision' => 'quarantine'], ['ref' => 'keyword:'.$b, 'decision' => 'quarantine']]]);
-        $this->api($key)->postJson($this->url('foundation', 'decide'), ['site_id' => self::SITE, 'run_ref' => $run, 'category' => 'quarantine']);
+        self::assertSame(2, $this->reviewQuarantineIndividually($key, $run));
         DB::connection('omi_seo_ai')->table('keywords')->where('id', $b)->update(['phrase' => 'balo mới 2027']); // changed during the audit
 
         $r = $this->api($key)->postJson($this->url('foundation', 'apply'), ['site_id' => self::SITE, 'run_ref' => $run])->json();
@@ -285,7 +316,7 @@ final class NativeManagerFoundationWorkflowTest extends TestCase
             ['ref' => 'keyword:'.$stillQuarantined, 'decision' => 'quarantine', 'reason' => 'Tên người'],
             ['ref' => 'keyword:'.$rejected, 'decision' => 'keep', 'semantic_tags' => ['balo'], 'topic_ref' => 'topic:'.$this->topic('Balo', []), 'reason' => 'Topic'],
         ]])->assertJsonPath('counts.proposed', 3);
-        $this->api($key)->postJson($this->url('foundation', 'decide'), ['site_id' => self::SITE, 'run_ref' => $run, 'category' => 'quarantine', 'approve' => true])->assertJsonPath('changed', 2);
+        self::assertSame(2, $this->reviewQuarantineIndividually($key, $run));
         $this->api($key)->postJson($this->url('foundation', 'decide'), ['site_id' => self::SITE, 'run_ref' => $run, 'refs' => ['keyword:'.$rejected], 'approve' => false])->assertJsonPath('changed', 1);
         $this->api($key)->postJson($this->url('foundation', 'apply'), ['site_id' => self::SITE, 'run_ref' => $run])->assertJsonPath('counts.applied', 2)->assertJsonPath('status.unlocked', true);
         self::assertSame(1, DB::connection('omi_seo_ai')->table('seo_keyword_quality_tags')->where('keyword_id', $restored)->count());
@@ -1464,7 +1495,7 @@ final class NativeManagerFoundationWorkflowTest extends TestCase
             ['ref' => 'keyword:'.$noMap, 'decision' => 'keep'], ['ref' => 'keyword:'.$late, 'decision' => 'keep'],
         ]])->assertOk();
         self::assertSame([], $acc->protectedIds(self::SITE, [$a]), 'the Agent cannot set protection through any input');
-        $this->api($key)->postJson($this->url('foundation', 'decide'), ['site_id' => self::SITE, 'run_ref' => $run, 'category' => 'quarantine', 'approve' => true]);
+        $this->reviewQuarantineIndividually($key, $run);
         $this->api($key)->postJson($this->url('foundation', 'apply'), ['site_id' => self::SITE, 'run_ref' => $run])->assertJsonPath('verification.ok', true);
         self::assertTrue(SeoContentQuarantine::query()->where('object_type', 'keyword')->where('object_id', $a)->exists());
         self::assertSame([$a => true, $noMap => true, $late => true], $acc->acceptedIds(self::SITE, [$a, $noMap, $late]), 'verified snapshot accepted, quarantine included');
@@ -1494,7 +1525,7 @@ final class NativeManagerFoundationWorkflowTest extends TestCase
         // A proposal made before the restore is still blocked at apply (user decision wins).
         app(ContentQuarantineService::class)->quarantine(self::SITE, 'keyword', [$noMap], 'user', $this->manager->id, SeoContentQuarantine::SOURCE_CONTENT_PLAN);
         app(ContentQuarantineService::class)->restore(self::SITE, 'keyword', [$noMap], $this->manager->id);
-        $this->api($key)->postJson($this->url('foundation', 'decide'), ['site_id' => self::SITE, 'run_ref' => $run2, 'category' => 'quarantine', 'approve' => true]);
+        $this->reviewQuarantineIndividually($key, $run2);
         $ap = $this->api($key)->postJson($this->url('foundation', 'apply'), ['site_id' => self::SITE, 'run_ref' => $run2]);
         self::assertSame(200, $ap->status(), (string) $ap->getContent());
         self::assertFalse(SeoContentQuarantine::query()->where('object_type', 'keyword')->whereIn('object_id', [$a, $noMap])->exists());
@@ -2102,7 +2133,8 @@ final class NativeManagerFoundationWorkflowTest extends TestCase
         // Explicit ids mixing Cách ly + Giữ nguyên inside the Cách ly tab: only Cách ly changes.
         $q = array_column($review(['category' => 'quarantine', 'per_page' => 200])['items'], 'ledger_id');
         $mixed = array_merge($q, array_slice($before, 0, 5));
-        $decide(['ledger_ids' => $mixed, 'category' => 'quarantine', 'approve' => true])->assertOk()->assertJsonPath('changed', 33)->assertJsonPath('skipped', 5);
+        $decide(['ledger_ids' => $mixed, 'category' => 'quarantine', 'approve' => true])->assertStatus(422)->assertJsonPath('error.code', 'quarantine_review_single_only');
+        self::assertSame(33, $this->reviewQuarantineIndividually($key, $run));
         $decide(['ledger_ids' => array_slice($before, 0, 5), 'approve' => false])->assertOk()->assertJsonPath('changed', 0);
         self::assertSame($before, $evaluated());
         // Another run's / site's ids are never changed.
@@ -2120,8 +2152,9 @@ final class NativeManagerFoundationWorkflowTest extends TestCase
         $resolve = fn (array $body) => $this->api($key)->postJson($this->url('foundation', 'doubt-resolve'), ['site_id' => self::SITE, 'run_ref' => $run] + $body);
         $resolve(['ledger_ids' => [$d1['ledger_id']], 'action' => 'assign', 'skill_node_id' => $otherNode, 'tag_ids' => [$tag]])->assertStatus(422)->assertJsonPath('error.code', 'doubt_tag_node_mismatch');
         $resolve(['ledger_ids' => [$d1['ledger_id']], 'action' => 'assign', 'skill_node_id' => 'not-a-node'])->assertStatus(422)->assertJsonPath('error.code', 'doubt_node_unknown');
-        $resolve(['ledger_ids' => [$d1['ledger_id'], $before[0]], 'action' => 'assign', 'skill_node_id' => $node, 'tag_ids' => [$tag]])->assertOk()
-            ->assertJsonPath('changed', 1)->assertJsonPath('skipped.0.reason', 'not_doubt');
+        $resolve(['ledger_ids' => [$d1['ledger_id'], $before[0]], 'action' => 'assign', 'skill_node_id' => $node, 'tag_ids' => [$tag]])
+            ->assertStatus(422)->assertJsonPath('error.code', 'doubt_review_single_only');
+        $resolve(['ledger_ids' => [$d1['ledger_id']], 'action' => 'assign', 'skill_node_id' => $node, 'tag_ids' => [$tag]])->assertOk()->assertJsonPath('changed', 1);
         $resolve(['ledger_ids' => [$d2['ledger_id']], 'action' => 'quarantine'])->assertOk()->assertJsonPath('changed', 1);
         $resolve(['ledger_ids' => [$d3['ledger_id']], 'action' => 'keep'])->assertOk()->assertJsonPath('changed', 1);
         $resolve(['ledger_ids' => [$d4['ledger_id']], 'action' => 'assign', 'tag_ids' => [$tag]])->assertOk();
@@ -2381,7 +2414,7 @@ final class NativeManagerFoundationWorkflowTest extends TestCase
         self::assertSame($fx['summary']['quarantine'], $ledger->where('decision', 'quarantine')->count());
 
         // Review: approve quarantine + Topic proposals; resolve Nghi vấn (assign / keep / quarantine).
-        $this->api($key)->postJson($this->url('foundation', 'decide'), ['site_id' => self::SITE, 'run_ref' => $run, 'category' => 'quarantine', 'approve' => true])->assertOk();
+        $this->reviewQuarantineIndividually($key, $run);
         $this->api($key)->postJson($this->url('foundation', 'decide'), ['site_id' => self::SITE, 'run_ref' => $run, 'category' => 'topic', 'approve' => true])->assertOk();
         $doubts = $ledger->filter(fn ($r) => is_array($prop[(int) $r->keyword_id]['doubt'] ?? null))->values();
         self::assertSame($fx['summary']['doubt'], $doubts->count());
@@ -2389,7 +2422,11 @@ final class NativeManagerFoundationWorkflowTest extends TestCase
         $assign = $doubts->slice(0, 20)->pluck('id')->all();
         $keep = $doubts->slice(20, 10)->pluck('id')->all();
         $quar = $doubts->slice(30)->pluck('id')->all();
-        $resolve = fn (array $ids, string $action, ?string $node = null) => $this->api($key)->postJson($this->url('foundation', 'doubt-resolve'), ['site_id' => self::SITE, 'run_ref' => $run, 'ledger_ids' => $ids, 'action' => $action] + ($node ? ['skill_node_id' => $node] : []))->assertOk();
+        $resolve = function (array $ids, string $action, ?string $node = null) use ($run): void {
+            foreach ($ids as $id) {
+                app(FoundationReviewModel::class)->resolveDoubt(self::SITE, $run, [(int) $id], $action, $node, [], (int) $this->manager->id);
+            }
+        };
         $resolve($assign, 'assign', $firstNode);
         $resolve($keep, 'keep');
         $resolve($quar, 'quarantine');
@@ -2594,6 +2631,22 @@ final class NativeManagerFoundationWorkflowTest extends TestCase
         self::assertSame([], $tagsOf($d));
         self::assertSame([$may.':audit'], $tagsOf($a));
         self::assertSame([$nylon.':review'], $tagsOf($c));
+    }
+
+    private function reviewQuarantineIndividually(string $key, string $runRef, bool $approve = true): int
+    {
+        $items = $this->api($key)->getJson($this->url('foundation', 'review', [
+            'site_id' => self::SITE, 'run_ref' => $runRef, 'category' => 'quarantine', 'per_page' => 200,
+        ]))->assertOk()->json('items');
+        $changed = 0;
+        foreach ($items as $item) {
+            $out = app(\Omnichannel\Addons\ContentProjects\Services\Foundation\SiteFoundationService::class)->decide(
+                self::SITE, $runRef, ['ledger_ids' => [(int) $item['ledger_id']], 'category' => 'quarantine', 'approve' => $approve], (int) $this->manager->id,
+            );
+            $changed += (int) $out['changed'];
+        }
+
+        return $changed;
     }
 
     /** Merge Pending: a Pending Keyword gets its official Skill Mapping only when merged; idempotent; undecided rows wait. */

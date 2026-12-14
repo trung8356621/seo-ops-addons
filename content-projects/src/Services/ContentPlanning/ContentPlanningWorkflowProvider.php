@@ -60,7 +60,7 @@ final class ContentPlanningWorkflowProvider implements ExternalAgentManagerWorkf
             'foundation.remediation' => false, 'foundation.strategy' => false, 'foundation.agent-context' => false, 'foundation.link-preview' => false,
             'foundation.metrics' => false,
             'foundation.start' => true, 'foundation.batch' => true, 'foundation.inventory-export' => false, 'foundation.retrieve' => true,
-            'foundation.propose' => true, 'foundation.decide' => true, 'foundation.apply' => true,
+            'foundation.propose' => true, 'foundation.decide' => true, 'foundation.keyword-edit' => true, 'foundation.apply' => true,
             'foundation.retry' => true, 'foundation.verify' => true, 'foundation.merge-pending' => true,
             'foundation.semantic-groups' => true, 'foundation.tag-index' => false,
             // B1 V5.1 production wiring: Generate Tags plan/save + Tag Review (website-scoped, ownership re-checked).
@@ -271,6 +271,7 @@ final class ContentPlanningWorkflowProvider implements ExternalAgentManagerWorkf
                 'propose' => $this->ok($f->propose($siteId, $run, array_values(array_filter((array) ($input['items'] ?? []), 'is_array')), (array) ($input['meta'] ?? []))),
                 'review' => $this->ok($f->review($siteId, $run, $input)),
                 'decide' => $this->ok($f->decide($siteId, $run, $input, $uid)),
+                'keyword-edit' => $this->ok($f->editReviewKeyword($siteId, $f->assertCurrentRun($siteId, $run), (int) ($input['ledger_id'] ?? 0), (string) ($input['phrase'] ?? ''))),
                 'review-structure' => $this->ok(app(\Omnichannel\Addons\ContentProjects\Services\Foundation\FoundationReviewModel::class)->structure($siteId, ($input['mode'] ?? 'preview') === 'official' ? null : $f->assertCurrentRun($siteId, $run), (string) ($input['mode'] ?? 'preview'))),
                 'doubt-resolve' => $this->ok(app(\Omnichannel\Addons\ContentProjects\Services\Foundation\FoundationReviewModel::class)->resolveDoubt($siteId, $f->assertCurrentRun($siteId, $run), array_values((array) ($input['ledger_ids'] ?? [])), (string) ($input['action'] ?? ''), isset($input['skill_node_id']) ? (string) $input['skill_node_id'] : null, array_values((array) ($input['tag_ids'] ?? [])), $uid) + ['coverage' => $f->status($siteId)['coverage'] ?? null]),
                 'apply' => $this->ok($f->apply($siteId, $run, $uid)),
