@@ -1592,7 +1592,7 @@ class EditArticle extends SeoEditRecord
 
                 $seen[$identity] = true;
                 $merged[] = [
-                    'id' => (int) ($row['id'] ?? ($wpId > 0 ? $wpId : ($seoId > 0 ? $seoId : count($merged) + 1))),
+                    'id' => (int) ($row['id'] ?? ($wpId > 0 ? $wpId : ($seoId > 0 ? $seoId : 0))),
                     'wp_attachment_id' => $wpId > 0 ? $wpId : null,
                     'seo_media_id' => $seoId > 0 ? $seoId : null,
                     'url' => $src,
@@ -1817,7 +1817,7 @@ class EditArticle extends SeoEditRecord
             return;
         }
 
-        if ($localRefId <= 0) {
+        if ($localRefId <= 0 && ! ($resolvedTab === 'article' && preg_match('#^https?://#i', $url))) {
             return;
         }
 

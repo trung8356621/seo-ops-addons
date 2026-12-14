@@ -2427,7 +2427,7 @@ export function buildMergedEditorImagesForPicker(blocks, supplementalImages = []
 
         return {
             picker_key: pickerKey,
-            id: wpId > 0 ? wpId : seoId > 0 ? seoId : index + 1,
+            id: wpId > 0 ? wpId : seoId > 0 ? seoId : 0,
             wp_attachment_id: wpId,
             seo_media_id: seoId,
             url,
