@@ -40,7 +40,7 @@ final class SeedingAccess
             return false;
         }
 
-        if ((string) ($user->status ?? '') === User::STATUS_BLOCK) {
+        if ((string) ($user->status ?? '') === User::STATUS_BLOCK || $user->isPendingAccess()) {
             return false;
         }
 
@@ -62,7 +62,7 @@ final class SeedingAccess
             return false;
         }
 
-        if (in_array((string) ($user->role ?? ''), [User::ROLE_OWNER, User::ROLE_ADMIN], true)) {
+        if ($user->hasEffectiveOwnerPermissions() || (string) ($user->role ?? '') === User::ROLE_ADMIN) {
             return true;
         }
 
