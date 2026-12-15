@@ -308,6 +308,7 @@ class SeoPanelProvider extends PanelProvider
             ShareErrorsFromSession::class,
             VerifyCsrfToken::class,
             IlluminateAuthenticate::class,
+            \App\Http\Middleware\EnsureActiveMemberAccess::class,
             CheckMainRole::class,
             SetDynamicSeoDatabase::class,
             SubstituteBindings::class,
@@ -622,6 +623,7 @@ class SeoPanelProvider extends PanelProvider
             ShareErrorsFromSession::class,
             VerifyCsrfToken::class,
             IlluminateAuthenticate::class,
+            \App\Http\Middleware\EnsureActiveMemberAccess::class,
             SetDynamicSeoDatabase::class,
             SubstituteBindings::class,
         ];

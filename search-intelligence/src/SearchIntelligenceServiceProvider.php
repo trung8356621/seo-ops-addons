@@ -138,6 +138,7 @@ final class SearchIntelligenceServiceProvider extends ServiceProvider
             ShareErrorsFromSession::class,
             VerifyCsrfToken::class,
             \Illuminate\Auth\Middleware\Authenticate::class,
+            \App\Http\Middleware\EnsureActiveMemberAccess::class,
             SubstituteBindings::class,
         ];
 
