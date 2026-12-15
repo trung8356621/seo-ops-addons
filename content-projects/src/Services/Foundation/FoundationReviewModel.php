@@ -105,10 +105,12 @@ final class FoundationReviewModel
         return array_intersect(self::categories($state, $decision, $p), self::DECIDABLE) !== [];
     }
 
-    /** A proposal still waiting for the Manager (verify gate). Legacy new_topic-only rows no longer block (K19). */
+    /** A proposal still waiting for the Manager (verify gate). Case Study is auto-approved; Nghi vấn requires Owner resolution. */
     public static function isOpenProposal(string $state, ?string $decision, array $p): bool
     {
-        if (($p['case_study']['review_state'] ?? null) === 'proposed') {
+        if (in_array($state, ['evaluated', 'proposed', 'approved', 'rejected'], true)
+            && is_array($p['doubt'] ?? null)
+            && ! is_array($p['doubt']['resolution'] ?? null)) {
             return true;
         }
 
@@ -158,7 +160,7 @@ final class FoundationReviewModel
     /**
      * All non-queued ledger rows of a run (decoded once per request).
      *
-     * @return list<array{id: int, keyword_id: int, state: string, decision: ?string, p: array<string, mixed>, cats: list<string>}>
+     * @return list<array{id: int, keyword_id: int, state: string, decision: ?string, p: array<string, mixed>, res: array<string, mixed>, cats: list<string>}>
      */
     public function rows(int $siteId, string $runRef): array
     {
@@ -166,11 +168,12 @@ final class FoundationReviewModel
         if (! isset($this->rows[$k])) {
             $out = [];
             foreach (DB::connection(self::C)->table('seo_foundation_ledger')->where('run_ref', $runRef)->where('site_id', $siteId)
-                ->where('state', '!=', 'queued')->orderBy('id')->get(['id', 'keyword_id', 'state', 'decision', 'proposal']) as $r) {
+                ->where('state', '!=', 'queued')->orderBy('id')->get(['id', 'keyword_id', 'state', 'decision', 'proposal', 'result']) as $r) {
                 $p = json_decode((string) $r->proposal, true) ?: [];
+                $res = $r->result ? (json_decode((string) $r->result, true) ?: []) : [];
                 $state = (string) $r->state;
                 $decision = $r->decision !== null ? (string) $r->decision : null;
-                $out[] = ['id' => (int) $r->id, 'keyword_id' => (int) $r->keyword_id, 'state' => $state, 'decision' => $decision, 'p' => $p,
+                $out[] = ['id' => (int) $r->id, 'keyword_id' => (int) $r->keyword_id, 'state' => $state, 'decision' => $decision, 'p' => $p, 'res' => $res,
                     'cats' => self::categories($state, $decision, $p)];
             }
             $this->rows[$k] = $out;
@@ -204,6 +207,94 @@ final class FoundationReviewModel
         return $summary;
     }
 
+    /**
+     * Independent Manager Review queues (no double-counting across statuses or decision types):
+     * topic, quarantine, doubt, and case_study (auto-approved, removable by Owner).
+     *
+     * @return array<string, array{total: int, auto_approved: int, pending_owner: int, owner_approved: int, rejected: int, applied: int, failed: int, stale: int}>
+     */
+    public function queues(int $siteId, string $runRef): array
+    {
+        $blank = static fn (): array => [
+            'total' => 0,
+            'auto_approved' => 0,
+            'pending_owner' => 0,
+            'owner_approved' => 0,
+            'rejected' => 0,
+            'applied' => 0,
+            'failed' => 0,
+            'stale' => 0,
+        ];
+        $queues = [
+            'topic' => $blank(),
+            'quarantine' => $blank(),
+            'doubt' => $blank(),
+            'case_study' => $blank(),
+        ];
+
+        foreach ($this->rows($siteId, $runRef) as $r) {
+            $state = $r['state'];
+            $p = $r['p'];
+            $res = $r['res'];
+
+            // 1. Primary decision queue (mutually exclusive: doubt > quarantine > topic).
+            if (is_array($p['doubt'] ?? null)) {
+                $queues['doubt']['total']++;
+                if ($state === 'failed') {
+                    $queues['doubt']['failed']++;
+                } elseif ($state === 'stale') {
+                    $queues['doubt']['stale']++;
+                } elseif ($state === 'applied') {
+                    $queues['doubt']['applied']++;
+                } elseif (is_array($p['doubt']['resolution'] ?? null)) {
+                    $queues['doubt']['owner_approved']++;
+                } else {
+                    $queues['doubt']['pending_owner']++;
+                }
+            } elseif ($r['decision'] === 'quarantine') {
+                $queues['quarantine']['total']++;
+                $bucket = self::queueStateBucket($state, (string) ($p['decision_source'] ?? ''));
+                $queues['quarantine'][$bucket]++;
+            } elseif (self::isTopicRef($p['topic_ref'] ?? null)) {
+                $queues['topic']['total']++;
+                $bucket = self::queueStateBucket($state, (string) ($p['decision_source'] ?? ''));
+                $queues['topic'][$bucket]++;
+            }
+
+            // 2. Orthogonal Case Study queue (auto-approved System Tag, removable by Owner).
+            if (is_array($p['case_study'] ?? null)) {
+                $queues['case_study']['total']++;
+                $cs = $p['case_study'];
+                $csState = (string) ($cs['review_state'] ?? 'proposed');
+                $csApplied = ($res['case_study'] ?? null) === 'applied';
+                $csSource = (string) ($cs['decision_source'] ?? '');
+                if ($csApplied && $csState === 'approved') {
+                    $queues['case_study']['applied']++;
+                } elseif ($csState === 'rejected') {
+                    $queues['case_study']['rejected']++;
+                } elseif ($csState === 'approved') {
+                    $queues['case_study'][$csSource === 'owner' ? 'owner_approved' : 'auto_approved']++;
+                } else {
+                    $queues['case_study']['pending_owner']++;
+                }
+            }
+        }
+
+        return $queues;
+    }
+
+    private static function queueStateBucket(string $state, string $decisionSource): string
+    {
+        return match ($state) {
+            'approved' => $decisionSource === 'auto' ? 'auto_approved' : 'owner_approved',
+            'rejected' => 'rejected',
+            'applied' => 'applied',
+            'failed' => 'failed',
+            'stale' => 'stale',
+            default => 'pending_owner',
+        };
+    }
+
     public function doubtOpenCount(int $siteId, string $runRef): int
     {
         $n = 0;
@@ -228,15 +319,22 @@ final class FoundationReviewModel
             return $items;
         }
         $nodeNames = [];
+        $catalogTopicNames = [];
         try {
             $scope = app(RangeTagService::class)->scopeForSite($siteId);
             foreach ((array) ((app(IndustrySkillCatalogService::class)->active($scope['industry_context_key'], $scope['account_owner_id']) ?? [])['nodes'] ?? []) as $n) {
                 if (is_array($n) && isset($n['id'])) {
                     $nodeNames[(string) $n['id']] = (string) ($n['name'] ?? $n['id']);
+                    foreach ((array) ($n['topics'] ?? []) as $t) {
+                        if (is_array($t) && isset($t['id'])) {
+                            $catalogTopicNames[(string) $t['id']] = (string) ($t['name'] ?? $t['id']);
+                        }
+                    }
                 }
             }
         } catch (\RuntimeException) {
             $nodeNames = [];
+            $catalogTopicNames = [];
         }
         $tagIds = [];
         foreach ($items as $i) {
@@ -247,11 +345,33 @@ final class FoundationReviewModel
         $labels = $tagIds !== [] && RangeTagService::ready()
             ? DB::connection(self::C)->table('seo_range_tags')->whereIn('id', array_keys($tagIds))->pluck('label', 'id')->all() : [];
         foreach ($items as &$i) {
-            $eff = self::effective((array) ($i['proposal'] ?? []), $i['decision'] ?? null);
-            $i['skill'] = ['node_id' => $eff['node'], 'node_name' => $eff['node'] !== null ? ($nodeNames[$eff['node']] ?? null) : null,
-                'classification' => $eff['classification'], 'doubt_open' => $eff['doubt_open']];
+            $p = (array) ($i['proposal'] ?? []);
+            $eff = self::effective($p, $i['decision'] ?? null);
+            $ctId = $eff['catalog_topic'];
+            $ctName = $ctId !== null ? ($catalogTopicNames[$ctId] ?? null) : null;
+            $i['skill'] = [
+                'node_id' => $eff['node'],
+                'node_name' => $eff['node'] !== null ? ($nodeNames[$eff['node']] ?? null) : null,
+                'catalog_topic_id' => $ctId,
+                'catalog_topic_name' => $ctName,
+                'classification' => $eff['classification'],
+                'doubt_open' => $eff['doubt_open'],
+            ];
+            $i['catalog_topic'] = $ctId !== null ? ['id' => $ctId, 'name' => $ctName] : null;
             $i['canonical_tags'] = array_map(static fn (int $t): array => ['id' => $t, 'label' => isset($labels[$t]) ? (string) $labels[$t] : null], $eff['tags']);
-            $i['categories'] = array_values(array_intersect(self::categories((string) $i['state'], $i['decision'] ?? null, (array) ($i['proposal'] ?? [])), self::TABS));
+            $i['categories'] = array_values(array_intersect(self::categories((string) $i['state'], $i['decision'] ?? null, $p), self::TABS));
+            $i['confidence'] = $p['confidence'] ?? ($p['case_study']['confidence'] ?? null);
+            $i['reason'] = $p['reason'] ?? ($p['case_study']['reason'] ?? ($p['doubt']['reason'] ?? null));
+            $i['evidence'] = $p['case_study']['evidence'] ?? ($p['skill_mapping']['evidence'] ?? ($p['evidence'] ?? null));
+            $i['decision_source'] = $p['decision_source']
+                ?? ($p['case_study']['decision_source'] ?? (is_array($p['doubt']['resolution'] ?? null) ? 'owner' : null));
+            $i['agent_proposal'] = array_filter([
+                'decision' => $i['decision'] ?? ($p['decision'] ?? null),
+                'topic_ref' => $p['topic_ref'] ?? null,
+                'topic_name' => $p['topic_name'] ?? null,
+                'doubt' => $p['doubt'] ?? null,
+                'case_study' => $p['case_study'] ?? null,
+            ], static fn ($v): bool => $v !== null);
         }
         unset($i);
 
@@ -275,13 +395,25 @@ final class FoundationReviewModel
         $cls = trim((string) ($filter['classification'] ?? ''));
         $src = trim((string) ($filter['topic_source'] ?? ''));
         $doubtState = trim((string) ($filter['doubt_state'] ?? ''));
-        if (($cat === '' || $cat === 'all') && $node === '' && $tag <= 0 && $cls === '' && $src === '' && $doubtState === '') {
+        $queueOnly = filter_var($filter['queue_only'] ?? false, FILTER_VALIDATE_BOOLEAN);
+        $decisionSource = trim((string) ($filter['decision_source'] ?? ''));
+        if (($cat === '' || $cat === 'all') && $node === '' && $tag <= 0 && $cls === '' && $src === '' && $doubtState === '' && ! $queueOnly && $decisionSource === '') {
             return null;
         }
         $ids = [];
         foreach ($this->rows($siteId, $runRef) as $r) {
             if ($cat !== '' && ! in_array($cat, $r['cats'], true)) {
                 continue;
+            }
+            if ($queueOnly && ! self::isOpenProposal($r['state'], $r['decision'], $r['p'])) {
+                continue;
+            }
+            if ($decisionSource !== '') {
+                $rowSource = $r['p']['decision_source']
+                    ?? ($r['p']['case_study']['decision_source'] ?? (is_array($r['p']['doubt']['resolution'] ?? null) ? 'owner' : 'pending'));
+                if ($rowSource !== $decisionSource) {
+                    continue;
+                }
             }
             $eff = self::effective($r['p'], $r['decision']);
             if ($node !== '' && $eff['node'] !== $node) {
@@ -379,7 +511,7 @@ final class FoundationReviewModel
             $assign = $this->validateAssignment($siteId, $nodeId, $tagIds);
         }
         $db = DB::connection(self::C);
-        $rows = $db->table('seo_foundation_ledger')->where('run_ref', $runRef)->where('site_id', $siteId)->whereIn('id', $ledgerIds)->get(['id', 'keyword_id', 'state', 'decision', 'proposal']);
+        $rows = $db->table('seo_foundation_ledger')->where('run_ref', $runRef)->where('site_id', $siteId)->whereIn('id', $ledgerIds)->get(['id', 'keyword_id', 'state', 'decision', 'proposal', 'result']);
         $changed = 0;
         $skipped = [];
         foreach ($rows as $r) {
@@ -409,11 +541,13 @@ final class FoundationReviewModel
             $state = (string) $orig['state'];
             $decision = (string) $orig['decision'];
             unset($p['doubt']['resolution']);
+            $nowAt = now()->toIso8601String();
             if ($action === 'reopen') {
-                unset($p['doubt']['original']);
+                unset($p['doubt']['original'], $p['decision_source']);
             } else {
                 $p['doubt']['original'] = $orig;
-                $resolution = ['action' => $action, 'by' => $actorId, 'at' => now()->toIso8601String()];
+                $p['decision_source'] = 'owner';
+                $resolution = ['action' => $action, 'by' => $actorId, 'at' => $nowAt];
                 if ($action === 'assign') {
                     $resolution['skill_node_id'] = $assign['node_id'];
                     $resolution['tag_ids'] = $assign['tag_ids'];
@@ -428,7 +562,22 @@ final class FoundationReviewModel
                 }
                 $p['doubt']['resolution'] = $resolution;
             }
-            $update = ['state' => $state, 'decision' => $decision, 'proposal' => json_encode($p, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES), 'updated_at' => now()];
+            $resJson = $r->result ? (json_decode((string) $r->result, true) ?: []) : [];
+            $resJson['decision_history'] = array_merge($resJson['decision_history'] ?? [], [[
+                'action' => 'doubt.'.$action,
+                'from_state' => (string) $r->state,
+                'to_state' => $state,
+                'decision_source' => $action === 'reopen' ? null : 'owner',
+                'by' => $actorId,
+                'at' => $nowAt,
+            ]]);
+            $update = [
+                'state' => $state,
+                'decision' => $decision,
+                'proposal' => json_encode($p, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES),
+                'result' => json_encode($resJson, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES),
+                'updated_at' => now(),
+            ];
             if ($action === 'quarantine') {
                 $update += ['decided_by' => $actorId, 'decided_at' => now()];
             }
