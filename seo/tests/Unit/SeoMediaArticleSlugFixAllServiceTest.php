@@ -6,6 +6,7 @@ namespace Omnichannel\Addons\Seo\Tests\Unit;
 
 use Omnichannel\Addons\Content\Models\ArticleMeta;
 use Omnichannel\Addons\Content\Models\SeoArticle;
+use Omnichannel\Addons\Content\Services\ArticleEditorHistoryService;
 use Omnichannel\Addons\ContentProjects\Services\ContentProject\SeoMediaArticleSlugFixAllService;
 use Omnichannel\Addons\Media\Services\SeoMediaArticleSlugFixService;
 use Omnichannel\Addons\Media\Services\SeoMediaStorageService;
@@ -106,6 +107,86 @@ final class SeoMediaArticleSlugFixAllServiceTest extends TestCase
         self::assertTrue($result['skipped']);
         self::assertTrue($result['success']);
         self::assertSame(0, $result['applied']);
+    }
+
+    public function test_keyword_strategy_preserves_legacy_slugs_across_h2s(): void
+    {
+        $article = new SeoArticle([
+            'body' => implode('', [
+                '<h2>Phần một: Tổng quan</h2>',
+                '<p><img src="/storage/uploads/seo_media/a.jpg" data-seo-media-id="11" alt="Ảnh tổng quan" /></p>',
+                '<h2>Phần hai: Chi tiết</h2>',
+                '<p><img src="/storage/uploads/seo_media/b.jpg" data-seo-media-id="12" alt="Ảnh chi tiết" /></p>',
+            ]),
+        ]);
+        $article->setRelation('articleMetas', collect([
+            new ArticleMeta([
+                'meta_key' => 'seo_focus_keyword',
+                'meta_value' => 'Túi xách nam',
+            ]),
+        ]));
+
+        $planned = $this->service->planFixAllItems($article, ArticleEditorHistoryService::IMAGE_SLUG_STRATEGY_KEYWORD);
+        $items = $planned['items'];
+
+        self::assertCount(2, $items);
+        self::assertSame('tui-xach-nam-1', $items[0]['new_slug']);
+        self::assertSame(11, $items[0]['seo_media_id']);
+        self::assertSame('tui-xach-nam-2', $items[1]['new_slug']);
+        self::assertSame(12, $items[1]['seo_media_id']);
+    }
+
+    public function test_h2_strategy_uses_nearest_preceding_h2_with_alt_caption_uniqueness_and_fallback(): void
+    {
+        $article = new SeoArticle([
+            'body' => implode('', [
+                '<p><img src="/storage/uploads/seo_media/intro.jpg" data-seo-media-id="21" /></p>',
+                '<h2>Chọn chất liệu da bò</h2>',
+                '<p><img src="/storage/uploads/seo_media/mat1.jpg" data-seo-media-id="22" alt="Da bò nguyên tấm" /></p>',
+                '<figure><img src="/storage/uploads/seo_media/mat2.jpg" data-seo-media-id="23" /><figcaption>Kiểm tra đường may</figcaption></figure>',
+                '<p><img src="/storage/uploads/seo_media/mat3.jpg" data-seo-media-id="24" /></p>',
+                '<p><img src="/storage/uploads/seo_media/mat4.jpg" data-seo-media-id="25" /></p>',
+                '<h2>Bảo quản túi đúng cách</h2>',
+                '<p><img src="/storage/uploads/seo_media/care1.jpg" data-seo-media-id="26" /></p>',
+            ]),
+        ]);
+        $article->setRelation('articleMetas', collect([
+            new ArticleMeta([
+                'meta_key' => 'seo_focus_keyword',
+                'meta_value' => 'Túi xách nam',
+            ]),
+        ]));
+
+        $planned = $this->service->planFixAllItems($article, ArticleEditorHistoryService::IMAGE_SLUG_STRATEGY_H2);
+        $items = $planned['items'];
+
+        self::assertCount(6, $items);
+        // Image before first H2 falls back to Keyword-based.
+        self::assertSame('tui-xach-nam-1', $items[0]['new_slug']);
+        // H2 + Alt
+        self::assertSame('chon-chat-lieu-da-bo-da-bo-nguyen-tam', $items[1]['new_slug']);
+        // H2 + Caption
+        self::assertSame('chon-chat-lieu-da-bo-kiem-tra-duong-may', $items[2]['new_slug']);
+        // Two plain images under same H2 stay unique
+        self::assertSame('chon-chat-lieu-da-bo', $items[3]['new_slug']);
+        self::assertSame('chon-chat-lieu-da-bo-1', $items[4]['new_slug']);
+        // Next H2
+        self::assertSame('bao-quan-tui-dung-cach', $items[5]['new_slug']);
+
+        // Media IDs preserved verbatim
+        self::assertSame([21, 22, 23, 24, 25, 26], array_column($items, 'seo_media_id'));
+        self::assertCount(6, array_unique(array_column($items, 'new_slug')));
+    }
+
+    public function test_editor_history_service_normalizes_image_slug_strategy_with_keyword_default(): void
+    {
+        $history = new ArticleEditorHistoryService();
+        self::assertSame('keyword', ArticleEditorHistoryService::DEFAULT_IMAGE_SLUG_STRATEGY);
+        self::assertSame('keyword', $history->normalizeImageSlugStrategy(null));
+        self::assertSame('keyword', $history->normalizeImageSlugStrategy('invalid'));
+        self::assertSame('keyword', $history->normalizeImageSlugStrategy('keyword'));
+        self::assertSame('h2', $history->normalizeImageSlugStrategy('H2'));
+        self::assertSame('h2', $history->normalizeImageSlugStrategy('h2'));
     }
 
     private function makeService(): SeoMediaArticleSlugFixAllService

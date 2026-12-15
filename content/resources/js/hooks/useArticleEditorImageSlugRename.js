@@ -70,7 +70,7 @@ import { useCallback, useEffect } from 'react';
  * useArticleEditorImageSlugRename - extracted from SeoArticleEditor.jsx (Task 7 mechanical
  * extraction). Mechanical move - no behavior change.
  */
-export default function useArticleEditorImageSlugRename({ articleId, articleTitle, blockEditorsRef, blockFlushRef, blockOutsideClickGuardUntilRef, blocksRef, cancelLocalDraftSave, commitActiveBlock, connectionHashRef, draftScope, focusKeyword, getExportHtml, pendingLocalRenameQueueRef, pendingLocalRenameResultsRef, pendingQuickFixKeywordRef, pendingWpRenameRequestRef, publishEditorImagesCatalogRef, quickFixSlugAllBusy, requestAnalyze, scheduleAutosave, setActiveBlockId, setBlocks, setGlobalEditor, setImagesReloadKey, setMediaHealthTick, setQuickFixSlugAllBusy, setSaveStatus, siteId, siteIdRef, skipNextAutosave, slugRenameManagedByBatchRef, supplementalImages, supplementalImagesRef, supportsProductGallery, tempMergeRef, unifiedImageRows, unifiedImagesInventory, updateBlocksWithoutHistory, withDraftSite }) {
+export default function useArticleEditorImageSlugRename({ articleId, articleTitle, blockEditorsRef, blockFlushRef, blockOutsideClickGuardUntilRef, blocksRef, cancelLocalDraftSave, commitActiveBlock, connectionHashRef, draftScope, focusKeyword, getExportHtml, imageSlugStrategy = 'keyword', pendingLocalRenameQueueRef, pendingLocalRenameResultsRef, pendingQuickFixKeywordRef, pendingWpRenameRequestRef, publishEditorImagesCatalogRef, quickFixSlugAllBusy, requestAnalyze, scheduleAutosave, setActiveBlockId, setBlocks, setGlobalEditor, setImagesReloadKey, setMediaHealthTick, setQuickFixSlugAllBusy, setSaveStatus, siteId, siteIdRef, skipNextAutosave, slugRenameManagedByBatchRef, supplementalImages, supplementalImagesRef, supportsProductGallery, tempMergeRef, unifiedImageRows, unifiedImagesInventory, updateBlocksWithoutHistory, withDraftSite }) {
     const armBlockOutsideClickGuard = useCallback((ms = 220) => {
         blockOutsideClickGuardUntilRef.current = Date.now() + ms;
     }, []);
@@ -968,7 +968,7 @@ export default function useArticleEditorImageSlugRename({ articleId, articleTitl
                 keyword,
                 indexByBlockId,
                 enrichmentByBlockId,
-                { wpOnly: false, includeWordPressRenames: false },
+                { wpOnly: false, includeWordPressRenames: false, slugStrategy: imageSlugStrategy },
             );
 
             const allBodyRows = collectImagesFromBlocks(blocksRef.current);
@@ -1273,6 +1273,7 @@ export default function useArticleEditorImageSlugRename({ articleId, articleTitl
             draftScope,
             finalizeSlugRenameSideEffects,
             getExportHtml,
+            imageSlugStrategy,
             notifyEditor,
             notifyLocalSlugRenameErrors,
             patchSupplementalImageRow,

@@ -17,6 +17,12 @@ class ArticleEditorHistoryService
     /** Local browser draft interval (localStorage) — not server/database autosave. */
     public const DEFAULT_AUTOSAVE_INTERVAL_SECONDS = 2;
 
+    public const IMAGE_SLUG_STRATEGY_KEYWORD = 'keyword';
+
+    public const IMAGE_SLUG_STRATEGY_H2 = 'h2';
+
+    public const DEFAULT_IMAGE_SLUG_STRATEGY = self::IMAGE_SLUG_STRATEGY_KEYWORD;
+
     /** @var list<string> */
     public const DEFAULT_WIKI_TRUST_DOMAINS = [
         'wikipedia.org',
@@ -28,7 +34,8 @@ class ArticleEditorHistoryService
      * @return array{
      *     history_step: int,
      *     autosave_interval_seconds: int,
-     *     wiki_trust_domains: list<string>
+     *     wiki_trust_domains: list<string>,
+     *     image_slug_strategy: string
      * }
      */
     public function getSettings(): array
@@ -40,6 +47,7 @@ class ArticleEditorHistoryService
                 'history_step' => self::DEFAULT_HISTORY_STEP,
                 'autosave_interval_seconds' => self::DEFAULT_AUTOSAVE_INTERVAL_SECONDS,
                 'wiki_trust_domains' => self::DEFAULT_WIKI_TRUST_DOMAINS,
+                'image_slug_strategy' => self::DEFAULT_IMAGE_SLUG_STRATEGY,
             ];
         }
 
@@ -50,7 +58,22 @@ class ArticleEditorHistoryService
             'history_step' => max(1, min(100, $steps)),
             'autosave_interval_seconds' => max(0, min(30, $autosave)),
             'wiki_trust_domains' => $this->normalizeWikiTrustDomains($data['wiki_trust_domains'] ?? null),
+            'image_slug_strategy' => $this->normalizeImageSlugStrategy($data['image_slug_strategy'] ?? null),
         ];
+    }
+
+    public function getImageSlugStrategy(): string
+    {
+        return $this->getSettings()['image_slug_strategy'];
+    }
+
+    public function normalizeImageSlugStrategy(mixed $raw): string
+    {
+        $value = is_string($raw) ? strtolower(trim($raw)) : '';
+
+        return $value === self::IMAGE_SLUG_STRATEGY_H2
+            ? self::IMAGE_SLUG_STRATEGY_H2
+            : self::IMAGE_SLUG_STRATEGY_KEYWORD;
     }
 
     public function getHistoryStep(): int
@@ -119,10 +142,15 @@ class ArticleEditorHistoryService
             || $storedFingerprint !== $currentFingerprint
         );
 
+        $imageSlugStrategy = array_key_exists('image_slug_strategy', $settings)
+            ? $this->normalizeImageSlugStrategy($settings['image_slug_strategy'])
+            : $current['image_slug_strategy'];
+
         WpOption::set(self::OPTION_KEY, [
             'history_step' => max(1, min(100, $steps)),
             'autosave_interval_seconds' => max(0, min(30, $autosave)),
             'wiki_trust_domains' => $wikiTrustDomains,
+            'image_slug_strategy' => $imageSlugStrategy,
         ], 'no');
 
         if ($needsReconciliation) {
