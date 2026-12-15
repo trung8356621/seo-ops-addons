@@ -851,7 +851,7 @@ export default function useArticleEditorImageSlugRename({ articleId, articleTitl
             keyword,
             indexByBlockId,
             enrichmentByBlockId,
-            { wpOnly: false, includeWordPressRenames: false },
+            { wpOnly: false, includeWordPressRenames: false, slugStrategy: imageSlugStrategy, articleTitle },
         );
         const localRenameQueue = [...(preview.localRenameQueue ?? [])];
         const blockEligibleCount = collectImagesFromBlocks(blocksRef.current).filter(
@@ -968,7 +968,7 @@ export default function useArticleEditorImageSlugRename({ articleId, articleTitl
                 keyword,
                 indexByBlockId,
                 enrichmentByBlockId,
-                { wpOnly: false, includeWordPressRenames: false, slugStrategy: imageSlugStrategy },
+                { wpOnly: false, includeWordPressRenames: false, slugStrategy: imageSlugStrategy, articleTitle },
             );
 
             const allBodyRows = collectImagesFromBlocks(blocksRef.current);

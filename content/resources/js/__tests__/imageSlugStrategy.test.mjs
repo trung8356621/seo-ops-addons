@@ -4,6 +4,7 @@ import {
     imageSlugFromKeyword,
     resolveNearestH2ByBlockId,
     resolveH2BasedImageSlug,
+    truncateSlugAtWordBoundary,
 } from '../../../../media/resources/js/utils/imageSlugStrategy.js';
 
 const sampleBlocks = [
@@ -70,7 +71,7 @@ test('h2 strategy uses nearest preceding H2, alt/caption, unique suffixes, and k
         'chon-chat-lieu-da-bo-da-bo-nguyen-tam',
         'chon-chat-lieu-da-bo-duong-may-thu-cong',
         'chon-chat-lieu-da-bo',
-        'chon-chat-lieu-da-bo-1',
+        'chon-chat-lieu-da-bo-2',
     ]);
 });
 
@@ -84,4 +85,45 @@ test('resolveH2BasedImageSlug avoids duplicating H2 prefix already in alt text',
         new Set(),
     );
     assert.equal(slug, 'chon-chat-lieu-da-bo-that');
+});
+
+test('h2 strategy never appends article title or keyword and truncates at word boundary <= 80 chars', () => {
+    const articleTitle = 'Các công nghệ in lên túi vải không dệt phổ biến hiện nay';
+    const h2 = 'Tổng quan về vải không dệt và nhu cầu in ấn';
+    const slugSingle = resolveH2BasedImageSlug(
+        h2,
+        `${articleTitle} - Công nghệ in túi vải không dệt`,
+        '',
+        'in túi vải không dệt',
+        1,
+        new Set(),
+        { articleTitle, sameH2Count: 1 },
+    );
+    assert.equal(slugSingle, 'tong-quan-ve-vai-khong-det-va-nhu-cau-in-an');
+    assert.ok(slugSingle.length <= 80);
+
+    const used = new Set([slugSingle]);
+    const slugSecond = resolveH2BasedImageSlug(
+        h2,
+        articleTitle,
+        '',
+        'in túi vải không dệt',
+        2,
+        used,
+        { articleTitle, sameH2Count: 2 },
+    );
+    assert.equal(slugSecond, 'tong-quan-ve-vai-khong-det-va-nhu-cau-in-an-2');
+    assert.ok(slugSecond.length <= 80);
+
+    const longH2 = 'Hướng dẫn chi tiết cách lựa chọn công nghệ in lụa và in chuyển nhiệt lên túi vải không dệt bền đẹp';
+    const longSlug = truncateSlugAtWordBoundary(
+        resolveH2BasedImageSlug(longH2, '', '', 'in túi', 1, new Set(), { sameH2Count: 1 }),
+        80,
+    );
+    assert.ok(longSlug.length <= 80);
+    assert.ok(!longSlug.endsWith('-'));
+    assert.equal(
+        longSlug,
+        'huong-dan-chi-tiet-cach-lua-chon-cong-nghe-in-lua-va-in-chuyen-nhiet-len-tui-vai',
+    );
 });

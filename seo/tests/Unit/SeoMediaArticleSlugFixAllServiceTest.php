@@ -167,15 +167,49 @@ final class SeoMediaArticleSlugFixAllServiceTest extends TestCase
         self::assertSame('chon-chat-lieu-da-bo-da-bo-nguyen-tam', $items[1]['new_slug']);
         // H2 + Caption
         self::assertSame('chon-chat-lieu-da-bo-kiem-tra-duong-may', $items[2]['new_slug']);
-        // Two plain images under same H2 stay unique
+        // Two plain images under same H2 stay unique (-2 suffix on collision)
         self::assertSame('chon-chat-lieu-da-bo', $items[3]['new_slug']);
-        self::assertSame('chon-chat-lieu-da-bo-1', $items[4]['new_slug']);
+        self::assertSame('chon-chat-lieu-da-bo-2', $items[4]['new_slug']);
         // Next H2
         self::assertSame('bao-quan-tui-dung-cach', $items[5]['new_slug']);
 
         // Media IDs preserved verbatim
         self::assertSame([21, 22, 23, 24, 25, 26], array_column($items, 'seo_media_id'));
         self::assertCount(6, array_unique(array_column($items, 'new_slug')));
+    }
+
+    public function test_h2_strategy_never_appends_article_title_and_caps_at_80_chars_on_word_boundary(): void
+    {
+        $title = 'Các công nghệ in lên túi vải không dệt phổ biến hiện nay';
+        $article = new SeoArticle([
+            'title' => $title,
+            'body' => implode('', [
+                '<h2>Tổng quan về vải không dệt và nhu cầu in ấn</h2>',
+                '<p><img src="/storage/uploads/seo_media/a.png" data-seo-media-id="31" alt="Các công nghệ in lên túi vải không dệt phổ biến hiện nay - Công nghệ in túi vải" /></p>',
+                '<h2>Hướng dẫn chi tiết cách lựa chọn công nghệ in lụa và in chuyển nhiệt lên túi vải không dệt bền đẹp</h2>',
+                '<p><img src="/storage/uploads/seo_media/b.png" data-seo-media-id="32" /></p>',
+                '<p><img src="/storage/uploads/seo_media/c.png" data-seo-media-id="33" alt="Các công nghệ in lên túi vải không dệt phổ biến hiện nay" /></p>',
+            ]),
+        ]);
+        $article->setRelation('articleMetas', collect([
+            new ArticleMeta([
+                'meta_key' => 'seo_focus_keyword',
+                'meta_value' => 'in túi vải không dệt',
+            ]),
+        ]));
+
+        $planned = $this->service->planFixAllItems($article, ArticleEditorHistoryService::IMAGE_SLUG_STRATEGY_H2);
+        $items = $planned['items'];
+
+        self::assertCount(3, $items);
+        self::assertSame('tong-quan-ve-vai-khong-det-va-nhu-cau-in-an', $items[0]['new_slug']);
+        self::assertSame('huong-dan-chi-tiet-cach-lua-chon-cong-nghe-in-lua-va-in-chuyen-nhiet-len-tui-vai', $items[1]['new_slug']);
+        self::assertSame('huong-dan-chi-tiet-cach-lua-chon-cong-nghe-in-lua-va-in-chuyen-nhiet-len-tui-2', $items[2]['new_slug']);
+        foreach ($items as $item) {
+            self::assertLessThanOrEqual(80, strlen($item['new_slug']));
+        }
+        self::assertSame([31, 32, 33], array_column($items, 'seo_media_id'));
+        self::assertCount(3, array_unique(array_column($items, 'new_slug')));
     }
 
     public function test_editor_history_service_normalizes_image_slug_strategy_with_keyword_default(): void

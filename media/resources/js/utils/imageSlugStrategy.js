@@ -88,26 +88,91 @@ export function resolveNearestH2ByBlockId(blocks) {
     return map;
 }
 
+const MAX_H2_SLUG_LENGTH = 80;
+const MAX_SHORT_DETAIL_LENGTH = 40;
+const MAX_SHORT_DETAIL_WORDS = 6;
+
 /**
- * H2-based slug with Alt/Caption differentiation, collision suffixing, and Keyword fallback.
+ * Truncate a kebab-case slug to at most maxLength characters without cutting mid-word.
  */
-export function resolveH2BasedImageSlug(h2Text, alt, caption, keyword, fallbackOrdinal, usedSlugs) {
+export function truncateSlugAtWordBoundary(slug, maxLength = MAX_H2_SLUG_LENGTH) {
+    const clean = String(slug ?? '').replace(/^-+|-+$/g, '');
+    if (!clean || clean.length <= maxLength) {
+        return clean;
+    }
+    if (maxLength < 1) {
+        return '';
+    }
+    if (clean[maxLength] === '-') {
+        return clean.slice(0, maxLength).replace(/-+$/g, '');
+    }
+    const lastDash = clean.lastIndexOf('-', maxLength);
+    if (lastDash > 0) {
+        return clean.slice(0, lastDash).replace(/-+$/g, '');
+    }
+
+    return clean.slice(0, maxLength).replace(/-+$/g, '');
+}
+
+/**
+ * H2-based slug: nearest preceding H2 only (never Article Title or Keyword).
+ * When multiple images share the same H2, uses a short non-title/non-keyword Alt/Caption
+ * if it fits within 80 chars, and falls back to -2, -3 suffixes on collision.
+ */
+export function resolveH2BasedImageSlug(
+    h2Text,
+    alt,
+    caption,
+    keyword,
+    fallbackOrdinal,
+    usedSlugs,
+    { articleTitle = '', sameH2Count = null } = {},
+) {
     const h2Base = keywordToImageSlugBase(h2Text);
     let candidate = '';
 
     if (!h2Base) {
         candidate = imageSlugFromKeyword(keyword, Math.max(1, Number(fallbackOrdinal) || 1));
     } else {
-        const detailText = String(alt ?? '').trim() || String(caption ?? '').trim();
-        const detailBase = keywordToImageSlugBase(detailText);
-        if (detailBase && detailBase !== h2Base) {
-            candidate = detailBase.startsWith(`${h2Base}-`) ? detailBase : `${h2Base}-${detailBase}`;
-        } else {
-            candidate = h2Base;
-        }
+        const trimmedH2 = truncateSlugAtWordBoundary(h2Base, MAX_H2_SLUG_LENGTH);
+        candidate = trimmedH2;
 
-        if (candidate.length > 120) {
-            candidate = candidate.slice(0, 120).replace(/-+$/, '');
+        const allowDisambiguation = sameH2Count === null || Number(sameH2Count) > 1;
+        if (allowDisambiguation) {
+            const detailText = String(alt ?? '').trim() || String(caption ?? '').trim();
+            let detailBase = keywordToImageSlugBase(detailText);
+            if (detailBase.startsWith(`${h2Base}-`)) {
+                detailBase = detailBase.slice(h2Base.length + 1);
+            } else if (detailBase.startsWith(`${trimmedH2}-`)) {
+                detailBase = detailBase.slice(trimmedH2.length + 1);
+            }
+
+            const titleBase = keywordToImageSlugBase(articleTitle);
+            const keywordBase = keywordToImageSlugBase(keyword);
+            const isTitleLike =
+                titleBase !== ''
+                && (detailBase === titleBase
+                    || (titleBase.length >= 15 && detailBase.includes(titleBase))
+                    || (detailBase.length >= 15 && titleBase.includes(detailBase)));
+            const isKeywordLike =
+                keywordBase !== ''
+                && (detailBase === keywordBase
+                    || (keywordBase.length >= 15 && detailBase.includes(keywordBase)));
+
+            const wordCount = detailBase ? detailBase.split('-').filter(Boolean).length : 0;
+            const isShortSuitable =
+                detailBase !== ''
+                && detailBase !== h2Base
+                && detailBase !== trimmedH2
+                && !isTitleLike
+                && !isKeywordLike
+                && detailBase.length <= MAX_SHORT_DETAIL_LENGTH
+                && wordCount <= MAX_SHORT_DETAIL_WORDS
+                && trimmedH2.length + 1 + detailBase.length <= MAX_H2_SLUG_LENGTH;
+
+            if (isShortSuitable) {
+                candidate = `${trimmedH2}-${detailBase}`;
+            }
         }
     }
 
@@ -116,12 +181,20 @@ export function resolveH2BasedImageSlug(h2Text, alt, caption, keyword, fallbackO
     }
 
     const used = usedSlugs instanceof Set ? usedSlugs : new Set();
-    let n = 0;
-    let slug = candidate;
-    while (used.has(slug)) {
-        n += 1;
-        slug = `${candidate}-${n}`;
+    if (!used.has(candidate)) {
+        return candidate;
     }
 
-    return slug;
+    let n = 2;
+    while (true) {
+        const suffix = `-${n}`;
+        const base = h2Base
+            ? truncateSlugAtWordBoundary(candidate, MAX_H2_SLUG_LENGTH - suffix.length)
+            : candidate;
+        const slug = `${base}${suffix}`;
+        if (!used.has(slug)) {
+            return slug;
+        }
+        n += 1;
+    }
 }

@@ -89,17 +89,31 @@ final class SeoMediaArticleSlugFixAllService
         $items = [];
         $ordinal = 0;
         $usedSlugs = [];
+        $articleTitle = (string) ($article->title ?? '');
+        $h2Counts = [];
+        if ($strategy === ArticleEditorHistoryService::IMAGE_SLUG_STRATEGY_H2) {
+            foreach ($images as $img) {
+                $h2Base = $this->keywordToImageSlugBase((string) ($img['h2_text'] ?? ''));
+                if ($h2Base !== '') {
+                    $h2Counts[$h2Base] = ($h2Counts[$h2Base] ?? 0) + 1;
+                }
+            }
+        }
 
         foreach ($images as $image) {
             $ordinal++;
             if ($strategy === ArticleEditorHistoryService::IMAGE_SLUG_STRATEGY_H2) {
+                $h2Text = (string) ($image['h2_text'] ?? '');
+                $h2Base = $this->keywordToImageSlugBase($h2Text);
                 $targetSlug = $this->resolveH2BasedSlug(
-                    h2Text: (string) ($image['h2_text'] ?? ''),
+                    h2Text: $h2Text,
                     alt: (string) ($image['alt'] ?? ''),
                     caption: (string) ($image['caption'] ?? ''),
                     keyword: $keyword,
                     fallbackOrdinal: $ordinal,
                     usedSlugs: $usedSlugs,
+                    articleTitle: $articleTitle,
+                    sameH2Count: $h2Base !== '' ? ($h2Counts[$h2Base] ?? 1) : 1,
                 );
             } else {
                 $targetSlug = $this->imageSlugFromKeyword($keyword, $ordinal);
@@ -550,6 +564,32 @@ final class SeoMediaArticleSlugFixAllService
         return ArticleEditorHistoryService::DEFAULT_IMAGE_SLUG_STRATEGY;
     }
 
+    private const MAX_H2_SLUG_LENGTH = 80;
+
+    private const MAX_SHORT_DETAIL_LENGTH = 40;
+
+    private const MAX_SHORT_DETAIL_WORDS = 6;
+
+    public function truncateSlugAtWordBoundary(string $slug, int $maxLength = self::MAX_H2_SLUG_LENGTH): string
+    {
+        $clean = trim($slug, '-');
+        if ($clean === '' || strlen($clean) <= $maxLength) {
+            return $clean;
+        }
+        if ($maxLength < 1) {
+            return '';
+        }
+        if ($clean[$maxLength] === '-') {
+            return rtrim(substr($clean, 0, $maxLength), '-');
+        }
+        $lastDash = strrpos(substr($clean, 0, $maxLength), '-');
+        if ($lastDash !== false && $lastDash > 0) {
+            return rtrim(substr($clean, 0, $lastDash), '-');
+        }
+
+        return rtrim(substr($clean, 0, $maxLength), '-');
+    }
+
     /**
      * @param  array<string, true>  $usedSlugs
      */
@@ -560,23 +600,49 @@ final class SeoMediaArticleSlugFixAllService
         string $keyword,
         int $fallbackOrdinal,
         array $usedSlugs = [],
+        string $articleTitle = '',
+        ?int $sameH2Count = null,
     ): string {
         $h2Base = $this->keywordToImageSlugBase($h2Text);
         if ($h2Base === '') {
             $candidate = $this->imageSlugFromKeyword($keyword, max(1, $fallbackOrdinal));
         } else {
-            $detailText = trim($alt) !== '' ? trim($alt) : trim($caption);
-            $detailBase = $this->keywordToImageSlugBase($detailText);
-            if ($detailBase !== '' && $detailBase !== $h2Base) {
-                $candidate = str_starts_with($detailBase, $h2Base.'-')
-                    ? $detailBase
-                    : $h2Base.'-'.$detailBase;
-            } else {
-                $candidate = $h2Base;
-            }
+            $trimmedH2 = $this->truncateSlugAtWordBoundary($h2Base, self::MAX_H2_SLUG_LENGTH);
+            $candidate = $trimmedH2;
 
-            if (strlen($candidate) > 120) {
-                $candidate = rtrim(substr($candidate, 0, 120), '-');
+            $allowDisambiguation = $sameH2Count === null || $sameH2Count > 1;
+            if ($allowDisambiguation) {
+                $detailText = trim($alt) !== '' ? trim($alt) : trim($caption);
+                $detailBase = $this->keywordToImageSlugBase($detailText);
+                if (str_starts_with($detailBase, $h2Base.'-')) {
+                    $detailBase = substr($detailBase, strlen($h2Base) + 1);
+                } elseif (str_starts_with($detailBase, $trimmedH2.'-')) {
+                    $detailBase = substr($detailBase, strlen($trimmedH2) + 1);
+                }
+
+                $titleBase = $this->keywordToImageSlugBase($articleTitle);
+                $keywordBase = $this->keywordToImageSlugBase($keyword);
+                $isTitleLike = $titleBase !== ''
+                    && ($detailBase === $titleBase
+                        || (strlen($titleBase) >= 15 && str_contains($detailBase, $titleBase))
+                        || (strlen($detailBase) >= 15 && str_contains($titleBase, $detailBase)));
+                $isKeywordLike = $keywordBase !== ''
+                    && ($detailBase === $keywordBase
+                        || (strlen($keywordBase) >= 15 && str_contains($detailBase, $keywordBase)));
+
+                $wordCount = $detailBase !== '' ? count(array_filter(explode('-', $detailBase))) : 0;
+                $isShortSuitable = $detailBase !== ''
+                    && $detailBase !== $h2Base
+                    && $detailBase !== $trimmedH2
+                    && ! $isTitleLike
+                    && ! $isKeywordLike
+                    && strlen($detailBase) <= self::MAX_SHORT_DETAIL_LENGTH
+                    && $wordCount <= self::MAX_SHORT_DETAIL_WORDS
+                    && (strlen($trimmedH2) + 1 + strlen($detailBase)) <= self::MAX_H2_SLUG_LENGTH;
+
+                if ($isShortSuitable) {
+                    $candidate = $trimmedH2.'-'.$detailBase;
+                }
             }
         }
 
@@ -584,14 +650,22 @@ final class SeoMediaArticleSlugFixAllService
             return '';
         }
 
-        $n = 0;
-        $slug = $candidate;
-        while (isset($usedSlugs[$slug])) {
-            $n++;
-            $slug = $candidate.'-'.$n;
+        if (! isset($usedSlugs[$candidate])) {
+            return $candidate;
         }
 
-        return $slug;
+        $n = 2;
+        while (true) {
+            $suffix = '-'.$n;
+            $base = $h2Base !== ''
+                ? $this->truncateSlugAtWordBoundary($candidate, self::MAX_H2_SLUG_LENGTH - strlen($suffix))
+                : $candidate;
+            $slug = $base.$suffix;
+            if (! isset($usedSlugs[$slug])) {
+                return $slug;
+            }
+            $n++;
+        }
     }
 
     private function resolveLocalMedia(SeoArticle $article, int $mediaId, string $path): ?SeoMedia

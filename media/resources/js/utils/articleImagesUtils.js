@@ -1045,6 +1045,8 @@ function buildSlugRenameQueuesForRow(
         slugStrategy = 'keyword',
         nearestH2ByBlockId = null,
         usedH2Slugs = null,
+        articleTitle = '',
+        h2Counts = null,
     } = {},
 ) {
     const mappedIndex =
@@ -1063,15 +1065,23 @@ function buildSlugRenameQueuesForRow(
         }
     }
 
+    const nearestH2Text = nearestH2ByBlockId?.[row.blockId] ?? '';
+    const nearestH2Base = slugStrategy === 'h2' ? keywordToImageSlugBase(nearestH2Text) : '';
+    const sameH2Count =
+        slugStrategy === 'h2' && nearestH2Base && h2Counts
+            ? Number(h2Counts[nearestH2Base] ?? 1)
+            : null;
+
     const slug =
         slugStrategy === 'h2'
             ? resolveH2BasedImageSlug(
-                nearestH2ByBlockId?.[row.blockId] ?? '',
+                nearestH2Text,
                 row.alt ?? '',
                 row.caption ?? '',
                 phrase,
                 slugIndex,
                 usedH2Slugs,
+                { articleTitle, sameH2Count },
             )
             : imageSlugFromKeyword(phrase, slugIndex);
     if (slugStrategy === 'h2' && slug && usedH2Slugs instanceof Set) {
@@ -1135,7 +1145,7 @@ export function applyQuickFixSlugToBlocks(
     keyword,
     slugIndexByBlockId = null,
     enrichmentByBlockId = null,
-    { wpOnly = true, includeWordPressRenames = false, slugStrategy = 'keyword' } = {},
+    { wpOnly = true, includeWordPressRenames = false, slugStrategy = 'keyword', articleTitle = '' } = {},
 ) {
     const phrase = String(keyword ?? '').trim();
     const base = keywordToImageSlugBase(phrase);
@@ -1167,6 +1177,15 @@ export function applyQuickFixSlugToBlocks(
     const localRenameSeen = new Set();
     const nearestH2ByBlockId = normalizedStrategy === 'h2' ? resolveNearestH2ByBlockId(blocks) : null;
     const usedH2Slugs = normalizedStrategy === 'h2' ? new Set() : null;
+    const h2Counts = normalizedStrategy === 'h2' ? {} : null;
+    if (h2Counts) {
+        eligible.forEach((row) => {
+            const h2Base = keywordToImageSlugBase(nearestH2ByBlockId?.[row.blockId] ?? '');
+            if (h2Base) {
+                h2Counts[h2Base] = (h2Counts[h2Base] || 0) + 1;
+            }
+        });
+    }
     let skippedAlreadyValid = 0;
 
     eligible.forEach((row) => {
@@ -1185,6 +1204,8 @@ export function applyQuickFixSlugToBlocks(
                 slugStrategy: normalizedStrategy,
                 nearestH2ByBlockId,
                 usedH2Slugs,
+                articleTitle,
+                h2Counts,
             },
         );
         if (!slug || localRenameQueue.length === beforeLen) {
