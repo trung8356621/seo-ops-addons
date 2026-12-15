@@ -137,6 +137,6 @@ class SeoLoginServiceResolver
             // ignore
         }
 
-        return in_array((string) ($user->role ?? ''), [User::ROLE_OWNER, User::ROLE_ADMIN], true);
+        return $user->hasEffectiveOwnerPermissions();
     }
 }
