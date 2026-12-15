@@ -3236,4 +3236,45 @@ final class NativeManagerFoundationWorkflowTest extends TestCase
         // Doubt stays pending Owner even with Semantic error quality flag.
         self::assertSame('proposed', $doubtRow->state);
     }
+
+    public function test_manager_review_brand_unconfirmed_and_case_study_prioritize_over_non_multi_node_doubt(): void
+    {
+        $brandOnlyKw = $this->keyword('mẫu túi riêng');
+        $entityDoubtKw = $this->keyword('May Balo Quảng Cáo BIDV');
+        $multiNodeKw = $this->keyword('balo đa năng XYZ');
+        $unclearKw = $this->keyword('túi xách tiện lợi');
+
+        $key = $this->desktopKey($this->manager);
+        $this->confirmOrientations($key);
+        $run = (string) $this->api($key)->postJson($this->url('foundation', 'start'), ['site_id' => self::SITE])->json('run_ref');
+        $this->api($key)->postJson($this->url('foundation', 'batch'), ['site_id' => self::SITE, 'run_ref' => $run])->assertOk();
+
+        $this->api($key)->postJson($this->url('foundation', 'propose'), [
+            'site_id' => self::SITE,
+            'run_ref' => $run,
+            'items' => [
+                ['ref' => 'keyword:'.$brandOnlyKw, 'decision' => 'keep', 'doubt' => true, 'doubt_reason' => 'brand_unconfirmed'],
+                ['ref' => 'keyword:'.$entityDoubtKw, 'decision' => 'keep', 'doubt' => true, 'doubt_reason' => 'unclear_meaning'],
+                ['ref' => 'keyword:'.$multiNodeKw, 'decision' => 'keep', 'doubt' => true, 'doubt_reason' => 'multiple_nodes'],
+                ['ref' => 'keyword:'.$unclearKw, 'decision' => 'keep', 'doubt' => true, 'doubt_reason' => 'unclear_meaning'],
+            ],
+        ])->assertOk();
+
+        $review = $this->api($key)->getJson($this->url('foundation', 'review', ['site_id' => self::SITE, 'run_ref' => $run, 'category' => 'all']))->assertOk()->json();
+        self::assertSame(2, $review['queues']['doubt']['total']);
+        self::assertSame(2, $review['queues']['doubt']['pending_owner']);
+        self::assertSame(2, $review['queues']['case_study']['total']);
+        self::assertSame(2, $review['queues']['case_study']['auto_approved']);
+
+        $db = DB::connection('omi_seo_ai');
+        foreach ([$brandOnlyKw, $entityDoubtKw] as $kwId) {
+            $p = json_decode((string) $db->table('seo_foundation_ledger')->where('run_ref', $run)->where('keyword_id', $kwId)->value('proposal'), true) ?: [];
+            self::assertArrayNotHasKey('doubt', $p);
+            self::assertSame('approved', $p['case_study']['review_state'] ?? null);
+        }
+        foreach ([$multiNodeKw, $unclearKw] as $kwId) {
+            $p = json_decode((string) $db->table('seo_foundation_ledger')->where('run_ref', $run)->where('keyword_id', $kwId)->value('proposal'), true) ?: [];
+            self::assertIsArray($p['doubt'] ?? null);
+        }
+    }
 }

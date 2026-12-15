@@ -581,11 +581,30 @@ final class SiteFoundationService
             $dirs = array_values(array_unique(array_filter(array_map('strval', (array) ($it['directions'] ?? [])), static fn ($d) => $directionKeys === null || isset($directionKeys[$d]))));
             $skillMapping = $this->normalizeSkillMapping(is_array($it) ? $it : [], $catalogTopicNode, $catalogTopicRejected);
             $opportunity = $this->normalizeOpportunity(is_array($it) ? $it : []);
+            $rawDoubtReason = ! empty($it['doubt']) ? mb_substr((string) ($it['doubt_reason'] ?? 'unclear_meaning'), 0, 40) : null;
+            $isMultipleNodesDoubt = in_array($rawDoubtReason, ['multiple_nodes', 'multiple_skill_nodes'], true);
             $caseStudy = $decision === 'keep' ? $this->caseStudyProposal(
                 $focusForCaseStudy[$kid][0] ?? [],
                 (string) ($it['phrase'] ?? $db->table('keywords')->where('id', $kid)->value('phrase') ?? ''),
                 $it['group_ref'] ?? null
             ) : null;
+            if ($decision === 'keep' && $rawDoubtReason === 'brand_unconfirmed') {
+                $caseStudy ??= [
+                    'candidate_type' => 'brand_unconfirmed',
+                    'confidence' => 'medium',
+                    'signals' => ['brand_unconfirmed'],
+                    'reason' => 'Chuyển từ nghi vấn brand_unconfirmed sang Case Study theo quy tắc Owner.',
+                    'evidence' => array_filter([
+                        'source' => 'doubt.brand_unconfirmed',
+                        'group_ref' => is_string($it['group_ref'] ?? null) ? $it['group_ref'] : null,
+                    ]),
+                ];
+                $doubtPayload = null;
+            } elseif ($caseStudy !== null && in_array('named_entity', $caseStudy['signals'] ?? [], true) && $rawDoubtReason !== null && ! $isMultipleNodesDoubt) {
+                $doubtPayload = null;
+            } else {
+                $doubtPayload = $rawDoubtReason !== null ? ['reason' => $rawDoubtReason] : null;
+            }
             $confidence = $this->normalizeProposalConfidence(is_array($it) ? ($it['confidence'] ?? null) : null);
             $oldProposal = json_decode((string) $row->proposal, true) ?: [];
             $oldCaseStudy = is_array($oldProposal['case_study'] ?? null) ? $oldProposal['case_study'] : null;
@@ -625,9 +644,9 @@ final class SiteFoundationService
                 'quarantine_blocked' => $blocked,
                 // P4 (kf-survey.v5): Canonical Tag ids are stored as proposed; the Keyword ↔ Tag relation is written only
                 // at Apply by the backend, inside the website's Industry/owner scope. Nghi vấn carries no mapping.
-                'range_tag_ids' => $decision === 'keep' && empty($it['doubt']) && is_array($it['tag_ids'] ?? null)
+                'range_tag_ids' => $decision === 'keep' && $doubtPayload === null && is_array($it['tag_ids'] ?? null)
                     ? (array_values(array_slice(array_unique(array_filter(array_map('intval', $it['tag_ids']), static fn (int $v): bool => $v > 0)), 0, 3)) ?: null) : null,
-                'doubt' => ! empty($it['doubt']) ? ['reason' => mb_substr((string) ($it['doubt_reason'] ?? 'unclear_meaning'), 0, 40)] : null,
+                'doubt' => $doubtPayload,
                 // kf-survey.v6: provenance of the expanded per-Keyword record (trace only, never a decision input).
                 'group_ref' => is_string($it['group_ref'] ?? null) && preg_match('/^cg:\d{1,6}$/', $it['group_ref']) === 1 ? $it['group_ref'] : null,
                 'mapping_source' => in_array($it['mapping_source'] ?? null, self::MAPPING_SOURCES, true) ? $it['mapping_source'] : null,
