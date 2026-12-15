@@ -3168,4 +3168,72 @@ final class NativeManagerFoundationWorkflowTest extends TestCase
         $apply = $this->api($key)->postJson($this->url('foundation', 'apply'), ['site_id' => self::SITE, 'run_ref' => $run])->assertOk()->json();
         self::assertTrue($apply['verification']['ok']);
     }
+
+    public function test_manager_review_quarantine_with_semantic_quality_error_flag_auto_approves_below_50_confidence(): void
+    {
+        $malformedKw = $this->keyword('balo ### lỗi');
+        $genericAnchorKw = $this->keyword('xem thêm');
+        $infoFlagKw = $this->keyword('balo văn phòng');
+        $doubtFlagKw = $this->keyword('túi abc ???');
+
+        $db = DB::connection('omi_seo_ai');
+        if (\Illuminate\Support\Facades\Schema::connection('omi_seo_ai')->hasTable('seo_keyword_quality_tags')) {
+            $db->table('seo_keyword_quality_tags')->insert([
+                'site_id' => self::SITE,
+                'keyword_id' => $malformedKw,
+                'code' => 'MALFORMED_TEXT',
+                'created_at' => now(),
+                'updated_at' => now(),
+            ]);
+        } else {
+            $db->table('keyword_meta')->insert([
+                'keyword_id' => $malformedKw,
+                'meta_key' => 'quality_flags',
+                'meta_value' => json_encode(['MALFORMED_TEXT']),
+            ]);
+        }
+        $db->table('keyword_meta')->insert([
+            ['keyword_id' => $genericAnchorKw, 'meta_key' => 'quality_flags', 'meta_value' => json_encode(['GENERIC_ANCHOR'])],
+            ['keyword_id' => $infoFlagKw, 'meta_key' => 'quality_flags', 'meta_value' => json_encode(['informational_note'])],
+            ['keyword_id' => $doubtFlagKw, 'meta_key' => 'quality_flags', 'meta_value' => json_encode(['SENTENCE_LIKE'])],
+        ]);
+
+        $key = $this->desktopKey($this->manager);
+        $this->confirmOrientations($key);
+        $run = (string) $this->api($key)->postJson($this->url('foundation', 'start'), ['site_id' => self::SITE])->json('run_ref');
+        $this->api($key)->postJson($this->url('foundation', 'batch'), ['site_id' => self::SITE, 'run_ref' => $run])->assertOk();
+
+        $propose = $this->api($key)->postJson($this->url('foundation', 'propose'), [
+            'site_id' => self::SITE,
+            'run_ref' => $run,
+            'items' => [
+                ['ref' => 'keyword:'.$malformedKw, 'decision' => 'quarantine', 'confidence' => 0.35, 'reason' => 'Ký tự lỗi'],
+                ['ref' => 'keyword:'.$genericAnchorKw, 'decision' => 'quarantine', 'confidence' => 0.20, 'reason' => 'Anchor chung'],
+                ['ref' => 'keyword:'.$infoFlagKw, 'decision' => 'quarantine', 'confidence' => 0.30, 'reason' => 'Độ tin cậy thấp'],
+                ['ref' => 'keyword:'.$doubtFlagKw, 'decision' => 'quarantine', 'confidence' => 0.25, 'doubt' => true, 'doubt_reason' => 'unclear_intent'],
+            ],
+        ])->assertOk()->json();
+
+        self::assertSame(2, $propose['counts']['auto_approved']);
+
+        $malformedRow = $db->table('seo_foundation_ledger')->where('run_ref', $run)->where('keyword_id', $malformedKw)->first();
+        $genericRow = $db->table('seo_foundation_ledger')->where('run_ref', $run)->where('keyword_id', $genericAnchorKw)->first();
+        $infoRow = $db->table('seo_foundation_ledger')->where('run_ref', $run)->where('keyword_id', $infoFlagKw)->first();
+        $doubtRow = $db->table('seo_foundation_ledger')->where('run_ref', $run)->where('keyword_id', $doubtFlagKw)->first();
+
+        self::assertSame('approved', $malformedRow->state);
+        self::assertSame('auto', (json_decode((string) $malformedRow->proposal, true) ?: [])['decision_source'] ?? null);
+        self::assertStringContainsString('Semantic Engine (MALFORMED_TEXT) và Keyword Audit đồng thuận', (string) ((json_decode((string) $malformedRow->proposal, true) ?: [])['reason'] ?? ''));
+
+        self::assertSame('approved', $genericRow->state);
+        self::assertSame('auto', (json_decode((string) $genericRow->proposal, true) ?: [])['decision_source'] ?? null);
+        self::assertStringContainsString('Semantic Engine (GENERIC_ANCHOR) và Keyword Audit đồng thuận', (string) ((json_decode((string) $genericRow->proposal, true) ?: [])['reason'] ?? ''));
+
+        // Informational flag not in KeywordQualityCode::all() stays pending Owner.
+        self::assertSame('proposed', $infoRow->state);
+        self::assertNull((json_decode((string) $infoRow->proposal, true) ?: [])['decision_source'] ?? null);
+
+        // Doubt stays pending Owner even with Semantic error quality flag.
+        self::assertSame('proposed', $doubtRow->state);
+    }
 }

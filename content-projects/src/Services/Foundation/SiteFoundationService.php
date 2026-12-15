@@ -529,6 +529,7 @@ final class SiteFoundationService
         }
         $protected = $this->acceptance()->protectedIds($siteId, $itemKids);
         $focusForCaseStudy = $this->focusTargets($siteId, $itemKids);
+        $semanticErrorFlags = $this->semanticErrorQualityFlags($siteId, $itemKids);
         if ($autoRetrieve) {
             $need = [];
             foreach (array_slice($items, 0, self::MAX_BATCH) as $it) {
@@ -657,11 +658,16 @@ final class SiteFoundationService
             $hasDoubt = isset($proposal['doubt']);
             $hasNormalProposal = $decision === 'quarantine' || isset($proposal['topic_ref']);
             $isLegacyNewTopicOnly = ! $hasNormalProposal && isset($proposal['new_topic']);
-            $autoApprove = $hasNormalProposal && ! $hasDoubt && $confidence !== null && $confidence >= 0.5;
+            $semanticFlagsForKw = $semanticErrorFlags[$kid] ?? [];
+            $semanticAgreedQuarantine = $decision === 'quarantine' && ! $hasDoubt && $semanticFlagsForKw !== [];
+            $autoApprove = $hasNormalProposal && ! $hasDoubt && (($confidence !== null && $confidence >= 0.5) || $semanticAgreedQuarantine);
             $decidedAt = null;
             if ($autoApprove) {
                 $state = 'approved';
                 $proposal['decision_source'] = 'auto';
+                if ($semanticAgreedQuarantine) {
+                    $proposal['reason'] = self::semanticAgreedQuarantineReason($semanticFlagsForKw, $proposal['reason'] ?? null);
+                }
                 $decidedAt = now();
                 $autoApproved++;
             } elseif ($hasNormalProposal || $isLegacyNewTopicOnly) {
@@ -1943,6 +1949,57 @@ final class SiteFoundationService
         }
 
         return $out;
+    }
+
+    /**
+     * Semantic Engine error quality flags per keyword (from seo_keyword_quality_tags and keyword_meta.quality_flags).
+     * Only known KeywordQualityCode error codes are included; informational/unknown flags are ignored.
+     *
+     * @param  list<int>  $ids
+     * @return array<int, list<string>>
+     */
+    public function semanticErrorQualityFlags(int $siteId, array $ids): array
+    {
+        $ids = array_values(array_unique(array_filter(array_map('intval', $ids), static fn (int $v): bool => $v > 0)));
+        if ($ids === []) {
+            return [];
+        }
+        $out = [];
+        foreach ($this->qualityCodes($siteId, $ids) as $kid => $codes) {
+            foreach ($codes as $c) {
+                if (KeywordQualityCode::isKnown($c)) {
+                    $out[$kid][] = $c;
+                }
+            }
+        }
+        foreach (DB::connection(self::C)->table('keyword_meta')->whereIn('keyword_id', $ids)->where('meta_key', KeywordMetaKey::QualityFlags->value)->get(['keyword_id', 'meta_value']) as $row) {
+            $decoded = json_decode((string) $row->meta_value, true);
+            if (! is_array($decoded)) {
+                continue;
+            }
+            $kid = (int) $row->keyword_id;
+            foreach ($decoded as $flag) {
+                $code = (string) $flag;
+                if (KeywordQualityCode::isKnown($code)) {
+                    $out[$kid][] = $code;
+                }
+            }
+        }
+        foreach ($out as $kid => $codes) {
+            $out[$kid] = array_values(array_unique($codes));
+        }
+
+        return $out;
+    }
+
+    /** @param list<string> $codes */
+    public static function semanticAgreedQuarantineReason(array $codes, ?string $existingReason): string
+    {
+        $prefix = 'Semantic Engine ('.implode(', ', $codes).') và Keyword Audit đồng thuận đề xuất Cách ly';
+        $base = trim((string) $existingReason);
+        $full = $base !== '' ? $prefix.': '.$base : $prefix.'.';
+
+        return mb_substr($full, 0, 600);
     }
 
     /** @param list<int> $ids @return array<int, list<array<string, mixed>>> */
