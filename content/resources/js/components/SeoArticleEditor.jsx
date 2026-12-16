@@ -316,6 +316,8 @@ import useArticleEditorInsertAndSections from '../hooks/useArticleEditorInsertAn
 import useArticleEditorExternalEventsBridge from '../hooks/useArticleEditorExternalEventsBridge';
 import useArticleEditorOutline from '../hooks/useArticleEditorOutline';
 import useArticleEditorSearch from '../hooks/useArticleEditorSearch';
+import useSeoIssueLocator from '../hooks/useSeoIssueLocator';
+import SeoIssuePopover from './SeoIssuePopover';
 import { setPrimaryTableByBlockId } from '../utils/articleTableManager';
 
 import {
@@ -762,13 +764,18 @@ export default function SeoArticleEditor({
 
         const { analysis, articleType, domainLinkCatalogRef, extractedLinks, focusKeyword, hasHydratedSeoFromServerRef, lastSeoAnalysisRef, mediaHealthTick, savedSeoScore, scoringMessages, seoDomain, seoMetaRef, seoScoreSource, seoScoringRules, setArticleType, setExtractedLinks, setMediaHealthTick, setSavedSeoScore, setSeoScoreSource, setSuggestedExternalLinks, setSuggestedInternalLinks, siteDomain, siteDomainRef, suggestedExternalLinks, suggestedInternalLinks, suggestionExternalCatalogRef, suggestionKeywordCatalogRef, wikiTrustDomains } = useArticleEditorSeoAndLinksState({ articleTitle, editorSettings, initialPostType, initialSeo, setSeoSummaryError, setSeoSummaryLoading });
 
+    const [liveArticleTitle, setLiveArticleTitle] = useState(() => String(articleTitle ?? '').trim());
+    useEffect(() => {
+        setLiveArticleTitle(String(articleTitle ?? '').trim());
+    }, [articleTitle]);
+
     const mainKeyword = useMemo(() => {
         const fromFocus = String(focusKeyword ?? '').trim();
         if (fromFocus) {
             return fromFocus;
         }
-        return String(articleTitle ?? '').trim();
-    }, [focusKeyword, articleTitle]);
+        return String(liveArticleTitle ?? '').trim();
+    }, [focusKeyword, liveArticleTitle]);
 
     useEffect(() => {
         // D�ng cho clipboard paste handler (tiptap) v� c�c lu?ng insert ?nh.
@@ -1239,12 +1246,14 @@ export default function SeoArticleEditor({
         const contentImages = collectContentImagesFromArticle(blocks);
         const imageRows = unifiedImageRows;
         const keyword = String(focusKeyword ?? '').trim();
+        const analysisReady = isCompletedSeoAnalysis(analysis);
+        const seoIncomplete = !analysisReady || analyzing;
         const fromAnalysis = analysis?.metrics?.image_ratio ?? {};
-        const useSnap = fromAnalysis.count_source === 'media_snapshot'
-            && Number.isFinite(Number(fromAnalysis.valid_image_count));
-        // Ratio current = body content occurrences only — never unified inventory total.
-        const validCount = useSnap
-            ? Math.max(0, Number(fromAnalysis.valid_image_count) || 0)
+        const metricsImageCount = fromAnalysis.valid_image_count ?? fromAnalysis.current_image_count;
+        const hasMetricsImageCount = analysisReady && Number.isFinite(Number(metricsImageCount));
+        // Unify body-image count with SeoScorePanel (image_ratio of the same revision).
+        const validCount = hasMetricsImageCount
+            ? Math.max(0, Number(metricsImageCount) || 0)
             : contentImages.valid_content_image_count;
         const wordCount = Math.max(
             0,
@@ -1265,22 +1274,22 @@ export default function SeoArticleEditor({
         const recommended = Number(fromAnalysis.recommended_image_count) > 0
             ? Number(fromAnalysis.recommended_image_count)
             : recommendedFromWords;
-        const imageRatioMetrics = {
-            ...fromAnalysis,
-            current_word_count: wordCount || Number(fromAnalysis.current_word_count) || 0,
-            current_image_count: validCount,
-            valid_image_count: validCount,
-            recommended_image_count: recommended,
-            missing_image_count: Math.max(0, recommended - validCount),
-            target_words_per_image: wordsPerImage,
-            words_per_image: wordsPerImage,
-        };
+        const imageRatioMetrics = analysisReady
+            ? {
+                ...fromAnalysis,
+                current_word_count: wordCount || Number(fromAnalysis.current_word_count) || 0,
+                current_image_count: validCount,
+                valid_image_count: validCount,
+                recommended_image_count: recommended,
+                missing_image_count: Math.max(0, recommended - validCount),
+                target_words_per_image: wordsPerImage,
+                words_per_image: wordsPerImage,
+            }
+            : null;
         const runtime = getDefaultArticleEditorRuntime();
         const linksSource = extractedLinks
             ?? analysis?.extracted_links
             ?? null;
-        const analysisReady = isCompletedSeoAnalysis(analysis);
-        const seoIncomplete = !analysisReady || analyzing;
         publishPartialRuntimeWidgetHealth(runtime, {
             seo: {
                 focusKeyword: keyword,
@@ -1438,8 +1447,31 @@ export default function SeoArticleEditor({
         };
     }, [articleId, parseGalleryItems]);
 
-        const { analyzedBlocksRef, applySeoAnalysisResult, createFaqFromShortcode, handleSeoViolationAction, markSeoAnalysisReady, markSeoStale, openFaqModule, requestAnalyze, resolveArticleFaqsSnapshot, runLocalSeoAnalysis, seoAnalysisReady, seoStale, setSeoStale } = useArticleEditorSeoAnalysis({ articleId, articleTitle, articleType, blockEditorsRef, blockFlushRef, blocksRef, canGenerateFaq, clientOutline, editorSettings, faqCount, faqsCanonicalKnownRef, focusKeyword, getExportHtml, lastSeoAnalysisRef, panelFaqsRef, publishExtractedLinks, requestAnalyzeRef, scoringMessages, seoDomain, seoMetaRef, seoScoringRules, setAnalyzing, setExtractedLinks, setFeaturedSnippetPreviewHtml, setFeaturedSnippetPromptContext, setFeaturedSnippetPromptOpen, setSeoAnalyzeError, setSeoScoreSource, setSuggestedExternalLinks, setSuggestedInternalLinks, siteDomain, siteDomainRef, tempMergeRef, wikiTrustDomains });
+        const { analyzedBlocksRef, applySeoAnalysisResult, createFaqFromShortcode, handleSeoViolationAction, markSeoAnalysisReady, markSeoStale, openFaqModule, requestAnalyze, resolveArticleFaqsSnapshot, runLocalSeoAnalysis, seoAnalysisReady, seoStale, setSeoStale } = useArticleEditorSeoAnalysis({ articleId, articleTitle: liveArticleTitle, articleType, blockEditorsRef, blockFlushRef, blocksRef, canGenerateFaq, clientOutline, editorSettings, faqCount, faqsCanonicalKnownRef, focusKeyword, getExportHtml, lastSeoAnalysisRef, panelFaqsRef, publishExtractedLinks, requestAnalyzeRef, scoringMessages, seoDomain, seoMetaRef, seoScoringRules, setAnalyzing, setExtractedLinks, setFeaturedSnippetPreviewHtml, setFeaturedSnippetPromptContext, setFeaturedSnippetPromptOpen, setSeoAnalyzeError, setSeoScoreSource, setSuggestedExternalLinks, setSuggestedInternalLinks, siteDomain, siteDomainRef, tempMergeRef, wikiTrustDomains });
         markSeoStaleRef.current = markSeoStale;
+
+        useEffect(() => {
+            const onTitleInput = (event) => {
+                const target = event?.target;
+                if (!(target instanceof HTMLInputElement) || !target.classList.contains('wp-title-input')) {
+                    return;
+                }
+                const nextTitle = String(target.value ?? '');
+                setLiveArticleTitle(nextTitle.trim());
+                seoMetaRef.current = {
+                    ...seoMetaRef.current,
+                    seoTitle: nextTitle.trim(),
+                };
+                markSeoStale({ allowInitial: true });
+            };
+
+            document.addEventListener('input', onTitleInput, true);
+            document.addEventListener('change', onTitleInput, true);
+            return () => {
+                document.removeEventListener('input', onTitleInput, true);
+                document.removeEventListener('change', onTitleInput, true);
+            };
+        }, [markSeoStale, seoMetaRef]);
 
         useEffect(() => {
             markSeoAnalysisReady(isCompletedSeoAnalysis(analysis));
@@ -1499,6 +1531,27 @@ export default function SeoArticleEditor({
 
     // Sync text heading t? tab Outline v? block tuong ?ng trong editor ch�nh.
         const { addOutlineNode, addSection, applyOutlineHeadingHtml, applyOutlineHeadingText, changeOutlineHeadingLevel, collapseAllSections, confirmFeaturedSnippetPromptInsert, convertOutlineHeading, deleteOutlineHeadingKeepContent, deleteOutlineHeadingWithContent, focusOutlineFromSectionHeader, handleOutlineHeadingFromEditor, handleOutlineLoaded, insertFeaturedSnippetAsNewSectionAfter, jumpToOutlineHeading, outlineNavReady, resolveHeadingInnerHtml, runFeaturedSnippetPromptGenerate, saveSectionTitleFromHeader, toggleOutlineHeadingVisible, toggleSectionCollapse, updateOutlineHeadingTitle } = useArticleEditorOutline({ activeBlockId, activateBlock, articleId, articleTitle, blockEditorsRef, blockFlushRef, blocksRef, canGenerateFeaturedSnippet, collapseSectionsExcept, collapsedSectionIds, commitActiveBlock, sectionExpandAllowedRef, editorSections, featuredSnippetGenerating, featuredSnippetPreviewHtml, featuredSnippetTargetRef, focusImageBlock, focusKeyword, focusedOutlineHeadingRef, outlineAppendDoneRef, outlineAppendInflightRef, outlineFingerprintRef, outlineHasSavedHeadings, outlineHeadingIdsByBlockIdRef, outlineHeadingIdsByKeyRef, outlineRailRef, markSeoStale, sectionByBlockId, sectionHeadingBlockIds, setActiveBlockId, setBlocks, setClientOutline, setCollapsedSectionIds, setFeaturedSnippetGenerating, setFeaturedSnippetPreviewHtml, setFeaturedSnippetPromptOpen, setGlobalEditor, setImagesTabJumpTarget, setInsertMenu, setOutlineHasSavedHeadings, setOutlineHeadingKeys, setOutlineJumpTarget, setOutlineTreeSync, setSectionTitleEditRequest, syncOutlineFocusFromBlock, tempMergeRef });
+
+        const {
+            popoverState: issuePopoverState,
+            closePopover: closeIssuePopover,
+            goToIssueIndex,
+            focusViolationByKey,
+            retryGuidedReview,
+        } = useSeoIssueLocator({
+            analysis,
+            blockById,
+            blocksRef,
+            editorSections,
+            featuredImage: featuredHealthSnapshot ?? featuredFromSnapshot(articleId),
+            focusKeyword,
+            runLocalSeoAnalysis,
+            scoringMessages,
+            sectionByBlockId,
+            seoMetaRef,
+            seoScoringRules,
+            setCollapsedSectionIds,
+        });
 
         editorHostActionsRef.current.jumpToOutlineHeading = jumpToOutlineHeading;
 
@@ -1734,6 +1787,9 @@ export default function SeoArticleEditor({
                 requestAnalyze();
             },
             onViolationAction: handleSeoViolationAction,
+            onViolationClick: (violationKey) => {
+                void focusViolationByKey(violationKey);
+            },
             canGenerateFaq: canGenerateFaq && !syncRequired,
             canGenerateFeaturedSnippet: canGenerateFeaturedSnippet && !syncRequired,
         },
@@ -2646,6 +2702,20 @@ export default function SeoArticleEditor({
                     />
                 ) : null}
             </EditorHostApiProvider>
+
+            <SeoIssuePopover
+                state={issuePopoverState}
+                onClose={closeIssuePopover}
+                onPrev={(idx) => {
+                    void goToIssueIndex(idx);
+                }}
+                onNext={(idx) => {
+                    void goToIssueIndex(idx);
+                }}
+                onRetry={() => {
+                    void retryGuidedReview();
+                }}
+            />
 
         </div>
     );

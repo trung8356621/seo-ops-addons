@@ -75,6 +75,7 @@ export default function SeoScorePanel({
     analyzeError = null,
     onAnalyzeClick,
     onViolationAction,
+    onViolationClick,
     canGenerateFaq = true,
     canGenerateFeaturedSnippet = true,
     savedScore = null,
@@ -217,9 +218,18 @@ export default function SeoScorePanel({
                     {failedItems.map((item) => (
                         <li
                             key={item.key}
-                            className="seo-assistant-score__issue"
+                            className={`seo-assistant-score__issue${typeof onViolationClick === 'function' ? ' is-clickable' : ''}`}
                             title={item.detail || item.label}
                             data-seo-violation-key={item.key}
+                            onClick={(event) => {
+                                if (typeof onViolationClick !== 'function') {
+                                    return;
+                                }
+                                if (event.target instanceof Element && event.target.closest('button, a')) {
+                                    return;
+                                }
+                                onViolationClick(item.key);
+                            }}
                         >
                             <AlertCircle size={14} className="seo-assistant-score__issue-icon" aria-hidden />
                             <span className="seo-assistant-score__issue-label">

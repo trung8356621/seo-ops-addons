@@ -246,10 +246,14 @@ export default function useArticleEditorSeoAnalysis({ articleId, articleTitle, a
 
     requestAnalyzeRef.current = requestAnalyze;
 
-    const markSeoStale = useCallback(() => {
-        // Debounced re-analysis only after a real READY analysis exists.
-        if (!seoAnalysisReadyRef.current) {
+    const markSeoStale = useCallback((options = {}) => {
+        // Debounced re-analysis after READY analysis, or when live input explicitly triggers initial run.
+        if (!seoAnalysisReadyRef.current && options?.allowInitial !== true) {
             return;
+        }
+        if (options?.allowInitial === true && !seoAnalysisReadyRef.current) {
+            seoAnalysisReadyRef.current = true;
+            setSeoAnalysisReady(true);
         }
         setSeoStale(true);
         setSeoStaleRevision((current) => current + 1);

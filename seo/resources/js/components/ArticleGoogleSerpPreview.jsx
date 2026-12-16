@@ -321,11 +321,20 @@ export default function ArticleGoogleSerpPreview({
         setModalOpen(true);
     };
 
+    const emitLiveDraftMeta = useCallback((patch) => {
+        window.dispatchEvent(new CustomEvent('seo-live-draft-meta-updated', { detail: patch }));
+    }, []);
+
     const closeModal = () => {
         if (saving || metaAiLoading) {
             return;
         }
 
+        emitLiveDraftMeta({
+            focus_keyword: focusKeyword,
+            meta_description: String(preview?.description ?? '').trim(),
+            slug: articleSlug,
+        });
         setModalOpen(false);
     };
 
@@ -571,7 +580,11 @@ export default function ArticleGoogleSerpPreview({
                             id="seo-google-preview-focus-keyword"
                             type="text"
                             value={draftFocusKeyword}
-                            onChange={(event) => setDraftFocusKeyword(event.target.value)}
+                            onChange={(event) => {
+                                const next = event.target.value;
+                                setDraftFocusKeyword(next);
+                                emitLiveDraftMeta({ focus_keyword: next });
+                            }}
                             className="seo-google-preview-modal__input"
                             placeholder={t('google_serp_focus_keyword_placeholder')}
                         />
@@ -614,7 +627,11 @@ export default function ArticleGoogleSerpPreview({
                         <textarea
                             id="seo-google-preview-description"
                             value={draftDescription}
-                            onChange={(event) => setDraftDescription(event.target.value)}
+                            onChange={(event) => {
+                                const next = event.target.value;
+                                setDraftDescription(next);
+                                emitLiveDraftMeta({ meta_description: next });
+                            }}
                             rows={5}
                             className="seo-google-preview-modal__textarea"
                             placeholder={t('google_serp_meta_description_placeholder')}
@@ -647,7 +664,11 @@ export default function ArticleGoogleSerpPreview({
                                 id="seo-google-preview-slug"
                                 type="text"
                                 value={draftSlug}
-                                onChange={(event) => setDraftSlug(normalizeArticleSlug(event.target.value))}
+                                onChange={(event) => {
+                                    const next = normalizeArticleSlug(event.target.value);
+                                    setDraftSlug(next);
+                                    emitLiveDraftMeta({ slug: next });
+                                }}
                                 className="seo-google-preview-modal__input seo-google-preview-modal__slug-input"
                                 placeholder={t('google_serp_permalink_placeholder')}
                             />
