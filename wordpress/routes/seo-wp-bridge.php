@@ -14,3 +14,4 @@ Route::get('/seo-wp-bridge/ping', [SeoWpBridgeController::class, 'ping']);
 Route::post('/seo-wp-bridge/push-content', [SeoWpBridgeController::class, 'pushContent']);
 Route::post('/seo-wp-bridge/snapshot-callback', [SeoWpBridgeController::class, 'snapshotCallback']);
 Route::post('/seo-wp-bridge/delta-event', [SeoWpBridgeController::class, 'deltaEvent']);
+Route::post('/seo-wp-bridge/sync-exclusions', [SeoWpBridgeController::class, 'syncExclusions']);

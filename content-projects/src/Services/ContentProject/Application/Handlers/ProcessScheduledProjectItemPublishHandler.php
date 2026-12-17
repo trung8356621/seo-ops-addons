@@ -36,6 +36,8 @@ use Omnichannel\Addons\Publishing\Services\Publishing\DispatchClaimResult;
 use Omnichannel\Addons\Publishing\Services\Publishing\PublishingLocalMediaSlugPreparer;
 use Omnichannel\Addons\WordPress\Services\ArticleWordPressSyncFlagService;
 use Omnichannel\Addons\WordPress\Services\WordPressSlugFixRequiredException;
+use Omnichannel\Addons\WordPress\Services\WordPressSyncExcludedException;
+use Omnichannel\Addons\WordPress\Services\SyncExclusion\WordPressSyncExclusionRegistry;
 use Omnichannel\Addons\WordPress\Services\WordPressWriteReadinessGuard;
 use App\Support\RuntimeLogger;
 use Illuminate\Support\Facades\Schema;
@@ -155,6 +157,28 @@ final class ProcessScheduledProjectItemPublishHandler extends AbstractPublishing
                 metadata: [
                     'publishing_mode' => ContentPublishingStrategy::FAILED_MISSING_REMOTE,
                     'scheduled_publish_at' => null,
+                ],
+            );
+        }
+
+        // WP Sync Exclusions: automated delivery never writes to an excluded WP post (no override).
+        if (app(WordPressSyncExclusionRegistry::class)->isArticleExcluded($article)) {
+            RuntimeLogger::info('publishing.prerequisite_blocked', [
+                'task_id' => $itemId,
+                'article_id' => (int) $article->id,
+                'site_id' => (int) ($article->site_id ?? 0),
+                'error_code' => WordPressSyncExcludedException::ERROR_CODE,
+            ]);
+            $this->persistPublishFailure($task, WordPressSyncExcludedException::MESSAGE, WordPressSyncExcludedException::ERROR_CODE);
+
+            return ContentProjectActionResult::fail(
+                WordPressSyncExcludedException::ERROR_CODE,
+                WordPressSyncExcludedException::MESSAGE,
+                $projectId,
+                affectedItemIds: [$itemId],
+                metadata: [
+                    'blocked_prerequisite' => true,
+                    'publisher_invoked' => false,
                 ],
             );
         }
@@ -522,6 +546,7 @@ final class ProcessScheduledProjectItemPublishHandler extends AbstractPublishing
             'publisher_resolution',
             'media_preflight_blocked',
             WordPressSlugFixRequiredException::ERROR_CODE,
+            WordPressSyncExcludedException::ERROR_CODE,
         ], true)) {
             $classification = new \Omnichannel\Addons\Publishing\Application\Publishing\PublishFailureClassification(
                 retryable: false,

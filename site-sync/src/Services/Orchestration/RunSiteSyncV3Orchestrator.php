@@ -26,6 +26,7 @@ use Omnichannel\Addons\SiteSync\Services\V3\SiteSyncV3SecondaryGateService;
 use Omnichannel\Addons\SiteSync\Support\SiteSyncWpIdentity;
 use Omnichannel\Addons\WordPress\Models\WordpressArticleLink;
 use Omnichannel\Addons\WordPress\Services\SitePolylangService;
+use Omnichannel\Addons\WordPress\Services\SyncExclusion\WordPressSyncExclusionRegistry;
 use ReflectionMethod;
 use Throwable;
 
@@ -704,6 +705,18 @@ final class RunSiteSyncV3Orchestrator
                 ->where('last_seen_sync_generation', '!=', $generation)
                 ->whereNotNull('wp_post_id')
                 ->where('wp_post_id', '>', 0);
+
+            // WP Sync Exclusions: an excluded post is absent from the WP manifest by design — its
+            // copy is owned by the exclusion reconciler (preserved / soft-deleted), never swept here.
+            $exclusions = app(WordPressSyncExclusionRegistry::class);
+            if ($exclusions->tableExists()) {
+                $query->whereNotExists(static function ($sub): void {
+                    $sub->selectRaw('1')
+                        ->from(WordPressSyncExclusionRegistry::TABLE.' as wse_x')
+                        ->whereColumn('wse_x.site_id', 'wordpress_article_links.site_id')
+                        ->whereColumn('wse_x.wp_post_id', 'wordpress_article_links.wp_post_id');
+                });
+            }
 
             // Soft-delete stale WP-backed *content* (not taxonomy terms) not seen in this FULL generation.
             $staleLinks = (clone $query)->get(['id', 'article_id', 'wp_post_id']);

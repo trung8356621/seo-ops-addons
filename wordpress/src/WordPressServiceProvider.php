@@ -20,6 +20,8 @@ final class WordPressServiceProvider extends ServiceProvider
     public function register(): void
     {
         $this->app->singleton(PublishingTaxonomyCatalog::class, WordPressPublishingTaxonomyCatalog::class);
+        // Per request / per queue job cache of WP Sync Exclusions.
+        $this->app->scoped(\Omnichannel\Addons\WordPress\Services\SyncExclusion\WordPressSyncExclusionRegistry::class);
         $this->registerCapabilities();
     }
 

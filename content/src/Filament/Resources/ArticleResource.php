@@ -2149,6 +2149,9 @@ class ArticleResource extends SeoPanelResource
                 ->whereColumn('seo_project_tasks.article_id', 'articles.id');
         });
 
+        // WP Sync Exclusions (WP Bridge Settings): excluded posts are never SEO Audit candidates.
+        \Omnichannel\Addons\WordPress\Services\SyncExclusion\WordPressSyncExclusionRegistry::scopeNotExcluded($query);
+
         return static::applyExcludeSkipSeoAuditScope($query);
     }
 

@@ -54,6 +54,14 @@ final class WordPressPublisher implements ContentPublisher
                 message: WordPressSlugFixRequiredException::MESSAGE,
                 externalReference: $payload->externalReference,
             );
+        } catch (\Omnichannel\Addons\WordPress\Services\WordPressSyncExcludedException) {
+            // Never "requested" / never confirmed: publish confirmation stays evidence-only.
+            return new PublishResult(
+                success: false,
+                wpPostId: null,
+                message: \Omnichannel\Addons\WordPress\Services\WordPressSyncExcludedException::MESSAGE,
+                externalReference: $payload->externalReference,
+            );
         }
 
         // Queue/system: emit delivery so automation pushes latest local content

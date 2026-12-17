@@ -6,6 +6,7 @@ namespace Omnichannel\Addons\WordPress\Services;
 
 use Omnichannel\Addons\Content\Models\SeoArticle;
 use Omnichannel\Addons\Media\Models\SeoMedia;
+use Omnichannel\Addons\WordPress\Services\SyncExclusion\WordPressSyncExclusionRegistry;
 use App\Models\Site;
 
 final class WordPressWriteReadinessGuard
@@ -16,7 +17,20 @@ final class WordPressWriteReadinessGuard
     public function assertCanWriteToWordPress(SeoArticle|Site $target, string $operation): void
     {
         $operation = trim($operation);
-        if ($this->isReadOnlyOperation($operation) || $this->isExemptFromMediaSlugFix($operation)) {
+        if ($this->isReadOnlyOperation($operation)) {
+            return;
+        }
+
+        // WP Sync Exclusions: no SEO-OPS write ever reaches an excluded WordPress post (no override).
+        if ($target instanceof SeoArticle && app(WordPressSyncExclusionRegistry::class)->isArticleExcluded($target)) {
+            throw new WordPressSyncExcludedException([
+                'operation' => $operation,
+                'article_id' => (int) $target->getKey(),
+                'site_id' => (int) ($target->site_id ?? 0) ?: null,
+            ]);
+        }
+
+        if ($this->isExemptFromMediaSlugFix($operation)) {
             return;
         }
 

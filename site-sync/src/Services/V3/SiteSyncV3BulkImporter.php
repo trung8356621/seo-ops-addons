@@ -26,6 +26,8 @@ use Omnichannel\Addons\SiteSync\Services\Reconciliation\SiteSyncKeywordCandidate
 use Omnichannel\Addons\SiteSync\Support\SiteSyncWpIdentity;
 use Omnichannel\Addons\WordPress\Models\WordpressArticleLink;
 use Omnichannel\Addons\WordPress\Services\ArticlePolylangSyncService;
+use Omnichannel\Addons\WordPress\Services\SyncExclusion\WordPressSyncExclusionReconciler;
+use Omnichannel\Addons\WordPress\Services\SyncExclusion\WordPressSyncExclusionRegistry;
 use Omnichannel\Addons\WordPress\Services\WordpressArticleLinkWriter;
 use Omnichannel\Addons\WordPress\Services\WordPressIntakeStatusRecorder;
 use Omnichannel\Addons\WordPress\Support\WordPressIntakePolicy;
@@ -79,6 +81,8 @@ final class SiteSyncV3BulkImporter
         $failed = 0;
         $held = 0;
         $skippedNotPublish = 0;
+        $skippedExcluded = 0;
+        $exclusions = app(WordPressSyncExclusionRegistry::class);
         $linkRows = [];
         $keywordRows = [];
         $scoreRows = [];
@@ -106,11 +110,27 @@ final class SiteSyncV3BulkImporter
             }
 
             try {
+                // WP Sync Exclusions (posts only): never import, update or delete an excluded post.
+                if (! $isTermResource && $exclusions->isExcluded((int) $site->id, $wpId)) {
+                    $skippedExcluded++;
+                    continue;
+                }
+
                 if ($op === 'delete') {
                     if ($this->deleteWpBackedOnly($site, $wpId, $byWpId, $isTermResource)) {
                         $deleted++;
                     }
                     continue;
+                }
+
+                if (! $isTermResource && ! isset($byWpId[$wpId])
+                    && app(WordPressSyncExclusionReconciler::class)->restoreReleasedCopy((int) $site->id, $wpId)
+                ) {
+                    // Re-import after the exclusion was removed: reuse the restored copy (no duplicate).
+                    $restoredCopy = SiteSyncWpIdentity::find((int) $site->id, $wpId, false);
+                    if ($restoredCopy instanceof SeoArticle) {
+                        $byWpId[$wpId] = $restoredCopy;
+                    }
                 }
 
                 // WP Intake: non-publish content never creates/updates an Article. A mapped one is
@@ -308,6 +328,7 @@ final class SiteSyncV3BulkImporter
         return [
             'held_not_publish' => $held,
             'skipped_not_publish' => $skippedNotPublish,
+            'skipped_sync_excluded' => $skippedExcluded,
             'upsert_count' => $upserted,
             'delete_count' => $deleted,
             'failed' => $failed,

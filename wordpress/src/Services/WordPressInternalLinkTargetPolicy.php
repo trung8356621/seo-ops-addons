@@ -6,6 +6,7 @@ namespace Omnichannel\Addons\WordPress\Services;
 
 use Omnichannel\Addons\Content\Models\SeoArticle;
 use Omnichannel\Addons\Content\Support\ArticleLanguageCode;
+use Omnichannel\Addons\WordPress\Services\SyncExclusion\WordPressSyncExclusionRegistry;
 use Illuminate\Support\Facades\Cache;
 
 /**
@@ -55,6 +56,11 @@ final class WordPressInternalLinkTargetPolicy
     public function resolveAuthoritativePermalink(SeoArticle $article): ?string
     {
         if ($this->wpPostId($article) <= 0) {
+            return null;
+        }
+
+        // WP Sync Exclusions: an excluded post is never offered as an internal-link destination.
+        if (app(WordPressSyncExclusionRegistry::class)->isArticleExcluded($article)) {
             return null;
         }
 

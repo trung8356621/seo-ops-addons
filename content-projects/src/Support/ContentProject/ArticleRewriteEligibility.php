@@ -6,6 +6,7 @@ namespace Omnichannel\Addons\ContentProjects\Support\ContentProject;
 
 use Omnichannel\Addons\Content\Models\SeoArticle;
 use Omnichannel\Addons\WordPress\Models\WordpressArticleLink;
+use Omnichannel\Addons\WordPress\Services\SyncExclusion\WordPressSyncExclusionRegistry;
 use Omnichannel\Addons\WordPress\Support\ObservedWordPressPostStatus;
 
 /**
@@ -27,6 +28,8 @@ final class ArticleRewriteEligibility
 
     public const REASON_WP_STATUS_UNVERIFIED = 'wp_status_unverified';
 
+    public const REASON_WP_SYNC_EXCLUDED = 'wp_sync_excluded';
+
     /**
      * @return array{eligible: bool, reason: string|null, wp_status: string|null}
      */
@@ -44,6 +47,12 @@ final class ArticleRewriteEligibility
         }
 
         $observed = strtolower(trim((string) ($link->observed_post_status ?? '')));
+
+        // WP Sync Exclusions win over any WP status: excluded posts are never Rewrite / Improve candidates.
+        if (app(WordPressSyncExclusionRegistry::class)->isArticleExcluded($article)) {
+            return ['eligible' => false, 'reason' => self::REASON_WP_SYNC_EXCLUDED, 'wp_status' => $observed !== '' ? $observed : null];
+        }
+
         if ($observed !== '') {
             if (ObservedWordPressPostStatus::isPublished($observed)) {
                 return ['eligible' => true, 'reason' => null, 'wp_status' => $observed];
@@ -111,6 +120,7 @@ final class ArticleRewriteEligibility
         return match ((string) ($evaluation['reason'] ?? '')) {
             self::REASON_WP_NOT_PUBLISHED => 'Bài trên WordPress đang ở trạng thái "'.$status.'" (không phải Publish) — không đủ điều kiện Viết lại/Cải thiện.',
             self::REASON_WP_STATUS_UNVERIFIED => 'Chưa xác minh được bài đang Publish trên WordPress — hãy "Kiểm tra lại trạng thái" trước khi đưa vào Viết lại/Cải thiện.',
+            self::REASON_WP_SYNC_EXCLUDED => 'Bài WordPress đang bị loại trừ đồng bộ trong WP Bridge Settings — không đủ điều kiện Viết lại/Cải thiện.',
             default => '',
         };
     }
@@ -123,6 +133,8 @@ final class ArticleRewriteEligibility
      */
     public static function applyCandidateFilter(mixed $query, string $articleAlias = 'articles'): void
     {
+        WordPressSyncExclusionRegistry::scopeNotExcluded($query, $articleAlias);
+
         if (! self::linksTableExists()) {
             return;
         }

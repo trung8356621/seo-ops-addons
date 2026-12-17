@@ -7,6 +7,7 @@ namespace Omnichannel\Addons\WordPress\Http\Controllers\Api;
 use Omnichannel\Addons\SearchFoundation\Services\SeoDatabaseConnectionService;
 use Omnichannel\Addons\SiteSync\Services\Inbound\SiteSyncInboundGateway;
 use Omnichannel\Addons\Seo\Support\SeoConnectionContext;
+use Omnichannel\Addons\WordPress\Services\SyncExclusion\WordPressSyncExclusionReconciler;
 use App\Http\Controllers\Controller;
 use App\Models\Site;
 use App\Support\RuntimeLogger;
@@ -114,6 +115,58 @@ class SeoWpBridgeController extends Controller
             'success' => $result['success'] ?? false,
             'synced' => $result['synced'] ?? [],
         ]);
+
+        return response()->json($result, ($result['success'] ?? false) ? 200 : 422);
+    }
+
+    /**
+     * POST /api/seo-wp-bridge/sync-exclusions — full WP Sync Exclusions rule set from WP Bridge Settings.
+     * Idempotent; the plugin retries until it gets success. Response lists preserved articles.
+     */
+    public function syncExclusions(Request $request, WordPressSyncExclusionReconciler $reconciler): JsonResponse
+    {
+        $token = trim((string) ($request->bearerToken() ?? $request->header('X-Seo-Read-Token', '')));
+        if ($token === '') {
+            return response()->json(['success' => false, 'message' => 'Thiếu Bearer token (SEO Read Token).'], 401);
+        }
+
+        $site = $this->resolveSiteByReadToken($token);
+        if ($site === null) {
+            return response()->json(['success' => false, 'message' => 'Token không hợp lệ hoặc site chưa cấu hình SEO.'], 401);
+        }
+
+        $this->databaseConnection->bootstrapBySiteId((int) $site->id);
+
+        $siteUrl = trim((string) $request->input('site_url', ''));
+        if ($siteUrl !== '' && ! $this->siteUrlMatchesSite($site, $siteUrl)) {
+            return response()->json([
+                'success' => false,
+                'message' => 'site_url không khớp domain đã đăng ký trên Laravel (kiểm tra www / không www).',
+            ], 403);
+        }
+
+        $request->validate([
+            'revision' => ['required', 'string', 'max:64'],
+            'category_ids' => ['present', 'array'],
+            'category_ids.*' => ['integer', 'min:1'],
+            'post_ids' => ['present', 'array'],
+            'post_ids.*' => ['integer', 'min:1'],
+            'exclusions' => ['present', 'array'],
+            'exclusions.*.wp_id' => ['required', 'integer', 'min:1'],
+            'exclusions.*.source' => ['sometimes', 'string', 'in:post,category,both'],
+            'exclusions.*.term_ids' => ['sometimes', 'array'],
+        ]);
+
+        try {
+            $result = $reconciler->apply($site, $request->only(['revision', 'category_ids', 'post_ids', 'exclusions']));
+        } catch (\Throwable $e) {
+            RuntimeLogger::warning('SeoWpBridge sync-exclusions failed', [
+                'site_id' => $site->id,
+                'error' => $e->getMessage(),
+            ]);
+
+            return response()->json(['success' => false, 'message' => 'Không áp dụng được loại trừ: '.mb_substr($e->getMessage(), 0, 300)], 500);
+        }
 
         return response()->json($result, ($result['success'] ?? false) ? 200 : 422);
     }

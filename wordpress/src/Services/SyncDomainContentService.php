@@ -5,6 +5,8 @@ declare(strict_types=1);
 namespace Omnichannel\Addons\WordPress\Services;
 
 use Omnichannel\Addons\WordPress\Support\WordPressIntakePolicy;
+use Omnichannel\Addons\WordPress\Services\SyncExclusion\WordPressSyncExclusionReconciler;
+use Omnichannel\Addons\WordPress\Services\SyncExclusion\WordPressSyncExclusionRegistry;
 
 use Omnichannel\Addons\Seo\Services\SeoAnalyzerService;
 use Omnichannel\Addons\Seo\Services\SeoArticleScoringQueueService;
@@ -64,6 +66,14 @@ class SyncDomainContentService
                 return [
                     'success' => false,
                     'message' => 'Bài chưa liên kết WordPress.',
+                ];
+            }
+
+            if (app(WordPressSyncExclusionRegistry::class)->isArticleExcluded($article)) {
+                return [
+                    'success' => false,
+                    'message' => WordPressSyncExcludedException::MESSAGE,
+                    'reason' => WordPressSyncExcludedException::ERROR_CODE,
                 ];
             }
 
@@ -244,6 +254,9 @@ class SyncDomainContentService
         }
 
         $preferred = ArticleContentClassification::fromSyncItem(['type' => $preferredType], $site);
+        if (! $preferred['wp_is_term'] && app(WordPressSyncExclusionRegistry::class)->isExcluded((int) $site->id, $wpId)) {
+            return ['success' => false, 'message' => WordPressSyncExcludedException::MESSAGE, 'reason' => WordPressSyncExcludedException::ERROR_CODE];
+        }
         $ref = $this->buildSyncRef(
             $wpId,
             $preferred['content_type'],
@@ -1132,6 +1145,13 @@ class SyncDomainContentService
                 continue;
             }
 
+            // WP Sync Exclusions: excluded posts never reach intake (lifecycle included).
+            if ($this->isExcludedPostItem($site, $item, $wpId)) {
+                $synced['skipped_sync_excluded'] = ($synced['skipped_sync_excluded'] ?? 0) + 1;
+
+                continue;
+            }
+
             $lifecycleAction = $this->resolveWordPressLifecycleAction($item);
             if ($lifecycleAction !== null) {
                 try {
@@ -1247,6 +1267,21 @@ class SyncDomainContentService
     }
 
     /**
+     * WP Sync Exclusions apply to WordPress posts only (term ids live in another id space).
+     *
+     * @param  array<string, mixed>  $item
+     */
+    private function isExcludedPostItem(Site $site, array $item, int $wpId): bool
+    {
+        $registry = app(WordPressSyncExclusionRegistry::class);
+        if (! $registry->isExcluded((int) $site->id, $wpId)) {
+            return false;
+        }
+
+        return ! ArticleContentClassification::fromSyncItem($item, $site)['wp_is_term'];
+    }
+
+    /**
      * @param  array<string, mixed>  $item
      */
     private function resolveWordPressLifecycleAction(array $item): ?string
@@ -1345,6 +1380,16 @@ class SyncDomainContentService
         $isTerm = $classification['wp_is_term'];
         $wpPostTypeForMeta = $classification['wp_post_type'];
         $publishedAt = $this->parsePublishedAt($item['published_at'] ?? null);
+
+        if (! $isTerm) {
+            if (app(WordPressSyncExclusionRegistry::class)->isExcluded((int) $site->id, $wpId)) {
+                $synced['skipped_sync_excluded'] = ($synced['skipped_sync_excluded'] ?? 0) + 1;
+
+                return;
+            }
+            // Re-import after an exclusion was removed: reuse the restored copy, never duplicate.
+            app(WordPressSyncExclusionReconciler::class)->restoreReleasedCopy((int) $site->id, $wpId);
+        }
 
         $existing = $this->findArticleByWpIdentity($site, $wpId, $isTerm);
 
