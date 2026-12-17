@@ -269,16 +269,25 @@ export default function useSeoIssueLocator({
             : (analysisResult?.messages ?? {});
         const locale = String(document?.documentElement?.lang ?? 'vi').startsWith('en') ? 'en' : 'vi';
         const failedItems = buildFailedViolationItems(violations, rules, messages, metrics, locale);
+        const liveDescriptionEl = typeof document !== 'undefined'
+            ? document.querySelector('#seo-google-preview-description')
+            : null;
+        const metaDescription = liveDescriptionEl
+            ? String(liveDescriptionEl.value ?? '')
+            : (seoMetaRef.current?.metaDescription ?? '');
 
         return buildGuidedReviewIssues({
             failedItems,
+            violations,
+            extractedLinks: analysisResult?.extracted_links ?? null,
             featuredImage,
             featuredLoaded: true,
             blocks: blocksRef.current ?? [],
             editorSections,
             blockById,
-            metaDescription: seoMetaRef.current?.metaDescription ?? '',
+            metaDescription,
             focusKeyword,
+            imageMetrics: metrics?.image_ratio ?? metrics?.imageRatio ?? null,
         });
     }, [blockById, blocksRef, editorSections, featuredImage, focusKeyword, scoringMessages, seoMetaRef, seoScoringRules]);
 
