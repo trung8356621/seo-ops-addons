@@ -22,7 +22,7 @@ final class ArticleEditorStickyHeaderHelpTest extends TestCase
     private function clientPath(string $relative): string
     {
         return dirname(__DIR__, 4)
-            .DIRECTORY_SEPARATOR.'omnichannel-client'
+            .DIRECTORY_SEPARATOR.'client'
             .DIRECTORY_SEPARATOR.str_replace('/', DIRECTORY_SEPARATOR, $relative);
     }
 
@@ -157,7 +157,7 @@ final class ArticleEditorStickyHeaderHelpTest extends TestCase
         self::assertStringNotContainsString('observeShortcutsBelowOutline', $headerActions);
         self::assertStringNotContainsString('data-seo-outline-shortcuts-host', $editor);
         self::assertStringContainsString('articleShortcutActionFromEvent', $shortcuts);
-        self::assertStringContainsString("return event.shiftKey ? 'sync' : 'save'", $shortcuts);
+        self::assertMatchesRegularExpression("/if \\(event\\.shiftKey\\) \\{\\s*return 'sync';\\s*\\}\\s*return 'save';/", $shortcuts);
     }
 
     public function test_save_status_dispatched_to_sticky_header(): void

@@ -48,15 +48,14 @@ final class TopicalMapReactAppContractTest extends TestCase
 
     public function test_root_vite_does_not_register_topical_map_entry(): void
     {
-        $clientVite = dirname(__DIR__, 5).'/omnichannel-client/vite.config.js';
+        $clientVite = dirname(__DIR__, 5).'/client/vite.config.js';
         if (! is_file($clientVite)) {
-            $clientVite = dirname(__DIR__, 4).'/../omnichannel-client/vite.config.js';
+            $clientVite = dirname(__DIR__, 4).'/../client/vite.config.js';
         }
         // Junction layout: addons → peer repo; client is sibling of omnichannel-addons.
         $candidates = [
-            dirname(__DIR__, 5).'/omnichannel-client/vite.config.js',
-            dirname(__DIR__, 4).'/omnichannel-client/vite.config.js',
-            'D:/work/omnichannel-client/vite.config.js',
+            dirname(__DIR__, 5).'/client/vite.config.js',
+            dirname(__DIR__, 4).'/../client/vite.config.js',
         ];
         $found = null;
         foreach ($candidates as $path) {

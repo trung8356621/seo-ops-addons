@@ -20,7 +20,7 @@ PHP 8.2+; runs inside `omnichannel-client` (no standalone app).
 ## Local setup
 
 The client requires this repo as a Composer path package and discovers addons from the `addons/` junction
-(`../omnichannel-addons`) or `OMNICHANNEL_ADDONS_PATH`.
+(`../addons`) or `OMNICHANNEL_ADDONS_PATH`.
 
 ## Tests
 

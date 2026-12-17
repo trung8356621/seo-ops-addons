@@ -11,8 +11,8 @@ declare(strict_types=1);
  */
 
 $candidates = [
-    dirname(__DIR__, 3).DIRECTORY_SEPARATOR.'omnichannel-client',
-    'D:'.DIRECTORY_SEPARATOR.'work'.DIRECTORY_SEPARATOR.'omnichannel-client',
+    dirname(__DIR__, 3).DIRECTORY_SEPARATOR.'client',
+    dirname(__DIR__, 3),
 ];
 $clientRoot = null;
 foreach ($candidates as $candidate) {

@@ -87,7 +87,7 @@ final class SeedingV2StructureContractTest extends TestCase
         $job = (string) file_get_contents($this->addonRoot().'/src/Jobs/CheckArticleForWebsiteShareJob.php');
         $listener = (string) file_get_contents($this->addonRoot().'/src/Listeners/ArticleIndexStatusChangedListener.php');
         $coreEvent = (string) file_get_contents(
-            dirname($this->addonRoot(), 2).'/omnichannel-client/app/Core/Event/ArticleIndexStatusChanged.php'
+            dirname($this->addonRoot(), 2).'/client/app/Core/Event/ArticleIndexStatusChanged.php'
         );
 
         self::assertStringContainsString('DELAY_MINUTES = 10', $service);

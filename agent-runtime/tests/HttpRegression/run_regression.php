@@ -11,8 +11,11 @@
 
 declare(strict_types=1);
 
-require_once 'D:/work/omnichannel-client/vendor/autoload.php';
-$app = require_once 'D:/work/omnichannel-client/bootstrap/app.php';
+$clientRoot = is_file(dirname(__DIR__, 4).DIRECTORY_SEPARATOR.'artisan')
+    ? dirname(__DIR__, 4)
+    : dirname(__DIR__, 4).DIRECTORY_SEPARATOR.'client';
+require_once $clientRoot.'/vendor/autoload.php';
+$app = require_once $clientRoot.'/bootstrap/app.php';
 $kernel = $app->make(Illuminate\Contracts\Console\Kernel::class);
 $kernel->bootstrap();
 

@@ -1,5 +1,5 @@
 // Local draft recovery vs newer AI/system body (Article 4239, 2026-12-01).
-// Run from omnichannel-client: node --test ../omnichannel-addons/content/resources/js/__tests__/bootstrapDraftRecoveryNewerServer.test.mjs
+// Run from omnichannel-client: node --test ../addons/content/resources/js/__tests__/bootstrapDraftRecoveryNewerServer.test.mjs
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdtempSync, rmSync } from 'node:fs';
@@ -10,7 +10,7 @@ import { createRequire } from 'node:module';
 
 const here = dirname(fileURLToPath(import.meta.url));
 const addonsRoot = resolve(here, '../../../..');
-const clientRoot = resolve(addonsRoot, '../omnichannel-client');
+const clientRoot = resolve(addonsRoot, '../client');
 const esbuild = createRequire(join(clientRoot, 'package.json'))('esbuild');
 
 // Bundle the real module (resolving Vite aliases) so the test exercises production code.

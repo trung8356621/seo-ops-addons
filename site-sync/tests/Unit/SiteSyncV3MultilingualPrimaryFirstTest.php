@@ -114,10 +114,6 @@ final class SiteSyncV3MultilingualPrimaryFirstTest extends TestCase
     {
         $wpProvider = dirname(__DIR__, 4).'/wp-seo-ai/includes/class-site-sync-v3-provider.php';
         if (! is_file($wpProvider)) {
-            // Workspace may not mount wp-seo-ai beside addons — skip cross-repo path.
-            $wpProvider = 'D:/work/wp-seo-ai/includes/class-site-sync-v3-provider.php';
-        }
-        if (! is_file($wpProvider)) {
             self::markTestSkipped('wp-seo-ai provider not on disk');
         }
         $src = (string) file_get_contents($wpProvider);

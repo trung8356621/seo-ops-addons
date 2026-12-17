@@ -124,9 +124,6 @@ final class SiteSyncV3LanguageScopePropagationTest extends TestCase
     {
         $wpProvider = dirname(__DIR__, 4).'/wp-seo-ai/includes/class-site-sync-v3-provider.php';
         if (! is_file($wpProvider)) {
-            $wpProvider = 'D:/work/wp-seo-ai/includes/class-site-sync-v3-provider.php';
-        }
-        if (! is_file($wpProvider)) {
             self::markTestSkipped('wp-seo-ai provider not on disk');
         }
         $provider = (string) file_get_contents($wpProvider);

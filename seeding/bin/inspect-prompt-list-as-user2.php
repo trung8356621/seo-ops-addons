@@ -2,7 +2,9 @@
 
 declare(strict_types=1);
 
-$clientRoot = 'D:'.DIRECTORY_SEPARATOR.'work'.DIRECTORY_SEPARATOR.'omnichannel-client';
+$clientRoot = is_file(dirname(__DIR__, 3).DIRECTORY_SEPARATOR.'artisan')
+    ? dirname(__DIR__, 3)
+    : dirname(__DIR__, 3).DIRECTORY_SEPARATOR.'client';
 require $clientRoot.'/vendor/autoload.php';
 $app = require $clientRoot.'/bootstrap/app.php';
 $app->make(Illuminate\Contracts\Console\Kernel::class)->bootstrap();

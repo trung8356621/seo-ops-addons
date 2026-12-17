@@ -133,7 +133,7 @@ final class SitePrimaryLanguageServiceTest extends TestCase
     {
         $candidates = [
             dirname(ProjectRoot::addonsPath(), 2).DIRECTORY_SEPARATOR.'wp-seo-ai'.DIRECTORY_SEPARATOR.'includes'.DIRECTORY_SEPARATOR.'class-seo-plugin-resolver.php',
-            'D:'.DIRECTORY_SEPARATOR.'work'.DIRECTORY_SEPARATOR.'wp-seo-ai'.DIRECTORY_SEPARATOR.'includes'.DIRECTORY_SEPARATOR.'class-seo-plugin-resolver.php',
+            dirname(ProjectRoot::path()).DIRECTORY_SEPARATOR.'wp-seo-ai'.DIRECTORY_SEPARATOR.'includes'.DIRECTORY_SEPARATOR.'class-seo-plugin-resolver.php',
         ];
         $plugin = '';
         foreach ($candidates as $path) {

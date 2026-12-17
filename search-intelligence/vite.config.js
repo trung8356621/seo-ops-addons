@@ -15,8 +15,8 @@ const __dirname = path.dirname(fileURLToPath(import.meta.url));
 function resolveClientPublic() {
     const candidates = [
         path.resolve(__dirname, '../../public'),
-        path.resolve(__dirname, '../../omnichannel-client/public'),
-        path.resolve(__dirname, '../../../omnichannel-client/public'),
+        path.resolve(__dirname, '../../client/public'),
+        path.resolve(__dirname, '../../../client/public'),
     ];
 
     for (const candidate of candidates) {

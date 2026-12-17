@@ -15,9 +15,9 @@ final class CanonicalApiConnectionOwnershipTest extends TestCase
 {
     public function test_ownership_registry_lists_ai_config_on_core(): void
     {
-        $path = dirname(__DIR__, 3).'/../omnichannel-client/config/database_table_ownership.php';
+        $path = dirname(__DIR__, 3).'/../client/config/database_table_ownership.php';
         if (! is_file($path)) {
-            $path = 'D:/work/omnichannel-client/config/database_table_ownership.php';
+            $path = dirname(__DIR__, 4).'/client/config/database_table_ownership.php';
         }
         $this->assertFileExists($path);
         /** @var array<string, mixed> $own */

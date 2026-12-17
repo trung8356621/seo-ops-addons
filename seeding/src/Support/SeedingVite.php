@@ -147,7 +147,7 @@ final class SeedingVite
 
     /**
      * Vite may emit junction-relative keys on Windows, e.g.
-     * `../../omnichannel-client/addons/seeding/resources/js/seeding-workspace.jsx`
+     * `../../client/addons/seeding/resources/js/seeding-workspace.jsx`
      * instead of `resources/js/seeding-workspace.jsx`.
      *
      * @param  array<string, mixed>  $manifest

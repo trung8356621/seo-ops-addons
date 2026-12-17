@@ -105,7 +105,7 @@ final class ExternalAgentCtaContractTest extends TestCase
     {
         $write = (string) file_get_contents(ProjectRoot::addonsPath().'/content-projects/src/Services/ExternalAgent/ExternalAgentResultWriteService.php');
         $svc = (string) file_get_contents(ProjectRoot::addonsPath().'/content-projects/src/Services/ExternalAgent/ExternalAgentSpecializedFeatureService.php');
-        $mcp = (string) file_get_contents(ProjectRoot::addonsPath().'/../omnichannel-client/app/Api/ExternalAgent/ExternalAgentMcpController.php');
+        $mcp = (string) file_get_contents(ProjectRoot::addonsPath().'/../client/app/Api/ExternalAgent/ExternalAgentMcpController.php');
 
         // verify (409 / 422) happens before the Article is created / the body is written.
         self::assertLessThan(strpos($write, '// 5. Create new SeoArticle only after all validations pass'), strpos($write, '->verifyCtaPlan('));

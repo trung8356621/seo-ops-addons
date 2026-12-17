@@ -22,8 +22,7 @@ use Omnichannel\Addons\Seeding\System\SeedingCommentGenerateCapabilityHandler;
 
 $candidates = [
     dirname(__DIR__, 3),
-    dirname(__DIR__, 3).DIRECTORY_SEPARATOR.'omnichannel-client',
-    'D:'.DIRECTORY_SEPARATOR.'work'.DIRECTORY_SEPARATOR.'omnichannel-client',
+    dirname(__DIR__, 3).DIRECTORY_SEPARATOR.'client',
 ];
 
 $clientRoot = null;

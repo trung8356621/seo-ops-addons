@@ -164,9 +164,8 @@ final class KeywordRelationshipTopicalMapClosureContractTest extends TestCase
         self::assertStringNotContainsString('@vite', $bladeSrc);
 
         $candidates = [
-            dirname(__DIR__, 5).'/omnichannel-client/vite.config.js',
-            dirname(__DIR__, 4).'/omnichannel-client/vite.config.js',
-            'D:/work/omnichannel-client/vite.config.js',
+            dirname(__DIR__, 5).'/client/vite.config.js',
+            dirname(__DIR__, 4).'/../client/vite.config.js',
         ];
         $found = null;
         foreach ($candidates as $path) {

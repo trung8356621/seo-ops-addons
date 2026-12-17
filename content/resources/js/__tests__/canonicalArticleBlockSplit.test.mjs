@@ -16,8 +16,8 @@ function requireFromClient() {
         if (fs.existsSync(path.join(dir, 'node_modules', '@tiptap', 'pm')) && fs.existsSync(pkg)) {
             return createRequire(pkg);
         }
-        const siblingPkg = path.join(dir, 'omnichannel-client', 'package.json');
-        if (fs.existsSync(path.join(dir, 'omnichannel-client', 'node_modules', '@tiptap', 'pm'))) {
+        const siblingPkg = path.join(dir, 'client', 'package.json');
+        if (fs.existsSync(path.join(dir, 'client', 'node_modules', '@tiptap', 'pm'))) {
             return createRequire(siblingPkg);
         }
         dir = path.dirname(dir);

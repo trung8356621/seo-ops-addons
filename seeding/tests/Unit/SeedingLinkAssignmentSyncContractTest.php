@@ -151,7 +151,7 @@ final class SeedingLinkAssignmentSyncContractTest extends TestCase
         }
 
         try {
-            $app = require dirname(__DIR__, 4).'/omnichannel-client/bootstrap/app.php';
+            $app = require dirname(__DIR__, 4).'/client/bootstrap/app.php';
             if (! $app instanceof \Illuminate\Foundation\Application) {
                 self::markTestSkipped('Could not boot omnichannel-client');
             }

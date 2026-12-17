@@ -15,7 +15,7 @@ use Omnichannel\Addons\AiPrompt\Services\CanonicalAiTextExecutionService;
 use Omnichannel\Addons\AiPrompt\Support\AiExecutionProfile;
 use Omnichannel\Addons\AiPrompt\Support\AiLatencyDiag;
 
-$roots = [dirname(__DIR__, 3), 'D:'.DIRECTORY_SEPARATOR.'work'.DIRECTORY_SEPARATOR.'omnichannel-client'];
+$roots = [dirname(__DIR__, 3), dirname(__DIR__, 3).DIRECTORY_SEPARATOR.'client'];
 $clientRoot = null;
 foreach ($roots as $root) {
     if (is_file($root.'/vendor/autoload.php')) {

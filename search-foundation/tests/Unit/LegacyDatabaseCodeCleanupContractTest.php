@@ -80,7 +80,7 @@ final class LegacyDatabaseCodeCleanupContractTest extends TestCase
     {
         self::assertDirectoryDoesNotExist(dirname(__DIR__, 3).'/seeding/database/legacy-experimental');
 
-        $clientOwnership = dirname(__DIR__, 3).'/../omnichannel-client/config/addon_migration_ownership.php';
+        $clientOwnership = dirname(__DIR__, 3).'/../client/config/addon_migration_ownership.php';
         if (! is_file($clientOwnership)) {
             return;
         }

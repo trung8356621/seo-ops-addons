@@ -122,9 +122,9 @@ final class ArticleRequiredDataHealthApplicabilityTest extends TestCase
 
     public function test_acceptance_script_tracks_and_cleans_fixtures(): void
     {
-        $path = dirname(__DIR__, 3).'/../omnichannel-client/_v3_acceptance_site2.php';
+        $path = dirname(__DIR__, 3).'/../client/_v3_acceptance_site2.php';
         if (! is_file($path)) {
-            $path = 'D:/work/omnichannel-client/_v3_acceptance_site2.php';
+            $path = dirname(__DIR__, 4).'/client/_v3_acceptance_site2.php';
         }
         self::assertFileExists($path);
         $src = (string) file_get_contents($path);

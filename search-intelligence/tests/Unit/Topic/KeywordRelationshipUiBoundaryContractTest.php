@@ -68,9 +68,8 @@ final class KeywordRelationshipUiBoundaryContractTest extends TestCase
     public function test_client_vite_does_not_register_relationship_entry(): void
     {
         $candidates = [
-            dirname(__DIR__, 5).'/omnichannel-client/vite.config.js',
-            dirname(__DIR__, 4).'/../omnichannel-client/vite.config.js',
-            'D:/work/omnichannel-client/vite.config.js',
+            dirname(__DIR__, 5).'/client/vite.config.js',
+            dirname(__DIR__, 4).'/../client/vite.config.js',
         ];
         $vite = null;
         foreach ($candidates as $path) {
