@@ -197,7 +197,7 @@ class EditGscApiConnection extends ResourcePage implements HasForms
                 return;
             }
 
-            $syncResult = $this->gscSync->syncSiteWithDetails($siteId, (int) auth()->id());
+            $syncResult = app(\Omnichannel\Addons\SearchIntelligence\Services\GscCanonicalSyncService::class)->syncSnapshotAndCurrentMonth($siteId, (int) auth()->id());
             if (! $syncResult['ok']) {
                 Notification::make()
                     ->title(__('seo-content-ai::filament.api_connections.gsc_saved'))
@@ -322,7 +322,7 @@ class EditGscApiConnection extends ResourcePage implements HasForms
             return;
         }
 
-        $result = $this->gscSync->syncSiteWithDetails($siteId, (int) auth()->id());
+        $result = app(\Omnichannel\Addons\SearchIntelligence\Services\GscCanonicalSyncService::class)->syncSnapshotAndCurrentMonth($siteId, (int) auth()->id());
         if ($this->gscBulkSyncResult !== null && is_array($this->gscBulkSyncResult['rows'] ?? null)) {
             foreach ($this->gscBulkSyncResult['rows'] as $index => $row) {
                 if ((int) ($row['site_id'] ?? 0) !== $siteId) {
@@ -390,7 +390,7 @@ class EditGscApiConnection extends ResourcePage implements HasForms
             return;
         }
 
-        $synced = $this->gscSync->syncSiteWithDetails($siteId, (int) auth()->id());
+        $synced = app(\Omnichannel\Addons\SearchIntelligence\Services\GscCanonicalSyncService::class)->syncSnapshotAndCurrentMonth($siteId, (int) auth()->id());
         Notification::make()
             ->title($synced['ok']
                 ? __('seo-content-ai::filament.api_connections.gsc_sync_success')

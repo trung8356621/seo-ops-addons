@@ -177,8 +177,14 @@ final class SiteFoundationService
             : null;
         $industry = $this->industryStatus($siteId);
         $industryReadyForStrategy = (bool) ($industry['step0_ready'] ?? $industry['can_start_strategy'] ?? false);
+        $clusterDirectionReady = (bool) ($industry['cluster_direction_ready'] ?? false);
         if (! $industryReadyForStrategy && ! $orientationConfirmed) {
             $reasons[] = 'industry_context_required';
+        } elseif (! $clusterDirectionReady && ! $orientationConfirmed) {
+            if (! ($industry['website_direction_confirmed'] ?? false)) {
+                $reasons[] = 'website_direction_required';
+            }
+            $reasons[] = 'cluster_website_direction_required';
         }
 
         // Legacy runs stay attached for history but are not current Step 2 execution.
@@ -222,6 +228,12 @@ final class SiteFoundationService
                 'audit_strategy_version' => $auditVersion,
                 'draft' => $orientationDraft,
                 'can_start_orientations' => (bool) ($industry['can_start_strategy'] ?? false),
+                'cluster_direction_ready' => $clusterDirectionReady,
+                'website_direction_confirmed' => (bool) ($industry['website_direction_confirmed'] ?? false),
+                'direction_status' => $industry['direction_status'] ?? 'pending',
+                'criteria_status' => $industry['criteria_status'] ?? 'pending',
+                'cluster_direction_pending_sites' => $industry['cluster_direction_pending_sites'] ?? [],
+                'blocked_reason' => (bool) ($industry['can_start_strategy'] ?? false) ? null : (($industry['reasons'][0] ?? null) ?: ($industryReadyForStrategy ? 'cluster_website_direction_required' : 'industry_context_required')),
                 'skill_catalog' => $industry['skill_catalog'] ?? null,
                 // Legacy attached run must not block starting a new audit after orientation confirm.
                 'can_start_keyword_audit' => $orientationConfirmed && ($auditVersion === null || $auditVersion === $confirmedVersion),
@@ -2347,6 +2359,20 @@ final class SiteFoundationService
             })(),
             'skill_node_reasons' => $this->normalizeNodeReasons($raw['skill_node_reasons'] ?? null),
         ];
+        $confirmedWebsiteStrategy = is_array($industryPayload['confirmed_website_strategy'] ?? null)
+            ? $industryPayload['confirmed_website_strategy']
+            : null;
+        $clusterRefs = array_values(array_map(static fn (array $item): array => [
+            'site_id' => (int) ($item['site_id'] ?? 0),
+            'domain' => $item['domain'] ?? null,
+            'confirmed_at' => $item['confirmed_at'] ?? null,
+        ], array_filter((array) ($industryPayload['cluster_website_directions'] ?? []), 'is_array')));
+        $websiteStrategySnapshot = $confirmedWebsiteStrategy !== null ? [
+            'direction' => $confirmedWebsiteStrategy['direction'] ?? null,
+            'criteria' => $confirmedWebsiteStrategy['criteria'] ?? null,
+            'confirmed_at' => $confirmedWebsiteStrategy['confirmed_at'] ?? null,
+            'cluster_sites' => $clusterRefs,
+        ] : null;
         $saved = $this->strategies->saveDraft($siteId, [
             'body' => $body,
             'change_note' => 'Step 1 — xác nhận định hướng phát triển (two-stage)',
@@ -2355,6 +2381,7 @@ final class SiteFoundationService
                 'actor_id' => $actorId,
                 'industry_context_key' => $body['industry_context_key'] !== '' ? $body['industry_context_key'] : null,
                 'industry_core_revision_id' => $body['industry_core_revision_id'],
+                'website_strategy_snapshot' => $websiteStrategySnapshot,
                 'catalog_revision' => (static function () use ($body, $siteId): ?int {
                     $key = (string) ($body['industry_context_key'] ?? '');
                     if ($key === '') {

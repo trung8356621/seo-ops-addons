@@ -17,6 +17,7 @@ final class ContentProjectsServiceProvider extends ServiceProvider
 
     public function register(): void
     {
+        $this->app->singleton(\Omnichannel\Addons\ContentProjects\Services\Planning\PlanningGscService::class);
         $this->registerCapabilities();
         $this->registerWorkspaceCleanup();
         $this->registerLegacyAliases();

@@ -280,7 +280,17 @@ class SeoProjectResource extends SeoPanelResource
                 ->isActiveWhen(fn (): bool => SeoPanelRoutes::isProjectsCreateNav());
         }
 
-        if (\Omnichannel\Addons\ContentProjects\Filament\Pages\ContentProjectSeoAuditPlanner::canAccess()) {
+        $hidePlanner = false;
+        $hideIdeas = false;
+        try {
+            $hidePlanner = \Omnichannel\Addons\ContentProjects\Services\Planning\PlanningLegacyModules::hideProjectPlanner();
+            $hideIdeas = \Omnichannel\Addons\ContentProjects\Services\Planning\PlanningLegacyModules::hideIdeaManager();
+        } catch (\Throwable $e) {
+            \Illuminate\Support\Facades\Log::warning('planning.legacy_nav.projects_failed', ['error' => $e->getMessage()]);
+        }
+
+        if (\Omnichannel\Addons\ContentProjects\Filament\Pages\ContentProjectSeoAuditPlanner::canAccess()
+            && ! $hidePlanner) {
             $children[] = \Filament\Navigation\NavigationItem::make(
                 \Omnichannel\Addons\ContentProjects\Filament\Pages\ContentProjectSeoAuditPlanner::getNavigationLabel()
             )
@@ -290,7 +300,8 @@ class SeoProjectResource extends SeoPanelResource
                 ->isActiveWhen(fn (): bool => SeoPanelRoutes::isProjectPlannerNav() && ! SeoPanelRoutes::isIdeaManagerNav());
         }
 
-        if (\Omnichannel\Addons\ContentProjects\Filament\Pages\ContentProjectIdeaManager::canAccess()) {
+        if (\Omnichannel\Addons\ContentProjects\Filament\Pages\ContentProjectIdeaManager::canAccess()
+            && ! $hideIdeas) {
             $children[] = \Filament\Navigation\NavigationItem::make(
                 \Omnichannel\Addons\ContentProjects\Filament\Pages\ContentProjectIdeaManager::getNavigationLabel()
             )

@@ -122,6 +122,21 @@
                     window.addEventListener('article-editor:network-status', (event) => {
                         applyNetwork(event.detail || {});
                     });
+
+                    window.__seoReviewToolbarApi = {
+                        canGuidedApprove: () => Array.isArray(this.reviewActions)
+                            && this.reviewActions.some((action) => action && action.type === 'approve'),
+                        getState: () => ({
+                            reviewStatus: this.reviewStatus,
+                            reviewActions: Array.isArray(this.reviewActions) ? this.reviewActions : [],
+                            reviewLatest: this.reviewLatest ?? null,
+                            reviewHistory: Array.isArray(this.reviewHistory) ? this.reviewHistory : [],
+                            reviewLoading: Boolean(this.reviewLoading),
+                            reviewEndpoint: this.reviewEndpoint ?? '',
+                            reviewGenericError: this.reviewGenericError ?? '',
+                        }),
+                        submitApprove: (note) => this.submitReviewAction('approve', note),
+                    };
                 },
 
                 canMutateDocument() {
@@ -295,14 +310,17 @@
 
                 submitReviewAction(actionType, note) {
                     if (this.reviewLoading || ! actionType) {
-                        return;
+                        return Promise.resolve({ ok: false, message: '' });
                     }
 
                     const trimmedNote = typeof note === 'string' ? note.trim() : null;
 
                     this.reviewLoading = true;
+                    window.dispatchEvent(new CustomEvent('seo-review-state-changed', {
+                        detail: window.__seoReviewToolbarApi?.getState?.() ?? {},
+                    }));
 
-                    fetch(this.reviewEndpoint, {
+                    return fetch(this.reviewEndpoint, {
                         method: 'POST',
                         credentials: 'same-origin',
                         headers: {
@@ -325,9 +343,10 @@
                             }
 
                             if (! response.ok || ! payload || payload.success === false) {
-                                this.notifyReview(payload?.message || this.reviewGenericError, 'danger');
+                                const errMsg = payload?.message || this.reviewGenericError;
+                                this.notifyReview(errMsg, 'danger');
 
-                                return;
+                                return { ok: false, message: errMsg, payload };
                             }
 
                             this.reviewStatus = payload.data.review_status;
@@ -347,12 +366,19 @@
                             if (this.$wire && typeof this.$wire.$refresh === 'function') {
                                 this.$wire.$refresh();
                             }
+
+                            return { ok: true, payload };
                         })
                         .catch(() => {
                             this.notifyReview(this.reviewGenericError, 'danger');
+
+                            return { ok: false, message: this.reviewGenericError };
                         })
                         .finally(() => {
                             this.reviewLoading = false;
+                            window.dispatchEvent(new CustomEvent('seo-review-state-changed', {
+                                detail: window.__seoReviewToolbarApi?.getState?.() ?? {},
+                            }));
                         });
                 },
             };
@@ -463,95 +489,23 @@
         @endif
 
         <div class="seo-editor-review-cluster" data-seo-page-action="review">
-            {{-- Unified status + action dropdown (canonical review_status / available_actions). --}}
+            {{-- Read-only status badge; guided approve runs after Save success for authorized reviewers. --}}
             <template x-if="reviewShowsStatusBadge()">
                 <div
-                    class="seo-editor-preview-split seo-editor-review-status-split"
-                    x-bind:class="{
-                        'is-open': reviewMenuOpen,
-                        'is-disabled': reviewLoading,
-                        'is-readonly': ! reviewHasActions(),
-                        'is-pending-cta': reviewIsPendingCta(),
-                    }"
+                    class="seo-editor-preview-split seo-editor-review-status-split is-readonly"
                     x-bind:data-status="reviewStatus"
                     data-seo-page-action="review-badge"
                 >
-                    <button
-                        type="button"
-                        class="seo-editor-toolbar-btn seo-editor-toolbar-btn--labeled seo-editor-preview-split__main seo-editor-review-status-btn"
-                        x-bind:class="{ 'seo-editor-toolbar-btn--review-cta': reviewIsPendingCta() }"
-                        x-bind:disabled="reviewLoading"
+                    <span
+                        class="seo-editor-toolbar-btn seo-editor-toolbar-btn--labeled seo-editor-review-status-btn"
                         x-bind:title="reviewLatestTooltip() || reviewBadgeLabelText()"
                         x-bind:aria-label="reviewBadgeLabelText()"
-                        x-bind:aria-expanded="reviewMenuOpen"
-                        x-on:click.stop="
-                            if (! reviewHasActions() || reviewLoading) { return; }
-                            reviewMenuOpen = ! reviewMenuOpen;
-                            moreOpen = false;
-                            previewOpen = false;
-                        "
-                        data-seo-page-action="review-cta"
                     >
-                        <span class="seo-editor-toolbar-btn__inner" x-show="! reviewLoading">
+                        <span class="seo-editor-toolbar-btn__inner">
                             <span class="seo-editor-review-status-dot" aria-hidden="true"></span>
                             <span class="seo-editor-toolbar-btn__label" x-text="reviewBadgeLabelText()"></span>
                         </span>
-                        <span class="seo-editor-toolbar-btn__spinner" x-show="reviewLoading" aria-hidden="true"></span>
-                    </button>
-                    <button
-                        type="button"
-                        class="seo-editor-toolbar-btn seo-editor-preview-split__chevron"
-                        x-bind:class="{ 'seo-editor-toolbar-btn--review-cta': reviewIsPendingCta() }"
-                        x-bind:disabled="reviewLoading || ! reviewHasActions()"
-                        x-bind:aria-expanded="reviewMenuOpen"
-                        x-on:click.stop="
-                            if (! reviewHasActions() || reviewLoading) { return; }
-                            reviewMenuOpen = ! reviewMenuOpen;
-                            moreOpen = false;
-                            previewOpen = false;
-                        "
-                        x-bind:aria-label="reviewBadgeLabelText()"
-                        x-bind:title="reviewBadgeLabelText()"
-                        data-seo-page-action="review-toggle"
-                    >
-                        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 20 20" fill="currentColor" aria-hidden="true">
-                            <path fill-rule="evenodd" d="M5.23 7.21a.75.75 0 0 1 1.06.02L10 10.94l3.71-3.71a.75.75 0 1 1 1.06 1.06l-4.24 4.24a.75.75 0 0 1-1.06 0L5.21 8.29a.75.75 0 0 1 .02-1.08Z" clip-rule="evenodd" />
-                        </svg>
-                    </button>
-                    <div
-                        class="seo-editor-preview-split__menu"
-                        x-show="reviewMenuOpen && reviewHasActions()"
-                        x-cloak
-                        role="menu"
-                    >
-                        <template x-for="action in reviewActions" x-bind:key="action.type">
-                            <div class="seo-editor-review-action-group">
-                                <button
-                                    type="button"
-                                    role="menuitem"
-                                    class="seo-editor-menu-item"
-                                    x-on:click="reviewMenuOpen = false; submitReviewAction(action.type, null)"
-                                >
-                                    <svg xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24" stroke-width="1.5" stroke="currentColor" aria-hidden="true">
-                                        <path stroke-linecap="round" stroke-linejoin="round" d="M9 12.75 11.25 15 15 9.75M21 12a9 9 0 1 1-18 0 9 9 0 0 1 18 0Z" />
-                                    </svg>
-                                    <span x-text="action.label || action.quick_label"></span>
-                                </button>
-                                <button
-                                    type="button"
-                                    role="menuitem"
-                                    class="seo-editor-menu-item"
-                                    x-show="action.note_label"
-                                    x-on:click="reviewMenuOpen = false; openReviewModal(action)"
-                                >
-                                    <svg xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24" stroke-width="1.5" stroke="currentColor" aria-hidden="true">
-                                        <path stroke-linecap="round" stroke-linejoin="round" d="M16.862 4.487 18.549 2.8a2.121 2.121 0 0 1 3 3l-1.687 1.688m-3-3L6.75 15.7l-.375 3.375 3.375-.375L18.862 7.487m-3-3 3 3M6.75 19.5H4.5a2.25 2.25 0 0 1-2.25-2.25v-11A2.25 2.25 0 0 1 4.5 4h5.25" />
-                                    </svg>
-                                    <span x-text="action.note_label"></span>
-                                </button>
-                            </div>
-                        </template>
-                    </div>
+                    </span>
                 </div>
             </template>
         </div>

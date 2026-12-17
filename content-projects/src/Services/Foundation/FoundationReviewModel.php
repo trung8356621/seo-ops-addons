@@ -34,7 +34,7 @@ final class FoundationReviewModel
     /** Historical filters kept for old runs (read only; never decidable). */
     public const LEGACY = ['keep', 'new_topic', 'tags', 'directions'];
 
-    public const DOUBT_ACTIONS = ['keep', 'assign', 'quarantine', 'reopen'];
+    public const DOUBT_ACTIONS = ['keep', 'assign', 'quarantine', 'reopen', 'case_study'];
 
     /** Ledger states a Keyword result is read from (queued/retrieved = not evaluated yet; stale/failed = invalid). */
     private const RESULT_STATES = ['evaluated', 'proposed', 'approved', 'rejected', 'applied'];
@@ -495,7 +495,7 @@ final class FoundationReviewModel
     public function resolveDoubt(int $siteId, string $runRef, array $ledgerIds, string $action, ?string $nodeId, array $tagIds, int $actorId): array
     {
         if (! in_array($action, self::DOUBT_ACTIONS, true)) {
-            throw new InvalidArgumentException('DOUBT_ACTION_INVALID: keep | assign | quarantine | reopen.');
+            throw new InvalidArgumentException('DOUBT_ACTION_INVALID: keep | assign | quarantine | reopen | case_study.');
         }
         $ledgerIds = array_values(array_unique(array_filter(array_map('intval', $ledgerIds), static fn (int $v): bool => $v > 0)));
         if ($ledgerIds === []) {
@@ -511,87 +511,127 @@ final class FoundationReviewModel
             $assign = $this->validateAssignment($siteId, $nodeId, $tagIds);
         }
         $db = DB::connection(self::C);
-        $rows = $db->table('seo_foundation_ledger')->where('run_ref', $runRef)->where('site_id', $siteId)->whereIn('id', $ledgerIds)->get(['id', 'keyword_id', 'state', 'decision', 'proposal', 'result']);
         $changed = 0;
         $skipped = [];
-        foreach ($rows as $r) {
-            $p = json_decode((string) $r->proposal, true) ?: [];
-            if (! is_array($p['doubt'] ?? null)) {
-                $skipped[] = ['ledger_id' => (int) $r->id, 'reason' => 'not_doubt'];
+        $matchedIds = [];
+        $keywordIds = [];
+        $db->transaction(function () use ($db, $siteId, $runRef, $ledgerIds, $action, $assign, $actorId, &$changed, &$skipped, &$matchedIds, &$keywordIds): void {
+            $rows = $db->table('seo_foundation_ledger')->where('run_ref', $runRef)->where('site_id', $siteId)->whereIn('id', $ledgerIds)->lockForUpdate()->get(['id', 'keyword_id', 'state', 'decision', 'proposal', 'result']);
+            foreach ($rows as $r) {
+                $matchedIds[] = (int) $r->id;
+                $p = json_decode((string) $r->proposal, true) ?: [];
+                if (! is_array($p['doubt'] ?? null)) {
+                    $skipped[] = ['ledger_id' => (int) $r->id, 'reason' => 'not_doubt'];
 
-                continue;
-            }
-            if (! in_array((string) $r->state, ['evaluated', 'proposed', 'approved', 'rejected'], true)) {
-                $skipped[] = ['ledger_id' => (int) $r->id, 'reason' => 'state_'.$r->state];
-
-                continue;
-            }
-            $orig = is_array($p['doubt']['original'] ?? null) ? $p['doubt']['original'] : [
-                'state' => (string) $r->state,
-                'decision' => $r->decision !== null ? (string) $r->decision : 'keep',
-                'range_tag_ids' => $p['range_tag_ids'] ?? null,
-            ];
-            // Start from the Agent output.
-            $p['decision'] = $orig['decision'];
-            if ($orig['range_tag_ids'] !== null) {
-                $p['range_tag_ids'] = $orig['range_tag_ids'];
-            } else {
-                unset($p['range_tag_ids']);
-            }
-            $state = (string) $orig['state'];
-            $decision = (string) $orig['decision'];
-            unset($p['doubt']['resolution']);
-            $nowAt = now()->toIso8601String();
-            if ($action === 'reopen') {
-                unset($p['doubt']['original'], $p['decision_source']);
-            } else {
-                $p['doubt']['original'] = $orig;
-                $p['decision_source'] = 'owner';
-                $resolution = ['action' => $action, 'by' => $actorId, 'at' => $nowAt];
-                if ($action === 'assign') {
-                    $resolution['skill_node_id'] = $assign['node_id'];
-                    $resolution['tag_ids'] = $assign['tag_ids'];
-                    if ($assign['tag_ids'] !== []) {
-                        $p['range_tag_ids'] = $assign['tag_ids'];
-                    }
-                } elseif ($action === 'quarantine') {
-                    $p['decision'] = 'quarantine';
-                    unset($p['range_tag_ids']);
-                    $decision = 'quarantine';
-                    $state = 'approved'; // the Manager's own decision: no second approval
+                    continue;
                 }
-                $p['doubt']['resolution'] = $resolution;
+                if (! in_array((string) $r->state, ['evaluated', 'proposed', 'approved', 'rejected'], true)) {
+                    $skipped[] = ['ledger_id' => (int) $r->id, 'reason' => 'state_'.$r->state];
+
+                    continue;
+                }
+                $orig = is_array($p['doubt']['original'] ?? null) ? $p['doubt']['original'] : [
+                    'state' => (string) $r->state,
+                    'decision' => $r->decision !== null ? (string) $r->decision : 'keep',
+                    'range_tag_ids' => $p['range_tag_ids'] ?? null,
+                ];
+                // Start from the Agent output.
+                $p['decision'] = $orig['decision'];
+                if ($orig['range_tag_ids'] !== null) {
+                    $p['range_tag_ids'] = $orig['range_tag_ids'];
+                } else {
+                    unset($p['range_tag_ids']);
+                }
+                $state = (string) $orig['state'];
+                $decision = (string) $orig['decision'];
+                unset($p['doubt']['resolution']);
+                $nowAt = now()->toIso8601String();
+                if ($action === 'reopen') {
+                    unset($p['doubt']['original'], $p['decision_source']);
+                } elseif ($action === 'case_study') {
+                    $kid = (int) $r->keyword_id;
+                    $phrase = (string) ($db->table('keywords')->where('id', $kid)->value('phrase') ?? '');
+                    $det = (new FoundationCaseStudyDetector())->detect($phrase, [], $p['group_ref'] ?? null);
+                    $csBase = $det !== null ? [
+                        'tag' => 'CASE_STUDY',
+                        'candidate_type' => $det['candidate_type'],
+                        'confidence' => $det['confidence'],
+                        'signals' => $det['signals'],
+                        'reason' => $det['reason'],
+                        'evidence' => $det['evidence'],
+                    ] : [
+                        'tag' => 'CASE_STUDY',
+                        'candidate_type' => 'owner_converted',
+                        'confidence' => 'medium',
+                        'signals' => ['owner_doubt_conversion'],
+                        'reason' => 'Owner chuyển từ Nghi vấn sang Case Study.',
+                        'evidence' => array_filter([
+                            'source' => 'doubt.'.(string) ($p['doubt']['reason'] ?? 'unknown'),
+                            'group_ref' => $p['group_ref'] ?? null,
+                        ]),
+                    ];
+                    $p['case_study'] = $csBase + [
+                        'review_state' => 'approved',
+                        'decision_source' => 'owner',
+                        'decided_by' => $actorId,
+                        'decided_at' => $nowAt,
+                    ];
+                    $p['decision_source'] = 'owner';
+                    unset($p['doubt']);
+                    if ($state === 'proposed' && $decision !== 'quarantine' && ! self::isTopicRef($p['topic_ref'] ?? null)) {
+                        $state = 'evaluated';
+                    }
+                } else {
+                    $p['doubt']['original'] = $orig;
+                    $p['decision_source'] = 'owner';
+                    $resolution = ['action' => $action, 'by' => $actorId, 'at' => $nowAt];
+                    if ($action === 'assign') {
+                        $resolution['skill_node_id'] = $assign['node_id'];
+                        $resolution['tag_ids'] = $assign['tag_ids'];
+                        if ($assign['tag_ids'] !== []) {
+                            $p['range_tag_ids'] = $assign['tag_ids'];
+                        }
+                    } elseif ($action === 'quarantine') {
+                        $p['decision'] = 'quarantine';
+                        unset($p['range_tag_ids']);
+                        $decision = 'quarantine';
+                        $state = 'approved'; // the Manager's own decision: no second approval
+                    } elseif ($action === 'keep' && $state === 'proposed' && $decision !== 'quarantine' && ! self::isTopicRef($p['topic_ref'] ?? null)) {
+                        $state = 'evaluated';
+                    }
+                    $p['doubt']['resolution'] = $resolution;
+                }
+                $resJson = $r->result ? (json_decode((string) $r->result, true) ?: []) : [];
+                $resJson['decision_history'] = array_merge($resJson['decision_history'] ?? [], [[
+                    'action' => 'doubt.'.$action,
+                    'from_state' => (string) $r->state,
+                    'to_state' => $state,
+                    'decision_source' => $action === 'reopen' ? null : 'owner',
+                    'by' => $actorId,
+                    'at' => $nowAt,
+                ]]);
+                $update = [
+                    'state' => $state,
+                    'decision' => $decision,
+                    'proposal' => json_encode($p, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES),
+                    'result' => json_encode($resJson, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES),
+                    'updated_at' => now(),
+                ];
+                if ($action === 'quarantine') {
+                    $update += ['decided_by' => $actorId, 'decided_at' => now()];
+                }
+                $db->table('seo_foundation_ledger')->where('id', $r->id)->update($update);
+                $keywordIds[] = (int) $r->keyword_id;
+                $changed++;
             }
-            $resJson = $r->result ? (json_decode((string) $r->result, true) ?: []) : [];
-            $resJson['decision_history'] = array_merge($resJson['decision_history'] ?? [], [[
-                'action' => 'doubt.'.$action,
-                'from_state' => (string) $r->state,
-                'to_state' => $state,
-                'decision_source' => $action === 'reopen' ? null : 'owner',
-                'by' => $actorId,
-                'at' => $nowAt,
-            ]]);
-            $update = [
-                'state' => $state,
-                'decision' => $decision,
-                'proposal' => json_encode($p, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES),
-                'result' => json_encode($resJson, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES),
-                'updated_at' => now(),
-            ];
-            if ($action === 'quarantine') {
-                $update += ['decided_by' => $actorId, 'decided_at' => now()];
-            }
-            $db->table('seo_foundation_ledger')->where('id', $r->id)->update($update);
-            $changed++;
-        }
-        foreach (array_diff($ledgerIds, $rows->pluck('id')->map(static fn ($v): int => (int) $v)->all()) as $missing) {
+        });
+        foreach (array_diff($ledgerIds, $matchedIds) as $missing) {
             $skipped[] = ['ledger_id' => (int) $missing, 'reason' => 'not_in_run'];
         }
         $this->forget();
         // A changed Nghi vấn decision withdraws the official mapping this run wrote from the previous decision; the new
         // decision becomes official at the next Apply (manual mappings kept).
-        $withdrawn = $changed > 0 ? app(FoundationSkillMappingService::class)->withdrawStale($siteId, $runRef, false,
-            $rows->pluck('keyword_id')->map(static fn ($v): int => (int) $v)->all()) : null;
+        $withdrawn = $changed > 0 ? app(FoundationSkillMappingService::class)->withdrawStale($siteId, $runRef, false, $keywordIds) : null;
 
         return ['run_ref' => $runRef, 'action' => $action, 'changed' => $changed, 'skipped' => $skipped, 'mappings_withdrawn' => $withdrawn];
     }

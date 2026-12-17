@@ -32,13 +32,26 @@ final class ContentPlanningWorkflowProvider implements ExternalAgentManagerWorkf
 
     public function workflows(): array
     {
-        return ['content-plans', 'quarantine', 'link-pool', 'seo-audit', 'plan-v2', 'topic-groups', 'generation', 'foundation', 'industry'];
+        return ['content-plans', 'quarantine', 'link-pool', 'seo-audit', 'plan-v2', 'topic-groups', 'generation', 'foundation', 'industry', 'planning'];
     }
 
     public function handle(string $workflow, string $action, string $method, array $input, ExternalAgentManagerActor $actor): array
     {
         $key = $workflow.'.'.$action;
         $write = $method !== 'GET';
+        if ($workflow === 'planning') {
+            try {
+                return app(\Omnichannel\Addons\ContentProjects\Services\Planning\PlanningWorkflow::class)
+                    ->handle($action, $method, $input, $actor);
+            } catch (\Throwable $e) {
+                \Illuminate\Support\Facades\Log::error('planning.workflow.failed', [
+                    'action' => $action,
+                    'error' => $e->getMessage(),
+                ]);
+
+                return ['status' => 500, 'body' => ['error' => ['code' => 'planning_failed', 'message' => 'Planning lỗi cục bộ: '.$e->getMessage()]]];
+            }
+        }
         $routes = [
             'content-plans.stats' => false, 'content-plans.list' => false, 'content-plans.show' => false, 'content-plans.history' => false, 'content-plans.writers' => false,
             'content-plans.create' => true, 'content-plans.ideas' => true, 'content-plans.edit' => true, 'content-plans.exclude' => true, 'content-plans.include' => true,

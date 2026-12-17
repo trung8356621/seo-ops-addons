@@ -233,6 +233,15 @@ final class SeoPerformanceHub extends SeoPanelPage
 
     public static function shouldRegisterNavigation(array $parameters = []): bool
     {
+        try {
+            if (class_exists(\Omnichannel\Addons\ContentProjects\Services\Planning\PlanningLegacyModules::class)
+                && \Omnichannel\Addons\ContentProjects\Services\Planning\PlanningLegacyModules::hidePerformanceHub()) {
+                return false;
+            }
+        } catch (\Throwable $e) {
+            \Illuminate\Support\Facades\Log::warning('planning.legacy_nav.hub_failed', ['error' => $e->getMessage()]);
+        }
+
         return SeoAccessControl::canAccessPlannerFeatures();
     }
 
@@ -969,7 +978,7 @@ final class SeoPerformanceHub extends SeoPanelPage
             return;
         }
 
-        $result = $this->gscSync->syncSiteWithDetails(
+        $result = app(\Omnichannel\Addons\SearchIntelligence\Services\GscCanonicalSyncService::class)->syncMonth(
             $siteId,
             (int) auth()->id(),
             GscMonthlyPeriod::normalize($this->gscMonth),
@@ -1041,7 +1050,7 @@ final class SeoPerformanceHub extends SeoPanelPage
             return;
         }
 
-        $result = $this->gscSync->syncSiteWithDetails($siteId, (int) auth()->id());
+        $result = app(\Omnichannel\Addons\SearchIntelligence\Services\GscCanonicalSyncService::class)->syncSnapshotAndCurrentMonth($siteId, (int) auth()->id());
         if ($this->gscBulkSyncResult !== null && is_array($this->gscBulkSyncResult['rows'] ?? null)) {
             foreach ($this->gscBulkSyncResult['rows'] as $index => $row) {
                 if ((int) ($row['site_id'] ?? 0) !== $siteId) {

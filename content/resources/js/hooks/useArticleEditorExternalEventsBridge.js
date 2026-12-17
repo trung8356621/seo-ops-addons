@@ -241,9 +241,28 @@ export default function useArticleEditorExternalEventsBridge({ activeBlockId, ac
             }
         };
 
+        const handleLiveDraftMetaUpdated = (event) => {
+            const detail = event?.detail ?? {};
+            if (Object.prototype.hasOwnProperty.call(detail, 'focus_keyword')) {
+                seoDomain.patch({
+                    focusKeyword: String(detail.focus_keyword ?? ''),
+                });
+            }
+            const nextMeta = { ...seoMetaRef.current };
+            if (Object.prototype.hasOwnProperty.call(detail, 'meta_description')) {
+                nextMeta.metaDescription = String(detail.meta_description ?? '').trim();
+            }
+            if (Object.prototype.hasOwnProperty.call(detail, 'slug')) {
+                nextMeta.slug = String(detail.slug ?? '').trim();
+            }
+            seoMetaRef.current = nextMeta;
+            markSeoStale({ allowInitial: true });
+        };
+
         window.addEventListener('seo-focus-keyword-updated', handleFocusKeywordUpdated);
         window.addEventListener('google-serp-preview-updated', handleGoogleSerpPreviewUpdated);
         window.addEventListener('seo-editor-slug-updated', handleEditorSlugUpdated);
+        window.addEventListener('seo-live-draft-meta-updated', handleLiveDraftMetaUpdated);
         window.addEventListener('seo-publish-post-type-changed', handlePublishPostTypeChanged);
         window.addEventListener('seo-editor-analyze-result', handleServerAnalyzeResult);
 
@@ -431,6 +450,7 @@ export default function useArticleEditorExternalEventsBridge({ activeBlockId, ac
             blocksRef.current = nextBlocks;
             setBlocks(nextBlocks);
             reconcileImagesTabWithBlocks(nextBlocks);
+            markSeoStale({ allowInitial: true });
 
             if (articleId) {
                 saveDraft(articleId, connectionHashRef.current, {
@@ -817,6 +837,7 @@ export default function useArticleEditorExternalEventsBridge({ activeBlockId, ac
             window.removeEventListener('seo-focus-keyword-updated', handleFocusKeywordUpdated);
             window.removeEventListener('google-serp-preview-updated', handleGoogleSerpPreviewUpdated);
             window.removeEventListener('seo-editor-slug-updated', handleEditorSlugUpdated);
+            window.removeEventListener('seo-live-draft-meta-updated', handleLiveDraftMetaUpdated);
             window.removeEventListener('seo-publish-post-type-changed', handlePublishPostTypeChanged);
             window.removeEventListener('seo-editor-analyze-result', handleServerAnalyzeResult);
             document.removeEventListener('mousedown', handleClickOutside);

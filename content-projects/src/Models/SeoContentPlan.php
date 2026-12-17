@@ -38,6 +38,9 @@ class SeoContentPlan extends Model
 
     protected $casts = [
         'site_id' => 'integer',
+        'owner_user_id' => 'integer',
+        'planning_session_id' => 'integer',
+        'planning_revision' => 'integer',
         'requested_count' => 'integer',
         'rewrite_percent' => 'integer',
         'draft_project_id' => 'integer',

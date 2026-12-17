@@ -43,6 +43,7 @@ export function SeoSidebarPanel() {
                 unavailableMessage={seo.unavailableMessage || null}
                 onAnalyzeClick={seo.onAnalyzeClick}
                 onViolationAction={seo.onViolationAction}
+                onViolationClick={seo.onViolationClick}
                 canGenerateFaq={seo.canGenerateFaq}
                 canGenerateFeaturedSnippet={seo.canGenerateFeaturedSnippet}
             />

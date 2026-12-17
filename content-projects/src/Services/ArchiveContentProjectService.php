@@ -282,6 +282,22 @@ final class ArchiveContentProjectService
 
             $snapshots = $this->syncArchiveItems($archive, $lockedProject, $now);
 
+            try {
+                $planningArchive = app(\Omnichannel\Addons\ContentProjects\Services\Planning\PlanningArchiveService::class);
+                foreach (SeoProjectTask::query()->where('project_id', (int) $lockedProject->getKey())->get(['id', 'article_id', 'status']) as $planningTask) {
+                    $planningArchive->recordArchive(
+                        (int) $planningTask->id,
+                        $planningTask->article_id ? (int) $planningTask->article_id : null,
+                        (string) $planningTask->status,
+                    );
+                }
+            } catch (\Throwable $e) {
+                \Illuminate\Support\Facades\Log::warning('planning.archive.hook_failed', [
+                    'project_id' => (int) $lockedProject->getKey(),
+                    'error' => $e->getMessage(),
+                ]);
+            }
+
             $articleIds = SeoProjectTask::query()
                 ->where('project_id', (int) $lockedProject->getKey())
                 ->whereNotNull('article_id')

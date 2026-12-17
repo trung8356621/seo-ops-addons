@@ -1,0 +1,449 @@
+<?php
+
+declare(strict_types=1);
+
+namespace Omnichannel\Addons\ContentProjects\Services\Planning;
+
+use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Schema;
+use Illuminate\Support\Str;
+use Omnichannel\Addons\ContentProjects\Models\SeoContentPlan;
+use Omnichannel\Addons\ContentProjects\Models\SeoContentPlanItem;
+use Omnichannel\Addons\ContentProjects\Services\ContentPlanning\ContentPlanCandidateService;
+
+/**
+ * Multi-site content plans on existing seo_content_plans / items.
+ * Legacy single-site plans stay readable. NEW and REWRITE are separate groups. Improve stays legacy.
+ */
+final class PlanningContentService
+{
+    public function __construct(
+        private readonly ContentPlanCandidateService $candidates,
+    ) {}
+
+    /**
+     * @param  list<int>  $siteIds
+     * @return list<array<string, mixed>>
+     */
+    public function list(int $ownerId, array $siteIds, ?int $filterSiteId, ?int $sessionId = null): array
+    {
+        $q = SeoContentPlan::query()->whereIn('site_id', $siteIds)->orderByDesc('id')->limit(100);
+        if ($filterSiteId !== null) {
+            $q->where(function ($inner) use ($filterSiteId): void {
+                $inner->where('site_id', $filterSiteId)
+                    ->orWhereHas('items', static fn ($items) => $items->where('site_id', $filterSiteId));
+            });
+        }
+        if ($sessionId !== null && Schema::connection('omi_seo_ai')->hasColumn('seo_content_plans', 'planning_session_id')) {
+            $q->where('planning_session_id', $sessionId);
+        }
+        $out = [];
+        foreach ($q->get() as $plan) {
+            if (Schema::connection('omi_seo_ai')->hasColumn('seo_content_plans', 'owner_user_id')
+                && $plan->owner_user_id
+                && (int) $plan->owner_user_id !== $ownerId) {
+                continue;
+            }
+            $out[] = $this->present($plan);
+        }
+
+        return $out;
+    }
+
+    /**
+     * @param  list<int>  $allowedSiteIds
+     * @param  array<string, mixed>  $input
+     * @return array<string, mixed>
+     */
+    public function create(int $ownerId, array $allowedSiteIds, array $input, int $actorId): array
+    {
+        $sessionId = (int) ($input['session_id'] ?? 0);
+        $sessionRef = (string) ($input['session_ref'] ?? '');
+        $sessionQuery = DB::connection('omi_seo_ai')->table('seo_planning_sessions')->where('owner_user_id', $ownerId);
+        $session = $sessionId > 0
+            ? $sessionQuery->where('id', $sessionId)->first()
+            : ($sessionRef !== '' ? $sessionQuery->where('session_ref', $sessionRef)->first() : null);
+        if ($session === null || (string) $session->status !== 'approved') {
+            throw new \InvalidArgumentException('Cần phiên tổng quan đã duyệt trước khi tạo kế hoạch nội dung.');
+        }
+        $group = (string) ($input['plan_group'] ?? 'new');
+        if (! in_array($group, ['new', 'rewrite'], true)) {
+            throw new \InvalidArgumentException('plan_group phải là new hoặc rewrite.');
+        }
+        $siteIds = array_values(array_intersect(array_map('intval', (array) ($input['site_ids'] ?? $allowedSiteIds)), $allowedSiteIds));
+        if ($siteIds === []) {
+            throw new \InvalidArgumentException('Chọn ít nhất một website trong phạm vi.');
+        }
+        $primary = $siteIds[0];
+        $plan = SeoContentPlan::query()->create([
+            'plan_ref' => 'cp_'.Str::lower(Str::ulid()->toBase32()),
+            'site_id' => $primary,
+            'language' => $this->candidates->lang(isset($input['data_language']) ? (string) $input['data_language'] : null),
+            'status' => SeoContentPlan::STATUS_CANDIDATES,
+            'source' => 'planning_v2',
+            'requested_count' => (int) ($input['count'] ?? 0),
+            'rewrite_percent' => $group === 'rewrite' ? 100 : 0,
+            'article_scope' => (string) ($input['article_scope'] ?? SeoContentPlan::SCOPE_OUTSIDE),
+            'title' => mb_substr(trim((string) ($input['title'] ?? '')), 0, 300) ?: strtoupper($group).' '.$session->period_start,
+            'created_by' => $actorId,
+            'owner_user_id' => $ownerId,
+            'planning_session_id' => (int) $session->id,
+            'planning_revision' => (int) $session->current_revision,
+            'plan_group' => $group,
+            'meta' => [
+                'planning_v2' => true,
+                'site_ids' => $siteIds,
+                'period_start' => $session->period_start,
+                'period_end' => $session->period_end,
+            ],
+        ]);
+
+        return $this->present($plan->fresh());
+    }
+
+    /**
+     * @param  list<int>  $allowedSiteIds
+     * @param  list<array<string, mixed>>  $items
+     * @return array<string, mixed>
+     */
+    public function addItems(int $ownerId, string $planRef, array $allowedSiteIds, array $items, int $actorId): array
+    {
+        $plan = $this->requirePlan($ownerId, $planRef, $allowedSiteIds);
+        $added = 0;
+        $rejected = [];
+        foreach ($items as $item) {
+            $siteId = (int) ($item['site_id'] ?? 0);
+            if (! in_array($siteId, $allowedSiteIds, true)) {
+                $rejected[] = ['reason' => 'wrong_site', 'item' => $item];
+                continue;
+            }
+            $kind = (string) ($item['kind'] ?? $plan->plan_group ?? 'new');
+            if (! in_array($kind, [SeoContentPlanItem::KIND_NEW, SeoContentPlanItem::KIND_REWRITE], true)) {
+                $rejected[] = ['reason' => 'improve_kept_legacy', 'item' => $item];
+                continue;
+            }
+            $objectType = (string) ($item['object_type'] ?? ($kind === 'rewrite' ? 'article' : 'keyword'));
+            $objectId = (int) ($item['object_id'] ?? 0);
+            if ($objectId <= 0) {
+                $rejected[] = ['reason' => 'missing_object', 'item' => $item];
+                continue;
+            }
+            $block = $this->duplicateReason($ownerId, $siteId, $objectType, $objectId, (int) $plan->id);
+            if ($block !== null) {
+                $rejected[] = ['reason' => $block, 'item' => $item];
+                continue;
+            }
+            $key = SeoContentPlanItem::reservationKey($siteId, $objectType, $objectId);
+            try {
+                SeoContentPlanItem::query()->create([
+                    'plan_id' => $plan->id,
+                    'site_id' => $siteId,
+                    'kind' => $kind,
+                    'object_type' => $objectType,
+                    'object_id' => $objectId,
+                    'reservation_key' => $key,
+                    'state' => SeoContentPlanItem::STATE_CANDIDATE,
+                    'original' => $item['original'] ?? $item,
+                    'proposal' => $item['proposal'] ?? null,
+                    'instruction' => $item['brief'] ?? null,
+                    'evidence' => $item['evidence'] ?? null,
+                    'required_links' => $item['required_links'] ?? null,
+                ]);
+                $added++;
+                $this->bumpReserved($plan, $siteId, $kind, 1);
+            } catch (\Throwable $e) {
+                $rejected[] = ['reason' => 'reservation_conflict', 'message' => $e->getMessage(), 'item' => $item];
+            }
+        }
+
+        return ['plan' => $this->present($plan->fresh()), 'added' => $added, 'rejected' => $rejected];
+    }
+
+    public function approveItem(int $ownerId, string $planRef, array $allowedSiteIds, string $itemRef, int $actorId): array
+    {
+        $plan = $this->requirePlan($ownerId, $planRef, $allowedSiteIds);
+        $item = $this->findItem($plan, $itemRef);
+        $item->forceFill([
+            'state' => SeoContentPlanItem::STATE_IDEA,
+            'approved_at' => now(),
+            'approved_by' => $actorId,
+        ])->save();
+
+        return $this->present($plan->fresh());
+    }
+
+    /**
+     * @param  list<int>  $allowedSiteIds
+     * @return array<string, mixed>
+     */
+    public function candidates(int $ownerId, string $planRef, array $allowedSiteIds, string $query = ''): array
+    {
+        $plan = $this->requirePlan($ownerId, $planRef, $allowedSiteIds);
+        $siteIds = array_values(array_map('intval', (array) (($plan->meta['site_ids'] ?? null) ?: $allowedSiteIds)));
+        $siteIds = array_values(array_intersect($siteIds, $allowedSiteIds));
+        $group = (string) ($plan->plan_group ?? 'new');
+        $items = [];
+        $errors = [];
+        foreach ($siteIds as $siteId) {
+            try {
+                $rows = $group === 'rewrite'
+                    ? $this->candidates->rewriteCandidates($siteId, $plan->language, (string) ($plan->article_scope ?: SeoContentPlan::SCOPE_OUTSIDE), 40)
+                    : $this->candidates->newCandidates($siteId, $plan->language, 40);
+                foreach ($rows as $row) {
+                    $row['site_id'] = $siteId;
+                    $items[] = $row;
+                }
+            } catch (\Throwable $e) {
+                $errors[] = ['site_id' => $siteId, 'error' => $e->getMessage()];
+            }
+        }
+        $query = mb_strtolower(trim($query));
+        if ($query !== '') {
+            $items = array_values(array_filter($items, static function (array $row) use ($query): bool {
+                $hay = mb_strtolower((string) ($row['phrase'] ?? $row['title'] ?? ''));
+
+                return str_contains($hay, $query);
+            }));
+        }
+        $quota = $this->quotaShortage($plan);
+
+        return ['plan_ref' => $plan->plan_ref, 'group' => $group, 'items' => $items, 'errors' => $errors, 'quota' => $quota];
+    }
+
+    /**
+     * @param  list<int>  $allowedSiteIds
+     * @param  list<string>  $itemRefs
+     * @return array<string, mixed>
+     */
+    public function approveBulk(int $ownerId, string $planRef, array $allowedSiteIds, array $itemRefs, int $actorId): array
+    {
+        $approved = 0;
+        foreach ($itemRefs as $ref) {
+            $this->approveItem($ownerId, $planRef, $allowedSiteIds, (string) $ref, $actorId);
+            $approved++;
+        }
+
+        return ['approved' => $approved, 'plan' => $this->present($this->requirePlan($ownerId, $planRef, $allowedSiteIds))];
+    }
+
+    /** @param list<int> $allowedSiteIds */
+    public function removeItem(int $ownerId, string $planRef, array $allowedSiteIds, string $itemRef): array
+    {
+        $plan = $this->requirePlan($ownerId, $planRef, $allowedSiteIds);
+        $item = $this->findItem($plan, $itemRef);
+        if ($item->task_id) {
+            throw new \InvalidArgumentException('Item đã giao không xóa khỏi plan.');
+        }
+        $siteId = (int) $item->site_id;
+        $kind = (string) $item->kind;
+        $item->delete();
+        $this->bumpReserved($plan, $siteId, $kind, -1);
+
+        return $this->present($plan->fresh());
+    }
+
+    /** @return array<string, mixed> */
+    public function quotaShortage(SeoContentPlan $plan): array
+    {
+        if (! $plan->planning_session_id) {
+            return ['available' => false, 'rows' => []];
+        }
+        $rows = DB::connection('omi_seo_ai')->table('seo_planning_quota_ledger')
+            ->where('session_id', $plan->planning_session_id)
+            ->get();
+        $out = [];
+        foreach ($rows as $row) {
+            $used = (int) $row->reserved + (int) $row->assigned + (int) $row->completed;
+            $short = max(0, (int) $row->target - $used);
+            $out[] = [
+                'site_id' => (int) $row->site_id,
+                'month' => $row->month,
+                'kind' => $row->kind,
+                'target' => (int) $row->target,
+                'used' => $used,
+                'shortage' => $short,
+            ];
+        }
+
+        return ['available' => true, 'rows' => $out, 'short' => array_values(array_filter($out, static fn (array $r): bool => $r['shortage'] > 0))];
+    }
+
+    public function saveProposal(int $ownerId, string $planRef, array $allowedSiteIds, string $itemRef, array $proposal): array
+    {
+        $plan = $this->requirePlan($ownerId, $planRef, $allowedSiteIds);
+        $item = $this->findItem($plan, $itemRef);
+        $item->forceFill([
+            'proposal' => $proposal,
+            'state' => $item->state === SeoContentPlanItem::STATE_CANDIDATE ? SeoContentPlanItem::STATE_IDEA : $item->state,
+        ])->save();
+
+        return $this->present($plan->fresh());
+    }
+
+    public function present(SeoContentPlan $plan): array
+    {
+        $items = $plan->items()->orderBy('id')->get()->map(function (SeoContentPlanItem $item): array {
+            return [
+                'id' => (int) $item->id,
+                'ref' => $item->ref(),
+                'site_id' => (int) $item->site_id,
+                'kind' => $item->kind,
+                'object_type' => $item->object_type,
+                'object_id' => (int) $item->object_id,
+                'state' => $item->state,
+                'proposal' => $item->proposal,
+                'original' => $item->original,
+                'brief' => $item->instruction,
+                'evidence' => $item->evidence ?? null,
+                'required_links' => $item->required_links ?? $item->embed_links,
+                'embed_links' => $item->embed_links,
+                'task_id' => $item->task_id,
+                'approved_at' => $item->approved_at ?? null,
+                'reservation_key' => $item->reservation_key,
+            ];
+        })->all();
+        $groups = ['new' => [], 'rewrite' => [], 'legacy_improve' => []];
+        foreach ($items as $item) {
+            if ($item['kind'] === 'new') {
+                $groups['new'][] = $item;
+            } elseif ($item['kind'] === 'rewrite') {
+                $groups['rewrite'][] = $item;
+            } else {
+                $groups['legacy_improve'][] = $item;
+            }
+        }
+
+        return [
+            'plan_ref' => $plan->plan_ref,
+            'id' => (int) $plan->id,
+            'site_id' => (int) $plan->site_id,
+            'title' => $plan->title,
+            'status' => $plan->status,
+            'source' => $plan->source,
+            'plan_group' => $plan->plan_group ?? null,
+            'planning_session_id' => $plan->planning_session_id ?? null,
+            'legacy' => ($plan->source ?? '') !== 'planning_v2',
+            'items' => $items,
+            'groups' => $groups,
+            'meta' => $plan->meta,
+        ];
+    }
+
+    /** @param list<int> $allowedSiteIds */
+    public function requirePlan(int $ownerId, string $planRef, array $allowedSiteIds): SeoContentPlan
+    {
+        $plan = SeoContentPlan::query()->where('plan_ref', $planRef)->first();
+        if (! $plan instanceof SeoContentPlan) {
+            throw new \InvalidArgumentException('Không tìm thấy kế hoạch nội dung.');
+        }
+        if (! in_array((int) $plan->site_id, $allowedSiteIds, true)
+            && ! $plan->items()->whereIn('site_id', $allowedSiteIds)->exists()) {
+            throw new \InvalidArgumentException('Kế hoạch ngoài phạm vi website.');
+        }
+        if (Schema::connection('omi_seo_ai')->hasColumn('seo_content_plans', 'owner_user_id')
+            && $plan->owner_user_id
+            && (int) $plan->owner_user_id !== $ownerId) {
+            throw new \InvalidArgumentException('Kế hoạch thuộc Owner khác.');
+        }
+
+        return $plan;
+    }
+
+    private function findItem(SeoContentPlan $plan, string $itemRef): SeoContentPlanItem
+    {
+        $item = $plan->items()->get()->first(static fn (SeoContentPlanItem $i): bool => $i->ref() === $itemRef || (string) $i->id === $itemRef);
+        if (! $item instanceof SeoContentPlanItem) {
+            throw new \InvalidArgumentException('Không tìm thấy Plan Item.');
+        }
+
+        return $item;
+    }
+
+    private function duplicateReason(int $ownerId, int $siteId, string $objectType, int $objectId, int $planId): ?string
+    {
+        unset($ownerId);
+        if ($objectType === 'keyword') {
+            try {
+                $outdated = $this->outdatedKeywordIds($siteId);
+                if (in_array($objectId, $outdated, true)) {
+                    return 'outdated';
+                }
+            } catch (\Throwable $e) {
+                throw new \RuntimeException('Không kiểm tra được từ khóa outdated: '.$e->getMessage());
+            }
+        }
+        if (Schema::connection('omi_seo_ai')->hasTable('seo_content_quarantines')
+            && DB::connection('omi_seo_ai')->table('seo_content_quarantines')
+                ->where('site_id', $siteId)->where('object_type', $objectType)->where('object_id', $objectId)->exists()) {
+            return 'quarantined';
+        }
+        $reserved = SeoContentPlanItem::query()
+            ->where('reservation_key', SeoContentPlanItem::reservationKey($siteId, $objectType, $objectId))
+            ->where('plan_id', '!=', $planId)
+            ->exists();
+        if ($reserved) {
+            return 'reserved_other_plan';
+        }
+        if (Schema::connection('omi_seo_ai')->hasTable('seo_project_tasks')) {
+            $open = DB::connection('omi_seo_ai')->table('seo_project_tasks as t')
+                ->join('seo_projects as p', 'p.id', '=', 't.project_id')
+                ->where('t.site_id', $siteId)
+                ->whereNull('t.archived_at')
+                ->whereNotIn('t.status', ['cancelled', 'completed'])
+                ->where('p.status', '!=', 'draft');
+            if ($objectType === 'article') {
+                $open->where('t.article_id', $objectId);
+            }
+            if ($objectType === 'article' && $open->exists()) {
+                return 'open_task';
+            }
+        }
+
+        return null;
+    }
+
+    /** @return list<int> */
+    private function outdatedKeywordIds(int $siteId): array
+    {
+        $scope = app(\Omnichannel\Addons\ContentProjects\Services\Foundation\GrowthScopeService::class);
+        if (method_exists($scope, 'outdatedKeywordIds')) {
+            return $scope->outdatedKeywordIds($siteId);
+        }
+        if (! class_exists(\Omnichannel\Addons\ContentProjects\Services\PlanV2\PlanV2AssessmentService::class)
+            || ! \Omnichannel\Addons\ContentProjects\Services\PlanV2\PlanV2AssessmentService::ready()) {
+            return [];
+        }
+
+        return DB::connection('omi_seo_ai')->table('seo_object_assessments')
+            ->where('site_id', $siteId)
+            ->where('object_type', 'keyword')
+            ->where('field', 'system_tags')
+            ->whereNull('superseded_at')
+            ->where('value', 'like', '%OUTDATED%')
+            ->pluck('object_id')
+            ->map(static fn ($v): int => (int) $v)
+            ->unique()
+            ->values()
+            ->all();
+    }
+
+    private function bumpReserved(SeoContentPlan $plan, int $siteId, string $kind, int $delta): void
+    {
+        if (! $plan->planning_session_id) {
+            return;
+        }
+        $month = substr((string) (($plan->meta['period_start'] ?? now()->format('Y-m'))), 0, 7);
+        $row = DB::connection('omi_seo_ai')->table('seo_planning_quota_ledger')
+            ->where('session_id', $plan->planning_session_id)
+            ->where('site_id', $siteId)
+            ->where('kind', $kind)
+            ->where('month', $month)
+            ->first();
+        if ($row) {
+            DB::connection('omi_seo_ai')->table('seo_planning_quota_ledger')->where('id', $row->id)->update([
+                'reserved' => max(0, (int) $row->reserved + $delta),
+                'updated_at' => now(),
+            ]);
+        }
+    }
+}

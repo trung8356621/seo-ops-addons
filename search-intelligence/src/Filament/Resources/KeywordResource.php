@@ -1705,6 +1705,7 @@ class KeywordResource extends SeoPanelResource
             'topic-tags' => Pages\KeywordTopicTags::route('/topic-tags'),
             'external' => Pages\KeywordExternalWorkspace::route('/external'),
             'anchor-audit' => Pages\AnchorTextAuditWorkspace::route('/anchor-audit'),
+            'rank' => Pages\KeywordRankWorkspace::route('/rank'),
         ];
     }
 }

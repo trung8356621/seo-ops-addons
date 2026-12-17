@@ -80,6 +80,25 @@ final class AddContentProjectItemsHandler extends AbstractPublishingHandler
                         $projectId,
                     );
                 }
+                $effectiveSiteId = (int) ($project->site_id ?? $actor->siteId ?? 0);
+                if ($effectiveSiteId > 0) {
+                    $outdatedSvc = app(\Omnichannel\Addons\ContentProjects\Services\Foundation\OutdatedKeywordService::class);
+                    $kwId = isset($row['keyword_id']) && is_numeric($row['keyword_id']) ? (int) $row['keyword_id'] : 0;
+                    if ($kwId <= 0 && $keyword !== null && $keyword !== '') {
+                        $kwId = (int) (DB::connection('omi_seo_ai')->table('keywords')->whereRaw('LOWER(TRIM(phrase)) = ?', [mb_strtolower($keyword, 'UTF-8')])->value('id') ?? 0);
+                    }
+                    if ($kwId > 0) {
+                        $outdatedMeta = $outdatedSvc->metadata($effectiveSiteId, $kwId);
+                        if ($outdatedMeta !== null) {
+                            return ContentProjectActionResult::fail(
+                                ContentProjectActionCodes::VALIDATION_FAILED,
+                                'Không thể tạo bài viết mới từ Keyword OUTDATED: '.(string) ($outdatedMeta['reason'] ?? 'Từ khóa đã hết hiệu lực theo thời gian.'),
+                                $projectId,
+                                metadata: ['outdated_keyword_id' => $kwId],
+                            );
+                        }
+                    }
+                }
             }
 
             $createdIds = [];

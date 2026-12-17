@@ -26,6 +26,7 @@ final class GoogleSearchConsoleBulkSyncTest extends TestCase
 
         config([
             'app.key' => 'base64:'.base64_encode(random_bytes(32)),
+            'database.core_connection' => 'mysql',
             'database.connections.mysql' => [
                 'driver' => 'sqlite',
                 'database' => ':memory:',

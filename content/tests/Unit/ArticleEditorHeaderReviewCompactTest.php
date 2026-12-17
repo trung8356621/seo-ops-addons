@@ -60,7 +60,7 @@ final class ArticleEditorHeaderReviewCompactTest extends TestCase
         self::assertStringNotContainsString('syncGlobalSiteForArticle($this->record)', $source);
     }
 
-    public function test_review_cluster_is_primary_toolbar_not_desktop_only(): void
+    public function test_review_cluster_shows_readonly_status_badge_without_toolbar_approve_cta(): void
     {
         $actions = $this->pageActionsBlade();
 
@@ -69,12 +69,13 @@ final class ArticleEditorHeaderReviewCompactTest extends TestCase
             'class="seo-editor-review-cluster seo-editor-page-actions__desktop-only"',
             $actions,
         );
-        self::assertStringContainsString('data-seo-page-action="review-cta"', $actions);
+        self::assertStringNotContainsString('data-seo-page-action="review-cta"', $actions);
+        self::assertStringNotContainsString('data-seo-page-action="review-toggle"', $actions);
         self::assertStringContainsString('data-seo-page-action="review-badge"', $actions);
         self::assertStringContainsString('reviewShowsStatusBadge()', $actions);
-        self::assertStringContainsString('reviewHasActions()', $actions);
-        self::assertStringContainsString('seo-editor-review-status-split', $actions);
+        self::assertStringContainsString('seo-editor-review-status-split is-readonly', $actions);
         self::assertStringContainsString('reviewBadgeLabelText()', $actions);
+        self::assertStringContainsString('__seoReviewToolbarApi', $actions);
         self::assertStringNotContainsString(
             'seo-editor-preview-split seo-editor-page-actions__desktop-only',
             $actions,
@@ -88,7 +89,6 @@ final class ArticleEditorHeaderReviewCompactTest extends TestCase
         self::assertStringContainsString('submitReviewAction(', $actions);
         self::assertStringContainsString('reviewEndpoint', $actions);
         self::assertStringContainsString("detail: { action: 'save' }", $actions);
-        self::assertStringContainsString('data-seo-page-action="review-cta"', $actions);
 
         // Save click dispatches editor shortcut only — never the review POST helper.
         self::assertDoesNotMatchRegularExpression(

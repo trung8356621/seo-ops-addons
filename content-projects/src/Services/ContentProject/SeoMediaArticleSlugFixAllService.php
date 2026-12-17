@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace Omnichannel\Addons\ContentProjects\Services\ContentProject;
 
 use Omnichannel\Addons\Content\Models\SeoArticle;
+use Omnichannel\Addons\Content\Services\ArticleEditorHistoryService;
 use Omnichannel\Addons\Media\Models\SeoMedia;
 use Omnichannel\Addons\Media\Services\SeoMediaArticleSlugFixService;
 use Omnichannel\Addons\Media\Services\SeoMediaUrlReplacementService;
@@ -29,43 +30,102 @@ final class SeoMediaArticleSlugFixAllService
      *     replacements: list<array<string, mixed>>
      * }
      */
-    public function fixAllForArticle(SeoArticle $article): array
+    public function fixAllForArticle(SeoArticle $article, ?string $strategyOverride = null): array
+    {
+        $planned = $this->planFixAllItems($article, $strategyOverride);
+        if ($planned['early_return'] !== null) {
+            return $planned['early_return'];
+        }
+
+        $items = $planned['items'];
+        $result = $this->slugFix->fixSlugs($article, $items);
+
+        return [
+            'skipped' => false,
+            'success' => (bool) ($result['success'] ?? false),
+            'message' => (string) ($result['message'] ?? ''),
+            'applied' => count($result['replacements'] ?? []),
+            'replacements' => is_array($result['replacements'] ?? null) ? $result['replacements'] : [],
+        ];
+    }
+
+    /**
+     * @return array{
+     *     early_return: array{skipped: bool, success: bool, message: string, applied: int, replacements: list<array<string, mixed>>}|null,
+     *     items: list<array{seo_media_id: int|null, url: string, new_slug: string, old_slug: string}>
+     * }
+     */
+    public function planFixAllItems(SeoArticle $article, ?string $strategyOverride = null): array
     {
         $images = $this->collectLocalImages($article);
         if ($images === []) {
             return [
-                'skipped' => true,
-                'success' => true,
-                'message' => 'Không có ảnh local cần chuẩn hóa.',
-                'applied' => 0,
-                'replacements' => [],
+                'early_return' => [
+                    'skipped' => true,
+                    'success' => true,
+                    'message' => 'Không có ảnh local cần chuẩn hóa.',
+                    'applied' => 0,
+                    'replacements' => [],
+                ],
+                'items' => [],
             ];
         }
 
         $keyword = $this->resolveKeyword($article);
-        if ($keyword === '') {
+        $strategy = $this->resolveSlugStrategy($strategyOverride);
+        if ($keyword === '' && $strategy === ArticleEditorHistoryService::IMAGE_SLUG_STRATEGY_KEYWORD) {
             return [
-                'skipped' => true,
-                'success' => true,
-                'message' => 'Không có từ khóa để chuẩn hóa slug ảnh.',
-                'applied' => 0,
-                'replacements' => [],
+                'early_return' => [
+                    'skipped' => true,
+                    'success' => true,
+                    'message' => 'Không có từ khóa để chuẩn hóa slug ảnh.',
+                    'applied' => 0,
+                    'replacements' => [],
+                ],
+                'items' => [],
             ];
         }
 
         $items = [];
         $ordinal = 0;
         $usedSlugs = [];
+        $articleTitle = (string) ($article->title ?? '');
+        $h2Counts = [];
+        if ($strategy === ArticleEditorHistoryService::IMAGE_SLUG_STRATEGY_H2) {
+            foreach ($images as $img) {
+                $h2Base = $this->keywordToImageSlugBase((string) ($img['h2_text'] ?? ''));
+                if ($h2Base !== '') {
+                    $h2Counts[$h2Base] = ($h2Counts[$h2Base] ?? 0) + 1;
+                }
+            }
+        }
 
         foreach ($images as $image) {
             $ordinal++;
-            $targetSlug = $this->imageSlugFromKeyword($keyword, $ordinal);
-            if ($targetSlug === '') {
-                continue;
+            if ($strategy === ArticleEditorHistoryService::IMAGE_SLUG_STRATEGY_H2) {
+                $h2Text = (string) ($image['h2_text'] ?? '');
+                $h2Base = $this->keywordToImageSlugBase($h2Text);
+                $targetSlug = $this->resolveH2BasedSlug(
+                    h2Text: $h2Text,
+                    alt: (string) ($image['alt'] ?? ''),
+                    caption: (string) ($image['caption'] ?? ''),
+                    keyword: $keyword,
+                    fallbackOrdinal: $ordinal,
+                    usedSlugs: $usedSlugs,
+                    articleTitle: $articleTitle,
+                    sameH2Count: $h2Base !== '' ? ($h2Counts[$h2Base] ?? 1) : 1,
+                );
+            } else {
+                $targetSlug = $this->imageSlugFromKeyword($keyword, $ordinal);
+                if ($targetSlug !== '') {
+                    while (isset($usedSlugs[$targetSlug])) {
+                        $targetSlug = $this->imageSlugFromKeyword($keyword, $ordinal).'-'.count($usedSlugs);
+                    }
+                }
             }
 
-            while (isset($usedSlugs[$targetSlug])) {
-                $targetSlug = $this->imageSlugFromKeyword($keyword, $ordinal).'-'.count($usedSlugs);
+            if ($targetSlug === '') {
+                continue;
             }
 
             $currentSlug = Str::slug((string) ($image['old_slug'] ?? ''));
@@ -86,22 +146,20 @@ final class SeoMediaArticleSlugFixAllService
 
         if ($items === []) {
             return [
-                'skipped' => false,
-                'success' => true,
-                'message' => 'Slug ảnh đã chuẩn.',
-                'applied' => 0,
-                'replacements' => [],
+                'early_return' => [
+                    'skipped' => false,
+                    'success' => true,
+                    'message' => 'Slug ảnh đã chuẩn.',
+                    'applied' => 0,
+                    'replacements' => [],
+                ],
+                'items' => [],
             ];
         }
 
-        $result = $this->slugFix->fixSlugs($article, $items);
-
         return [
-            'skipped' => false,
-            'success' => (bool) ($result['success'] ?? false),
-            'message' => (string) ($result['message'] ?? ''),
-            'applied' => count($result['replacements'] ?? []),
-            'replacements' => is_array($result['replacements'] ?? null) ? $result['replacements'] : [],
+            'early_return' => null,
+            'items' => $items,
         ];
     }
 
@@ -327,7 +385,7 @@ final class SeoMediaArticleSlugFixAllService
     }
 
     /**
-     * @return list<array{seo_media_id: int|null, url: string, old_slug: string}>
+     * @return list<array{seo_media_id: int|null, url: string, old_slug: string, h2_text: string, alt: string, caption: string}>
      */
     private function collectLocalImages(SeoArticle $article): array
     {
@@ -336,15 +394,12 @@ final class SeoMediaArticleSlugFixAllService
             return [];
         }
 
-        if (! preg_match_all('/<img[^>]+>/iu', $body, $matches)) {
-            return [];
-        }
-
+        $domImages = $this->extractImagesInDomOrder($body);
         $seen = [];
         $out = [];
 
-        foreach ($matches[0] as $tag) {
-            $url = $this->extractAttribute($tag, 'src');
+        foreach ($domImages as $imgNode) {
+            $url = $imgNode['src'];
             if ($url === '') {
                 continue;
             }
@@ -354,7 +409,7 @@ final class SeoMediaArticleSlugFixAllService
                 continue;
             }
 
-            $mediaId = (int) ($this->extractAttribute($tag, 'data-seo-media-id') ?: 0);
+            $mediaId = $imgNode['seo_media_id'];
             $key = $mediaId > 0 ? 'id:'.$mediaId : 'url:'.$url;
             if (isset($seen[$key])) {
                 continue;
@@ -372,10 +427,245 @@ final class SeoMediaArticleSlugFixAllService
                     : ($mediaId > 0 ? $mediaId : null),
                 'url' => $url,
                 'old_slug' => $oldSlug,
+                'h2_text' => $imgNode['h2_text'],
+                'alt' => $imgNode['alt'],
+                'caption' => $imgNode['caption'],
             ];
         }
 
         return $out;
+    }
+
+    /**
+     * Traverse HTML in DOM order, tracking nearest preceding <h2> and image alt/caption.
+     *
+     * @return list<array{src: string, seo_media_id: int, alt: string, caption: string, h2_text: string}>
+     */
+    private function extractImagesInDomOrder(string $body): array
+    {
+        if (class_exists(\DOMDocument::class)) {
+            $dom = new \DOMDocument('1.0', 'UTF-8');
+            $prev = libxml_use_internal_errors(true);
+            $loaded = $dom->loadHTML(
+                '<?xml encoding="utf-8" ?><div>'.$body.'</div>',
+                LIBXML_HTML_NOIMPLIED | LIBXML_HTML_NODEFDTD
+            );
+            libxml_clear_errors();
+            libxml_use_internal_errors($prev);
+
+            if ($loaded) {
+                $images = [];
+                $currentH2 = '';
+                $this->walkDomForImages($dom->documentElement, $currentH2, $images);
+
+                return $images;
+            }
+        }
+
+        if (! preg_match_all('/<img[^>]+>/iu', $body, $matches)) {
+            return [];
+        }
+
+        $fallback = [];
+        foreach ($matches[0] as $tag) {
+            $fallback[] = [
+                'src' => $this->extractAttribute($tag, 'src'),
+                'seo_media_id' => (int) ($this->extractAttribute($tag, 'data-seo-media-id') ?: 0),
+                'alt' => $this->extractAttribute($tag, 'alt'),
+                'caption' => $this->extractAttribute($tag, 'data-caption'),
+                'h2_text' => '',
+            ];
+        }
+
+        return $fallback;
+    }
+
+    /**
+     * @param  list<array{src: string, seo_media_id: int, alt: string, caption: string, h2_text: string}>  $images
+     */
+    private function walkDomForImages(?\DOMNode $node, string &$currentH2, array &$images): void
+    {
+        if (! $node instanceof \DOMNode) {
+            return;
+        }
+
+        if ($node instanceof \DOMElement) {
+            $tag = strtolower($node->tagName);
+            if ($tag === 'h2') {
+                $text = trim((string) preg_replace('/\s+/u', ' ', $node->textContent));
+                if ($text !== '') {
+                    $currentH2 = $text;
+                }
+            } elseif ($tag === 'img') {
+                $src = trim((string) $node->getAttribute('src'));
+                $alt = trim((string) $node->getAttribute('alt'));
+                $caption = trim((string) $node->getAttribute('data-caption'));
+                if ($caption === '') {
+                    $caption = $this->findFigureCaption($node);
+                }
+
+                $images[] = [
+                    'src' => html_entity_decode($src, ENT_QUOTES | ENT_HTML5, 'UTF-8'),
+                    'seo_media_id' => (int) ($node->getAttribute('data-seo-media-id') ?: 0),
+                    'alt' => html_entity_decode($alt, ENT_QUOTES | ENT_HTML5, 'UTF-8'),
+                    'caption' => html_entity_decode($caption, ENT_QUOTES | ENT_HTML5, 'UTF-8'),
+                    'h2_text' => $currentH2,
+                ];
+
+                return;
+            }
+        }
+
+        foreach ($node->childNodes as $child) {
+            $this->walkDomForImages($child, $currentH2, $images);
+        }
+    }
+
+    private function findFigureCaption(\DOMElement $img): string
+    {
+        $parent = $img->parentNode;
+        while ($parent instanceof \DOMElement) {
+            if (strtolower($parent->tagName) === 'figure') {
+                foreach ($parent->getElementsByTagName('figcaption') as $figcaption) {
+                    $text = trim((string) preg_replace('/\s+/u', ' ', $figcaption->textContent));
+                    if ($text !== '') {
+                        return $text;
+                    }
+                }
+
+                return '';
+            }
+            $parent = $parent->parentNode;
+        }
+
+        return '';
+    }
+
+    private function resolveSlugStrategy(?string $strategyOverride = null): string
+    {
+        if ($strategyOverride !== null) {
+            return strtolower(trim($strategyOverride)) === ArticleEditorHistoryService::IMAGE_SLUG_STRATEGY_H2
+                ? ArticleEditorHistoryService::IMAGE_SLUG_STRATEGY_H2
+                : ArticleEditorHistoryService::IMAGE_SLUG_STRATEGY_KEYWORD;
+        }
+
+        try {
+            if (function_exists('app') && app()->bound(ArticleEditorHistoryService::class)) {
+                return app(ArticleEditorHistoryService::class)->getImageSlugStrategy();
+            }
+
+            if (class_exists(\App\Models\WpOption::class)) {
+                return (new ArticleEditorHistoryService())->getImageSlugStrategy();
+            }
+        } catch (\Throwable) {
+            // Fall back to keyword-based when DB/WpOption is unavailable (unit tests).
+        }
+
+        return ArticleEditorHistoryService::DEFAULT_IMAGE_SLUG_STRATEGY;
+    }
+
+    private const MAX_H2_SLUG_LENGTH = 80;
+
+    private const MAX_SHORT_DETAIL_LENGTH = 40;
+
+    private const MAX_SHORT_DETAIL_WORDS = 6;
+
+    public function truncateSlugAtWordBoundary(string $slug, int $maxLength = self::MAX_H2_SLUG_LENGTH): string
+    {
+        $clean = trim($slug, '-');
+        if ($clean === '' || strlen($clean) <= $maxLength) {
+            return $clean;
+        }
+        if ($maxLength < 1) {
+            return '';
+        }
+        if ($clean[$maxLength] === '-') {
+            return rtrim(substr($clean, 0, $maxLength), '-');
+        }
+        $lastDash = strrpos(substr($clean, 0, $maxLength), '-');
+        if ($lastDash !== false && $lastDash > 0) {
+            return rtrim(substr($clean, 0, $lastDash), '-');
+        }
+
+        return rtrim(substr($clean, 0, $maxLength), '-');
+    }
+
+    /**
+     * @param  array<string, true>  $usedSlugs
+     */
+    public function resolveH2BasedSlug(
+        string $h2Text,
+        string $alt,
+        string $caption,
+        string $keyword,
+        int $fallbackOrdinal,
+        array $usedSlugs = [],
+        string $articleTitle = '',
+        ?int $sameH2Count = null,
+    ): string {
+        $h2Base = $this->keywordToImageSlugBase($h2Text);
+        if ($h2Base === '') {
+            $candidate = $this->imageSlugFromKeyword($keyword, max(1, $fallbackOrdinal));
+        } else {
+            $trimmedH2 = $this->truncateSlugAtWordBoundary($h2Base, self::MAX_H2_SLUG_LENGTH);
+            $candidate = $trimmedH2;
+
+            $allowDisambiguation = $sameH2Count === null || $sameH2Count > 1;
+            if ($allowDisambiguation) {
+                $detailText = trim($alt) !== '' ? trim($alt) : trim($caption);
+                $detailBase = $this->keywordToImageSlugBase($detailText);
+                if (str_starts_with($detailBase, $h2Base.'-')) {
+                    $detailBase = substr($detailBase, strlen($h2Base) + 1);
+                } elseif (str_starts_with($detailBase, $trimmedH2.'-')) {
+                    $detailBase = substr($detailBase, strlen($trimmedH2) + 1);
+                }
+
+                $titleBase = $this->keywordToImageSlugBase($articleTitle);
+                $keywordBase = $this->keywordToImageSlugBase($keyword);
+                $isTitleLike = $titleBase !== ''
+                    && ($detailBase === $titleBase
+                        || (strlen($titleBase) >= 15 && str_contains($detailBase, $titleBase))
+                        || (strlen($detailBase) >= 15 && str_contains($titleBase, $detailBase)));
+                $isKeywordLike = $keywordBase !== ''
+                    && ($detailBase === $keywordBase
+                        || (strlen($keywordBase) >= 15 && str_contains($detailBase, $keywordBase)));
+
+                $wordCount = $detailBase !== '' ? count(array_filter(explode('-', $detailBase))) : 0;
+                $isShortSuitable = $detailBase !== ''
+                    && $detailBase !== $h2Base
+                    && $detailBase !== $trimmedH2
+                    && ! $isTitleLike
+                    && ! $isKeywordLike
+                    && strlen($detailBase) <= self::MAX_SHORT_DETAIL_LENGTH
+                    && $wordCount <= self::MAX_SHORT_DETAIL_WORDS
+                    && (strlen($trimmedH2) + 1 + strlen($detailBase)) <= self::MAX_H2_SLUG_LENGTH;
+
+                if ($isShortSuitable) {
+                    $candidate = $trimmedH2.'-'.$detailBase;
+                }
+            }
+        }
+
+        if ($candidate === '') {
+            return '';
+        }
+
+        if (! isset($usedSlugs[$candidate])) {
+            return $candidate;
+        }
+
+        $n = 2;
+        while (true) {
+            $suffix = '-'.$n;
+            $base = $h2Base !== ''
+                ? $this->truncateSlugAtWordBoundary($candidate, self::MAX_H2_SLUG_LENGTH - strlen($suffix))
+                : $candidate;
+            $slug = $base.$suffix;
+            if (! isset($usedSlugs[$slug])) {
+                return $slug;
+            }
+            $n++;
+        }
     }
 
     private function resolveLocalMedia(SeoArticle $article, int $mediaId, string $path): ?SeoMedia

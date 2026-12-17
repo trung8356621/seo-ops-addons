@@ -265,6 +265,25 @@ final class IndustryContextNativeService
         $catalogReady = $this->semanticCatalogReady($key, $ownerId);
         $ready = $confirmed && $knowledgeComplete;
         $step0Ready = $ready && $catalogReady;
+        $clusterDir = $key !== ''
+            ? $this->clusterDirectionStatus($key, $ownerId, $siteId)
+            : [
+                'cluster_ready' => false,
+                'total_sites' => 0,
+                'confirmed_count' => 0,
+                'pending_sites' => [],
+                'sites_by_id' => [],
+            ];
+        $siteDir = $clusterDir['sites_by_id'][$siteId] ?? [
+            'direction_status' => 'pending',
+            'criteria_status' => 'pending',
+            'direction_confirmed' => false,
+            'criteria_confirmed' => false,
+            'confirmed' => false,
+            'direction_confirmed_at' => null,
+        ];
+        $clusterDirectionReady = (bool) ($clusterDir['cluster_ready'] ?? false);
+        $canStartStrategy = $step0Ready && $clusterDirectionReady;
 
         return [
             'state' => $ready
@@ -277,6 +296,16 @@ final class IndustryContextNativeService
             'site_confirmed' => $confirmed,
             'catalog_ready' => $catalogReady,
             'step0_ready' => $step0Ready,
+            'direction_status' => $siteDir['direction_status'],
+            'criteria_status' => $siteDir['criteria_status'],
+            'direction_confirmed' => $siteDir['direction_confirmed'],
+            'criteria_confirmed' => $siteDir['criteria_confirmed'],
+            'website_direction_confirmed' => $siteDir['confirmed'],
+            'direction_confirmed_at' => $siteDir['direction_confirmed_at'],
+            'cluster_direction_ready' => $clusterDirectionReady,
+            'cluster_direction_total_sites' => (int) ($clusterDir['total_sites'] ?? 0),
+            'cluster_direction_confirmed_count' => (int) ($clusterDir['confirmed_count'] ?? 0),
+            'cluster_direction_pending_sites' => $clusterDir['pending_sites'] ?? [],
             'can_generate_catalog' => $knowledgeComplete && $key !== '' && $ownerId > 0,
             'can_confirm_site' => $knowledgeComplete && $catalogReady && $key !== '' && ! $confirmed,
             'industry_context_key' => $key !== '' ? $key : null,
@@ -287,7 +316,7 @@ final class IndustryContextNativeService
             'skill_catalog' => ($key !== '' && $ownerId > 0)
                 ? app(IndustrySkillCatalogService::class)->workspaceSummary($key, $ownerId, $knowledgeComplete)
                 : ['available' => false, 'semantic_ready' => false, 'can_generate' => false],
-            'can_start_strategy' => $step0Ready,
+            'can_start_strategy' => $canStartStrategy,
             // Ladder: knowledge → generate catalog → catalog ready → confirm site → step0/strategy.
             // Generate Catalog MUST NOT require site_confirmed or step0_ready (would be circular).
             'generate_catalog_reasons' => $knowledgeComplete && $key !== '' && $ownerId > 0 ? [] : array_values(array_filter([
@@ -304,7 +333,7 @@ final class IndustryContextNativeService
                 $knowledgeComplete && ! $catalogReady ? 'skill_catalog_semantic_required' : null,
                 $confirmed ? 'industry_already_confirmed' : null,
             ])),
-            'reasons' => $step0Ready ? [] : array_values(array_filter([
+            'reasons' => $canStartStrategy ? [] : array_values(array_filter([
                 $key === '' ? 'industry_binding_required' : null,
                 $key !== '' && $active === null ? 'industry_core_inactive' : null,
                 $key !== '' && $active !== null && ! $knowledgeComplete && ! ($completeness['discovery'] ?? false) ? 'industry_discovery_required' : null,
@@ -312,6 +341,8 @@ final class IndustryContextNativeService
                 $key !== '' && $active !== null && ! $knowledgeComplete && ! ($completeness['match'] ?? false) ? 'industry_match_required' : null,
                 $knowledgeComplete && ! $catalogReady ? 'skill_catalog_semantic_required' : null,
                 $knowledgeComplete && $catalogReady && ! $confirmed ? 'industry_manager_confirm_required' : null,
+                $step0Ready && ! $siteDir['confirmed'] ? 'website_direction_required' : null,
+                $step0Ready && ! $clusterDirectionReady ? 'cluster_website_direction_required' : null,
             ])),
         ];
     }
@@ -339,6 +370,20 @@ final class IndustryContextNativeService
                 'INDUSTRY_STEP_ZERO_REQUIRED: Hoàn tất Step 0 (4 nhánh + Skill Map ngành đã xác nhận + xác nhận website)'
                 .($reasons !== '' ? " — {$reasons}" : '')
                 .' trước khi Generate/Xác nhận định hướng.',
+                423,
+            );
+        }
+        if (! ($status['cluster_direction_ready'] ?? false)) {
+            $pending = array_map(
+                static fn (array $p): string => trim((string) ($p['domain'] ?? '')) !== ''
+                    ? (string) $p['domain']
+                    : ('site:'.(int) ($p['site_id'] ?? 0)),
+                (array) ($status['cluster_direction_pending_sites'] ?? []),
+            );
+            $pendingLabel = implode(', ', array_filter($pending));
+            throw new RuntimeException(
+                'WEBSITE_DIRECTION_CLUSTER_REQUIRED: Toàn bộ website trong cụm phải xác nhận Website Direction (định hướng tổng thể + 5 tiêu chí) trước khi sinh/xác nhận Master Strategy.'
+                .($pendingLabel !== '' ? " Chưa xác nhận: {$pendingLabel}." : ''),
                 423,
             );
         }
@@ -398,6 +443,7 @@ final class IndustryContextNativeService
             $nodes[] = ['id' => (string) ($node['id'] ?? ''), 'name' => (string) ($node['name'] ?? ''), 'topic_count' => count($topics), 'idea_count' => $ideas];
         }
         $siteIds = array_values(array_filter($allowed, static fn (int $sid): bool => ($bindings[$sid] ?? '') === $key));
+        $clusterDir = $this->clusterDirectionStatus($key, $ownerId);
         $hasDirection = Schema::connection(self::C)->hasColumn('seo_site_foundations', 'group_direction');
         $hasCriteria = Schema::connection(self::C)->hasColumn('seo_site_foundations', 'group_direction_criteria');
         $rows = $hasDirection
@@ -406,16 +452,21 @@ final class IndustryContextNativeService
         foreach ($siteIds as $sid) {
             $site = Site::query()->find($sid);
             $row = $rows->get($sid);
+            $dirState = $clusterDir['sites_by_id'][$sid] ?? $this->siteDirectionState($row, $hasCriteria);
             $sites[] = [
                 'site_id' => $sid,
                 'domain' => $site?->domain,
                 'is_primary_domain' => $site instanceof Site ? $this->mainDomain->isMain($site) : false,
                 'step0_ready' => (bool) ($this->siteStatus($sid)['step0_ready'] ?? false),
+                'direction_status' => $dirState['direction_status'],
+                'criteria_status' => $dirState['criteria_status'],
+                'direction_confirmed' => $dirState['direction_confirmed'],
+                'criteria_confirmed' => $dirState['criteria_confirmed'],
                 'direction_draft' => $row?->group_direction_draft,
-                'direction' => $row?->group_direction,
-                'direction_confirmed_at' => $row?->group_direction_confirmed_at,
+                'direction' => $dirState['direction_confirmed'] ? $row?->group_direction : null,
+                'direction_confirmed_at' => $dirState['direction_confirmed'] ? $row?->group_direction_confirmed_at : null,
                 'criteria_draft' => $hasCriteria ? $this->decodeDirectionCriteria($row?->group_direction_criteria_draft) : null,
-                'criteria' => $hasCriteria ? $this->decodeDirectionCriteria($row?->group_direction_criteria) : null,
+                'criteria' => $hasCriteria && $dirState['criteria_confirmed'] ? $this->decodeDirectionCriteria($row?->group_direction_criteria) : null,
             ];
         }
         usort($sites, static fn (array $a, array $b): int => ((int) $b['is_primary_domain'] <=> (int) $a['is_primary_domain']) ?: ($a['site_id'] <=> $b['site_id']));
@@ -437,6 +488,14 @@ final class IndustryContextNativeService
                 'topic_count' => $topicTotal,
                 'idea_count' => $ideaTotal,
                 'nodes' => $nodes,
+            ],
+            'cluster_direction' => [
+                'ready' => (bool) ($clusterDir['cluster_ready'] ?? false),
+                'total_sites' => (int) ($clusterDir['total_sites'] ?? 0),
+                'confirmed_count' => (int) ($clusterDir['confirmed_count'] ?? 0),
+                'pending_site_ids' => array_values(array_map(static fn (array $p): int => (int) $p['site_id'], (array) ($clusterDir['pending_sites'] ?? []))),
+                'pending_domains' => array_values(array_filter(array_map(static fn (array $p): string => (string) ($p['domain'] ?? ''), (array) ($clusterDir['pending_sites'] ?? [])))),
+                'pending_sites' => $clusterDir['pending_sites'] ?? [],
             ],
             'sites' => $sites,
         ];
@@ -1281,19 +1340,181 @@ final class IndustryContextNativeService
         ];
         if (Schema::connection(self::C)->hasColumn('seo_site_foundations', 'group_direction')) {
             $row = DB::connection(self::C)->table('seo_site_foundations')->where('site_id', $siteId)->first();
-            $direction = $row?->group_direction;
-            $cleanDirection = is_string($direction) && trim($direction) !== '' ? trim($direction) : null;
-            $payload['confirmed_group_direction'] = $cleanDirection;
             $hasCriteria = Schema::connection(self::C)->hasColumn('seo_site_foundations', 'group_direction_criteria');
-            $criteria = $hasCriteria ? $this->decodeDirectionCriteria($row?->group_direction_criteria) : null;
+            $dirState = $this->siteDirectionState($row, $hasCriteria);
+            $cleanDirection = $dirState['direction_confirmed'] && is_string($row?->group_direction)
+                ? trim($row->group_direction)
+                : null;
+            $criteria = $hasCriteria && $dirState['criteria_confirmed']
+                ? $this->decodeDirectionCriteria($row?->group_direction_criteria)
+                : null;
+            $payload['confirmed_group_direction'] = $cleanDirection;
             $payload['confirmed_website_strategy'] = $cleanDirection !== null ? [
                 'direction' => $cleanDirection,
                 'criteria' => $criteria,
                 'confirmed_at' => $row?->group_direction_confirmed_at,
             ] : null;
+            $payload['cluster_website_directions'] = $this->clusterWebsiteDirectionsPayload($key, $ownerId, $siteId);
         }
 
         return $payload;
+    }
+
+    /** @return list<int> */
+    private function clusterSiteIds(string $key, int $ownerId, ?int $fallbackSiteId = null): array
+    {
+        $ids = [];
+        if ($key !== '' && $ownerId > 0) {
+            $sites = Site::query()->where('user_id', $ownerId)->orderBy('id')->get();
+            foreach ($sites as $site) {
+                if (trim((string) $site->getMeta('seo_industry_context_key')) === $key) {
+                    $ids[] = (int) $site->getKey();
+                }
+            }
+        }
+        if ($fallbackSiteId !== null && $fallbackSiteId > 0 && ! in_array($fallbackSiteId, $ids, true)) {
+            if ($key === '' || $this->bindingKey($fallbackSiteId) === $key) {
+                $ids[] = $fallbackSiteId;
+            }
+        }
+
+        return array_values(array_unique($ids));
+    }
+
+    /** @return array{direction_status: string, criteria_status: string, direction_confirmed: bool, criteria_confirmed: bool, confirmed: bool, direction_confirmed_at: mixed} */
+    private function siteDirectionState(?object $row, bool $hasCriteria): array
+    {
+        $direction = $row?->group_direction;
+        $directionDraft = $row?->group_direction_draft;
+        $directionConfirmed = is_string($direction) && trim($direction) !== '' && ($row?->group_direction_confirmed_at ?? null) !== null;
+        $hasDirectionDraft = is_string($directionDraft) && trim($directionDraft) !== '';
+        $criteria = $hasCriteria ? $this->decodeDirectionCriteria($row?->group_direction_criteria) : null;
+        $criteriaDraft = $hasCriteria ? $this->decodeDirectionCriteria($row?->group_direction_criteria_draft) : null;
+        $criteriaConfirmed = $hasCriteria ? ($criteria !== null) : true;
+
+        return [
+            'direction_status' => $directionConfirmed ? 'confirmed' : ($hasDirectionDraft ? 'draft' : 'pending'),
+            'criteria_status' => $hasCriteria ? ($criteriaConfirmed ? 'confirmed' : ($criteriaDraft !== null ? 'draft' : 'pending')) : 'confirmed',
+            'direction_confirmed' => $directionConfirmed,
+            'criteria_confirmed' => $criteriaConfirmed,
+            'confirmed' => $directionConfirmed && $criteriaConfirmed,
+            'direction_confirmed_at' => $directionConfirmed ? ($row?->group_direction_confirmed_at ?? null) : null,
+        ];
+    }
+
+    /** @return array<string, mixed> */
+    private function clusterDirectionStatus(string $key, int $ownerId, ?int $fallbackSiteId = null): array
+    {
+        $siteIds = $this->clusterSiteIds($key, $ownerId, $fallbackSiteId);
+        if ($siteIds === []) {
+            return [
+                'cluster_ready' => false,
+                'total_sites' => 0,
+                'confirmed_count' => 0,
+                'pending_sites' => [],
+                'sites_by_id' => [],
+            ];
+        }
+        $hasTable = Schema::connection(self::C)->hasTable('seo_site_foundations');
+        $hasDirection = $hasTable && Schema::connection(self::C)->hasColumn('seo_site_foundations', 'group_direction');
+        $hasCriteria = $hasTable && Schema::connection(self::C)->hasColumn('seo_site_foundations', 'group_direction_criteria');
+        $rows = $hasDirection
+            ? DB::connection(self::C)->table('seo_site_foundations')->whereIn('site_id', $siteIds)->get()->keyBy('site_id')
+            : collect();
+        $sitesById = [];
+        $pendingSites = [];
+        $confirmedCount = 0;
+        foreach ($siteIds as $sid) {
+            $state = $this->siteDirectionState($rows->get($sid), $hasCriteria);
+            $sitesById[$sid] = $state;
+            if ($state['confirmed']) {
+                $confirmedCount++;
+            } else {
+                $site = Site::query()->find($sid);
+                $pendingSites[] = [
+                    'site_id' => $sid,
+                    'domain' => $site?->domain,
+                    'direction_status' => $state['direction_status'],
+                    'criteria_status' => $state['criteria_status'],
+                ];
+            }
+        }
+
+        return [
+            'cluster_ready' => $pendingSites === [],
+            'total_sites' => count($siteIds),
+            'confirmed_count' => $confirmedCount,
+            'pending_sites' => $pendingSites,
+            'sites_by_id' => $sitesById,
+        ];
+    }
+
+    /**
+     * Confirmed directions + active Strategic Topics of all sites in the same industry cluster.
+     * Never includes unconfirmed drafts or sites from unrelated industry clusters.
+     *
+     * @return list<array<string, mixed>>
+     */
+    private function clusterWebsiteDirectionsPayload(string $key, int $ownerId, int $currentSiteId): array
+    {
+        $siteIds = $this->clusterSiteIds($key, $ownerId, $currentSiteId);
+        if ($siteIds === []) {
+            return [];
+        }
+        $hasCriteria = Schema::connection(self::C)->hasColumn('seo_site_foundations', 'group_direction_criteria');
+        $rows = DB::connection(self::C)->table('seo_site_foundations')->whereIn('site_id', $siteIds)->get()->keyBy('site_id');
+        $strategies = Schema::connection(self::C)->hasTable('seo_master_strategies')
+            ? DB::connection(self::C)->table('seo_master_strategies')->whereIn('site_id', $siteIds)->where('status', 'active')->get()->keyBy('site_id')
+            : collect();
+
+        $out = [];
+        foreach ($siteIds as $sid) {
+            $site = Site::query()->find($sid);
+            $row = $rows->get($sid);
+            $dirState = $this->siteDirectionState($row, $hasCriteria);
+            $dir = $dirState['direction_confirmed'] && is_string($row?->group_direction) ? trim($row->group_direction) : null;
+            $crit = $hasCriteria && $dirState['criteria_confirmed'] ? $this->decodeDirectionCriteria($row?->group_direction_criteria) : null;
+
+            $existingTopics = [];
+            $strategyRow = $strategies->get($sid);
+            if ($strategyRow && is_string($strategyRow->body ?? null)) {
+                $body = json_decode($strategyRow->body, true);
+                foreach ((array) ($body['directions'] ?? []) as $d) {
+                    if (! is_array($d) || ($d['status'] ?? 'active') !== 'active') {
+                        continue;
+                    }
+                    $name = trim((string) ($d['name'] ?? ''));
+                    if ($name === '') {
+                        continue;
+                    }
+                    $existingTopics[] = array_filter([
+                        'id' => $d['id'] ?? null,
+                        'name' => $name,
+                        'goal' => trim((string) ($d['goal'] ?? '')),
+                        'objective' => trim((string) ($d['objective'] ?? '')),
+                        'content_scope' => mb_substr(trim((string) ($d['content_scope'] ?? '')), 0, 240),
+                    ], static fn ($v): bool => $v !== null && $v !== '');
+                }
+            }
+
+            $out[] = [
+                'site_id' => $sid,
+                'domain' => $site?->domain,
+                'is_primary_domain' => $site instanceof Site ? $this->mainDomain->isMain($site) : false,
+                'is_current_site' => $sid === $currentSiteId,
+                'confirmed' => $dirState['confirmed'],
+                'direction' => $dir,
+                'criteria' => $crit,
+                'confirmed_at' => $dirState['direction_confirmed_at'],
+                'existing_strategic_topics' => array_slice($existingTopics, 0, 20),
+            ];
+        }
+
+        usort($out, static fn (array $a, array $b): int => ((int) $b['is_current_site'] <=> (int) $a['is_current_site'])
+            ?: ((int) $b['is_primary_domain'] <=> (int) $a['is_primary_domain'])
+            ?: ($a['site_id'] <=> $b['site_id']));
+
+        return $out;
     }
 
     /** @param  array<string, mixed>  $context @return array<string, mixed> */

@@ -4,7 +4,20 @@
     parseImageFromBlockContent,
     renderImageFigure,
     withDefaultImageInsertAlign,
-} from './blockImageUtils';
+} from './blockImageUtils.js';
+import {
+    keywordToImageSlugBase,
+    imageSlugFromKeyword,
+    resolveNearestH2ByBlockId,
+    resolveH2BasedImageSlug,
+} from './imageSlugStrategy.js';
+
+export {
+    keywordToImageSlugBase,
+    imageSlugFromKeyword,
+    resolveNearestH2ByBlockId,
+    resolveH2BasedImageSlug,
+};
 import {
     isLocalSeoMediaSrc,
     resolveArticleImageSrc,
@@ -476,40 +489,6 @@ export function collectImagesFromBlocks(blocks) {
  * @param {string} blockId
  * @param {object} patch - slug, alt, title, caption, src
  */
-/**
- * Chuyển từ khóa thành slug file ảnh (kebab-case, không dấu).
- */
-export function keywordToImageSlugBase(keyword) {
-    if (!keyword?.trim()) {
-        return '';
-    }
-
-    let text = keyword.trim().toLowerCase();
-
-    try {
-        text = text.normalize('NFD').replace(/[\u0300-\u036f]/g, '');
-    } catch {
-        // ignore
-    }
-
-    return text
-        .replace(/đ/g, 'd')
-        .replace(/[^a-z0-9\s-]/g, ' ')
-        .trim()
-        .replace(/\s+/g, '-')
-        .replace(/-+/g, '-')
-        .replace(/^-|-$/g, '');
-}
-
-/** Slug file ảnh: {kebab-tu-khoa}-{1..n} */
-export function imageSlugFromKeyword(keyword, index) {
-    const base = keywordToImageSlugBase(keyword);
-    if (!base || index < 1) {
-        return base;
-    }
-
-    return `${base}-${index}`;
-}
 
 /**
  * URL gốc WordPress dùng khi đổi slug attachment (không dùng URL staging Laravel).
@@ -1060,7 +1039,15 @@ function buildSlugRenameQueuesForRow(
     renameQueue,
     localRenameQueue,
     localRenameSeen,
-    { wpOnly = true, includeWordPressRenames = false } = {},
+    {
+        wpOnly = true,
+        includeWordPressRenames = false,
+        slugStrategy = 'keyword',
+        nearestH2ByBlockId = null,
+        usedH2Slugs = null,
+        articleTitle = '',
+        h2Counts = null,
+    } = {},
 ) {
     const mappedIndex =
         slugIndexByBlockId && slugIndexByBlockId[row.blockId] != null
@@ -1078,7 +1065,28 @@ function buildSlugRenameQueuesForRow(
         }
     }
 
-    const slug = imageSlugFromKeyword(phrase, slugIndex);
+    const nearestH2Text = nearestH2ByBlockId?.[row.blockId] ?? '';
+    const nearestH2Base = slugStrategy === 'h2' ? keywordToImageSlugBase(nearestH2Text) : '';
+    const sameH2Count =
+        slugStrategy === 'h2' && nearestH2Base && h2Counts
+            ? Number(h2Counts[nearestH2Base] ?? 1)
+            : null;
+
+    const slug =
+        slugStrategy === 'h2'
+            ? resolveH2BasedImageSlug(
+                nearestH2Text,
+                row.alt ?? '',
+                row.caption ?? '',
+                phrase,
+                slugIndex,
+                usedH2Slugs,
+                { articleTitle, sameH2Count },
+            )
+            : imageSlugFromKeyword(phrase, slugIndex);
+    if (slugStrategy === 'h2' && slug && usedH2Slugs instanceof Set) {
+        usedH2Slugs.add(slug);
+    }
     const rowSlug = (row.slug || '').trim();
     const wpOldSlug = resolveWordPressAttachmentSlug(row);
     const localOldSlug = resolveLocalMediaSlug(row);
@@ -1137,11 +1145,12 @@ export function applyQuickFixSlugToBlocks(
     keyword,
     slugIndexByBlockId = null,
     enrichmentByBlockId = null,
-    { wpOnly = true, includeWordPressRenames = false } = {},
+    { wpOnly = true, includeWordPressRenames = false, slugStrategy = 'keyword', articleTitle = '' } = {},
 ) {
     const phrase = String(keyword ?? '').trim();
     const base = keywordToImageSlugBase(phrase);
-    if (!base || !phrase) {
+    const normalizedStrategy = String(slugStrategy ?? 'keyword').toLowerCase() === 'h2' ? 'h2' : 'keyword';
+    if (normalizedStrategy === 'keyword' && (!base || !phrase)) {
         return { blocks, applied: 0, renameQueue: [], localRenameQueue: [], skippedWordPress: 0 };
     }
 
@@ -1166,6 +1175,17 @@ export function applyQuickFixSlugToBlocks(
     const renameQueue = [];
     const localRenameQueue = [];
     const localRenameSeen = new Set();
+    const nearestH2ByBlockId = normalizedStrategy === 'h2' ? resolveNearestH2ByBlockId(blocks) : null;
+    const usedH2Slugs = normalizedStrategy === 'h2' ? new Set() : null;
+    const h2Counts = normalizedStrategy === 'h2' ? {} : null;
+    if (h2Counts) {
+        eligible.forEach((row) => {
+            const h2Base = keywordToImageSlugBase(nearestH2ByBlockId?.[row.blockId] ?? '');
+            if (h2Base) {
+                h2Counts[h2Base] = (h2Counts[h2Base] || 0) + 1;
+            }
+        });
+    }
     let skippedAlreadyValid = 0;
 
     eligible.forEach((row) => {
@@ -1178,7 +1198,15 @@ export function applyQuickFixSlugToBlocks(
             renameQueue,
             localRenameQueue,
             localRenameSeen,
-            { wpOnly, includeWordPressRenames: false },
+            {
+                wpOnly,
+                includeWordPressRenames: false,
+                slugStrategy: normalizedStrategy,
+                nearestH2ByBlockId,
+                usedH2Slugs,
+                articleTitle,
+                h2Counts,
+            },
         );
         if (!slug || localRenameQueue.length === beforeLen) {
             skippedAlreadyValid += 1;

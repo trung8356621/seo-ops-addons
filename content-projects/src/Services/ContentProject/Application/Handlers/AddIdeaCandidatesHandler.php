@@ -53,6 +53,18 @@ final class AddIdeaCandidatesHandler extends AbstractPublishingHandler
                 );
             }
 
+            $effectiveSiteId = (int) ($command->siteId ?? $actor->siteId ?? $project->site_id ?? 0);
+            $outdatedMeta = [];
+            if ($effectiveSiteId > 0) {
+                $outdatedSvc = app(\Omnichannel\Addons\ContentProjects\Services\Foundation\OutdatedKeywordService::class);
+                foreach ($command->keywordIds as $kwId) {
+                    $meta = $outdatedSvc->metadata($effectiveSiteId, (int) $kwId);
+                    if ($meta !== null) {
+                        $outdatedMeta[(int) $kwId] = $meta;
+                    }
+                }
+            }
+
             $summary = $this->planner->addToDraft(
                 $project,
                 $command->action,
@@ -62,6 +74,16 @@ final class AddIdeaCandidatesHandler extends AbstractPublishingHandler
                 $command->siteId ?? $actor->siteId,
                 $command->planningMonth,
             );
+
+            if ($outdatedMeta !== [] && (int) ($summary['added'] ?? 0) === 0) {
+                $first = reset($outdatedMeta);
+                return ContentProjectActionResult::fail(
+                    ContentProjectActionCodes::VALIDATION_FAILED,
+                    'Không thể tạo Idea từ Keyword OUTDATED: '.(string) ($first['reason'] ?? 'Từ khóa đã hết hiệu lực theo thời gian.'),
+                    $projectId,
+                    metadata: ['outdated_keyword_ids' => array_keys($outdatedMeta)],
+                );
+            }
 
             return ContentProjectActionResult::ok(
                 ContentProjectActionCodes::IDEA_CANDIDATES_ADDED,

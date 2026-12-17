@@ -480,10 +480,16 @@ final class MasterStrategyService
             }
         }
 
+        $snapshot = is_array($p['website_strategy_snapshot'] ?? null) ? $p['website_strategy_snapshot'] : null;
+
         return array_filter([
             'source' => mb_substr((string) ($p['source'] ?? 'manual'), 0, 40),
             'run_ref' => isset($p['run_ref']) ? mb_substr((string) $p['run_ref'], 0, 40) : null,
             'provider' => isset($p['provider']) ? mb_substr((string) $p['provider'], 0, 60) : null,
+            'industry_context_key' => isset($p['industry_context_key']) && $p['industry_context_key'] !== '' ? mb_substr((string) $p['industry_context_key'], 0, 120) : null,
+            'industry_core_revision_id' => isset($p['industry_core_revision_id']) && is_numeric($p['industry_core_revision_id']) ? (int) $p['industry_core_revision_id'] : null,
+            'catalog_revision' => isset($p['catalog_revision']) && is_numeric($p['catalog_revision']) ? (int) $p['catalog_revision'] : null,
+            'website_strategy_snapshot' => $snapshot,
             'research' => $research ?: null,
             'research_status' => isset($p['research_status']) ? mb_substr((string) $p['research_status'], 0, 200) : null,
             'note' => isset($p['note']) ? mb_substr((string) $p['note'], 0, 1000) : null,

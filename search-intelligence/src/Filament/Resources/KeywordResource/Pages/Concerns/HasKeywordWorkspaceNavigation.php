@@ -303,6 +303,11 @@ trait HasKeywordWorkspaceNavigation
                 'label' => __('seo-content-ai::filament.keyword.workspace_nav_anchor_audit'),
                 'url' => KeywordResource::getUrl('anchor-audit'),
             ],
+            [
+                'key' => 'rank',
+                'label' => 'Rank Check',
+                'url' => KeywordResource::getUrl('rank'),
+            ],
         ];
     }
 

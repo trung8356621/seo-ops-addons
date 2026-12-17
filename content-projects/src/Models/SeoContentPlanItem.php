@@ -41,6 +41,10 @@ class SeoContentPlanItem extends Model
         'original' => 'array',
         'proposal' => 'array',
         'embed_links' => 'array',
+        'required_links' => 'array',
+        'evidence' => 'array',
+        'approved_at' => 'datetime',
+        'approved_by' => 'integer',
     ];
 
     public function plan(): BelongsTo

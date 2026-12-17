@@ -156,6 +156,8 @@ export default function ArticleGoogleSerpPreview({
     const [metaAiLoading, setMetaAiLoading] = useState(false);
     const metaAiRequestRef = useRef(0);
     const draftDescriptionRef = useRef('');
+    const modalOpenedByLocatorRef = useRef(false);
+    const modalOpenRef = useRef(false);
 
     const metaHookCfg = promptHooks?.meta_description_suggestion ?? {};
     const metaHookConfigured = metaHookCfg.configured === true;
@@ -233,7 +235,12 @@ export default function ArticleGoogleSerpPreview({
             applyPreview(event.detail?.preview ?? event.detail);
         };
 
-        const onOpenEdit = () => {
+        const onOpenEdit = (event) => {
+            const fromLocator = event?.detail?.source === 'seo_error_locator';
+            if (!modalOpenRef.current) {
+                modalOpenedByLocatorRef.current = fromLocator;
+            }
+            modalOpenRef.current = true;
             setModalOpen(true);
         };
 
@@ -245,6 +252,16 @@ export default function ArticleGoogleSerpPreview({
             window.removeEventListener('google-serp-preview-open-edit', onOpenEdit);
         };
     }, [applyPreview]);
+
+    useEffect(() => {
+        modalOpenRef.current = modalOpen;
+        window.dispatchEvent(new CustomEvent('google-serp-preview-modal-changed', {
+            detail: { open: modalOpen },
+        }));
+        if (!modalOpen) {
+            modalOpenedByLocatorRef.current = false;
+        }
+    }, [modalOpen]);
 
     const showScore = !skipSeoScore;
     const slugPrefixDisplay = slugPrefix !== '' ? `${slugPrefix.replace(/\/$/, '')}/` : '';
@@ -318,16 +335,44 @@ export default function ArticleGoogleSerpPreview({
     );
 
     const openModal = () => {
+        modalOpenedByLocatorRef.current = false;
+        modalOpenRef.current = true;
         setModalOpen(true);
     };
+
+    const emitLiveDraftMeta = useCallback((patch) => {
+        window.dispatchEvent(new CustomEvent('seo-live-draft-meta-updated', { detail: patch }));
+    }, []);
 
     const closeModal = () => {
         if (saving || metaAiLoading) {
             return;
         }
 
+        emitLiveDraftMeta({
+            focus_keyword: focusKeyword,
+            meta_description: String(preview?.description ?? '').trim(),
+            slug: articleSlug,
+        });
+        modalOpenedByLocatorRef.current = false;
+        modalOpenRef.current = false;
         setModalOpen(false);
     };
+
+    useEffect(() => {
+        const onCloseEdit = (event) => {
+            if (event?.detail?.source !== 'seo_error_locator') {
+                return;
+            }
+            if (!modalOpenedByLocatorRef.current) {
+                return;
+            }
+            closeModal();
+        };
+
+        window.addEventListener('google-serp-preview-close-edit', onCloseEdit);
+        return () => window.removeEventListener('google-serp-preview-close-edit', onCloseEdit);
+    }, [closeModal]);
 
     const resolveLatestTitle = useCallback(() => {
         const fromProp = String(articleTitle ?? '').trim();
@@ -527,6 +572,8 @@ export default function ArticleGoogleSerpPreview({
             if (result?.permalink_suffix != null) {
                 setSlugSuffix(String(result.permalink_suffix).trim());
             }
+            modalOpenedByLocatorRef.current = false;
+            modalOpenRef.current = false;
             setModalOpen(false);
         } catch (error) {
             window.dispatchEvent(
@@ -571,7 +618,11 @@ export default function ArticleGoogleSerpPreview({
                             id="seo-google-preview-focus-keyword"
                             type="text"
                             value={draftFocusKeyword}
-                            onChange={(event) => setDraftFocusKeyword(event.target.value)}
+                            onChange={(event) => {
+                                const next = event.target.value;
+                                setDraftFocusKeyword(next);
+                                emitLiveDraftMeta({ focus_keyword: next });
+                            }}
                             className="seo-google-preview-modal__input"
                             placeholder={t('google_serp_focus_keyword_placeholder')}
                         />
@@ -614,7 +665,11 @@ export default function ArticleGoogleSerpPreview({
                         <textarea
                             id="seo-google-preview-description"
                             value={draftDescription}
-                            onChange={(event) => setDraftDescription(event.target.value)}
+                            onChange={(event) => {
+                                const next = event.target.value;
+                                setDraftDescription(next);
+                                emitLiveDraftMeta({ meta_description: next });
+                            }}
                             rows={5}
                             className="seo-google-preview-modal__textarea"
                             placeholder={t('google_serp_meta_description_placeholder')}
@@ -647,7 +702,11 @@ export default function ArticleGoogleSerpPreview({
                                 id="seo-google-preview-slug"
                                 type="text"
                                 value={draftSlug}
-                                onChange={(event) => setDraftSlug(normalizeArticleSlug(event.target.value))}
+                                onChange={(event) => {
+                                    const next = normalizeArticleSlug(event.target.value);
+                                    setDraftSlug(next);
+                                    emitLiveDraftMeta({ slug: next });
+                                }}
                                 className="seo-google-preview-modal__input seo-google-preview-modal__slug-input"
                                 placeholder={t('google_serp_permalink_placeholder')}
                             />

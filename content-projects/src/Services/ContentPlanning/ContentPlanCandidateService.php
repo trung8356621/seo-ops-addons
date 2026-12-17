@@ -233,6 +233,10 @@ final class ContentPlanCandidateService
     {
         $lang = $this->lang($language);
         $db = DB::connection('omi_seo_ai');
+        $scope = app(\Omnichannel\Addons\ContentProjects\Services\Foundation\GrowthScopeService::class);
+        if ($objectType === 'keyword' && in_array($objectId, $scope->outdatedKeywordIds($siteId), true)) {
+            return 'outdated_keyword';
+        }
         if ($db->table('seo_content_quarantines')->where('site_id', $siteId)->where('object_type', $objectType)->where('object_id', $objectId)->exists()) {
             return 'quarantined_or_excluded';
         }
@@ -408,6 +412,7 @@ final class ContentPlanCandidateService
             ->whereNotIn('keywords.id', $db->table('keyword_meta')->select('keyword_id')->where('meta_key', KeywordMetaKey::SeoHidden->value)->where('meta_value', '1'))
             ->whereNotIn('keywords.id', $this->quarantine->idSubquery($siteId, SeoContentQuarantine::TYPE_KEYWORD))
             ->whereNotIn('keywords.id', app(\Omnichannel\Addons\ContentProjects\Services\Foundation\GrowthScopeService::class)->caseStudyKeywordIds($siteId))
+            ->whereNotIn('keywords.id', app(\Omnichannel\Addons\ContentProjects\Services\Foundation\GrowthScopeService::class)->outdatedKeywordIds($siteId))
             ->whereNotIn('keywords.id', $this->reservedIds($siteId, 'keyword'))
             ->whereRaw('LOWER(TRIM(keywords.phrase)) NOT IN ('.$this->openKeywordSql($siteId, $bindings).')', $bindings);
     }

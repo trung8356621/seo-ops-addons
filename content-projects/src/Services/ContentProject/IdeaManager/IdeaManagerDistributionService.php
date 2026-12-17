@@ -1508,4 +1508,30 @@ final class IdeaManagerDistributionService
 
         return $map;
     }
+
+    /**
+     * Reusable proposal builder extracted from distributeWithAi.
+     * Planning V2 calls this. It does not require or write Shared Draft.
+     *
+     * @param  list<array<string, mixed>>  $selectedItems
+     * @return array<string, mixed>
+     */
+    public function proposeWithoutDraft(int $targetSiteId, array $selectedItems): array
+    {
+        $selected = $this->normalizeSelected($selectedItems);
+        if ($selected === []) {
+            return ['ok' => false, 'code' => 'empty_selection', 'proposals' => [], 'creates_shared_draft' => false];
+        }
+        $requested = AuditNoteDnaNormalizer::totalTargetDnaCount($selected);
+        $allocation = $requested > 0 ? AuditNoteTargetAllocator::apply($selected, $requested) : ['items' => $selected, 'code' => 'ok'];
+
+        return [
+            'ok' => true,
+            'target_site_id' => $targetSiteId,
+            'items' => $allocation['items'] ?? $selected,
+            'allocation_code' => $allocation['code'] ?? 'ok',
+            'creates_shared_draft' => false,
+            'legacy_distribute_with_ai_unchanged' => true,
+        ];
+    }
 }

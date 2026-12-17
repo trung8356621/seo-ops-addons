@@ -36,6 +36,7 @@ final class GrowthScopeService implements GrowthScopeProvider
             $db = DB::connection(self::C);
             $ids = $db->table('seo_content_quarantines')->where('site_id', $siteId)->where('object_type', SeoContentQuarantine::TYPE_KEYWORD)->pluck('object_id');
             $ids = $ids->merge($this->caseStudyKeywordIds($siteId));
+            $ids = $ids->merge($this->outdatedKeywordIds($siteId));
 
             return $ids->map(static fn ($v): int => (int) $v)->unique()->sort()->values()->all();
         }, $siteId);
@@ -44,12 +45,24 @@ final class GrowthScopeService implements GrowthScopeProvider
     /** Official Case Study is a Growth exclusion, never a quarantine/quality error. */
     public function caseStudyKeywordIds(int $siteId): array
     {
+        return $this->systemTagKeywordIds($siteId, 'CASE_STUDY');
+    }
+
+    /** Independent OUTDATED System Tag: excludes expired-time keywords from new content workflows without deleting history. */
+    public function outdatedKeywordIds(int $siteId): array
+    {
+        return $this->systemTagKeywordIds($siteId, 'OUTDATED');
+    }
+
+    /** @return list<int> */
+    private function systemTagKeywordIds(int $siteId, string $tag): array
+    {
         if (! \Omnichannel\Addons\ContentProjects\Services\PlanV2\PlanV2AssessmentService::ready()) {
             return [];
         }
 
         return DB::connection(self::C)->table('seo_object_assessments')->where('site_id', $siteId)->where('object_type', 'keyword')
-            ->where('field', 'system_tags')->whereNull('superseded_at')->where('value', 'like', '%CASE_STUDY%')
+            ->where('field', 'system_tags')->whereNull('superseded_at')->where('value', 'like', '%'.$tag.'%')
             ->pluck('object_id')->map(static fn ($v): int => (int) $v)->unique()->sort()->values()->all();
     }
 
@@ -184,6 +197,7 @@ final class GrowthScopeService implements GrowthScopeProvider
         $kwAdmin = $inventory->baseQuery($siteId, $lang !== null ? [$lang] : null)->count();
         $excludedKw = $this->excludedKeywordIds($siteId);
         $caseStudies = $this->caseStudyKeywordIds($siteId);
+        $outdated = $this->outdatedKeywordIds($siteId);
         $quarantinedKeywords = DB::connection(self::C)->table('seo_content_quarantines')->where('site_id', $siteId)
             ->where('object_type', SeoContentQuarantine::TYPE_KEYWORD)->distinct()->count('object_id');
         $kwExcludedInInventory = 0;
@@ -206,7 +220,7 @@ final class GrowthScopeService implements GrowthScopeProvider
             'admin' => ['keywords' => $kwAdmin, 'articles' => $artAdmin],
             'quarantine' => ['keywords' => (int) $quarantinedKeywords, 'keywords_in_inventory' => $kwExcludedInInventory, 'articles_quarantined' => $quarantinedArticles,
                 'articles_focus_keyword_quarantined' => $focusOnly, 'anchor_links_backlog' => $backlog],
-            'system_tags' => ['case_study' => count($caseStudies)],
+            'system_tags' => ['case_study' => count($caseStudies), 'outdated' => count($outdated)],
             'growth' => ['keywords' => max(0, $kwAdmin - $kwExcludedInInventory), 'articles' => max(0, $artAdmin - count($reasons))],
             'computed_at' => now()->toIso8601String(),
         ];

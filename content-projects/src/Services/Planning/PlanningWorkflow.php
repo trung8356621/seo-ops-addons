@@ -1,0 +1,288 @@
+<?php
+
+declare(strict_types=1);
+
+namespace Omnichannel\Addons\ContentProjects\Services\Planning;
+
+use App\Api\ExternalAgent\Contracts\ExternalAgentManagerActor;
+use Omnichannel\Addons\ContentProjects\Models\SeoContentPlanItem;
+
+final class PlanningWorkflow
+{
+    public function __construct(
+        private readonly PlanningOverviewService $overview,
+        private readonly PlanningGscService $gsc,
+        private readonly PlanningCapacityService $capacity,
+        private readonly PlanningSessionService $sessions,
+        private readonly PlanningAgentService $agent,
+        private readonly PlanningContentService $plans,
+        private readonly PlanningIdeaBridge $ideas,
+        private readonly PlanningExecutionService $execution,
+        private readonly PlanningArchiveService $archive,
+        private readonly PlanningLinkKeywordService $links,
+        private readonly PlanningHistoryService $history,
+        private readonly PlanningCatalogService $catalog,
+    ) {}
+
+    /** @return array<string, bool> action => isWrite */
+    public static function routes(): array
+    {
+        return [
+            'bootstrap' => false,
+            'overview' => false,
+            'gsc-status' => false,
+            'gsc-mapping-preview' => false,
+            'gsc-mapping-confirm' => true,
+            'gsc-sync' => true,
+            'gsc-sync-all' => true,
+            'gsc-retry' => true,
+            'gsc-retry-failed' => true,
+            'gsc-run-status' => false,
+            'gsc-blank' => true,
+            'settings' => false,
+            'settings-save' => true,
+            'sessions' => false,
+            'session-show' => false,
+            'session-create' => true,
+            'session-revise' => true,
+            'session-approve' => true,
+            'session-cancel' => true,
+            'agent-context' => false,
+            'agent-validate' => true,
+            'agent-manual' => false,
+            'agent-persist' => true,
+            'agent-validate-ideas' => true,
+            'catalog' => false,
+            'keyword-search' => false,
+            'article-search' => false,
+            'plans' => false,
+            'plan-show' => false,
+            'plan-create' => true,
+            'plan-add-items' => true,
+            'plan-approve-item' => true,
+            'plan-save-proposal' => true,
+            'plan-candidates' => false,
+            'plan-approve-bulk' => true,
+            'plan-remove-item' => true,
+            'ideas' => false,
+            'ideas-add' => true,
+            'ideas-intake' => true,
+            'ideas-generate' => true,
+            'ideas-history' => false,
+            'ideas-consume' => true,
+            'ideas-propose' => true,
+            'execution-preview' => true,
+            'execution-confirm' => true,
+            'execution-cancel' => true,
+            'archive-progress' => false,
+            'link-attach' => true,
+            'link-validate' => false,
+            'rank-preview' => false,
+            'rank-dispatch' => true,
+            'history' => false,
+            'history-compare' => false,
+            'compatibility' => false,
+        ];
+    }
+
+    /**
+     * @param  array<string, mixed>  $input
+     * @return array{status: int, body: array<string, mixed>}
+     */
+    public function handle(string $action, string $method, array $input, ExternalAgentManagerActor $actor): array
+    {
+        $routes = self::routes();
+        if (! array_key_exists($action, $routes)) {
+            return $this->error(404, 'unknown_action', 'Thao tác Planning không được hỗ trợ.');
+        }
+        $write = $method !== 'GET';
+        if ($routes[$action] !== $write) {
+            return $this->error(405, 'method_not_allowed', 'Yêu cầu Planning không đúng phương thức.');
+        }
+        if (! PlanningFeature::enabled()) {
+            return $this->error(423, 'planning_disabled', 'Planning V2 đang tắt. Bật SEO_PLANNING_V2_ENABLED=true.');
+        }
+
+        $ownerId = (int) ($actor->accountOwnerId ?? 0);
+        if ($ownerId <= 0) {
+            return $this->error(403, 'owner_required', 'Planning theo Owner. Không xác định được Owner.');
+        }
+        $siteIds = array_values(array_map('intval', $actor->siteIds));
+        $filter = $this->siteId($input);
+        if ($filter !== null && ! in_array($filter, $siteIds, true)) {
+            return $this->error(403, 'external_agent_site_scope_denied', 'Website ngoài phạm vi.');
+        }
+        foreach (['site_ids', 'site_id'] as $key) {
+            if ($key === 'site_ids' && isset($input['site_ids']) && is_array($input['site_ids'])) {
+                foreach ($input['site_ids'] as $nested) {
+                    if (! in_array((int) $nested, $siteIds, true)) {
+                        return $this->error(403, 'external_agent_site_scope_denied', 'Payload chứa website ngoài phạm vi.');
+                    }
+                }
+            }
+        }
+
+        $month = (string) ($input['month'] ?? now()->format('Y-m'));
+        $uid = $actor->userId;
+        if (in_array($action, ['gsc-sync', 'gsc-retry', 'gsc-blank', 'ideas-add', 'ideas-intake', 'keyword-search', 'article-search'], true) && $filter === null) {
+            return $this->error(422, 'site_required', 'Cần chọn website.');
+        }
+
+        try {
+            $body = match ($action) {
+                'bootstrap' => $this->overview->bootstrap($ownerId, $siteIds, $filter) + ['legacy' => PlanningLegacyModules::describe()],
+                'overview' => $this->overview->overview($ownerId, $siteIds, $filter, $month),
+                'gsc-status' => $this->gsc->statusForSites($ownerId, $siteIds, $filter),
+                'gsc-mapping-preview' => $this->gsc->mappingPreview($ownerId, $siteIds, ($input['refresh'] ?? '1') !== '0'),
+                'gsc-mapping-confirm' => $this->gsc->confirmMappings($ownerId, $siteIds, array_values((array) ($input['mappings'] ?? []))),
+                'gsc-sync' => app(PlanningGscRunService::class)->start($ownerId, [(int) $filter], $uid),
+                'gsc-sync-all' => app(PlanningGscRunService::class)->start($ownerId, $siteIds, $uid),
+                'gsc-retry' => app(PlanningGscRunService::class)->start($ownerId, [(int) $filter], $uid, true),
+                'gsc-retry-failed' => app(PlanningGscRunService::class)->start($ownerId, $siteIds, $uid, true),
+                'gsc-run-status' => app(PlanningGscRunService::class)->status($ownerId, $siteIds, isset($input['run_ref']) ? (string) $input['run_ref'] : null),
+                'gsc-blank' => $this->gsc->markBlank($ownerId, (int) $filter, (string) ($input['reason'] ?? ''), $uid),
+                'settings' => $this->capacity->ownerSettings($ownerId) + ['capacity' => $this->capacity->snapshot($ownerId, $month)],
+                'settings-save' => $this->capacity->saveOwnerSettings($ownerId, $input, $uid),
+                'sessions' => ['sessions' => $this->sessions->list($ownerId, $siteIds, $filter)],
+                'session-show' => $this->sessions->show($ownerId, (string) ($input['session_ref'] ?? ''), $siteIds),
+                'session-create' => $this->sessions->create($ownerId, $siteIds, $input, $uid),
+                'session-revise' => $this->sessions->revise($ownerId, (string) ($input['session_ref'] ?? ''), $siteIds, $input, $uid),
+                'session-approve' => $this->sessions->approve($ownerId, (string) ($input['session_ref'] ?? ''), $siteIds, $uid, (string) ($input['reason'] ?? '')),
+                'session-cancel' => $this->sessions->cancel($ownerId, (string) ($input['session_ref'] ?? '')),
+                'agent-context' => $this->agent->context($ownerId, $siteIds, isset($input['session_ref']) ? (string) $input['session_ref'] : null) + ['prompt' => $this->agent->prompt()],
+                'agent-validate' => $this->agent->validate((array) ($input['proposal'] ?? []), $siteIds),
+                'agent-manual' => $this->agent->manualProposal($ownerId, $siteIds),
+                'agent-persist' => $this->agent->persistProposal($ownerId, $siteIds, (string) ($input['session_ref'] ?? ''), (array) ($input['proposal'] ?? []), $uid),
+                'agent-validate-ideas' => $this->agent->validateIdeas($input),
+                'catalog' => $this->catalog->catalog($ownerId, $siteIds, $month),
+                'keyword-search' => ['items' => $this->catalog->searchKeywords($siteIds, (int) ($filter ?? 0), (string) ($input['q'] ?? ''))],
+                'article-search' => ['items' => $this->catalog->searchArticles($siteIds, (int) ($filter ?? 0), (string) ($input['q'] ?? ''))],
+                'plans' => ['plans' => $this->plans->list($ownerId, $siteIds, $filter, isset($input['session_id']) ? (int) $input['session_id'] : null)],
+                'plan-show' => $this->plans->present($this->plans->requirePlan($ownerId, (string) ($input['plan_ref'] ?? ''), $siteIds)),
+                'plan-create' => $this->plans->create($ownerId, $siteIds, $input, $uid),
+                'plan-add-items' => $this->plans->addItems($ownerId, (string) ($input['plan_ref'] ?? ''), $siteIds, array_values((array) ($input['items'] ?? [])), $uid),
+                'plan-approve-item' => $this->plans->approveItem($ownerId, (string) ($input['plan_ref'] ?? ''), $siteIds, (string) ($input['item_ref'] ?? ''), $uid),
+                'plan-save-proposal' => $this->plans->saveProposal($ownerId, (string) ($input['plan_ref'] ?? ''), $siteIds, (string) ($input['item_ref'] ?? ''), (array) ($input['proposal'] ?? [])),
+                'plan-candidates' => $this->plans->candidates($ownerId, (string) ($input['plan_ref'] ?? ''), $siteIds, (string) ($input['q'] ?? '')),
+                'plan-approve-bulk' => $this->plans->approveBulk($ownerId, (string) ($input['plan_ref'] ?? ''), $siteIds, array_values((array) ($input['item_refs'] ?? [])), $uid),
+                'plan-remove-item' => $this->plans->removeItem($ownerId, (string) ($input['plan_ref'] ?? ''), $siteIds, (string) ($input['item_ref'] ?? '')),
+                'ideas' => $this->ideas->warehouse($siteIds, $filter),
+                'ideas-add' => $this->ideas->addManual((int) $filter, array_values((array) ($input['ideas'] ?? [])), $uid),
+                'ideas-intake' => $this->ideas->keywordIntake((int) $filter, array_values((array) ($input['keywords'] ?? [])), $uid),
+                'ideas-generate' => $this->generateIdeas($ownerId, $siteIds, $input, $uid),
+                'ideas-history' => ['runs' => $this->ideas->generationHistory($ownerId, $filter)],
+                'ideas-consume' => $this->ideas->markConsumed((string) ($input['run_ref'] ?? ''), $ownerId),
+                'ideas-propose' => $this->proposeIdeas($ownerId, $siteIds, $input, $uid),
+                'execution-preview' => $this->execution->preview($ownerId, (string) ($input['plan_ref'] ?? ''), $siteIds, $month, array_map('intval', (array) ($input['writer_ids'] ?? [])), isset($input['item_refs']) ? array_values((array) $input['item_refs']) : null),
+                'execution-confirm' => $this->execution->confirm($ownerId, (string) ($input['plan_ref'] ?? ''), $siteIds, $month, array_map('intval', (array) ($input['writer_ids'] ?? [])), (string) ($input['preview_hash'] ?? ''), $uid, isset($input['item_refs']) ? array_values((array) $input['item_refs']) : null),
+                'execution-cancel' => $this->execution->cancelUnstartedProject($ownerId, (int) ($input['project_id'] ?? 0), $siteIds),
+                'archive-progress' => $this->archive->progress($ownerId, isset($input['session_id']) ? (int) $input['session_id'] : null),
+                'link-attach' => $this->attachLink($ownerId, $siteIds, $input),
+                'link-validate' => $this->links->validateTaskLinks((int) ($input['task_id'] ?? 0)),
+                'rank-preview' => $this->links->rankPreview((int) ($input['group_id'] ?? 0), false, $uid),
+                'rank-dispatch' => $this->rankDispatch($input, $uid),
+                'history' => ['sessions' => $this->sessions->list($ownerId, $siteIds, $filter), 'progress' => $this->archive->progress($ownerId)],
+                'history-compare' => $this->history->compare($ownerId, (string) ($input['left_ref'] ?? ''), (string) ($input['right_ref'] ?? ''), $siteIds),
+                'compatibility' => $this->history->compatibilityChecklist(),
+            };
+        } catch (\InvalidArgumentException $e) {
+            return $this->error(422, 'validation_failed', $e->getMessage());
+        } catch (\RuntimeException $e) {
+            $msg = $e->getMessage();
+            $code = str_starts_with($msg, 'STALE_PREVIEW') ? 409 : 409;
+
+            return $this->error($code, str_starts_with($msg, 'STALE_PREVIEW') ? 'stale_preview' : 'planning_refused', $msg);
+        } catch (\Throwable $e) {
+            \Illuminate\Support\Facades\Log::error('planning.action.failed', [
+                'action' => $action,
+                'error' => $e->getMessage(),
+            ]);
+
+            return $this->error(500, 'planning_failed', 'Planning lỗi cục bộ: '.$e->getMessage());
+        }
+
+        return ['status' => 200, 'body' => $body];
+    }
+
+    /** @param array<string, mixed> $input */
+    private function generateIdeas(int $ownerId, array $siteIds, array $input, int $uid): array
+    {
+        $target = (int) ($input['target_site_id'] ?? $input['site_id'] ?? 0);
+        if (! in_array($target, $siteIds, true)) {
+            throw new \InvalidArgumentException('Website đích ngoài phạm vi.');
+        }
+        $planRef = (string) ($input['plan_ref'] ?? '');
+        $planId = null;
+        if ($planRef !== '') {
+            $planId = (int) $this->plans->requirePlan($ownerId, $planRef, $siteIds)->id;
+        }
+        $generated = $this->ideas->generatePlanProposals($ownerId, $target, array_values((array) ($input['ideas'] ?? [])), $planId, $uid);
+        if ($planRef === '' || ($input['write'] ?? true) !== true) {
+            return $generated + ['written' => false];
+        }
+        $written = $this->plans->addItems($ownerId, $planRef, $siteIds, $generated['proposals'], $uid);
+
+        return $generated + $written + ['written' => true];
+    }
+
+    /** @param array<string, mixed> $input */
+    private function proposeIdeas(int $ownerId, array $siteIds, array $input, int $uid): array
+    {
+        $target = (int) ($input['target_site_id'] ?? 0);
+        if (! in_array($target, $siteIds, true)) {
+            throw new \InvalidArgumentException('Website đích ngoài phạm vi.');
+        }
+        $proposals = $this->ideas->proposalsFromIdeas(array_values((array) ($input['ideas'] ?? [])), $target);
+        $planRef = (string) ($input['plan_ref'] ?? '');
+        if ($planRef === '') {
+            return ['proposals' => $proposals, 'written' => false];
+        }
+
+        return $this->plans->addItems($ownerId, $planRef, $siteIds, $proposals, $uid) + ['proposals' => $proposals];
+    }
+
+    /** @param array<string, mixed> $input */
+    private function attachLink(int $ownerId, array $siteIds, array $input): array
+    {
+        $plan = $this->plans->requirePlan($ownerId, (string) ($input['plan_ref'] ?? ''), $siteIds);
+        $item = $plan->items()->get()->first(static fn (SeoContentPlanItem $i): bool => $i->ref() === (string) ($input['item_ref'] ?? '') || (string) $i->id === (string) ($input['item_ref'] ?? ''));
+        if (! $item instanceof SeoContentPlanItem) {
+            throw new \InvalidArgumentException('Không tìm thấy Plan Item.');
+        }
+        if (! in_array((int) $item->site_id, $siteIds, true)) {
+            throw new \InvalidArgumentException('Item ngoài phạm vi.');
+        }
+
+        return $this->links->attachRequiredLink($item, $input);
+    }
+
+    /** @param array<string, mixed> $input */
+    private function rankDispatch(array $input, int $uid): array
+    {
+        if (($input['confirm'] ?? false) !== true) {
+            throw new \InvalidArgumentException('Cần xác nhận trước tác vụ Rank Check/Comparison có phí.');
+        }
+        if (($input['mode'] ?? 'rank') === 'comparison') {
+            return $this->links->comparisonPreview((int) ($input['group_id'] ?? 0), true, $uid);
+        }
+
+        return $this->links->rankPreview((int) ($input['group_id'] ?? 0), true, $uid, (string) ($input['provider'] ?? ''));
+    }
+
+    /** @param array<string, mixed> $input */
+    private function siteId(array $input): ?int
+    {
+        $raw = trim((string) ($input['site_id'] ?? ''));
+        if (preg_match('/^site:(\d+)$/i', $raw, $m) === 1) {
+            $raw = $m[1];
+        }
+
+        return ctype_digit($raw) && (int) $raw > 0 ? (int) $raw : null;
+    }
+
+    /** @return array{status: int, body: array<string, mixed>} */
+    private function error(int $status, string $code, string $message): array
+    {
+        return ['status' => $status, 'body' => ['error' => ['code' => $code, 'message' => $message]]];
+    }
+}

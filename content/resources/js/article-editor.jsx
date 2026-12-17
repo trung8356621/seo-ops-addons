@@ -215,6 +215,53 @@ window.__seoProductAlbumStorage = {
 
 window.__seoPersistProductAlbumDraft = persistProductAlbumDraftToServer;
 
+window.__seoCompleteSaveAndCloseExit = async function completeSaveAndCloseExit(projectUrl = '') {
+    const resolvedProjectUrl = String(projectUrl ?? '').trim()
+        || document.querySelector('[data-seo-content-project-url]')?.getAttribute('data-seo-content-project-url')
+        || '';
+    const articleId = Number(window.__SEO_ARTICLE_ID__ ?? 0) || 0;
+    const siteId = Number(window.__SEO_ARTICLE_SITE_ID__ ?? 0) || 0;
+    window.__seoMarkIntentionalEditorClose?.();
+    const sessionClient = window.__seoEditorSessionClient;
+    if (sessionClient && !sessionClient.readOnly && sessionClient.sessionId && typeof sessionClient.close === 'function') {
+        try {
+            const collect = window.__seoCollectEditorHeavyBundle;
+            if (typeof collect === 'function') {
+                const bundle = await collect({ renameImagesBeforeWpSync: false });
+                if (bundle?.html) {
+                    const payload = await buildCoordinatedArticleSavePayload(bundle, null);
+                    await sessionClient.close(payload, 'save_and_close');
+                }
+            }
+        } catch {
+            // Save already succeeded; still exit cleanly if session close fails.
+        }
+    }
+    window.__seoResetPublishTabPrimed?.();
+    prepareEditorExitAfterSyncEnqueue(articleId, siteId);
+    if (window.__seoArticleHeavyActionOverlay) {
+        window.__seoArticleHeavyActionOverlay.persistUntilUnload = false;
+        window.__seoArticleHeavyActionOverlay.locked = false;
+    }
+    window.__seoArticleHeavyActionOverlay?.hide?.();
+    closeEditorAfterProjectLocalSave(resolvedProjectUrl);
+};
+
+function dispatchGuidedReviewStart({ sourceAction, projectUrl = '', articleId, siteId }) {
+    if (!window.__seoReviewToolbarApi?.canGuidedApprove?.()) {
+        return false;
+    }
+    window.dispatchEvent(new CustomEvent('seo-guided-review-start', {
+        detail: {
+            sourceAction,
+            projectUrl,
+            articleId,
+            siteId,
+        },
+    }));
+    return true;
+}
+
 window.__seoExecuteHeavyArticleAction = async function executeHeavyArticleAction(
     action,
     wire,
@@ -313,7 +360,8 @@ window.__seoExecuteHeavyArticleAction = async function executeHeavyArticleAction
             };
 
             let result;
-            if (normalizedAction === 'save-close') {
+            const guidedApproveEnabled = Boolean(window.__seoReviewToolbarApi?.canGuidedApprove?.());
+            if (normalizedAction === 'save-close' && !guidedApproveEnabled) {
                 beginExplicitEditorSave();
                 window.__seoMarkIntentionalEditorClose?.();
                 // Wait for any in-flight autosave/explicit save before close write.
@@ -347,7 +395,7 @@ window.__seoExecuteHeavyArticleAction = async function executeHeavyArticleAction
                 }
                 window.__seoArticleHeavyActionOverlay?.hide?.();
                 closeEditorAfterProjectLocalSave(projectUrl);
-            } else {
+            } else if (normalizedAction === 'save-close' && guidedApproveEnabled) {
                 result = await saveArticleViaApiSingleFlight(articleId, buildPayload, { priority: 'explicit' });
                 finishArticleSaveFromApi(result, {
                     articleId,
@@ -355,9 +403,38 @@ window.__seoExecuteHeavyArticleAction = async function executeHeavyArticleAction
                     connectionHash: window.__SEO_EDITOR_CONNECTION_HASH__ ?? '',
                     savedHtml: String(window.__SEO_EDITOR_LAST_SAVE_HTML__ ?? editorBundle.html ?? ''),
                     keepOverlay: false,
-                    reloadAfterSuccess: shouldReloadArticleEditorAfterPostTypeChange(),
+                    reloadAfterSuccess: false,
                 });
                 window.__seoResetPublishTabPrimed?.();
+                const projectUrl = document
+                    .querySelector('[data-seo-content-project-url]')
+                    ?.getAttribute('data-seo-content-project-url')
+                    || '';
+                dispatchGuidedReviewStart({
+                    sourceAction: 'save-close',
+                    projectUrl,
+                    articleId,
+                    siteId,
+                });
+            } else {
+                const reloadAfterSuccess = shouldReloadArticleEditorAfterPostTypeChange();
+                result = await saveArticleViaApiSingleFlight(articleId, buildPayload, { priority: 'explicit' });
+                finishArticleSaveFromApi(result, {
+                    articleId,
+                    siteId,
+                    connectionHash: window.__SEO_EDITOR_CONNECTION_HASH__ ?? '',
+                    savedHtml: String(window.__SEO_EDITOR_LAST_SAVE_HTML__ ?? editorBundle.html ?? ''),
+                    keepOverlay: false,
+                    reloadAfterSuccess,
+                });
+                window.__seoResetPublishTabPrimed?.();
+                if (!reloadAfterSuccess) {
+                    dispatchGuidedReviewStart({
+                        sourceAction: 'save',
+                        articleId,
+                        siteId,
+                    });
+                }
             }
         } catch (error) {
             if (error?.conflict) {

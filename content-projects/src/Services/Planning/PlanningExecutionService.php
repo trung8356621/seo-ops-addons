@@ -1,0 +1,418 @@
+<?php
+
+declare(strict_types=1);
+
+namespace Omnichannel\Addons\ContentProjects\Services\Planning;
+
+use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Schema;
+use Omnichannel\Addons\ContentProjects\Models\SeoContentPlan;
+use Omnichannel\Addons\ContentProjects\Models\SeoContentPlanItem;
+use Omnichannel\Addons\ContentProjects\Models\SeoContentProjectItemOrigin;
+use Omnichannel\Addons\ContentProjects\Models\SeoProject;
+use Omnichannel\Addons\ContentProjects\Models\SeoProjectTask;
+use Omnichannel\Addons\ContentProjects\Services\ContentProject\SitePlanning\PlanningAttributionWriter;
+use Omnichannel\Addons\ContentProjects\Services\SeoProjectTaskUniqueWriter;
+use Omnichannel\Addons\ContentProjects\Services\WriterMonthlyCapacityGate;
+use Omnichannel\Addons\ContentProjects\Support\ContentProject\ContentProjectExecutionLimits;
+
+/**
+ * Direct execution: Plan Item → execution Content Project. Never creates Shared Draft or Private Draft.
+ * Does not call AddContentProjectItemsHandler (missing cap/metadata) or ContentPlanPublisher (draft then split).
+ */
+final class PlanningExecutionService
+{
+    public function __construct(
+        private readonly PlanningContentService $plans,
+        private readonly PlanningCapacityService $capacity,
+        private readonly WriterMonthlyCapacityGate $gate,
+        private readonly SeoProjectTaskUniqueWriter $writer,
+        private readonly PlanningAttributionWriter $attribution,
+    ) {}
+
+    /**
+     * @param  list<int>  $allowedSiteIds
+     * @param  list<int>  $writerIds
+     * @param  list<string>|null  $itemRefs
+     * @return array<string, mixed>
+     */
+    public function preview(int $ownerId, string $planRef, array $allowedSiteIds, string $month, array $writerIds, ?array $itemRefs = null): array
+    {
+        $plan = $this->plans->requirePlan($ownerId, $planRef, $allowedSiteIds);
+        $items = $this->eligibleItems($plan, $allowedSiteIds, $itemRefs);
+        $snap = $this->capacity->snapshot($ownerId, $month, $writerIds);
+        $this->capacity->assertUsageAvailable($snap);
+        $remaining = [];
+        foreach ($snap['writers'] as $writer) {
+            if (($writer['counted'] ?? false) === true) {
+                $remaining[(int) $writer['id']] = (int) $writer['remaining'];
+            }
+        }
+        $writerIds = array_values(array_filter($writerIds, static fn (int $id): bool => isset($remaining[$id])));
+        sort($writerIds);
+        $seed = crc32($plan->plan_ref.'|'.$month.'|'.implode(',', $writerIds));
+        $assigned = [];
+        $rejected = [];
+        $packLoad = [];
+        $writerIndex = 0;
+        foreach ($items as $item) {
+            if ($writerIds === []) {
+                $rejected[] = $this->reject($item, 'no_writer_capacity');
+                continue;
+            }
+            $placed = false;
+            for ($i = 0; $i < count($writerIds); $i++) {
+                $wid = $writerIds[($writerIndex + $i + ($seed % count($writerIds))) % count($writerIds)];
+                if (($remaining[$wid] ?? 0) <= 0) {
+                    continue;
+                }
+                $packKey = $wid.'|'.$month;
+                $packLoad[$packKey] = ($packLoad[$packKey] ?? 0) + 1;
+                $remaining[$wid]--;
+                $assigned[] = [
+                    'item_id' => (int) $item->id,
+                    'ref' => $item->ref(),
+                    'site_id' => (int) $item->site_id,
+                    'kind' => $item->kind,
+                    'writer_id' => $wid,
+                    'month' => $month,
+                    'title' => $item->proposal['title'] ?? ($item->original['title'] ?? $item->ref()),
+                ];
+                $placed = true;
+                $writerIndex++;
+                break;
+            }
+            if (! $placed) {
+                $rejected[] = $this->reject($item, 'capacity_exhausted');
+            }
+        }
+
+        $hash = $this->hashPreview($plan, $month, $writerIds, $assigned, $rejected);
+
+        return [
+            'plan_ref' => $plan->plan_ref,
+            'month' => $month,
+            'writer_ids' => $writerIds,
+            'assigned' => $assigned,
+            'rejected' => $rejected,
+            'capacity' => $snap,
+            'pack_limit' => ContentProjectExecutionLimits::MAX_EXECUTION_PROJECT_ITEMS,
+            'preview_hash' => $hash,
+            'creates_draft' => false,
+            'publishes_wordpress' => false,
+        ];
+    }
+
+    /**
+     * @param  list<int>  $allowedSiteIds
+     * @return array<string, mixed>
+     */
+    public function confirm(int $ownerId, string $planRef, array $allowedSiteIds, string $month, array $writerIds, string $previewHash, int $actorId, ?array $itemRefs = null): array
+    {
+        $plan = $this->plans->requirePlan($ownerId, $planRef, $allowedSiteIds);
+        $created = [];
+        $projects = [];
+        $replayed = null;
+
+        $result = DB::connection('omi_seo_ai')->transaction(function () use ($ownerId, $planRef, $allowedSiteIds, $month, $writerIds, $previewHash, $actorId, $itemRefs, $plan, &$created, &$projects, &$replayed): array {
+            $lock = DB::connection('omi_seo_ai')->table('seo_planning_execution_confirms')->where('confirm_hash', $previewHash)->lockForUpdate()->first();
+            if ($lock !== null) {
+                $replayed = json_decode((string) $lock->result, true) ?: ['replayed' => true];
+                $replayed['replayed'] = true;
+
+                return $replayed;
+            }
+            SeoContentPlan::query()->where('id', $plan->id)->lockForUpdate()->first();
+            $preview = $this->preview($ownerId, $planRef, $allowedSiteIds, $month, $writerIds, $itemRefs);
+            if (! hash_equals($preview['preview_hash'], $previewHash)) {
+                throw new \RuntimeException('STALE_PREVIEW: Preview đã cũ. Làm mới trước khi giao bài.');
+            }
+            $buckets = [];
+            foreach ($preview['assigned'] as $row) {
+                $buckets[(int) $row['writer_id']][] = $row;
+            }
+            foreach ($buckets as $writerId => $rows) {
+                try {
+                    $gate = $this->gate->assertCanAccept((int) $writerId, $month.'-01', count($rows));
+                } catch (\Throwable $e) {
+                    throw new \RuntimeException('CAPACITY_UNAVAILABLE: Không xác định được năng lực Writer '.$writerId.'.');
+                }
+                if (($gate['ok'] ?? false) !== true) {
+                    throw new \RuntimeException('CAPACITY: Writer '.$writerId.' không còn đủ chỗ.');
+                }
+                foreach (array_chunk($rows, ContentProjectExecutionLimits::MAX_EXECUTION_PROJECT_ITEMS) as $chunk) {
+                    $project = $this->openExecutionProject((int) $writerId, $month, count($chunk), $actorId);
+                    $projects[] = (int) $project->id;
+                    foreach ($chunk as $row) {
+                        $created[] = $this->assignItem($plan, $project, $row, $month, $actorId, $previewHash);
+                    }
+                    $project->forceFill(['total_tasks' => $project->tasks()->count()])->save();
+                }
+            }
+            $plan->forceFill(['status' => SeoContentPlan::STATUS_PUBLISHING])->save();
+            $payload = [
+                'plan_ref' => $plan->plan_ref,
+                'created' => $created,
+                'project_ids' => array_values(array_unique($projects)),
+                'rejected' => $preview['rejected'],
+                'confirm_hash' => $previewHash,
+                'creates_draft' => false,
+                'draft_projects' => SeoProject::query()->where('status', SeoProject::STATUS_DRAFT)->whereIn('id', $projects ?: [0])->count(),
+            ];
+            DB::connection('omi_seo_ai')->table('seo_planning_execution_confirms')->insert([
+                'confirm_hash' => $previewHash,
+                'owner_user_id' => $ownerId,
+                'plan_id' => $plan->id,
+                'result' => json_encode($payload),
+                'created_at' => now(),
+                'updated_at' => now(),
+            ]);
+
+            return $payload;
+        });
+
+        return $result;
+    }
+
+    /**
+     * Cancel an unstarted execution project created by Planning V2 and return items to the plan.
+     *
+     * @return array<string, mixed>
+     */
+    public function cancelUnstartedProject(int $ownerId, int $projectId, array $allowedSiteIds): array
+    {
+        $project = SeoProject::query()->find($projectId);
+        if (! $project instanceof SeoProject) {
+            throw new \InvalidArgumentException('Không tìm thấy Content Project.');
+        }
+        if ((string) $project->status === SeoProject::STATUS_DRAFT) {
+            throw new \InvalidArgumentException('Luồng mới không dùng Draft.');
+        }
+        $meta = is_array($project->meta) ? $project->meta : [];
+        if (($meta['planning_source'] ?? '') !== 'planning_v2') {
+            throw new \InvalidArgumentException('Chỉ hủy project do Planning V2 giao trực tiếp.');
+        }
+        $started = $project->tasks()->whereNotIn('status', [SeoProjectTask::STATUS_PENDING, SeoProjectTask::STATUS_CANCELLED])->exists();
+        if ($started || $project->archived_at) {
+            throw new \InvalidArgumentException('Project đã chạy hoặc đã archive, không trả item về plan.');
+        }
+
+        $restored = [];
+        DB::connection('omi_seo_ai')->transaction(function () use ($project, $ownerId, $allowedSiteIds, &$restored): void {
+            $records = DB::connection('omi_seo_ai')->table('seo_planning_execution_records')
+                ->where('project_id', $project->id)
+                ->where('owner_user_id', $ownerId)
+                ->get();
+            foreach ($records as $record) {
+                if (! in_array((int) $record->site_id, $allowedSiteIds, true)) {
+                    throw new \InvalidArgumentException('Task thuộc website ngoài phạm vi.');
+                }
+                $item = SeoContentPlanItem::query()->find($record->plan_item_id);
+                if ($item instanceof SeoContentPlanItem) {
+                    $item->forceFill([
+                        'task_id' => null,
+                        'state' => SeoContentPlanItem::STATE_IDEA,
+                    ])->save();
+                    $restored[] = (int) $item->id;
+                }
+                if ($record->task_id) {
+                    SeoProjectTask::query()->where('id', $record->task_id)->delete();
+                }
+                DB::connection('omi_seo_ai')->table('seo_planning_execution_records')->where('id', $record->id)->update([
+                    'status' => 'returned',
+                    'task_id' => null,
+                    'project_id' => null,
+                    'updated_at' => now(),
+                ]);
+                $this->shiftQuota((int) $record->plan_id, (int) $record->site_id, (string) $record->kind, (string) $record->month, assigned: -1, reserved: 1);
+            }
+            $project->tasks()->delete();
+            $project->delete();
+        });
+
+        return ['project_id' => $projectId, 'restored_item_ids' => $restored, 'depends_on_source_draft' => false];
+    }
+
+    /** @param list<int> $allowedSiteIds @param list<string>|null $itemRefs */
+    private function eligibleItems(SeoContentPlan $plan, array $allowedSiteIds, ?array $itemRefs): array
+    {
+        $items = [];
+        foreach ($plan->items()->orderBy('id')->get() as $item) {
+            if (! in_array((int) $item->site_id, $allowedSiteIds, true)) {
+                continue;
+            }
+            if ($itemRefs !== null && ! in_array($item->ref(), $itemRefs, true) && ! in_array((string) $item->id, $itemRefs, true)) {
+                continue;
+            }
+            if ($item->task_id) {
+                continue;
+            }
+            if (! in_array($item->state, [SeoContentPlanItem::STATE_IDEA, SeoContentPlanItem::STATE_CANDIDATE], true)) {
+                continue;
+            }
+            if (Schema::connection('omi_seo_ai')->hasColumn('seo_content_plan_items', 'approved_at') && empty($item->approved_at) && $item->state !== SeoContentPlanItem::STATE_IDEA) {
+                continue;
+            }
+            $items[] = $item;
+        }
+
+        return $items;
+    }
+
+    private function reject(SeoContentPlanItem $item, string $reason): array
+    {
+        return [
+            'item_id' => (int) $item->id,
+            'ref' => $item->ref(),
+            'site_id' => (int) $item->site_id,
+            'kind' => $item->kind,
+            'reason' => $reason,
+        ];
+    }
+
+    private function hashPreview(SeoContentPlan $plan, string $month, array $writerIds, array $assigned, array $rejected): string
+    {
+        return hash('sha256', json_encode([
+            'plan' => $plan->plan_ref,
+            'updated' => (string) $plan->updated_at,
+            'month' => $month,
+            'writers' => $writerIds,
+            'assigned' => $assigned,
+            'rejected' => $rejected,
+        ]));
+    }
+
+    private function openExecutionProject(int $writerId, string $month, int $incoming, int $actorId): SeoProject
+    {
+        $monthDate = $month.'-01';
+        $existing = SeoProject::query()
+            ->where('user_id', $writerId)
+            ->where('month', $monthDate)
+            ->where('status', SeoProject::STATUS_PENDING)
+            ->whereNull('archived_at')
+            ->whereNull('site_id')
+            ->orderBy('id')
+            ->get();
+        foreach ($existing as $project) {
+            $meta = is_array($project->meta) ? $project->meta : [];
+            if (($meta['planning_source'] ?? '') !== 'planning_v2') {
+                continue;
+            }
+            $count = $project->tasks()->whereNull('archived_at')->count();
+            if ($count + $incoming <= ContentProjectExecutionLimits::MAX_EXECUTION_PROJECT_ITEMS) {
+                return $project;
+            }
+        }
+
+        return SeoProject::query()->create([
+            'name' => SeoProject::defaultNameFromMonth($monthDate),
+            'site_id' => null,
+            'month' => $monthDate,
+            'status' => SeoProject::STATUS_PENDING,
+            'kind' => SeoProject::KIND_MONTHLY,
+            'user_id' => $writerId,
+            'total_tasks' => 0,
+            'source_draft_project_id' => null,
+            'meta' => ['planning_source' => 'planning_v2', 'created_by' => $actorId],
+        ]);
+    }
+
+    /** @param array<string, mixed> $row */
+    private function assignItem(SeoContentPlan $plan, SeoProject $project, array $row, string $month, int $actorId, string $hash): array
+    {
+        $item = SeoContentPlanItem::query()->find($row['item_id']);
+        if (! $item instanceof SeoContentPlanItem) {
+            throw new \RuntimeException('Plan item biến mất khi confirm.');
+        }
+        if ($item->task_id) {
+            return ['item_id' => (int) $item->id, 'task_id' => (int) $item->task_id, 'replayed' => true];
+        }
+        $proposal = $item->proposal ?? [];
+        $title = trim((string) ($proposal['title'] ?? $row['title'] ?? $item->ref()));
+        $keyword = trim((string) ($proposal['primary_keyword'] ?? ''));
+        $attrs = [
+            'project_id' => (int) $project->id,
+            'site_id' => (int) $item->site_id,
+            'user_id' => (int) $project->user_id,
+            'status' => SeoProjectTask::STATUS_PENDING,
+            'type' => $item->kind === SeoContentPlanItem::KIND_REWRITE ? SeoProjectTask::TYPE_REWRITE : SeoProjectTask::TYPE_CREATE,
+            'source_content' => $title !== '' ? $title : $item->ref(),
+            'title' => $title,
+            'keyword' => $keyword !== '' ? $keyword : $title,
+            'source_key' => 'planning_v2:'.$item->id,
+            'planning_month' => $month.'-01',
+            'planning_reviewed_at' => now(),
+            'planning_reviewed_by' => $actorId,
+            'embed_links' => $item->required_links ?? $item->embed_links,
+            'secondary_description' => $item->instruction,
+            'article_id' => $item->kind === SeoContentPlanItem::KIND_REWRITE ? (int) $item->object_id : null,
+        ];
+        if (! Schema::connection('omi_seo_ai')->hasColumn('seo_project_tasks', 'embed_links')) {
+            unset($attrs['embed_links']);
+        }
+        $task = $this->writer->createOrReturnExisting($attrs);
+        $origin = null;
+        if (Schema::connection('omi_seo_ai')->hasTable('seo_content_project_item_origins')) {
+            $origin = SeoContentProjectItemOrigin::query()->firstOrCreate(
+                ['project_task_id' => $task->id],
+                [
+                    'project_id' => $project->id,
+                    'source_type' => 'planning_v2',
+                    'source_article_id' => $attrs['article_id'],
+                    'source_fingerprint' => hash('sha256', 'planning_v2:'.$item->id),
+                    'created_at' => now(),
+                ],
+            );
+        }
+        $this->attribution->writeForTask($task, $origin, [
+            'planning_month' => $month,
+            'source_type' => 'planning_v2',
+            'source_keyword_id' => $item->object_type === 'keyword' ? (int) $item->object_id : null,
+            'cluster_ref' => is_array($item->original) ? (string) ($item->original['cluster_ref'] ?? '') : '',
+            'dna_phrases' => is_array($item->proposal) ? array_values((array) ($item->proposal['dna'] ?? [])) : [],
+        ]);
+        $item->forceFill(['task_id' => $task->id, 'state' => SeoContentPlanItem::STATE_TRANSFERRED])->save();
+        DB::connection('omi_seo_ai')->table('seo_planning_execution_records')->updateOrInsert(
+            ['plan_item_id' => $item->id],
+            [
+                'owner_user_id' => (int) ($plan->owner_user_id ?? 0),
+                'plan_id' => $plan->id,
+                'task_id' => $task->id,
+                'project_id' => $project->id,
+                'article_id' => $task->article_id,
+                'site_id' => $item->site_id,
+                'kind' => $item->kind,
+                'month' => $month,
+                'status' => 'assigned',
+                'confirm_hash' => $hash,
+                'updated_at' => now(),
+                'created_at' => now(),
+            ],
+        );
+        $this->shiftQuota((int) $plan->id, (int) $item->site_id, (string) $item->kind, $month, assigned: 1, reserved: -1);
+
+        return ['item_id' => (int) $item->id, 'task_id' => (int) $task->id, 'project_id' => (int) $project->id, 'site_id' => (int) $item->site_id];
+    }
+
+    private function shiftQuota(int $planId, int $siteId, string $kind, string $month, int $assigned, int $reserved): void
+    {
+        $plan = SeoContentPlan::query()->find($planId);
+        if (! $plan || ! $plan->planning_session_id) {
+            return;
+        }
+        $row = DB::connection('omi_seo_ai')->table('seo_planning_quota_ledger')
+            ->where('session_id', $plan->planning_session_id)
+            ->where('site_id', $siteId)
+            ->where('kind', $kind)
+            ->where('month', $month)
+            ->first();
+        if (! $row) {
+            return;
+        }
+        DB::connection('omi_seo_ai')->table('seo_planning_quota_ledger')->where('id', $row->id)->update([
+            'assigned' => max(0, (int) $row->assigned + $assigned),
+            'reserved' => max(0, (int) $row->reserved + $reserved),
+            'updated_at' => now(),
+        ]);
+    }
+}

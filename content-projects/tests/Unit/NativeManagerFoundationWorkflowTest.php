@@ -892,10 +892,40 @@ final class NativeManagerFoundationWorkflowTest extends TestCase
         }
     }
 
+    /** Step 2 gate: confirm Website Direction (overall + 5 criteria) for all sites in the industry cluster. */
+    private function confirmClusterWebsiteDirections(string $key, string $industryKey = 'bags'): void
+    {
+        $context = $this->api($key)->getJson($this->url('industry', 'direction-context', ['key' => $industryKey]))->assertOk();
+        $sites = (array) ($context->json('sites') ?? []);
+        $items = [];
+        foreach ($sites as $s) {
+            $sid = (int) ($s['site_id'] ?? 0);
+            if ($sid <= 0) {
+                continue;
+            }
+            $items[] = [
+                'site_id' => $sid,
+                'direction' => "Định hướng tổng thể cho site {$sid} trong cụm {$industryKey}.",
+                'criteria' => [
+                    ['id' => 'core', 'direction' => "Chủ lực site {$sid}.", 'weight' => 35],
+                    ['id' => 'geo', 'direction' => "GEO site {$sid}.", 'weight' => 25],
+                    ['id' => 'traffic', 'direction' => "Traffic site {$sid}.", 'weight' => 15],
+                    ['id' => 'engagement', 'direction' => "Tương tác site {$sid}.", 'weight' => 15],
+                    ['id' => 'expansion', 'direction' => "Mở rộng site {$sid}.", 'weight' => 10],
+                ],
+            ];
+        }
+        $this->api($key)->postJson($this->url('industry', 'direction-confirm'), [
+            'key' => $industryKey,
+            'items' => $items,
+        ])->assertOk();
+    }
+
     /** Step 1 gate: confirm orientations (activates Master Strategy) before Keyword Audit start. */
     private function confirmOrientations(string $key, int $siteId = self::SITE): void
     {
         $this->confirmIndustry($key, $siteId);
+        $this->confirmClusterWebsiteDirections($key, 'bags');
         $ideas = ['Idea 1', 'Idea 2', 'Idea 3', 'Idea 4', 'Idea 5'];
         $directions = [
             ['name' => 'Sản phẩm', 'goal' => 'Traffic', 'objective' => 'Traffic', 'audience' => 'B2C', 'content_scope' => 'SP', 'reason' => 'core', 'content_ideas' => $ideas, 'selected' => true],
@@ -1017,7 +1047,17 @@ final class NativeManagerFoundationWorkflowTest extends TestCase
         self::assertTrue($st->json('industry_init.ready'));
         self::assertTrue($st->json('industry_init.step0_ready'));
         self::assertTrue($st->json('industry_init.catalog_ready'));
-        self::assertTrue($st->json('strategy_init.can_start_orientations'));
+        self::assertFalse($st->json('industry_init.cluster_direction_ready'));
+        self::assertFalse($st->json('strategy_init.can_start_orientations'));
+        $this->api($key)->postJson($this->url('foundation', 'orientation-save'), [
+            'site_id' => self::SITE,
+            'directions' => $directions,
+        ])->assertStatus(423)->assertJsonPath('error.code', 'website_direction_cluster_required');
+
+        $this->confirmClusterWebsiteDirections($key, 'bags');
+        $st2 = $this->api($key)->getJson($this->url('foundation', 'status', ['site_id' => self::SITE]))->assertOk();
+        self::assertTrue($st2->json('industry_init.cluster_direction_ready'));
+        self::assertTrue($st2->json('strategy_init.can_start_orientations'));
         $this->api($key)->postJson($this->url('foundation', 'orientation-save'), [
             'site_id' => self::SITE,
             'directions' => $directions,
@@ -1135,10 +1175,110 @@ final class NativeManagerFoundationWorkflowTest extends TestCase
         ];
         $this->api($key)->postJson($this->url('foundation', 'orientation-save'), ['site_id' => self::SITE, 'directions' => $dirs])->assertOk();
         $this->api($key)->postJson($this->url('foundation', 'orientation-confirm'), ['site_id' => self::SITE, 'directions' => $dirs])->assertOk();
-        $active = $this->api($key)->getJson($this->url('foundation', 'strategy', ['site_id' => self::SITE]))->assertOk()->json('active.body.directions');
+        $strategyResp = $this->api($key)->getJson($this->url('foundation', 'strategy', ['site_id' => self::SITE]))->assertOk();
+        $active = $strategyResp->json('active.body.directions');
         self::assertSame(false, $active[0]['supports_product']);
         self::assertSame(true, $active[1]['supports_product']);
         self::assertNull($active[2]['supports_product']);
+        self::assertSame('Site 1 overall', $strategyResp->json('active.provenance.website_strategy_snapshot.direction'));
+        self::assertSame($criteriaSite1, $strategyResp->json('active.provenance.website_strategy_snapshot.criteria'));
+        self::assertCount(2, $strategyResp->json('active.provenance.website_strategy_snapshot.cluster_sites'));
+    }
+
+    public function test_cluster_direction_gate_group_context_isolation_and_draft_exclusion(): void
+    {
+        $key = $this->desktopKey($this->manager);
+        $this->confirmIndustry($key, self::SITE, 'bags');
+        $this->confirmIndustry($key, self::OTHER_SITE, 'bags');
+
+        // Unrelated cluster site (shoes) must not block bags cluster or leak into bags group context.
+        $shoesSiteId = 99;
+        DB::table('sites')->insert([
+            'id' => $shoesSiteId,
+            'user_id' => $this->manager->id,
+            'domain' => 'shoes.example.com',
+            'status' => 'active',
+            'ssl' => 1,
+            'created_at' => now(),
+            'updated_at' => now(),
+        ]);
+        DB::table('site_meta')->insert([
+            'site_id' => $shoesSiteId,
+            'meta_key' => 'seo_industry_context_key',
+            'meta_value' => 'shoes',
+            'created_at' => now(),
+            'updated_at' => now(),
+        ]);
+        DB::connection('omi_seo_ai')->table('seo_site_foundations')->insert([
+            'site_id' => $shoesSiteId,
+            'state' => 'not_started',
+            'group_direction_draft' => 'Draft giày dép không liên quan',
+            'group_direction' => 'Confirmed giày dép cụm khác',
+            'group_direction_confirmed_at' => now(),
+            'created_at' => now(),
+            'updated_at' => now(),
+        ]);
+
+        $criteriaSite1 = [
+            ['id' => 'core', 'direction' => 'Balo giá sỉ', 'weight' => 35],
+            ['id' => 'geo', 'direction' => 'Quy trình may giá rẻ', 'weight' => 25],
+            ['id' => 'traffic', 'direction' => 'Từ khóa xưởng may giá sỉ', 'weight' => 20],
+            ['id' => 'engagement', 'direction' => 'Bảng giá sỉ', 'weight' => 10],
+            ['id' => 'expansion', 'direction' => 'Túi rút sự kiện', 'weight' => 10],
+        ];
+        $criteriaSite2 = [
+            ['id' => 'core', 'direction' => 'Gia công OEM/ODM', 'weight' => 40],
+            ['id' => 'geo', 'direction' => 'Tiêu chuẩn xuất khẩu', 'weight' => 20],
+            ['id' => 'traffic', 'direction' => 'Nhà máy sản xuất balo', 'weight' => 20],
+            ['id' => 'engagement', 'direction' => 'Case study OEM', 'weight' => 10],
+            ['id' => 'expansion', 'direction' => 'Balo công nghệ', 'weight' => 10],
+        ];
+
+        // 1. Draft saved for both sites -> still blocked, payloadForSite must NOT expose drafts.
+        $items = [
+            ['site_id' => self::SITE, 'direction' => 'Site 1 giá sỉ', 'criteria' => $criteriaSite1],
+            ['site_id' => self::OTHER_SITE, 'direction' => 'Site 2 OEM', 'criteria' => $criteriaSite2],
+        ];
+        $this->api($key)->postJson($this->url('industry', 'direction-draft-save'), ['key' => 'bags', 'items' => $items])->assertOk();
+        $summaryDraft = $this->api($key)->getJson($this->url('industry', 'summary', ['key' => 'bags']))->assertOk();
+        self::assertFalse($summaryDraft->json('cluster_direction.ready'));
+        self::assertSame('draft', $summaryDraft->json('sites.0.direction_status'));
+        self::assertSame('draft', $summaryDraft->json('sites.0.criteria_status'));
+        self::assertNull($this->api($key)->getJson($this->url('industry', 'payload', ['site_id' => self::SITE]))->json('confirmed_website_strategy'));
+
+        $dirs = [['name' => 'Balo giá sỉ B2B', 'goal' => 'Sỉ', 'objective' => 'Traffic', 'content_ideas' => ['1', '2', '3', '4', '5']]];
+        $this->api($key)->postJson($this->url('foundation', 'orientation-save'), ['site_id' => self::SITE, 'directions' => $dirs])
+            ->assertStatus(423)->assertJsonPath('error.code', 'website_direction_cluster_required');
+        $this->api($key)->postJson($this->url('foundation', 'orientation-confirm'), ['site_id' => self::SITE, 'directions' => $dirs])
+            ->assertStatus(423)->assertJsonPath('error.code', 'website_direction_cluster_required');
+
+        // 2. Only site 1 confirmed (site 2 still draft) -> cluster still blocked for BOTH sites.
+        DB::connection('omi_seo_ai')->table('seo_site_foundations')->where('site_id', self::SITE)->update([
+            'group_direction' => 'Site 1 giá sỉ',
+            'group_direction_confirmed_at' => now(),
+            'group_direction_criteria' => json_encode($criteriaSite1, JSON_UNESCAPED_UNICODE),
+        ]);
+        $this->api($key)->postJson($this->url('foundation', 'orientation-save'), ['site_id' => self::SITE, 'directions' => $dirs])
+            ->assertStatus(423)->assertJsonPath('error.code', 'website_direction_cluster_required');
+
+        // 3. Confirm full bags cluster (even though shoes site is unrelated) -> allowed!
+        $this->api($key)->postJson($this->url('industry', 'direction-confirm'), ['key' => 'bags', 'items' => $items])->assertOk();
+        $summaryReady = $this->api($key)->getJson($this->url('industry', 'summary', ['key' => 'bags']))->assertOk();
+        self::assertTrue($summaryReady->json('cluster_direction.ready'));
+        self::assertSame('confirmed', $summaryReady->json('sites.0.direction_status'));
+        self::assertSame('confirmed', $summaryReady->json('sites.0.criteria_status'));
+
+        // Confirm Master Strategy on site 1, then verify site 2 payload sees site 1 direction + existing_strategic_topics, never shoes.
+        $this->api($key)->postJson($this->url('foundation', 'orientation-confirm'), ['site_id' => self::SITE, 'directions' => $dirs])->assertOk();
+        $payload2 = $this->api($key)->getJson($this->url('industry', 'payload', ['site_id' => self::OTHER_SITE]))->assertOk();
+        self::assertSame('Site 2 OEM', $payload2->json('confirmed_website_strategy.direction'));
+        self::assertSame($criteriaSite2, $payload2->json('confirmed_website_strategy.criteria'));
+        $clusterDirs = collect($payload2->json('cluster_website_directions'));
+        self::assertSame([self::SITE, self::OTHER_SITE], $clusterDirs->pluck('site_id')->sort()->values()->all());
+        self::assertNull($clusterDirs->firstWhere('site_id', $shoesSiteId));
+        $site1InCluster = $clusterDirs->firstWhere('site_id', self::SITE);
+        self::assertSame('Site 1 giá sỉ', $site1InCluster['direction']);
+        self::assertSame('Balo giá sỉ B2B', $site1InCluster['existing_strategic_topics'][0]['name']);
     }
 
     public function test_auto_group_proposal_does_not_bind_until_confirm_and_supports_multi_site_reuse(): void
@@ -1201,7 +1341,8 @@ final class NativeManagerFoundationWorkflowTest extends TestCase
             ->assertOk()
             ->assertJsonPath('ready', true)
             ->assertJsonPath('step0_ready', true)
-            ->assertJsonPath('can_start_strategy', true);
+            ->assertJsonPath('cluster_direction_ready', false)
+            ->assertJsonPath('can_start_strategy', false);
         $status = $this->api($key)->getJson($this->url('industry', 'site-status', ['site_id' => self::SITE]))->assertOk();
         self::assertTrue($status->json('completeness.complete'));
         self::assertTrue($status->json('step0_ready'));
@@ -3276,5 +3417,26 @@ final class NativeManagerFoundationWorkflowTest extends TestCase
             $p = json_decode((string) $db->table('seo_foundation_ledger')->where('run_ref', $run)->where('keyword_id', $kwId)->value('proposal'), true) ?: [];
             self::assertIsArray($p['doubt'] ?? null);
         }
+
+        // Owner converts unclearKw from Doubt to Case Study via doubt-resolve action='case_study', then can remove tag.
+        $unclearLedger = (int) $db->table('seo_foundation_ledger')->where('run_ref', $run)->where('keyword_id', $unclearKw)->value('id');
+        $this->api($key)->postJson($this->url('foundation', 'doubt-resolve'), [
+            'site_id' => self::SITE, 'run_ref' => $run, 'ledger_ids' => [$unclearLedger], 'action' => 'case_study',
+        ])->assertOk()->assertJsonPath('changed', 1);
+
+        $afterRow = $db->table('seo_foundation_ledger')->where('id', $unclearLedger)->first();
+        $afterP = json_decode((string) $afterRow->proposal, true) ?: [];
+        $afterRes = json_decode((string) $afterRow->result, true) ?: [];
+        self::assertArrayNotHasKey('doubt', $afterP);
+        self::assertSame('owner', $afterP['decision_source'] ?? null);
+        self::assertSame('approved', $afterP['case_study']['review_state'] ?? null);
+        self::assertSame('owner', $afterP['case_study']['decision_source'] ?? null);
+        self::assertSame('doubt.case_study', $afterRes['decision_history'][0]['action'] ?? null);
+
+        $this->api($key)->postJson($this->url('foundation', 'decide'), [
+            'site_id' => self::SITE, 'run_ref' => $run, 'category' => 'case_study', 'ledger_ids' => [$unclearLedger], 'approve' => false,
+        ])->assertOk()->assertJsonPath('changed', 1);
+        $removedP = json_decode((string) $db->table('seo_foundation_ledger')->where('id', $unclearLedger)->value('proposal'), true) ?: [];
+        self::assertSame('rejected', $removedP['case_study']['review_state'] ?? null);
     }
 }

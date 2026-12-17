@@ -241,7 +241,11 @@ final class IdeaCandidateQueryService
             $query->whereNotIn($query->getModel()->getTable().'.id', \Illuminate\Support\Facades\DB::connection('omi_seo_ai')->table('seo_content_quarantines')
                 ->select('object_id')->where('site_id', $siteId)->where('object_type', 'keyword'));
         }
-        $systemExcluded = app(\Omnichannel\Addons\ContentProjects\Services\Foundation\GrowthScopeService::class)->caseStudyKeywordIds($siteId);
+        $growthScope = app(\Omnichannel\Addons\ContentProjects\Services\Foundation\GrowthScopeService::class);
+        $systemExcluded = array_values(array_unique(array_merge(
+            $growthScope->caseStudyKeywordIds($siteId),
+            $growthScope->outdatedKeywordIds($siteId),
+        )));
         if ($systemExcluded !== []) {
             $query->whereNotIn($query->getModel()->getTable().'.id', $systemExcluded);
         }

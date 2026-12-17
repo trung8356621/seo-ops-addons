@@ -379,7 +379,7 @@ final class GoogleSearchConsoleBulkSyncService
             ];
         }
 
-        $result = $this->syncService->syncSiteWithDetails($siteId, $userId);
+        $result = app(GscCanonicalSyncService::class)->syncSnapshotAndCurrentMonth($siteId, $userId);
 
         if (! $result['ok']) {
             return [

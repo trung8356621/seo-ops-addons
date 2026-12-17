@@ -292,21 +292,34 @@ export function buildImagesWidgetHealth({
 } = {}) {
     const analyzed = analyzeImageRowsHealth(rows, keyword);
     const reasons = [...analyzed.reasons];
-    const recommended = Math.max(0, Number(imageRatioMetrics?.recommended_image_count) || 0);
-    const missingRecommended = Math.max(0, Number(imageRatioMetrics?.missing_image_count) || 0);
+    const hasRatioMetrics = Boolean(imageRatioMetrics)
+        && Number.isFinite(Number(imageRatioMetrics?.recommended_image_count));
+    const recommended = hasRatioMetrics ? Math.max(0, Number(imageRatioMetrics.recommended_image_count) || 0) : 0;
+    const missingRecommended = hasRatioMetrics ? Math.max(0, Number(imageRatioMetrics.missing_image_count) || 0) : 0;
     const metricsValid = imageRatioMetrics?.valid_image_count ?? imageRatioMetrics?.current_image_count;
-    const validCount = metricsValid != null && Number.isFinite(Number(metricsValid))
+    const validCount = hasRatioMetrics && metricsValid != null && Number.isFinite(Number(metricsValid))
         ? Math.max(0, Number(metricsValid))
-        : Math.max(0, analyzed.itemCount - analyzed.errorCount);
+        : null;
 
     let infoCount = 0;
-    if (recommended > 0) {
+    if (!hasRatioMetrics) {
+        infoCount += 1;
+        reasons.push({
+            code: 'image_recommendation_pending',
+            message: locale === 'en'
+                ? 'Calculating body image recommendation…'
+                : 'Đang tính khuyến nghị ảnh thân bài…',
+            target: 'images',
+            severity: 'info',
+            action: 'open_images_panel',
+        });
+    } else if (recommended > 0) {
         infoCount += 1;
         reasons.push({
             code: 'image_recommendation',
             message: locale === 'en'
-                ? `About ${recommended} images recommended (${validCount} valid).`
-                : `Đề xuất khoảng ${recommended} ảnh (${validCount} ảnh hợp lệ).`,
+                ? `About ${recommended} body images recommended (${validCount} valid).`
+                : `Đề xuất khoảng ${recommended} ảnh thân bài (${validCount} ảnh hợp lệ).`,
             target: 'images',
             severity: 'info',
             action: 'open_images_panel',
@@ -350,7 +363,9 @@ export function buildImagesWidgetHealth({
 
     return {
         key: 'images',
-        item_count: analyzed.itemCount > 0 ? analyzed.itemCount : validCount,
+        item_count: analyzed.itemCount,
+        media_rows_count: analyzed.itemCount,
+        valid_body_image_count: validCount,
         issue_count: errorCount + warningCount,
         error_count: errorCount,
         warning_count: warningCount,

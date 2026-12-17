@@ -15,5 +15,6 @@ export function useEditorAnalysis() {
         scoreSource: host?.seo?.scoreSource ?? 'live',
         onAnalyze: host?.seo?.onAnalyzeClick,
         onViolationAction: host?.seo?.onViolationAction,
+        onViolationClick: host?.seo?.onViolationClick,
     }), [host]);
 }

@@ -6,7 +6,7 @@ namespace Omnichannel\Addons\SearchIntelligence\Jobs;
 
 use App\Core\Performance\HeavyWorkloadMiddleware;
 use App\Core\Performance\OptionalBackgroundHeavy;
-use Omnichannel\Addons\SearchIntelligence\Services\GoogleSearchConsoleSyncService;
+use Omnichannel\Addons\SearchIntelligence\Services\GscCanonicalSyncService;
 use Illuminate\Bus\Queueable;
 use Illuminate\Contracts\Queue\ShouldQueue;
 use Illuminate\Foundation\Bus\Dispatchable;
@@ -49,8 +49,17 @@ final class SyncGscSiteSnapshotJob implements OptionalBackgroundHeavy, ShouldQue
     /**
      * @return array{ok: bool, message: string, query_count: int}
      */
-    public function handle(GoogleSearchConsoleSyncService $syncService): array
+    public function handle(GscCanonicalSyncService $syncService): array
     {
-        return $syncService->syncSiteWithDetails($this->siteId, $this->userId);
+        $result = $syncService->syncSnapshotAndCurrentMonth($this->siteId, $this->userId);
+
+        return [
+            'ok' => (bool) ($result['snapshot_ok'] ?? $result['ok'] ?? false),
+            'message' => (string) ($result['message'] ?? ''),
+            'query_count' => (int) ($result['query_count'] ?? 0),
+            'snapshot_ok' => (bool) ($result['snapshot_ok'] ?? false),
+            'daily_ok' => (bool) ($result['daily_ok'] ?? false),
+            'daily_status' => (string) ($result['daily_status'] ?? 'unknown'),
+        ];
     }
 }
