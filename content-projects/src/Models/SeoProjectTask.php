@@ -19,6 +19,34 @@ class SeoProjectTask extends Model
     use BelongsToOnDefaultConnection;
     use SoftDeletes;
 
+    /**
+     * Rewrite Eligibility safety net: no Eloquent path (manual, Agent, sheet, planner) may attach
+     * a known WP Draft / Pending / Future / Private post to a Rewrite or Improve item.
+     */
+    protected static function booted(): void
+    {
+        static::saving(static function (self $task): void {
+            $articleId = (int) ($task->article_id ?? 0);
+            if ($articleId <= 0 || ! $task->isDirty(['article_id', 'type'])) {
+                return;
+            }
+            if (! in_array(self::normalizeType($task->type ?? null), self::articlePickerTypes(), true)) {
+                return;
+            }
+            $article = SeoArticle::query()->find($articleId);
+            if (! $article instanceof SeoArticle) {
+                return;
+            }
+            $eligibility = \Omnichannel\Addons\ContentProjects\Support\ContentProject\ArticleRewriteEligibility::verify($article);
+            if (! $eligibility['eligible']) {
+                throw new \DomainException(
+                    \Omnichannel\Addons\ContentProjects\Support\ContentProject\ArticleRewriteEligibility::message($eligibility)
+                    .' (article #'.$articleId.')'
+                );
+            }
+        });
+    }
+
     public const TYPE_CREATE = 'create';
 
     public const TYPE_REWRITE = 'rewrite';

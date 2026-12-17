@@ -28,6 +28,8 @@ use Omnichannel\Addons\Content\Support\NativeContentTypeMapper;
 use Omnichannel\Addons\Seo\Support\SeoAccessControl;
 use Omnichannel\Addons\ContentProjects\Support\SeoQueueContext;
 use Omnichannel\Addons\WordPress\Support\WordPressRestResponseParser;
+use Omnichannel\Addons\WordPress\Support\WordPressPublishDeliveryEvidence;
+use Omnichannel\Addons\WordPress\Support\ObservedWordPressPostStatus;
 use App\Models\Site;
 use App\Support\RuntimeLogger;
 use Illuminate\Contracts\Cache\LockTimeoutException;
@@ -864,12 +866,36 @@ final class WordPressArticleSyncService
         $this->assertSideEffectArticle($sideEffect, $article);
 
         if ($prepared['skip_editor_sync'] ?? false) {
+            $skipReason = (string) ($prepared['skip_editor_sync_reason'] ?? 'unchanged');
+
+            // Publish Integrity: an active publish delivery whose content is already on WP still
+            // needs WordPress to become `publish` — send a status-only request (no content).
+            if ($this->shouldSendStatusOnlyPublish($article, $prepared, $skipReason)) {
+                return $this->executeStatusOnlyPublish($article, $sideEffect, $context, $skipReason);
+            }
+
+            $contentMatched = in_array($skipReason, WordPressPublishDeliveryEvidence::CONTENT_MATCH_SKIP_REASONS, true);
+            // Audit Log: a skip is a deliberate non-write — trace it (nothing sent to WordPress).
+            app(\Omnichannel\Addons\WordPress\Services\SideEffect\WordPressSideEffectLedger::class)->recordSkipped(
+                'article.editor_sync',
+                $sideEffect,
+                'editor_sync_skipped:'.$skipReason,
+                [
+                    'skip_reason' => $skipReason,
+                    'skip_kind' => $contentMatched ? 'content_matches_wp' : 'local_data_incomplete',
+                    'requested_status' => (string) ($prepared['request_payload']['status'] ?? ''),
+                ],
+            );
+
             return [
                 'success' => true,
-                'message' => 'Bỏ qua editor-sync — nội dung/FAQ/SEO đã khớp WordPress (chưa chỉnh sửa local).',
-                'decoded' => $this->buildSkippedEditorSyncDecoded($article),
-                'step_detail' => 'skipped=1, reason='.(string) ($prepared['skip_editor_sync_reason'] ?? 'unchanged'),
+                'message' => $contentMatched
+                    ? 'Bỏ qua editor-sync — nội dung/FAQ/SEO đã khớp WordPress (chưa chỉnh sửa local).'
+                    : 'Bỏ qua editor-sync — không có nội dung local chưa đồng bộ; không gửi gì lên WordPress.',
+                'decoded' => $this->buildSkippedEditorSyncDecoded($article, $skipReason),
+                'step_detail' => 'skipped=1, reason='.$skipReason,
                 'skipped' => true,
+                'skip_reason' => $skipReason,
             ];
         }
 
@@ -1200,7 +1226,11 @@ final class WordPressArticleSyncService
         );
         $fresh = $article->fresh() ?? $article;
         $fresh->loadMissing('articleMetas');
-        $this->confirmContentProjectPublishDelivery($fresh);
+        $publishConfirmation = $this->confirmContentProjectPublishDelivery($fresh, null, null, false, $decoded);
+        if (($publishConfirmation['rejected'] ?? 0) > 0) {
+            $message .= ' Chưa xác nhận xuất bản: '.$this->describePublishRejection($publishConfirmation).'.';
+            $stepDetails[] = 'publish_confirm='.(string) ($publishConfirmation['reason'] ?? 'rejected');
+        }
         app(ArticleLastSavedTimestampService::class)->touchSynced($article);
         $this->timestampService->sync($article, $decoded);
 
@@ -1227,29 +1257,41 @@ final class WordPressArticleSyncService
                 ? (bool) ($decoded['post_type_changed'] ?? false)
                 : false,
             'step_detail' => implode(', ', $stepDetails),
+            'publish_confirmation' => $publishConfirmation,
         ];
     }
 
     /**
-     * Confirm Content Project publishing queue only after real WP sync success.
+     * Publish Integrity: confirm Content Project publishing only with WordPress evidence.
      *
-     * Accepts processing and queued_for_delivery (publisher may have skipped
-     * beginPublisherAttempt when task_id was missing from automation mapping).
+     * A task becomes Published only when WordPress reports `publish` (real editor-sync response,
+     * or a live observe) and the content to deliver is known to be on WordPress. A synthetic
+     * skipped editor-sync response is never evidence. When evidence is missing, active delivery
+     * tasks (processing / queued_for_delivery / retrying, or the preferred task) are marked
+     * Failed with an integrity code so the user handles them through the normal Publish flow;
+     * Waiting (scheduled) tasks are left untouched.
+     *
+     * @param  array<string, mixed>|null  $wpResponse  Editor-sync decoded body (real or synthetic); null = observe WP.
+     * @return array{tasks: int, confirmed: int, rejected: int, reason: string|null, wp_status: string|null, source: string|null, skip_reason: string|null}
      */
     public function confirmContentProjectPublishDelivery(
         SeoArticle $article,
         ?int $preferredTaskId = null,
         ?string $attemptToken = null,
         bool $reconciledFromTokenMismatch = false,
-    ): void {
+        ?array $wpResponse = null,
+    ): array {
+        $summary = ['tasks' => 0, 'confirmed' => 0, 'rejected' => 0, 'reason' => null, 'wp_status' => null, 'source' => null, 'skip_reason' => null];
+
         if (! \Illuminate\Support\Facades\Schema::connection('omi_seo_ai')->hasColumn('seo_project_tasks', 'publish_queue_status')) {
-            return;
+            return $summary;
         }
 
+        $waiting = \Omnichannel\Addons\ContentProjects\Enums\ContentProjectPublishQueueStatus::Waiting->value;
         $openStatuses = [
             \Omnichannel\Addons\ContentProjects\Enums\ContentProjectPublishQueueStatus::Processing->value,
             \Omnichannel\Addons\ContentProjects\Enums\ContentProjectPublishQueueStatus::QueuedForDelivery->value,
-            \Omnichannel\Addons\ContentProjects\Enums\ContentProjectPublishQueueStatus::Waiting->value,
+            $waiting,
             \Omnichannel\Addons\ContentProjects\Enums\ContentProjectPublishQueueStatus::Retrying->value,
         ];
 
@@ -1268,18 +1310,66 @@ final class WordPressArticleSyncService
                 && (int) ($one->article_id ?? 0) === (int) $article->id
                 && (string) ($one->publish_queue_status ?? '') !== \Omnichannel\Addons\ContentProjects\Enums\ContentProjectPublishQueueStatus::Published->value
             ) {
+                // Already rejected by Publish Integrity in this delivery — never flip it to Published.
+                $code = (string) ($one->getAttributes()['last_publish_error_code'] ?? '');
+                if ((string) ($one->publish_queue_status ?? '') === \Omnichannel\Addons\ContentProjects\Enums\ContentProjectPublishQueueStatus::Failed->value
+                    && in_array($code, WordPressPublishDeliveryEvidence::rejectionCodes(), true)) {
+                    return array_merge($summary, ['tasks' => 1, 'rejected' => 1, 'reason' => $code]);
+                }
                 $tasks = collect([$one]);
             }
         }
 
         if ($tasks->isEmpty()) {
-            return;
+            return $summary;
         }
+
+        $summary['tasks'] = $tasks->count();
+        $evidence = $this->resolvePublishDeliveryEvidence($article, $wpResponse);
+        $summary['reason'] = $evidence['reason'];
+        $summary['wp_status'] = $evidence['wp_status'];
+        $summary['source'] = $evidence['source'];
+        $summary['skip_reason'] = $evidence['skip_reason'];
 
         $queue = app(\Omnichannel\Addons\ContentProjects\Services\ContentProject\ContentProjectPublishingQueueService::class);
         $wpPostId = (int) ($article->wordpressLink?->wp_post_id ?? 0);
         $permalink = trim((string) ($article->articleMetas
             ->firstWhere('meta_key', 'wp_permalink')?->meta_value ?? ''));
+
+        if (! $evidence['confirmed']) {
+            foreach ($tasks as $task) {
+                $isPreferred = $preferredTaskId !== null && (int) $task->getKey() === $preferredTaskId;
+                if ((string) ($task->publish_queue_status ?? '') === $waiting && ! $isPreferred) {
+                    continue; // scheduled for later — a non-delivery sync must not fail it.
+                }
+                $queue->markFailedFromClassification($task, new \Omnichannel\Addons\Publishing\Application\Publishing\PublishFailureClassification(
+                    retryable: false,
+                    code: $evidence['reason'],
+                    message: mb_substr($this->describePublishRejection($evidence), 0, 500),
+                ));
+                $summary['rejected']++;
+                RuntimeLogger::warning('publishing.confirm_rejected_no_wp_evidence', [
+                    'task_id' => (int) $task->getKey(),
+                    'article_id' => (int) $article->id,
+                    'wp_post_id' => $wpPostId > 0 ? $wpPostId : null,
+                    'reason' => $evidence['reason'],
+                    'wp_status' => $evidence['wp_status'],
+                    'source' => $evidence['source'],
+                    'skip_reason' => $evidence['skip_reason'],
+                ]);
+            }
+            if ($summary['rejected'] > 0) {
+                app(WordPressPublishIntegrityIssueService::class)->record($article, [
+                    'reason' => $evidence['reason'],
+                    'wp_status' => $evidence['wp_status'],
+                    'source' => $evidence['source'],
+                    'skip_reason' => $evidence['skip_reason'],
+                    'task_ids' => $tasks->map(static fn (SeoProjectTask $t): int => (int) $t->getKey())->values()->all(),
+                ]);
+            }
+
+            return $summary;
+        }
 
         foreach ($tasks as $task) {
             if ($attemptToken !== null && $attemptToken !== '') {
@@ -1298,12 +1388,15 @@ final class WordPressArticleSyncService
             }
 
             $queue->markPublished($task);
+            $summary['confirmed']++;
             RuntimeLogger::info('publishing.confirmed_after_wp_sync', [
                 'task_id' => (int) $task->getKey(),
                 'article_id' => (int) $article->id,
                 'wp_post_id' => $wpPostId > 0 ? $wpPostId : null,
                 'permalink' => $permalink !== '' ? $permalink : null,
                 'reconciled_token_mismatch' => $reconciledFromTokenMismatch,
+                'evidence_source' => $evidence['source'],
+                'wp_status' => $evidence['wp_status'],
             ]);
 
             app(\Omnichannel\Addons\ContentProjects\Services\ContentProject\Application\Events\ContentProjectDomainEvents::class)
@@ -1316,6 +1409,145 @@ final class WordPressArticleSyncService
 
             app(\Omnichannel\Addons\ContentProjects\Services\ContentProject\ContentProjectQueueHealthService::class)
                 ->rememberSuccess(1);
+        }
+
+        if ($summary['confirmed'] > 0) {
+            app(WordPressPublishIntegrityIssueService::class)->clear($article);
+        }
+
+        return $summary;
+    }
+
+    /**
+     * @param  array<string, mixed>|null  $wpResponse
+     * @return array{confirmed: bool, reason: string, wp_status: string|null, source: string, skip_reason: string|null}
+     */
+    public function resolvePublishDeliveryEvidence(SeoArticle $article, ?array $wpResponse): array
+    {
+        $publishedContentKnown = app(ArticleWordPressSyncFlagService::class)->publishedContentHash($article) !== null;
+        $article->loadMissing('articleMetas');
+        // Taxonomy terms have no post status: a real WP write is the evidence (never a post observe).
+        $isTerm = ArticleContentClassification::for($article)->isTerm();
+
+        return WordPressPublishDeliveryEvidence::evaluate(
+            $wpResponse,
+            $publishedContentKnown,
+            $isTerm
+                ? static fn (): array => ['ok' => true, 'observed_post_status' => ObservedWordPressPostStatus::PUBLISH]
+                : fn (): array => app(WordPressObservedReconcileService::class)->observeArticle($article),
+        );
+    }
+
+    /**
+     * @param  array<string, mixed>  $evidence
+     */
+    public function describePublishRejection(array $evidence): string
+    {
+        $wpStatus = (string) ($evidence['wp_status'] ?? '');
+
+        return match ((string) ($evidence['reason'] ?? '')) {
+            WordPressPublishDeliveryEvidence::REASON_CONTENT_MISSING => 'không có nội dung cần chuyển giao trên SEO-OPS (editor-sync bỏ qua: '
+                .((string) ($evidence['skip_reason'] ?? '') ?: 'unknown').'), WordPress chưa nhận nội dung mới',
+            WordPressPublishDeliveryEvidence::REASON_NOT_PUBLISHED => 'WordPress đang ở trạng thái "'.($wpStatus !== '' ? $wpStatus : 'unknown').'", không phải publish',
+            WordPressPublishDeliveryEvidence::REASON_OBSERVE_FAILED => 'không đọc được trạng thái thực tế trên WordPress',
+            default => (string) ($evidence['reason'] ?? 'rejected'),
+        };
+    }
+
+    /**
+     * Active publish delivery (not a scheduled wait) for this article.
+     */
+    private function hasActivePublishDelivery(SeoArticle $article): bool
+    {
+        if (! \Illuminate\Support\Facades\Schema::connection('omi_seo_ai')->hasColumn('seo_project_tasks', 'publish_queue_status')) {
+            return false;
+        }
+
+        return SeoProjectTask::query()
+            ->where('article_id', (int) $article->id)
+            ->whereIn('publish_queue_status', [
+                \Omnichannel\Addons\ContentProjects\Enums\ContentProjectPublishQueueStatus::Processing->value,
+                \Omnichannel\Addons\ContentProjects\Enums\ContentProjectPublishQueueStatus::QueuedForDelivery->value,
+                \Omnichannel\Addons\ContentProjects\Enums\ContentProjectPublishQueueStatus::Retrying->value,
+            ])
+            ->exists();
+    }
+
+    /**
+     * Status-only publish is allowed only inside an active publish delivery, with a publish
+     * payload, and only when the content is proven to be on WordPress already.
+     *
+     * @param  array<string, mixed>  $prepared
+     */
+    private function shouldSendStatusOnlyPublish(SeoArticle $article, array $prepared, string $skipReason): bool
+    {
+        $payloadStatus = strtolower(trim((string) ($prepared['request_payload']['status'] ?? '')));
+        if ($payloadStatus !== 'publish' || ($prepared['wp_taxonomy'] ?? null) !== null) {
+            return false;
+        }
+        if ((int) ($article->wordpressLink?->wp_post_id ?? 0) <= 0) {
+            return false;
+        }
+        $contentOnWp = in_array($skipReason, WordPressPublishDeliveryEvidence::CONTENT_MATCH_SKIP_REASONS, true)
+            || app(ArticleWordPressSyncFlagService::class)->publishedContentHash($article) !== null;
+
+        return $contentOnWp && $this->hasActivePublishDelivery($article);
+    }
+
+    /**
+     * @param  array<string, mixed>  $context
+     * @return array{success: bool, message: string, decoded?: array<string, mixed>, step_detail?: string}
+     */
+    private function executeStatusOnlyPublish(
+        SeoArticle $article,
+        WordPressExecutionContext $sideEffect,
+        array $context,
+        string $skipReason,
+    ): array {
+        $payload = array_filter(
+            $this->resolveWordPressStatusPayload($article),
+            static fn (mixed $value): bool => $value !== null && $value !== '',
+        );
+
+        try {
+            $response = $this->gateway->postJson(
+                $sideEffect,
+                'article.publish_status_only',
+                (string) ($context['url'] ?? ''),
+                (string) ($context['write_token'] ?? ''),
+                $payload,
+                30,
+                (int) $article->id,
+                (int) ($article->site_id ?? 0),
+            );
+            if (! $response->successful()) {
+                return [
+                    'success' => false,
+                    'message' => WordPressRestResponseParser::formatHttpErrorMessage($response->status(), $response),
+                    'step_detail' => 'status_only HTTP '.$response->status(),
+                ];
+            }
+            $decoded = $response->json();
+            if (! is_array($decoded) || ! ($decoded['success'] ?? false)) {
+                return [
+                    'success' => false,
+                    'message' => (string) ($decoded['message'] ?? 'WordPress từ chối chuyển trạng thái publish.'),
+                ];
+            }
+            $decoded['status_only'] = true;
+            $decoded['skip_reason'] = $skipReason;
+
+            return [
+                'success' => true,
+                'message' => 'Nội dung đã có trên WordPress — đã gửi lệnh publish (không gửi lại nội dung).',
+                'decoded' => $decoded,
+                'step_detail' => 'status_only=1, reason='.$skipReason,
+            ];
+        } catch (Throwable $e) {
+            return [
+                'success' => false,
+                'message' => 'Không kết nối được WordPress: '.$e->getMessage(),
+            ];
         }
     }
 
@@ -1718,13 +1950,16 @@ final class WordPressArticleSyncService
     /**
      * @return array<string, mixed>
      */
-    public function buildSkippedEditorSyncDecoded(SeoArticle $article): array
+    public function buildSkippedEditorSyncDecoded(SeoArticle $article, string $skipReason = 'unchanged'): array
     {
         $article->loadMissing('articleMetas');
         $classification = ArticleContentClassification::for($article);
 
         return [
             'success' => true,
+            // Synthetic: nothing was sent to WordPress. Never publish evidence (Publish Integrity).
+            'synthetic' => true,
+            'skip_reason' => $skipReason,
             'message' => 'editor-sync skipped',
             'slug' => trim((string) ($article->slug ?? '')),
             'permalink' => trim((string) ($article->articleMetas->firstWhere('meta_key', 'wp_permalink')?->meta_value ?? '')),

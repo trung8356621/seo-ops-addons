@@ -27,6 +27,8 @@ use Omnichannel\Addons\SiteSync\Support\SiteSyncWpIdentity;
 use Omnichannel\Addons\WordPress\Models\WordpressArticleLink;
 use Omnichannel\Addons\WordPress\Services\ArticlePolylangSyncService;
 use Omnichannel\Addons\WordPress\Services\WordpressArticleLinkWriter;
+use Omnichannel\Addons\WordPress\Services\WordPressIntakeStatusRecorder;
+use Omnichannel\Addons\WordPress\Support\WordPressIntakePolicy;
 use Throwable;
 
 /**
@@ -75,6 +77,8 @@ final class SiteSyncV3BulkImporter
         $upserted = 0;
         $deleted = 0;
         $failed = 0;
+        $held = 0;
+        $skippedNotPublish = 0;
         $linkRows = [];
         $keywordRows = [];
         $scoreRows = [];
@@ -105,6 +109,18 @@ final class SiteSyncV3BulkImporter
                 if ($op === 'delete') {
                     if ($this->deleteWpBackedOnly($site, $wpId, $byWpId, $isTermResource)) {
                         $deleted++;
+                    }
+                    continue;
+                }
+
+                // WP Intake: non-publish content never creates/updates an Article. A mapped one is
+                // held (status recorded, still marked seen so it is not pruned as deleted).
+                $wpStatus = WordPressIntakePolicy::wpStatus($item, $isTermResource);
+                if (! WordPressIntakePolicy::mayApplyContent($wpStatus)) {
+                    if ($this->holdNonPublishedItem($site, $wpId, $isTermResource, $byWpId, $generation, $wpStatus)) {
+                        $held++;
+                    } else {
+                        $skippedNotPublish++;
                     }
                     continue;
                 }
@@ -140,7 +156,7 @@ final class SiteSyncV3BulkImporter
                         'canonical' => isset($item['canonical']) ? (string) $item['canonical'] : null,
                         'slug' => isset($item['slug']) ? (string) $item['slug'] : null,
                         'title' => (string) ($item['title'] ?? $item['post_title'] ?? $article->title ?? ''),
-                        'status' => $this->normalizeStatus((string) ($item['status'] ?? 'publish')),
+                        'status' => $wpStatus,
                         'type' => $rawType,
                         'wp_post_type' => $rawType,
                         'wp_is_term' => $isTermResource,
@@ -290,6 +306,8 @@ final class SiteSyncV3BulkImporter
             : $this->scores->reconcile($site, $scoreRows);
 
         return [
+            'held_not_publish' => $held,
+            'skipped_not_publish' => $skippedNotPublish,
             'upsert_count' => $upserted,
             'delete_count' => $deleted,
             'failed' => $failed,
@@ -515,7 +533,7 @@ final class SiteSyncV3BulkImporter
         }
 
         $title = trim((string) ($item['title'] ?? $item['post_title'] ?? ''));
-        $status = $this->normalizeStatus((string) ($item['status'] ?? 'draft'));
+        $status = $this->normalizeStatus(WordPressIntakePolicy::wpStatus($item, $isTermResource));
 
         // Identity fields always upserted (even if content_hash unchanged).
         // body MUST stay null for WP-backed — never set from payload.
@@ -589,9 +607,45 @@ final class SiteSyncV3BulkImporter
         }
         $this->linkWriter->upsert($article, $linkAttrs);
         $article->unsetRelation('wordpressLink');
+        if (! $isTermResource) {
+            // Real WP status on the link (clears a previous wp_status_drift issue).
+            app(WordPressIntakeStatusRecorder::class)->record($article, WordPressIntakePolicy::wpStatus($item, false), 'site_sync_v3');
+        }
         $this->lastSaved->touchSynced($article);
 
         return $article->fresh(['articleMetas', 'wordpressLink']);
+    }
+
+    /**
+     * Mapped Article whose WP post is not `publish`: keep data, record WP status, mark the link
+     * seen in this generation (a held item is not a deletion). Unmapped → nothing is created.
+     *
+     * @param  array<int, SeoArticle>  $byWpId
+     */
+    private function holdNonPublishedItem(
+        Site $site,
+        int $wpId,
+        bool $isTermResource,
+        array $byWpId,
+        int $generation,
+        string $wpStatus,
+    ): bool {
+        $existing = $byWpId[$wpId] ?? SiteSyncWpIdentity::find((int) $site->id, $wpId, $isTermResource);
+        if (! $existing instanceof SeoArticle) {
+            return false;
+        }
+
+        $linkAttrs = [
+            'wp_post_id' => $wpId,
+            'site_id' => (int) $site->id,
+        ];
+        if ($this->hasLastSeenSyncGenerationColumn()) {
+            $linkAttrs['last_seen_sync_generation'] = $generation;
+        }
+        $this->linkWriter->upsert($existing, $linkAttrs);
+        app(WordPressIntakeStatusRecorder::class)->record($existing, $wpStatus, 'site_sync_v3');
+
+        return true;
     }
 
     /**

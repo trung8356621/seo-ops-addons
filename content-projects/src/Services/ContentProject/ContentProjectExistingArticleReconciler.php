@@ -4,6 +4,8 @@ declare(strict_types=1);
 
 namespace Omnichannel\Addons\ContentProjects\Services\ContentProject;
 
+use Omnichannel\Addons\ContentProjects\Support\ContentProject\ArticleRewriteEligibility;
+
 use Omnichannel\Addons\ContentProjects\Enums\SeoProjectTaskEventType;
 use Omnichannel\Addons\Content\Models\ArticleMeta;
 use Omnichannel\Addons\Content\Models\SeoArticle;
@@ -202,6 +204,31 @@ final class ContentProjectExistingArticleReconciler
                 matchedBy: (string) ($candidate['matched_by'] ?? ''),
                 reason: $ownership,
             );
+        }
+
+        // Rewrite Eligibility: never (re)attach a known WP Draft/Pending/Future/Private post to a
+        // Rewrite / Improve item — batch path, no live WP call.
+        if (in_array(SeoProjectTask::normalizeType($task->type ?? null), SeoProjectTask::articlePickerTypes(), true)) {
+            $candidateArticle = SeoArticle::query()->find($articleId);
+            $eligibility = $candidateArticle instanceof SeoArticle
+                ? ($persist ? ArticleRewriteEligibility::verify($candidateArticle) : ArticleRewriteEligibility::evaluate($candidateArticle, false))
+                : ['eligible' => true, 'reason' => null, 'wp_status' => null];
+            if (! $eligibility['eligible']) {
+                RuntimeLogger::warning('content_project.article_association_ineligible', [
+                    'task_id' => $taskId,
+                    'article_id' => $articleId,
+                    'matched_by' => $candidate['matched_by'] ?? null,
+                    'reason' => $eligibility['reason'],
+                    'wp_status' => $eligibility['wp_status'],
+                ]);
+
+                return new ContentProjectExistingArticleReconcileResult(
+                    status: ContentProjectExistingArticleReconcileResult::STATUS_CONFLICT,
+                    articleId: $articleId,
+                    matchedBy: (string) ($candidate['matched_by'] ?? ''),
+                    reason: ArticleRewriteEligibility::message($eligibility),
+                );
+            }
         }
 
         if (! $persist) {

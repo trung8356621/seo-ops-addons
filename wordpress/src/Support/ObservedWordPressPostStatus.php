@@ -23,6 +23,9 @@ final class ObservedWordPressPostStatus
 
     public const PRIVATE = 'private';
 
+    /** WordPress did not report a status — never inferred (WP Intake). */
+    public const UNKNOWN = 'unknown';
+
     /**
      * @return list<string>
      */
@@ -36,6 +39,7 @@ final class ObservedWordPressPostStatus
             self::TRASH,
             self::MISSING,
             self::PRIVATE,
+            self::UNKNOWN,
         ];
     }
 
@@ -46,7 +50,17 @@ final class ObservedWordPressPostStatus
             return self::PRIVATE;
         }
 
-        return in_array($value, self::values(), true) ? $value : self::MISSING;
+        if ($value === '' || $value === 'auto-draft') {
+            return $value === '' ? self::UNKNOWN : self::DRAFT;
+        }
+
+        return in_array($value, self::values(), true) ? $value : self::UNKNOWN;
+    }
+
+    /** Only WordPress `publish` counts as published for SEO-OPS (no WP Draft / Scheduled publishing). */
+    public static function isPublished(?string $status): bool
+    {
+        return strtolower(trim((string) $status)) === self::PUBLISH;
     }
 
     public static function isLiveOnSite(string $status): bool

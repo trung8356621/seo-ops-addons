@@ -35,6 +35,7 @@ final class PlanV2ContextService
         $keywords = $kq->count();
         $aq = DB::connection('omi_seo_ai')->table('articles')->where('site_id', $siteId)->whereNull('deleted_at')
             ->whereIn('status', SeoArticle::PUBLISHED_STATUSES)->when($lang !== null, static fn ($q) => $q->where('language', $lang));
+        \Omnichannel\Addons\ContentProjects\Support\ContentProject\ArticleRewriteEligibility::applyCandidateFilter($aq, 'articles');
         foreach (array_chunk($growth->excludedArticleIds($siteId, $lang), 1000) as $chunk) {
             $aq->whereNotIn('id', $chunk);
         }

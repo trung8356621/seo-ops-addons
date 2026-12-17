@@ -56,9 +56,9 @@ final class WordPressGateway
             WpSyncLeaseHeartbeat::touch();
 
             if ($response->successful()) {
-                $this->ledger->complete($attemptId, null);
+                $this->ledger->complete($attemptId, null, ['http_status' => $response->status()]);
             } else {
-                $this->ledger->fail($attemptId, 'HTTP '.$response->status());
+                $this->ledger->fail($attemptId, 'HTTP '.$response->status(), ['http_status' => $response->status()]);
             }
 
             return $response;
@@ -112,9 +112,25 @@ final class WordPressGateway
             if ($response->successful()) {
                 $decoded = $response->json();
                 $remoteId = is_array($decoded) ? (int) ($decoded['wp_post_id'] ?? 0) : 0;
-                $this->ledger->complete($attemptId, $remoteId > 0 ? $remoteId : null);
+                $outcome = [
+                    'http_status' => $response->status(),
+                    'wp_status_after' => is_array($decoded) ? (string) ($decoded['status'] ?? $decoded['post_status'] ?? '') : null,
+                    'detail' => [
+                        'requested_status' => isset($body['status']) ? (string) $body['status'] : null,
+                        'content_sent' => array_key_exists('post_content', $body),
+                        'wp_success' => is_array($decoded) ? (bool) ($decoded['success'] ?? false) : null,
+                    ],
+                ];
+                if (is_array($decoded) && ($decoded['success'] ?? true) === false) {
+                    $this->ledger->fail($attemptId, 'WP success=false: '.mb_substr((string) ($decoded['message'] ?? ''), 0, 300), $outcome);
+                } else {
+                    $this->ledger->complete($attemptId, $remoteId > 0 ? $remoteId : null, $outcome);
+                }
             } else {
-                $this->ledger->fail($attemptId, 'HTTP '.$response->status());
+                $this->ledger->fail($attemptId, 'HTTP '.$response->status(), [
+                    'http_status' => $response->status(),
+                    'detail' => ['requested_status' => isset($body['status']) ? (string) $body['status'] : null],
+                ]);
             }
 
             return $response;

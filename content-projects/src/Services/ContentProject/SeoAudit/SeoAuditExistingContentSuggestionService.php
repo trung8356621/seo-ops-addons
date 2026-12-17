@@ -4,6 +4,8 @@ declare(strict_types=1);
 
 namespace Omnichannel\Addons\ContentProjects\Services\ContentProject\SeoAudit;
 
+use Omnichannel\Addons\ContentProjects\Support\ContentProject\ArticleRewriteEligibility;
+
 use Omnichannel\Addons\ContentProjects\Services\ContentProject\SeoAudit\RewriteBrief\SeoAuditRewriteBriefState;
 
 use Omnichannel\Addons\Content\Enums\ContentType;
@@ -87,6 +89,8 @@ final class SeoAuditExistingContentSuggestionService
         $base = SeoArticle::query()
             ->where('articles.site_id', $siteId)
             ->notContentArchived();
+        // Rewrite Eligibility: WP Draft / unverified WP status never enters the suggestion list.
+        ArticleRewriteEligibility::applyCandidateFilter($base, 'articles');
 
         $this->applyLanguageFilter($base, $site, $filters);
         $this->applyEntityAndPostTypeScopes($base, $filters);
@@ -235,6 +239,7 @@ final class SeoAuditExistingContentSuggestionService
             ->where('articles.site_id', (int) $site->getKey())
             ->whereIn('articles.id', $articleIds)
             ->notContentArchived()
+            ->tap(static fn ($q) => ArticleRewriteEligibility::applyCandidateFilter($q, 'articles'))
             ->with([
                 'site:id,domain',
                 'articleMetas' => static function ($relation): void {

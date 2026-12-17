@@ -43,9 +43,13 @@ final class WordPressObservedStateService
 
         $payload = [
             'site_id' => (int) ($article->site_id ?? 0) ?: null,
-            'observed_post_status' => $status,
-            'observed_at' => now(),
         ];
+        // Only a real observation writes the observed status. A reconcile-only update
+        // (e.g. needs_attention) must not turn the last WP status into "missing".
+        if (array_key_exists('observed_post_status', $facts)) {
+            $payload['observed_post_status'] = $status;
+            $payload['observed_at'] = now();
+        }
         if ($this->hasColumn('observed_permalink')) {
             $payload['observed_permalink'] = $permalink !== '' ? $permalink : null;
         }

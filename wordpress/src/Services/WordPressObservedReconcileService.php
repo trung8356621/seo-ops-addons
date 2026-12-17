@@ -161,7 +161,7 @@ final class WordPressObservedReconcileService
 
         if (is_array($found) && ($found['found'] ?? false) === true) {
             return $this->persistLive($article, [
-                'status' => (string) ($found['status'] ?? 'publish'),
+                'status' => (string) ($found['status'] ?? ''),
                 'permalink' => (string) ($found['permalink'] ?? ''),
                 'wp_post_id' => (int) ($found['wp_post_id'] ?? 0),
                 'modified_at' => null,

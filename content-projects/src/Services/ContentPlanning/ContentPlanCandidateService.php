@@ -4,6 +4,8 @@ declare(strict_types=1);
 
 namespace Omnichannel\Addons\ContentProjects\Services\ContentPlanning;
 
+use Omnichannel\Addons\ContentProjects\Support\ContentProject\ArticleRewriteEligibility;
+
 use Omnichannel\Addons\Content\Enums\ContentType;
 use Omnichannel\Addons\Content\Models\SeoArticle;
 use Omnichannel\Addons\Content\Support\ArticleContentClassification;
@@ -331,6 +333,8 @@ final class ContentPlanCandidateService
         $q = DB::connection('omi_seo_ai')->table('articles as a')
             ->where('a.site_id', $siteId)
             ->whereIn('a.status', SeoArticle::PUBLISHED_STATUSES);
+        // Rewrite Eligibility: WP-observed status wins over the articles.status mirror (WP Draft out).
+        ArticleRewriteEligibility::applyCandidateFilter($q, 'a');
         if (Schema::connection('omi_seo_ai')->hasColumn('articles', 'deleted_at')) {
             $q->whereNull('a.deleted_at');
         }

@@ -7,7 +7,6 @@ namespace Omnichannel\Addons\ContentProjects\Services\ContentProject\Workspace\C
 use Omnichannel\Addons\Content\Models\ArticleMeta;
 use Omnichannel\Addons\Content\Models\SeoArticle;
 use Omnichannel\Addons\WordPress\Models\SeoArticleWpSyncJob;
-use Omnichannel\Addons\WordPress\Models\WordPressSideEffectAttempt;
 use Omnichannel\Addons\WordPress\Services\ArticleWpSyncQueueService;
 use Omnichannel\Addons\ContentProjects\Services\ContentProject\Workspace\ContentProjectWorkspaceCleanupContext;
 use Omnichannel\Addons\ContentProjects\Services\ContentProject\Workspace\Contracts\ContentProjectWorkspaceCleaner;
@@ -36,10 +35,8 @@ final class RuntimeWorkspaceCleaner implements ContentProjectWorkspaceCleaner
             ->delete();
         $context->bumpStat('wp_sync_jobs_deleted', (int) $deletedJobs);
 
-        $deletedAttempts = WordPressSideEffectAttempt::query()
-            ->whereIn('article_id', $articleIds)
-            ->delete();
-        $context->bumpStat('side_effect_attempts_deleted', (int) $deletedAttempts);
+        // Audit Log: wordpress_side_effect_attempts is the WordPress write audit trail, not
+        // workspace runtime state — archive / GC must never delete it.
 
         $metaKeys = [
             ArticleWpSyncQueueService::META_KEY,

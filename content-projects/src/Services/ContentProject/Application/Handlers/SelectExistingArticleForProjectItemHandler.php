@@ -6,6 +6,7 @@ namespace Omnichannel\Addons\ContentProjects\Services\ContentProject\Application
 
 use Omnichannel\Addons\ContentProjects\Services\ContentProject\ContentProjectTaskArticleBinder;
 use Omnichannel\Addons\Content\Models\SeoArticle;
+use Omnichannel\Addons\ContentProjects\Support\ContentProject\ArticleRewriteEligibility;
 use Omnichannel\Addons\ContentProjects\Models\SeoProjectTask;
 use Omnichannel\Addons\ContentProjects\Services\ContentProject\Application\ActorContext;
 use Omnichannel\Addons\ContentProjects\Services\ContentProject\Application\Commands\SelectExistingArticleForProjectItemCommand;
@@ -134,6 +135,19 @@ final class SelectExistingArticleForProjectItemHandler extends AbstractPublishin
                             affectedItemIds: [$taskId],
                             metadata: ['reason' => 'article_not_found'],
                         );
+                    }
+
+                    if (in_array($type, SeoProjectTask::articlePickerTypes(), true)) {
+                        $eligibility = ArticleRewriteEligibility::verify($article);
+                        if (! $eligibility['eligible']) {
+                            return ContentProjectActionResult::fail(
+                                ContentProjectActionCodes::VALIDATION_FAILED,
+                                ArticleRewriteEligibility::message($eligibility),
+                                $projectId,
+                                affectedItemIds: [$taskId],
+                                metadata: ['reason' => $eligibility['reason'], 'wp_status' => $eligibility['wp_status']],
+                            );
+                        }
                     }
 
                     $ownership = $this->articleReconciler->ownershipConflictMessage($taskId, $articleId);

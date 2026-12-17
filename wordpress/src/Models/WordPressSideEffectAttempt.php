@@ -44,6 +44,10 @@ final class WordPressSideEffectAttempt extends Model
         'remote_post_id',
         'created_at',
         'completed_at',
+        'http_status',
+        'wp_status_before',
+        'wp_status_after',
+        'detail',
     ];
 
     protected function casts(): array

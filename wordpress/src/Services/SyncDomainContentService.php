@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Omnichannel\Addons\WordPress\Services;
 
+use Omnichannel\Addons\WordPress\Support\WordPressIntakePolicy;
 
 use Omnichannel\Addons\Seo\Services\SeoAnalyzerService;
 use Omnichannel\Addons\Seo\Services\SeoArticleScoringQueueService;
@@ -1347,6 +1348,20 @@ class SyncDomainContentService
 
         $existing = $this->findArticleByWpIdentity($site, $wpId, $isTerm);
 
+        // WP Intake: only WordPress `publish` creates/updates an Article. Other statuses keep the
+        // mapped Article untouched (status recorded, drift flagged) and never create a new one.
+        $wpStatus = WordPressIntakePolicy::wpStatus($item, $isTerm);
+        if (! WordPressIntakePolicy::mayApplyContent($wpStatus)) {
+            if ($existing instanceof SeoArticle) {
+                app(WordPressIntakeStatusRecorder::class)->record($existing, $wpStatus, 'domain_sync');
+                $synced['held_not_publish'] = ($synced['held_not_publish'] ?? 0) + 1;
+            } else {
+                $synced['skipped_not_publish'] = ($synced['skipped_not_publish'] ?? 0) + 1;
+            }
+
+            return;
+        }
+
         if (
             ! $forceOverwrite
             && $existing instanceof SeoArticle
@@ -1378,7 +1393,7 @@ class SyncDomainContentService
         // articles.type is retired as classification SoT — content_type/wp_is_term meta own it.
         $articleAttributes = [
             'title' => $title !== '' ? $title : 'Untitled',
-            'status' => $this->normalizeStatus((string) ($item['status'] ?? 'draft')),
+            'status' => $this->normalizeStatus($wpStatus),
         ];
 
         if (! $hasLocalBody) {
@@ -1427,6 +1442,9 @@ class SyncDomainContentService
         }
 
         ArticleContentClassification::persist($article, $persistInput);
+        if (! $isTerm) {
+            app(WordPressIntakeStatusRecorder::class)->record($article, $wpStatus, 'domain_sync');
+        }
 
         // wp_taxonomy kept for readers that still resolve the taxonomy slug from meta.
         if ($isTerm && $wpPostTypeForMeta !== '') {

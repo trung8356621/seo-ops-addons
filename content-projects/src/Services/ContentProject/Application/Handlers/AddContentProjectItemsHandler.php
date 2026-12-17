@@ -81,6 +81,22 @@ final class AddContentProjectItemsHandler extends AbstractPublishingHandler
                     );
                 }
                 $effectiveSiteId = (int) ($project->site_id ?? $actor->siteId ?? 0);
+                // Rewrite Eligibility (manual / Agent / MCP): never attach a WP Draft to a Rewrite.
+                $rowArticleId = isset($row['article_id']) ? (int) $row['article_id'] : 0;
+                if ($type === SeoProjectTask::TYPE_REWRITE && $rowArticleId > 0) {
+                    $rowArticle = \Omnichannel\Addons\Content\Models\SeoArticle::query()->find($rowArticleId);
+                    if ($rowArticle !== null) {
+                        $eligibility = \Omnichannel\Addons\ContentProjects\Support\ContentProject\ArticleRewriteEligibility::verify($rowArticle);
+                        if (! $eligibility['eligible']) {
+                            return ContentProjectActionResult::fail(
+                                ContentProjectActionCodes::VALIDATION_FAILED,
+                                \Omnichannel\Addons\ContentProjects\Support\ContentProject\ArticleRewriteEligibility::message($eligibility),
+                                $projectId,
+                                metadata: ['reason' => $eligibility['reason'], 'wp_status' => $eligibility['wp_status'], 'article_id' => $rowArticleId],
+                            );
+                        }
+                    }
+                }
                 if ($effectiveSiteId > 0) {
                     $outdatedSvc = app(\Omnichannel\Addons\ContentProjects\Services\Foundation\OutdatedKeywordService::class);
                     $kwId = isset($row['keyword_id']) && is_numeric($row['keyword_id']) ? (int) $row['keyword_id'] : 0;

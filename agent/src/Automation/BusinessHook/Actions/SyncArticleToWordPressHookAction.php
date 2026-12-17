@@ -364,14 +364,45 @@ final class SyncArticleToWordPressHookAction implements AutomationActionHandler
             }
         }
 
-        // Ensure CP queue leaves waiting/queued_for_delivery after confirmed WP (+ review) success.
-        app(WordPressArticleSyncService::class)
+        // Publish Integrity: CP queue leaves waiting/queued_for_delivery only with WP evidence
+        // (WordPress really `publish` + content delivered). No evidence → not Published.
+        $publishConfirmation = app(WordPressArticleSyncService::class)
             ->confirmContentProjectPublishDelivery(
                 $article,
                 $taskId > 0 ? $taskId : null,
                 $attemptToken !== '' ? $attemptToken : null,
                 $reconciledTokenMismatch,
             );
+        if (($publishConfirmation['rejected'] ?? 0) > 0) {
+            $message = 'WordPress chưa xác nhận xuất bản: '
+                .app(WordPressArticleSyncService::class)->describePublishRejection($publishConfirmation);
+            $this->emitter->emitOutcomeSafely(BusinessEventName::WordpressSyncFailed, $article, [
+                'article_id' => $articleId,
+                'site_id' => $siteId > 0 ? $siteId : null,
+                'error' => $message,
+                'status' => 'failed',
+                'error_code' => 'WP_PUBLISH_NOT_CONFIRMED',
+            ]);
+            Log::warning('[PUBLISH_TRACE]', [
+                'article_id' => $articleId,
+                'project_item_id' => $taskId > 0 ? $taskId : null,
+                'site_id' => $siteId > 0 ? $siteId : null,
+                'phase' => 'publish_not_confirmed',
+                'confirmation' => $publishConfirmation,
+            ]);
+
+            return AutomationActionResult::failure(
+                'WP_PUBLISH_NOT_CONFIRMED',
+                $message,
+                [
+                    'article_id' => $articleId,
+                    'wp_post_id' => $wpPostId > 0 ? $wpPostId : null,
+                    'wp_status' => $publishConfirmation['wp_status'] ?? null,
+                    'reason' => $publishConfirmation['reason'] ?? null,
+                    'failed_stage' => 'publish.confirm',
+                ],
+            );
+        }
 
         Log::info('[PUBLISH_TRACE]', [
             'article_id' => $articleId,

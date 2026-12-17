@@ -89,9 +89,10 @@ final class WordPressPublisher implements ContentPublisher
                 $resolvedWp = (int) ($result['wp_post_id'] ?? 0);
             }
 
-            if ($resolvedWp <= 0 && is_array($result) && ! ($result['success'] ?? false)) {
-                $message = (string) ($result['message'] ?? 'WordPress publish failed.');
-                $this->recordAttempt($payload, 'failed', $message);
+            // Publish Integrity: a failed sync is a failed publish even when a wp_post_id exists.
+            if (! is_array($result) || ! ($result['success'] ?? false)) {
+                $message = (string) (is_array($result) ? ($result['message'] ?? '') : '') ?: 'WordPress publish failed.';
+                $this->recordAttempt($payload, 'failed', $message, $resolvedWp > 0 ? $resolvedWp : null);
 
                 return new PublishResult(false, null, $message, externalReference: $payload->externalReference);
             }
@@ -100,6 +101,13 @@ final class WordPressPublisher implements ContentPublisher
                 $this->recordAttempt($payload, 'failed', 'publish returned no wp_post_id');
 
                 return new PublishResult(false, null, 'WordPress publish did not return wp_post_id.');
+            }
+
+            $notConfirmed = $this->publishNotConfirmedMessage($article, $result);
+            if ($notConfirmed !== null) {
+                $this->recordAttempt($payload, 'failed', $notConfirmed, $resolvedWp);
+
+                return new PublishResult(false, null, $notConfirmed, externalReference: $payload->externalReference);
             }
 
             $this->recordAttempt($payload, 'published', null, $resolvedWp);
@@ -128,6 +136,10 @@ final class WordPressPublisher implements ContentPublisher
             $reconciled = $this->findByExternalReference($payload->siteId, $payload->externalReference);
             if ($reconciled !== null && $reconciled > 0) {
                 $this->stampArticleWpPost($payload->articleId, $reconciled);
+            }
+            $reconciledArticle = $reconciled !== null && $reconciled > 0 ? SeoArticle::query()->find($payload->articleId) : null;
+            if ($reconciledArticle instanceof SeoArticle
+                && ($this->syncService->resolvePublishDeliveryEvidence($reconciledArticle, null)['confirmed'] ?? false)) {
                 $this->recordAttempt($payload, 'published', null, $reconciled);
 
                 return new PublishResult(
@@ -139,8 +151,11 @@ final class WordPressPublisher implements ContentPublisher
                 );
             }
 
-            $fresh = (int) (SeoArticle::query()->find($payload->articleId)?->wordpressLink?->wp_post_id ?? 0);
-            if ($fresh > 0) {
+            $freshArticle = SeoArticle::query()->find($payload->articleId);
+            $fresh = (int) ($freshArticle?->wordpressLink?->wp_post_id ?? 0);
+            // A stored wp_post_id alone is not publish evidence — WordPress must report `publish`.
+            if ($fresh > 0 && $freshArticle instanceof SeoArticle
+                && ($this->syncService->resolvePublishDeliveryEvidence($freshArticle, null)['confirmed'] ?? false)) {
                 $this->recordAttempt($payload, 'published', null, $fresh);
 
                 return new PublishResult(true, $fresh, 'Reconciled article wp_post_id after error.', true, $payload->externalReference);
@@ -244,5 +259,24 @@ final class WordPressPublisher implements ContentPublisher
         } catch (Throwable) {
             // never break publish path
         }
+    }
+
+    /**
+     * @param  array<string, mixed>  $result
+     */
+    private function publishNotConfirmedMessage(SeoArticle $article, array $result): ?string
+    {
+        $confirmation = is_array($result['publish_confirmation'] ?? null) ? $result['publish_confirmation'] : null;
+        if ($confirmation !== null && ($confirmation['confirmed'] ?? 0) > 0) {
+            return null;
+        }
+        $evidence = $confirmation !== null && ($confirmation['rejected'] ?? 0) > 0
+            ? $confirmation
+            : $this->syncService->resolvePublishDeliveryEvidence($article->fresh() ?? $article, null);
+        if (($evidence['confirmed'] ?? false) === true) {
+            return null;
+        }
+
+        return 'WordPress chưa xác nhận xuất bản: '.$this->syncService->describePublishRejection($evidence);
     }
 }

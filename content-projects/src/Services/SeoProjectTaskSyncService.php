@@ -849,6 +849,11 @@ final class SeoProjectTaskSyncService
             return null;
         }
 
+        // Rewrite Eligibility: a known WP Draft / non-publish post is never picked for Rewrite/Improve.
+        if (! \Omnichannel\Addons\ContentProjects\Support\ContentProject\ArticleRewriteEligibility::evaluate($article, false)['eligible']) {
+            return null;
+        }
+
         $articleId = (int) $article->id;
         $taken = SeoProjectTask::query()
             ->where('article_id', $articleId)

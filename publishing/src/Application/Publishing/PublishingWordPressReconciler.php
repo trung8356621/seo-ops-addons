@@ -53,6 +53,9 @@ final class PublishingWordPressReconciler
             );
         }
 
+        // Publish Integrity: a completed sync job, a "published" ledger row or a stored
+        // wp_post_id is never final evidence on its own — WordPress must report `publish`.
+        $hints = [];
         $completedJob = SeoArticleWpSyncJob::query()
             ->where('article_id', (int) $article->id)
             ->where('status', WpSyncJobStatus::Completed)
@@ -61,42 +64,27 @@ final class PublishingWordPressReconciler
             ->orderByDesc('id')
             ->first();
         if ($completedJob instanceof SeoArticleWpSyncJob) {
-            $permalink = $this->storedPermalink($article);
-
-            return new PublishReconcileResult(
-                PublishReconcileResult::OUTCOME_PUBLISHED,
-                wpPostId: (int) $completedJob->wp_post_id,
-                permalink: $permalink !== '' ? $permalink : null,
-                remoteStatus: 'publish',
-                message: 'WP sync job completed with wp_post_id.',
-            );
+            $hints[] = 'completed_sync_job';
+        }
+        if ($this->findPublishedAttempt($task, $article) !== null) {
+            $hints[] = 'publish_attempt_ledger';
         }
 
-        $fromAttempts = $this->findPublishedAttempt($task, $article);
-        if ($fromAttempts !== null) {
-            return $fromAttempts;
+        $remote = $this->probeRemote($article, $task);
+        if ($remote->isPublished() || $remote->outcome !== PublishReconcileResult::OUTCOME_UNKNOWN) {
+            return $remote;
         }
 
         $wpPostId = (int) ($article->wordpressLink?->wp_post_id ?? 0);
-        if ($wpPostId > 0) {
-            $permalink = $this->storedPermalink($article);
-            // Local wp_post_id alone is NOT enough — verify remote when possible.
-            $remote = $this->probeRemote($article, $task);
-            if ($remote->isPublished()) {
-                return $remote;
-            }
-            if ($remote->outcome === PublishReconcileResult::OUTCOME_UNKNOWN) {
-                // Probe unavailable: do not finalize from local wp_post_id alone.
-                return new PublishReconcileResult(
-                    PublishReconcileResult::OUTCOME_UNKNOWN,
-                    wpPostId: $wpPostId,
-                    permalink: $permalink !== '' ? $permalink : null,
-                    message: 'Remote probe unavailable; refusing to finalize from local wp_post_id alone.',
-                );
-            }
-        }
+        $permalink = $this->storedPermalink($article);
 
-        return $this->probeRemote($article, $task);
+        return new PublishReconcileResult(
+            PublishReconcileResult::OUTCOME_UNKNOWN,
+            wpPostId: $wpPostId > 0 ? $wpPostId : null,
+            permalink: $permalink !== '' ? $permalink : null,
+            message: 'Remote probe unavailable; refusing to finalize from local evidence alone'
+                .($hints !== [] ? ' ('.implode(', ', $hints).')' : '').'.',
+        );
     }
 
     private function findPublishedAttempt(SeoProjectTask $task, SeoArticle $article): ?PublishReconcileResult
@@ -174,8 +162,17 @@ final class PublishingWordPressReconciler
                 );
             }
 
-            // Accept publish / future as published evidence for queue finalize.
-            if (! in_array($status, ['publish', 'future', 'private', ''], true) && $status !== '') {
+            if ($status === '') {
+                return new PublishReconcileResult(
+                    PublishReconcileResult::OUTCOME_UNKNOWN,
+                    wpPostId: $wpPostId,
+                    permalink: $permalink !== '' ? $permalink : null,
+                    message: 'WordPress find returned no post status; not finalizing.',
+                );
+            }
+
+            // Only WordPress `publish` is published (no WP Scheduled / Private publishing).
+            if ($status !== 'publish') {
                 return new PublishReconcileResult(
                     PublishReconcileResult::OUTCOME_NOT_PUBLISHED,
                     wpPostId: $wpPostId,
@@ -189,7 +186,7 @@ final class PublishingWordPressReconciler
                 PublishReconcileResult::OUTCOME_PUBLISHED,
                 wpPostId: $wpPostId,
                 permalink: $permalink !== '' ? $permalink : null,
-                remoteStatus: $status !== '' ? $status : 'publish',
+                remoteStatus: $status,
                 message: 'WordPress reconcile confirmed post.',
             );
         } catch (Throwable $e) {

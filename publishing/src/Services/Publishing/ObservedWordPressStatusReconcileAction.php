@@ -11,6 +11,10 @@ use Omnichannel\Addons\WordPress\Services\WordPressObservedReconcileService;
 use Omnichannel\Addons\WordPress\Services\WordPressObservedStateService;
 use Omnichannel\Addons\WordPress\Support\ObservedWordPressPostStatus;
 use Carbon\Carbon;
+use App\Support\RuntimeLogger;
+use Omnichannel\Addons\ContentProjects\Services\ContentProject\ContentProjectPublishingQueueService;
+use Omnichannel\Addons\Publishing\Application\Publishing\PublishFailureClassification;
+use Omnichannel\Addons\WordPress\Services\WordPressPublishIntegrityIssueService;
 
 /**
  * Human "Kiểm tra lại trạng thái": persist observed WP facts, repair Laravel queue only when safe.
@@ -19,10 +23,14 @@ final class ObservedWordPressStatusReconcileAction
 {
     public const PROCESSING_STALE_MINUTES = 45;
 
+    public const DRIFT_CODE = 'wp_status_drift';
+
     public function __construct(
         private readonly WordPressObservedReconcileService $observe,
         private readonly PublishingQueueRemoteReconcileService $queueReconcile,
         private readonly WordPressObservedStateService $observedState,
+        private readonly ContentProjectPublishingQueueService $queue,
+        private readonly WordPressPublishIntegrityIssueService $issues,
     ) {}
 
     /**
@@ -93,6 +101,41 @@ final class ObservedWordPressStatusReconcileAction
                 'applied' => false,
                 'action' => 'needs_attention',
                 'message' => 'Timeout while observing WordPress; not auto-repairing.',
+            ];
+        }
+
+        // Status Drift: SEO-OPS says Published but WordPress is not `publish` (changed outside
+        // SEO-OPS, or a publish that never landed). Keep the rewrite content, surface the real
+        // WP status + cause, hand the item back to the normal Publish flow. Never auto-republish.
+        if ($desired === ContentProjectPublishQueueStatus::Published->value
+            && ($observed['ok'] ?? false) === true
+            && $wpStatus !== ''
+            && ! ObservedWordPressPostStatus::isPublished($wpStatus)) {
+            $message = 'WordPress đang ở trạng thái "'.$wpStatus.'" trong khi SEO-OPS ghi Published — cần xử lý qua luồng Publish (không tự đăng lại).';
+            $this->queue->markFailedFromClassification($task, new PublishFailureClassification(
+                retryable: false,
+                code: self::DRIFT_CODE,
+                message: $message,
+            ));
+            $this->issues->record($article, [
+                'reason' => self::DRIFT_CODE,
+                'wp_status' => $wpStatus,
+                'previous_status' => ObservedWordPressPostStatus::PUBLISH,
+                'source' => 'observed_reconcile',
+                'task_ids' => [(int) $task->getKey()],
+            ]);
+            RuntimeLogger::warning('publishing.status_drift_detected', [
+                'task_id' => (int) $task->getKey(),
+                'article_id' => (int) $article->getKey(),
+                'wp_status' => $wpStatus,
+            ]);
+
+            return [
+                'applied' => true,
+                'action' => 'needs_attention',
+                'reason' => self::DRIFT_CODE,
+                'wp_status' => $wpStatus,
+                'message' => $message,
             ];
         }
 

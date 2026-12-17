@@ -144,11 +144,23 @@ final class PublishingOverdueInlineDeliveryService
         }
 
         $article = $article->fresh() ?? $article;
-        $this->articleSync->confirmContentProjectPublishDelivery(
+        $confirmation = $this->articleSync->confirmContentProjectPublishDelivery(
             $article,
             $taskId,
             $attemptToken !== '' ? $attemptToken : null,
         );
+        if (($confirmation['rejected'] ?? 0) > 0) {
+            // Task already Failed with the integrity code (non-retryable) — no auto retry loop.
+            RuntimeLogger::warning('publishing.overdue_inline_delivery_not_confirmed', [
+                'task_id' => $taskId,
+                'article_id' => $articleId,
+                'batch_id' => $batchId,
+                'reason' => $confirmation['reason'] ?? null,
+                'wp_status' => $confirmation['wp_status'] ?? null,
+            ]);
+
+            return 'failed';
+        }
 
         RuntimeLogger::info('publishing.overdue_inline_delivery_published', [
             'task_id' => $taskId,
