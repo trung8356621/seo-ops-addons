@@ -106,5 +106,5 @@ Manifest = policy. Guard = generic enforcement. Never hard-code widget IDs in th
 ## VPS-First Workflow
 - Read and edit code locally in this addons repo and sibling `../client`.
 - Audit runtime and accept UI directly on the VPS (`https://seo-ops.duckdns.org`) via SSH (`ssh seo-ops`).
-- Prioritize `D:\work\seo-ops-sync` for deployment (read `D:\work\seo-ops-sync\README.md` first; never modify `seo-ops-sync` source).
+- Prioritize `D:\Projects\seo-ops-sync` for deployment (read `D:\Projects\seo-ops-sync\README.md` first; never modify `seo-ops-sync` source).
 - Do NOT start local Laravel dev servers, Docker Desktop, or create new test/demo environments, and do NOT ask the owner to log in manually in a browser to assist testing. Use SSH and authenticated HTTP kernel smoke tests.
