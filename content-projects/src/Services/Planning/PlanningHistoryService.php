@@ -54,6 +54,12 @@ final class PlanningHistoryService
             $b = $rightGsc[$siteId]['metrics'] ?? [];
             $siteDelta[] = [
                 'site_id' => $siteId,
+                'left_clicks' => $a['clicks'] ?? null,
+                'right_clicks' => $b['clicks'] ?? null,
+                'left_impressions' => $a['impressions'] ?? null,
+                'right_impressions' => $b['impressions'] ?? null,
+                'left_position' => $a['position'] ?? null,
+                'right_position' => $b['position'] ?? null,
                 'clicks_delta' => $this->delta($a['clicks'] ?? null, $b['clicks'] ?? null),
                 'impressions_delta' => $this->delta($a['impressions'] ?? null, $b['impressions'] ?? null),
                 'left_missing' => ($leftGsc[$siteId]['coverage']['missing_days'] ?? null),
@@ -72,6 +78,16 @@ final class PlanningHistoryService
             'kpi' => [
                 'left_clicks' => $this->sumMetric($leftGsc, 'clicks'),
                 'right_clicks' => $this->sumMetric($rightGsc, 'clicks'),
+                'left_impressions' => $this->sumMetric($leftGsc, 'impressions'),
+                'right_impressions' => $this->sumMetric($rightGsc, 'impressions'),
+                'left_ctr' => $this->ctr($leftGsc),
+                'right_ctr' => $this->ctr($rightGsc),
+                'left_position' => $this->weightedPosition($leftGsc),
+                'right_position' => $this->weightedPosition($rightGsc),
+                'left_window' => $left['gsc_snapshot']['window'] ?? null,
+                'right_window' => $right['gsc_snapshot']['window'] ?? null,
+                'left_has_snapshot' => ($left['gsc_snapshot']['sites'] ?? []) !== [],
+                'right_has_snapshot' => ($right['gsc_snapshot']['sites'] ?? []) !== [],
             ],
             'production' => [
                 'left' => $this->archive->progress($ownerId, $this->sessionId($ownerId, $leftRef)),
@@ -152,6 +168,33 @@ final class PlanningHistoryService
         }
 
         return $any ? $sum : null;
+    }
+
+    /** @param array<int, array<string, mixed>> $sites CTR in percent from summed clicks / impressions. */
+    private function ctr(array $sites): ?float
+    {
+        $clicks = $this->sumMetric($sites, 'clicks');
+        $impr = $this->sumMetric($sites, 'impressions');
+
+        return ($clicks === null || ! $impr) ? null : round($clicks / $impr * 100, 2);
+    }
+
+    /** @param array<int, array<string, mixed>> $sites Average position weighted by impressions. */
+    private function weightedPosition(array $sites): ?float
+    {
+        $sum = 0.0;
+        $weight = 0.0;
+        foreach ($sites as $site) {
+            $pos = $site['metrics']['position'] ?? null;
+            $impr = (float) ($site['metrics']['impressions'] ?? 0);
+            if ($pos === null || $impr <= 0) {
+                continue;
+            }
+            $sum += (float) $pos * $impr;
+            $weight += $impr;
+        }
+
+        return $weight > 0 ? round($sum / $weight, 2) : null;
     }
 
     private function delta(mixed $left, mixed $right): ?float

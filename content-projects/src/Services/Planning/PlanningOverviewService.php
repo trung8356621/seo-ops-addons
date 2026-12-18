@@ -89,8 +89,21 @@ final class PlanningOverviewService
             'gsc' => $gsc,
             'progress' => $progress,
             'next_action' => $this->nextAction($gsc, $sessions, $plans),
+            'lifecycle' => $this->lifecycle($ownerId, $siteIds),
             'settings' => $this->capacity->ownerSettings($ownerId),
         ];
+    }
+
+    /** @return array<string, mixed>|null */
+    private function lifecycle(int $ownerId, array $siteIds): ?array
+    {
+        try {
+            return app(PlanningAutomationService::class)->lifecycle($ownerId, $siteIds);
+        } catch (\Throwable $e) {
+            \Illuminate\Support\Facades\Log::warning('planning.overview.lifecycle_failed', ['error' => $e->getMessage()]);
+
+            return ['phase' => 'unknown', 'error' => 'Không đọc được trạng thái kế hoạch.'];
+        }
     }
 
     /** @param array<string, mixed> $gsc @param list<array<string, mixed>> $sessions @param list<array<string, mixed>> $plans */

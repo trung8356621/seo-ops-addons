@@ -32,11 +32,11 @@ final class PlanningGscRunService
         $this->recoverStale($ownerId);
         $active = $this->activeBatch($ownerId);
         if ($active !== null) {
-            return $this->present($active) + [
+            return [
                 'accepted' => false,
                 'message' => 'Đồng bộ đang chạy trên máy chủ. Đang theo dõi tiến độ hiện tại.',
-                'gsc' => $this->gsc()->statusForSites($ownerId, $siteIds),
-            ];
+                'gsc' => null,
+            ] + $this->present($active);
         }
 
         $status = $this->gsc()->statusForSites($ownerId, $siteIds);
@@ -115,11 +115,11 @@ final class PlanningGscRunService
 
         $batch = $this->batch($runRef);
 
-        return $this->present($batch) + [
+        return [
             'accepted' => true,
             'message' => 'Đã tạo lần đồng bộ nền. Có thể đóng Desktop, tiến độ vẫn được lưu.',
-            'gsc' => $this->gsc()->statusForSites($ownerId, $siteIds),
-        ];
+            'gsc' => null,
+        ] + $this->present($batch);
     }
 
     /**
@@ -137,16 +137,86 @@ final class PlanningGscRunService
                 'status_label' => 'Không có lần đồng bộ đang chạy',
                 'message' => 'Không có lần đồng bộ đang chạy.',
                 'progress' => null,
-                'gsc' => $this->gsc()->statusForSites($ownerId, $siteIds),
-            ];
+                'active' => false,
+                'retryable' => false,
+                'server_time' => now()->toIso8601String(),
+            ] + $this->safeGscStatus($ownerId, $siteIds);
         }
 
-        return $this->present($batch) + [
-            'gsc' => $this->gsc()->statusForSites($ownerId, $siteIds),
-        ];
+        $presented = $this->present($batch);
+        if ($presented['active'] === true) {
+            // Polling stays light while the job runs. Desktop reloads the full GSC overview when the run ends.
+            return $presented + ['gsc' => null];
+        }
+
+        return $presented + $this->safeGscStatus($ownerId, $siteIds);
+    }
+
+    /**
+     * Run progress must stay readable even when the per-site GSC summary fails.
+     *
+     * @param  list<int>  $siteIds
+     * @return array<string, mixed>
+     */
+    private function safeGscStatus(int $ownerId, array $siteIds): array
+    {
+        try {
+            return ['gsc' => $this->gsc()->statusForSites($ownerId, $siteIds)];
+        } catch (\Throwable $e) {
+            \Illuminate\Support\Facades\Log::warning('planning.gsc.run_status_summary_failed', ['owner_id' => $ownerId, 'error' => $e->getMessage()]);
+
+            return ['gsc' => null, 'gsc_error' => 'Không đọc được tổng hợp GSC. Tiến độ đồng bộ vẫn chính xác.'];
+        }
     }
 
     public function processNext(string $runRef): bool
+    {
+        // One worker per run. A duplicate job exits without touching progress; the lock holder queues the next month.
+        $lock = \Illuminate\Support\Facades\Cache::lock('planning-gsc-batch:'.$runRef, 300);
+        if (! $lock->get()) {
+            return false;
+        }
+        try {
+            return $this->processNextLocked($runRef);
+        } finally {
+            $lock->release();
+        }
+    }
+
+    /**
+     * The queue job failed outside processNext's own error handling (worker timeout, fatal error).
+     * Keep every fetched month, close the run so it never stays running, and allow retry of the rest.
+     */
+    public function markFailed(string $runRef, string $technical): void
+    {
+        $batch = $this->batch($runRef);
+        if ($batch === null || ! in_array((string) $batch->status, ['queued', 'running'], true)) {
+            return;
+        }
+        $progress = $this->progressOf($batch);
+        foreach ($progress['sites'] ?? [] as $index => $site) {
+            if (($site['status'] ?? '') === 'running') {
+                $progress['sites'][$index]['status'] = 'error';
+                $progress['sites'][$index]['message'] = 'Máy chủ dừng job khi đang đồng bộ tháng '.($site['current_month'] ?? '').'. Dữ liệu đã lấy vẫn được giữ.';
+                $progress['sites'][$index]['technical_error'] = mb_substr($technical, 0, 500);
+            }
+        }
+        $progress['running_sites'] = 0;
+        $progress['current_site_id'] = null;
+        $progress['current_month'] = null;
+        $progress['error_sites'] = count(array_filter($progress['sites'] ?? [], static fn (array $row): bool => ($row['status'] ?? '') === 'error'));
+        DB::connection('omi_seo_ai')->table('seo_planning_gsc_sync_batches')->where('id', $batch->id)->update([
+            'status' => 'error',
+            'progress' => json_encode($progress),
+            'error' => 'Job đồng bộ trên máy chủ bị dừng. Dữ liệu đã lấy vẫn được giữ. Bấm Thử lại phần lỗi.',
+            'technical_error' => mb_substr($technical, 0, 2000),
+            'heartbeat_at' => now(),
+            'finished_at' => now(),
+            'updated_at' => now(),
+        ]);
+    }
+
+    private function processNextLocked(string $runRef): bool
     {
         $batch = $this->batch($runRef);
         if ($batch === null || ! in_array((string) $batch->status, ['queued', 'running'], true)) {
@@ -169,12 +239,47 @@ final class PlanningGscRunService
         $progress['current_month'] = $month;
         $progress['running_sites'] = 1;
         $progress['pending_sites'] = count(array_filter($progress['sites'], static fn (array $row): bool => ($row['status'] ?? '') === 'pending'));
-        $this->saveProgress($runRef, 'running', $progress, null, null, true);
+        $this->saveProgress($runRef, 'running', $progress, null, null, $batch->started_at === null);
 
+        $lastBeat = microtime(true);
+        $heartbeat = function (array $page) use ($runRef, &$lastBeat): void {
+            // Long months write a heartbeat every ~15 s so the run is never mistaken for stale.
+            if (microtime(true) - $lastBeat < 15) {
+                return;
+            }
+            $lastBeat = microtime(true);
+            DB::connection('omi_seo_ai')->table('seo_planning_gsc_sync_batches')->where('run_ref', $runRef)->update([
+                'heartbeat_at' => now(),
+                'updated_at' => now(),
+            ]);
+        };
         try {
-            $result = $this->gsc()->syncMonthNow((int) $batch->owner_user_id, $siteId, (int) ($batch->requested_by ?? 0), $month);
+            $result = $this->gsc()->syncMonthNow((int) $batch->owner_user_id, $siteId, (int) ($batch->requested_by ?? 0), $month, [
+                'background' => true,
+                'heartbeat' => $heartbeat,
+                'run_ref' => $runRef,
+            ]);
         } catch (\Throwable $e) {
             $result = ['ok' => false, 'message' => $e->getMessage()];
+        }
+
+        if (($result['ok'] ?? false) === true && ($result['complete'] ?? true) === false) {
+            // Checkpoint saved mid-month (time budget). Same month continues in the next job; nothing is counted twice.
+            $progress['sites'][$index]['status'] = 'pending';
+            $progress['sites'][$index]['current_month'] = null;
+            $progress['sites'][$index]['month_checkpoint'] = [
+                'month' => $month,
+                'resume_day' => $result['resume_day'] ?? null,
+                'pages' => (int) ($result['pages'] ?? 0),
+                'rows_fetched' => (int) ($result['rows_fetched'] ?? 0),
+                'at' => now()->toDateTimeString(),
+            ];
+            $progress['running_sites'] = 0;
+            $progress['current_site_id'] = null;
+            $progress['current_month'] = null;
+            $this->saveProgress($runRef, 'running', $progress, null, null, false);
+
+            return true;
         }
 
         $ok = ($result['ok'] ?? false) === true;
@@ -187,6 +292,10 @@ final class PlanningGscRunService
             $progress['sites'][$index]['technical_error'] = mb_substr((string) ($result['message'] ?? ''), 0, 500);
             $this->gsc()->markSiteSyncFinished((int) $batch->owner_user_id, $siteId, false, (string) $progress['sites'][$index]['message']);
             } else {
+                $progress['sites'][$index]['synced'][$month] = [
+                    'at' => now()->toDateTimeString(),
+                    'rows' => (int) ($result['daily_facts_count'] ?? 0),
+                ];
                 $months = array_values(array_map('strval', $progress['sites'][$index]['months'] ?? []));
                 if ((int) $progress['sites'][$index]['months_done'] >= count($months)) {
                     $progress['sites'][$index]['status'] = 'ok';
@@ -394,10 +503,26 @@ final class PlanningGscRunService
             'message' => (string) ($batch->error ?: PlanningGscCopy::syncStatus($status)),
             'technical_error' => $batch->technical_error,
             'progress' => $progress,
-            'heartbeat_at' => $batch->heartbeat_at,
-            'started_at' => $batch->started_at,
-            'finished_at' => $batch->finished_at,
+            'heartbeat_at' => $this->iso($batch->heartbeat_at),
+            'started_at' => $this->iso($batch->started_at),
+            'finished_at' => $this->iso($batch->finished_at),
             'active' => in_array($status, ['queued', 'running'], true),
+            'retryable' => in_array($status, ['partial', 'error', 'stale'], true),
+            'stale_after_seconds' => self::STALE_SECONDS,
+            'server_time' => now()->toIso8601String(),
         ];
+    }
+
+    /** Timestamps carry their offset so Desktop shows Owner local time, not raw server time. */
+    private function iso(mixed $value): ?string
+    {
+        if ($value === null || $value === '') {
+            return null;
+        }
+        try {
+            return \Illuminate\Support\Carbon::parse((string) $value)->toIso8601String();
+        } catch (\Throwable) {
+            return (string) $value;
+        }
     }
 }

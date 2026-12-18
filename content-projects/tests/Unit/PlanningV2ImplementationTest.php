@@ -12,6 +12,7 @@ use Illuminate\Support\Facades\Schema;
 use Omnichannel\Addons\ContentProjects\Models\SeoContentPlanItem;
 use Omnichannel\Addons\ContentProjects\Models\SeoProject;
 use Omnichannel\Addons\ContentProjects\Services\Planning\PlanningArchiveService;
+use Omnichannel\Addons\ContentProjects\Services\Planning\PlanningAutomationService;
 use Omnichannel\Addons\ContentProjects\Services\Planning\PlanningCapacityService;
 use Omnichannel\Addons\ContentProjects\Services\Planning\PlanningContentService;
 use Omnichannel\Addons\ContentProjects\Services\Planning\PlanningExecutionService;
@@ -19,8 +20,13 @@ use Omnichannel\Addons\ContentProjects\Services\Planning\PlanningFeature;
 use Omnichannel\Addons\ContentProjects\Services\Planning\PlanningGscCoverage;
 use Omnichannel\Addons\ContentProjects\Services\Planning\PlanningGscService;
 use Omnichannel\Addons\ContentProjects\Services\Planning\PlanningLinkKeywordService;
+use Omnichannel\Addons\ContentProjects\Services\Planning\PlanningExportService;
 use Omnichannel\Addons\ContentProjects\Services\Planning\PlanningMath;
+use Omnichannel\Addons\ContentProjects\Services\Planning\PlanningPrepareBlockedException;
+use Omnichannel\Addons\ContentProjects\Services\Planning\PlanningPrepareGate;
 use Omnichannel\Addons\ContentProjects\Services\Planning\PlanningSessionService;
+use Omnichannel\Addons\ContentProjects\Services\Planning\PlanningWorkflow;
+use App\Api\ExternalAgent\Contracts\ExternalAgentManagerActor;
 use Tests\TestCase;
 
 /**
@@ -32,6 +38,9 @@ final class PlanningV2ImplementationTest extends TestCase
 
     /** @var list<int> */
     private array $sites = [];
+
+    /** @var array<int, array<string, mixed>> per-site Prepare status overrides (SiteFoundationService::status shape) */
+    private array $prepare = [];
 
     protected function setUp(): void
     {
@@ -429,6 +438,164 @@ final class PlanningV2ImplementationTest extends TestCase
         $this->assertNotEmpty($calls);
     }
 
+    public function test_gsc_run_status_is_light_queried_empty_days_are_not_retried_and_failed_job_closes_run(): void
+    {
+        $this->bootGscConnectionSchema();
+        $connection = \Omnichannel\Addons\SearchIntelligence\Models\SeoGscMasterConnection::query()->create([
+            'user_id' => $this->owner->id,
+            'name' => 'Google Search Console',
+            'status' => 'connected',
+            'oauth_client_id' => 'client-id',
+            'oauth_client_secret' => 'client-secret',
+            'credentials' => ['access_token' => 'access', 'refresh_token' => 'refresh'],
+            'is_global' => false,
+        ]);
+        $siteId = $this->sites[0];
+        \Omnichannel\Addons\SearchIntelligence\Models\SeoGscPropertyMapping::query()->create([
+            'gsc_connection_id' => $connection->id,
+            'site_id' => $siteId,
+            'property_url' => 'https://site.test/',
+        ]);
+        $gsc = app(PlanningGscService::class);
+        $this->app->instance(PlanningGscService::class, $gsc);
+        $calls = [];
+        // Google returns no rows for day 10 of every month: queried-empty, not missing.
+        $gsc->setSyncMonthHandler(function (int $site, int $actorId, string $month) use (&$calls): array {
+            $calls[] = $month;
+            $cursor = new \DateTimeImmutable($month.'-01');
+            $end = $cursor->modify('last day of this month');
+            while ($cursor <= $end) {
+                if ($cursor->format('d') !== '10') {
+                    foreach (['a', 'b'] as $q) {
+                        DB::connection('omi_seo_ai')->table('seo_gsc_daily_metrics')->updateOrInsert(
+                            ['property_id' => $site, 'data_hash' => hash('sha256', $site.'|'.$cursor->format('Y-m-d').'|'.$q)],
+                            [
+                                'site_id' => $site,
+                                'metric_date' => $cursor->format('Y-m-d'),
+                                'query' => $q,
+                                'page' => null,
+                                'clicks' => $q === 'a' ? 2 : 0,
+                                'impressions' => $q === 'a' ? 10 : 30,
+                                'position' => $q === 'a' ? 2 : 6,
+                                'updated_at' => now(),
+                                'created_at' => now(),
+                            ],
+                        );
+                    }
+                }
+                $cursor = $cursor->modify('+1 day');
+            }
+
+            return ['ok' => true, 'message' => 'ok', 'query_count' => 2, 'daily_facts_count' => 2];
+        });
+
+        \Illuminate\Support\Facades\Queue::fake();
+        $runs = app(\Omnichannel\Addons\ContentProjects\Services\Planning\PlanningGscRunService::class);
+        $started = $runs->start((int) $this->owner->id, [$siteId], (int) $this->owner->id);
+        $this->assertTrue($started['accepted']);
+        $this->assertNull($started['gsc']);
+
+        // A duplicate job cannot process the run while another worker holds it.
+        $held = \Illuminate\Support\Facades\Cache::lock('planning-gsc-batch:'.$started['run_ref'], 300);
+        $this->assertTrue($held->get());
+        $this->assertFalse($runs->processNext($started['run_ref']));
+        $held->release();
+        $this->assertSame([], $calls);
+
+        $this->assertTrue($runs->processNext($started['run_ref']));
+        $firstStart = DB::connection('omi_seo_ai')->table('seo_planning_gsc_sync_batches')->where('run_ref', $started['run_ref'])->value('started_at');
+        $polling = $runs->status((int) $this->owner->id, [$siteId], $started['run_ref']);
+        $this->assertTrue($polling['active']);
+        $this->assertNull($polling['gsc']);
+        $this->assertNotNull($polling['heartbeat_at']);
+        $this->travel(5)->seconds();
+        $guard = 0;
+        while ($runs->processNext($started['run_ref']) && $guard < 40) {
+            $guard++;
+        }
+        $this->assertSame($firstStart, DB::connection('omi_seo_ai')->table('seo_planning_gsc_sync_batches')->where('run_ref', $started['run_ref'])->value('started_at'));
+        $done = $runs->status((int) $this->owner->id, [$siteId], $started['run_ref']);
+        $this->assertSame('ok', $done['status']);
+        $this->assertIsArray($done['gsc']);
+        $site = $done['gsc']['all_sites'][0];
+        $this->assertSame([], $site['months_needing_sync']);
+        $this->assertGreaterThan(0, $site['coverage']['synced_empty_days']);
+        $this->assertSame(0, $site['coverage']['missing_days']);
+        $this->assertFalse($done['gsc']['retry_available']);
+        $this->assertSame([], $gsc->monthsNeedingSync((int) $this->owner->id, $siteId));
+        // SQL aggregate: weighted position (2*10 + 6*30) / 40 = 5; impressions 40 per 2 clicks.
+        $this->assertEquals(5.0, $site['metrics']['position']);
+        $this->assertSame($site['metrics']['clicks'] * 20, $site['metrics']['impressions']);
+        // Owner-wide monthly read model sums the same collected query rows; no row-limit hit here.
+        $monthly = $done['gsc']['monthly'];
+        $this->assertCount(count(PlanningGscCoverage::monthKeys($done['gsc']['window']['start'], $done['gsc']['window']['end'])), $monthly);
+        $this->assertSame($site['metrics']['clicks'], array_sum(array_column($monthly, 'clicks')));
+        $this->assertSame($site['metrics']['impressions'], array_sum(array_column($monthly, 'impressions')));
+        $this->assertSame('collected_query_rows', $done['gsc']['data_quality']['metric_source']);
+        $this->assertSame(25000, $done['gsc']['data_quality']['row_limit_per_month']);
+        $this->assertTrue($done['gsc']['data_quality']['query_rows_verified_complete']);
+        $this->assertSame([], $site['row_capped_months']);
+        $this->assertNotNull($done['gsc']['last_data_update_at']);
+        // Website Performance dataset (dimensions=[date]) present for the whole window → KPIs switch to it.
+        (require dirname(__DIR__, 3).'/search-intelligence/database/migrations/2026_12_17_220000_create_gsc_collection_tables.php')->up();
+        $perfRows = [];
+        $cpRows = [];
+        for ($d = new \DateTimeImmutable($done['gsc']['window']['start']); $d <= new \DateTimeImmutable($done['gsc']['window']['end']); $d = $d->modify('+1 day')) {
+            $perfRows[] = ['site_id' => $siteId, 'property_id' => $siteId, 'metric_date' => $d->format('Y-m-d'), 'search_type' => 'web', 'clicks' => 3, 'impressions' => 100, 'position' => 4.0, 'created_at' => now(), 'updated_at' => now()];
+            $cpRows[] = ['site_id' => $siteId, 'property_id' => $siteId, 'dataset' => 'performance', 'metric_date' => $d->format('Y-m-d'), 'search_type' => 'web', 'status' => 'complete', 'created_at' => now(), 'updated_at' => now()];
+        }
+        foreach (array_chunk($perfRows, 200) as $chunk) {
+            DB::connection('omi_seo_ai')->table('seo_gsc_site_daily_performance')->insert($chunk);
+        }
+        foreach (array_chunk($cpRows, 200) as $chunk) {
+            DB::connection('omi_seo_ai')->table('seo_gsc_collection_checkpoints')->insert($chunk);
+        }
+        $withPerf = $gsc->statusForSites((int) $this->owner->id, [$siteId]);
+        $perfSite = $withPerf['all_sites'][0];
+        $this->assertTrue($perfSite['performance']['complete']);
+        $this->assertSame(3 * count($perfRows), $perfSite['performance']['clicks']);
+        $this->assertSame(100 * count($perfRows), $perfSite['performance']['impressions']);
+        $this->assertSame('legacy_unverified', $perfSite['query_coverage']['status']);
+        $this->assertSame('website_performance', $withPerf['data_quality']['metric_source']);
+        $this->assertSame(3 * count($perfRows), array_sum(array_column($withPerf['monthly'], 'clicks')), 'monthly chart follows Website Performance');
+        // Query rows are untouched: they stay the detail dataset.
+        $this->assertSame($site['metrics']['clicks'], $perfSite['metrics']['clicks']);
+        $facts = DB::connection('omi_seo_ai')->table('seo_gsc_daily_metrics')->count();
+
+        try {
+            $runs->start((int) $this->owner->id, [$siteId], (int) $this->owner->id, true);
+            $this->fail('Retry must not start when every queried month is covered.');
+        } catch (\InvalidArgumentException $e) {
+            $this->assertStringContainsString('Không có phần lỗi', $e->getMessage());
+        }
+
+        // Worker crash closes the run, keeps facts, and allows retry.
+        DB::connection('omi_seo_ai')->table('seo_planning_gsc_sync_batches')->insert([
+            'run_ref' => 'gscb_crash_test',
+            'owner_user_id' => $this->owner->id,
+            'status' => 'running',
+            'retry_failed_only' => false,
+            'site_ids' => json_encode([$siteId]),
+            'progress' => json_encode(['sites' => [[
+                'site_id' => $siteId, 'status' => 'running', 'months' => ['2026-01'], 'months_total' => 1,
+                'months_done' => 0, 'current_month' => '2026-01', 'message' => '',
+            ]], 'months_total' => 1, 'months_done' => 0, 'current_site_id' => $siteId, 'current_month' => '2026-01']),
+            'heartbeat_at' => now(),
+            'created_at' => now(),
+            'updated_at' => now(),
+        ]);
+        // PlanningGscSyncJob::failed() delegates here after bootstrapping the production SEO connection.
+        $this->assertTrue(method_exists(\Omnichannel\Addons\ContentProjects\Jobs\PlanningGscSyncJob::class, 'failed'));
+        $runs->markFailed('gscb_crash_test', 'Illuminate\\Queue\\TimeoutExceededException: Job has timed out');
+        $crashed = $runs->status((int) $this->owner->id, [$siteId], 'gscb_crash_test');
+        $this->assertSame('error', $crashed['status']);
+        $this->assertFalse($crashed['active']);
+        $this->assertTrue($crashed['retryable']);
+        $this->assertSame('error', $crashed['progress']['sites'][0]['status']);
+        $this->assertStringContainsString('timed out', (string) $crashed['technical_error']);
+        $this->assertSame($facts, DB::connection('omi_seo_ai')->table('seo_gsc_daily_metrics')->count());
+    }
+
     public function test_blank_does_not_block_cluster_and_error_does_not_fallback(): void
     {
         $gsc = app(PlanningGscService::class);
@@ -790,6 +957,550 @@ final class PlanningV2ImplementationTest extends TestCase
         $this->assertStringNotContainsString('syncSiteWithDetails', $hub);
     }
 
+    /** Two writers × 10 articles: small, real capacity for the automation fixtures. */
+    private function automationFixture(): array
+    {
+        $ownerId = (int) $this->owner->id;
+        app(PlanningCapacityService::class)->saveOwnerSettings($ownerId, ['projects_per_writer_month' => 0, 'new_percent' => 75, 'rewrite_percent' => 25], $ownerId);
+        $writers = User::query()->whereIn('email', ['writer1-planning@test.local', 'writer2-planning@test.local'])->orderBy('id')->pluck('id')->map(fn ($id) => (int) $id)->all();
+        foreach ($writers as $w) {
+            app(\Omnichannel\Addons\ContentProjects\Services\ContentProjectWriterCapacitySettingsService::class)->setUserOverride($w, 10);
+        }
+        $this->installPrepareGate();
+        $auto = app(PlanningAutomationService::class);
+        $this->app->instance(PlanningAutomationService::class, $auto);
+        $auto->setCandidateProvider(function (int $siteId, string $kind, ?string $lang, int $limit): array {
+            $rows = [];
+            for ($i = 1; $i <= min($limit, 40); $i++) {
+                $id = $siteId * 1000 + $i + ($kind === 'rewrite' ? 500 : 0);
+                $rows[] = $kind === 'rewrite'
+                    ? ['object_type' => 'article', 'object_id' => $id, 'title' => 'Bài '.$id]
+                    : ['object_type' => 'keyword', 'object_id' => $id, 'phrase' => 'từ khóa '.$id];
+            }
+
+            return $rows;
+        });
+
+        return [$ownerId, $writers, $auto];
+    }
+
+    /** @return array<string, mixed> */
+    private function agentProposal(array $weights, array $childPlans = []): array
+    {
+        $sites = [];
+        foreach ($this->sites as $i => $siteId) {
+            $sites[] = ['site_id' => $siteId, 'weight' => $weights[$i], 'direction' => 'Giữ nhịp', 'reason' => 'Lý do '.$i];
+        }
+
+        return [
+            'summary' => 'Cụm ổn định, cần mở rộng chủ đề.',
+            'assessment' => ['strengths' => ['A'], 'weaknesses' => ['B'], 'growing_site_ids' => [$this->sites[0]], 'declining_site_ids' => [999999], 'opportunities' => ['C'], 'risks' => ['Dữ liệu GSC chưa đủ']],
+            'strategy' => ['cluster' => 'Tăng độ phủ', 'short_term' => 'NEW', 'medium_term' => 'REWRITE', 'long_term' => 'Duy trì', 'reasoning' => 'Theo dữ liệu'],
+            'sites' => $sites,
+            'child_plans' => $childPlans,
+        ];
+    }
+
+    public function test_automation_session_starts_today_with_ratio_and_one_active_session(): void
+    {
+        [$ownerId, , $auto] = $this->automationFixture();
+        $this->travelTo(now()->setDate(2026, 12, 17)->setTime(9, 0));
+        $board = $auto->start($ownerId, $this->sites, ['duration_months' => 3, 'new_percent' => 100], $ownerId);
+        $this->assertSame('analyzing', $board['phase']);
+        $this->assertSame('2026-12-17', $board['session']['start_date']);
+        $this->assertSame(['2026-12', '2027-02'], [$board['session']['period_start'], $board['session']['period_end']]);
+        $this->assertSame(100, $board['session']['new_percent']);
+        $this->assertSame(0, $board['summary']['rewrite']);
+        $this->assertSame(3, $board['session']['duration_months']);
+        $again = $auto->start($ownerId, $this->sites, ['duration_months' => 1], $ownerId);
+        $this->assertTrue($again['reused']);
+        $this->assertSame($board['session']['session_ref'], $again['session']['session_ref']);
+        $this->assertSame(1, DB::connection('omi_seo_ai')->table('seo_planning_sessions')->count());
+        try {
+            $auto->start($ownerId, $this->sites, ['duration_months' => 2], $ownerId);
+        } catch (\InvalidArgumentException) {
+            // Reused session wins before duration validation; a fresh Owner must still get the validation.
+        }
+        DB::connection('omi_seo_ai')->table('seo_planning_sessions')->update(['status' => 'cancelled']);
+        $this->expectException(\InvalidArgumentException::class);
+        $auto->start($ownerId, $this->sites, ['duration_months' => 2], $ownerId);
+    }
+
+    public function test_automation_workflow_agent_child_plans_adjust_and_deploy_twice_without_duplicates(): void
+    {
+        [$ownerId, $writers, $auto] = $this->automationFixture();
+        $board = $auto->start($ownerId, $this->sites, ['duration_months' => 1, 'new_percent' => 75], $ownerId);
+        $ref = $board['session']['session_ref'];
+        $this->assertSame(20, $board['summary']['target'], 'plans only remaining capacity: 2 writers × 10');
+
+        $board = $auto->advance($ownerId, $this->sites, $ref, $ownerId);
+        $steps = collect($board['workflow']['steps'])->keyBy('key');
+        $this->assertSame('attention', $steps['gsc_sync']['status'], 'GSC not connected: explained, analysis continues');
+        $this->assertSame('done', $steps['snapshot']['status']);
+        $this->assertSame('waiting', $steps['analysis']['status']);
+        $this->assertTrue($board['workflow']['needs_agent']);
+        $this->assertSame('pending', $steps['child_plans']['status']);
+        $this->assertSame(0, \Omnichannel\Addons\ContentProjects\Models\SeoContentPlan::query()->count(), 'no plan before a valid Agent result');
+
+        // Bad Agent output: one website takes everything.
+        try {
+            $auto->storeAgentResult($ownerId, $this->sites, $ref, $this->agentProposal([100, 0, 0, 0, 0, 0]), $ownerId);
+            $this->fail('A single site above 70% must be refused.');
+        } catch (\InvalidArgumentException $e) {
+            $this->assertStringContainsString('70%', $e->getMessage());
+        }
+        $this->assertTrue($auto->board($ownerId, $this->sites, $ref)['workflow']['needs_agent']);
+
+        $board = $auto->storeAgentResult($ownerId, $this->sites, $ref, $this->agentProposal([40, 20, 10, 10, 10, 10], [
+            ['group' => 'new', 'title' => 'Cụm A', 'goal' => 'Mở rộng', 'topics' => ['balo'], 'sites' => [['site_id' => $this->sites[0], 'count' => 3], ['site_id' => $this->sites[1], 'count' => 2]], 'reason' => 'GSC'],
+            ['group' => 'new', 'title' => 'Cụm B', 'goal' => 'Mở rộng', 'topics' => ['túi'], 'sites' => [['site_id' => $this->sites[0], 'count' => 3]], 'reason' => 'GSC'],
+        ]), $ownerId, 'test-provider');
+        $this->assertSame('review', $board['phase']);
+        $this->assertFalse($board['workflow']['needs_agent']);
+        $this->assertSame([$this->sites[0]], $board['assessment']['growing_site_ids'], 'unknown site ids are dropped');
+        $this->assertEqualsWithDelta(100.0, array_sum(array_column($board['allocation_rows'], 'weight')), 0.01);
+        $this->assertSame(20, array_sum(array_column($board['allocation_rows'], 'total')));
+        $this->assertSame($board['summary']['new'], array_sum(array_column($board['allocation_rows'], 'new')));
+        $this->assertCount(2, $board['child_plans']['new']);
+        $this->assertCount(1, $board['child_plans']['rewrite'], 'Agent gave no REWRITE plan: one default plan for the cluster');
+        $childTarget = array_sum(array_column(array_merge($board['child_plans']['new'], $board['child_plans']['rewrite']), 'target'));
+        $this->assertSame(20, $childTarget);
+        $this->assertSame(20, SeoContentPlanItem::query()->count());
+
+        // Valid result is never requested again; replaying it changes nothing.
+        $again = $auto->storeAgentResult($ownerId, $this->sites, $ref, $this->agentProposal([40, 20, 10, 10, 10, 10]), $ownerId);
+        $this->assertTrue($again['already_valid'] ?? false);
+        $this->assertSame(20, SeoContentPlanItem::query()->count());
+        $this->assertSame(0, (int) DB::connection('omi_seo_ai')->table('seo_project_tasks')->count(), 'review never assigns work');
+
+        // Owner adjusts: new revision, plans regenerated, old snapshot kept.
+        $revBefore = $board['session']['revision'];
+        $adjusted = $auto->adjust($ownerId, $this->sites, $ref, ['weights' => array_combine($this->sites, [30, 30, 10, 10, 10, 10]), 'new_percent' => 100], $ownerId);
+        $this->assertSame($revBefore + 1, $adjusted['session']['revision']);
+        $this->assertSame('review', $adjusted['phase']);
+        $this->assertSame(0, $adjusted['summary']['rewrite']);
+        $this->assertSame([], $adjusted['child_plans']['rewrite'], 'REWRITE 0% → no empty plan');
+        $this->assertSame(20, SeoContentPlanItem::query()->count(), 'old revision candidates released, no duplicates');
+        $snapshots = DB::connection('omi_seo_ai')->table('seo_planning_session_revisions')->whereNotNull('gsc_snapshot')->count();
+        $this->assertGreaterThanOrEqual(3, $snapshots, 'every revision keeps its snapshot');
+        try {
+            $auto->adjust($ownerId, $this->sites, $ref, ['weights' => array_combine($this->sites, [50, 30, 10, 10, 10, 10])], $ownerId);
+            $this->fail('Weights must add up to 100.');
+        } catch (\InvalidArgumentException $e) {
+            $this->assertStringContainsString('100%', $e->getMessage());
+        }
+
+        $deployed = $auto->deploy($ownerId, $this->sites, $ref, $ownerId);
+        $this->assertSame('deploying', $deployed['phase']);
+        $this->assertSame(20, $deployed['deployment']['assigned']);
+        $tasks = DB::connection('omi_seo_ai')->table('seo_project_tasks')->count();
+        $this->assertSame(20, $tasks);
+        $perWriter = DB::connection('omi_seo_ai')->table('seo_project_tasks')->selectRaw('user_id, COUNT(*) n')->groupBy('user_id')->pluck('n', 'user_id')->all();
+        foreach ($writers as $w) {
+            $this->assertLessThanOrEqual(10, (int) ($perWriter[$w] ?? 0), 'never above a writer capacity');
+        }
+        foreach (SeoProject::query()->get() as $project) {
+            $this->assertLessThanOrEqual(30, $project->tasks()->count());
+            $this->assertNotSame(SeoProject::STATUS_DRAFT, $project->status);
+        }
+        $projectCount = SeoProject::query()->count();
+        $twice = $auto->deploy($ownerId, $this->sites, $ref, $ownerId);
+        $this->assertTrue($twice['deployment']['replayed'] ?? false);
+        $this->assertSame($tasks, DB::connection('omi_seo_ai')->table('seo_project_tasks')->count());
+        $this->assertSame($projectCount, SeoProject::query()->count());
+        $topUp = $auto->deployMonth($ownerId, $this->sites, $ref, now()->format('Y-m'), $ownerId, true);
+        $this->assertSame(0, $topUp['assigned'], 'top-up finds nothing new to assign');
+        $this->assertSame($tasks, DB::connection('omi_seo_ai')->table('seo_project_tasks')->count());
+        $this->assertSame(20, $twice['progress']['target']);
+        $this->assertSame(20, $twice['progress']['assigned']);
+        $this->assertSame(0, $twice['progress']['completed']);
+        $this->assertSame(0.0, (float) $twice['progress']['percent']);
+
+        $life = $auto->lifecycle($ownerId, $this->sites);
+        $this->assertSame('deploying', $life['phase']);
+        $this->assertSame('Xem tiến độ triển khai', $life['cta']['label']);
+        $schedule = $auto->schedule($ownerId, $this->sites, now()->format('Y-m'));
+        $this->assertSame(20, $schedule['assigned']);
+        $this->assertSame(0, $schedule['planned']);
+        $this->assertSame(0, $schedule['remaining']);
+        $future = $auto->schedule($ownerId, $this->sites, now()->addMonth()->format('Y-m'));
+        $this->assertTrue($future['is_future']);
+        try {
+            $auto->deployMonth($ownerId, $this->sites, $ref, now()->addMonth()->format('Y-m'), $ownerId, true);
+            $this->fail('Future months are schedule only.');
+        } catch (\InvalidArgumentException $e) {
+            $this->assertStringContainsString('Tháng tương lai', $e->getMessage());
+        }
+    }
+
+    public function test_standalone_plans_are_separate_from_child_plans_and_respect_session_capacity(): void
+    {
+        [$ownerId, , $auto] = $this->automationFixture();
+        $plans = app(PlanningContentService::class);
+        $standalone = $plans->create($ownerId, $this->sites, ['standalone' => true, 'plan_group' => 'new', 'title' => 'Kế hoạch lẻ', 'site_ids' => [$this->sites[0]]], $ownerId);
+        $this->assertSame('standalone', $standalone['plan_kind']);
+        $this->assertNull($standalone['planning_session_id']);
+        \Omnichannel\Addons\ContentProjects\Models\SeoContentPlan::query()->create([
+            'plan_ref' => 'cp_legacy1', 'site_id' => $this->sites[0], 'status' => 'candidates', 'source' => 'agent', 'title' => 'Legacy', 'meta' => [],
+        ]);
+
+        $board = $auto->start($ownerId, $this->sites, ['duration_months' => 1, 'new_percent' => 100], $ownerId);
+        $ref = $board['session']['session_ref'];
+        $auto->advance($ownerId, $this->sites, $ref, $ownerId);
+        $auto->storeAgentResult($ownerId, $this->sites, $ref, $this->agentProposal([20, 20, 15, 15, 15, 15]), $ownerId);
+
+        $list = $plans->list($ownerId, $this->sites, null, null, 'standalone');
+        $kinds = array_count_values(array_column($list, 'plan_kind'));
+        $this->assertSame(1, $kinds['standalone'] ?? 0);
+        $this->assertSame(1, $kinds['legacy'] ?? 0, 'legacy plan kept, not attached to a session');
+        $this->assertArrayNotHasKey('child', $kinds);
+        $children = $plans->list($ownerId, $this->sites, null, null, 'child');
+        $this->assertNotEmpty($children);
+        $this->assertSame(['child'], array_values(array_unique(array_column($children, 'plan_kind'))));
+        $this->assertNull(\Omnichannel\Addons\ContentProjects\Models\SeoContentPlan::query()->where('plan_ref', 'cp_legacy1')->value('planning_session_id'));
+
+        // The approved session needs all 20 slots this month: a standalone plan may not take them.
+        $auto->deploy($ownerId, $this->sites, $ref, $ownerId);
+        $plans->addItems($ownerId, $standalone['plan_ref'], $this->sites, [[
+            'site_id' => $this->sites[0], 'kind' => 'new', 'object_type' => 'keyword', 'object_id' => 777001, 'proposal' => ['title' => 'Lẻ'],
+        ]], $ownerId);
+        $plans->approveItem($ownerId, $standalone['plan_ref'], $this->sites, 'keyword:777001', $ownerId);
+        $this->expectException(\InvalidArgumentException::class);
+        $auto->deployStandalone($ownerId, $this->sites, $standalone['plan_ref'], $ownerId);
+    }
+
+    public function test_standalone_capacity_excludes_undeployed_session_target(): void
+    {
+        [$ownerId, , $auto] = $this->automationFixture();
+        $board = $auto->start($ownerId, $this->sites, ['duration_months' => 1, 'new_percent' => 100], $ownerId);
+        $ref = $board['session']['session_ref'];
+        $auto->advance($ownerId, $this->sites, $ref, $ownerId);
+        $auto->storeAgentResult($ownerId, $this->sites, $ref, $this->agentProposal([20, 20, 15, 15, 15, 15]), $ownerId);
+        app(PlanningSessionService::class)->approve($ownerId, $ref, $this->sites, $ownerId);
+        $this->assertSame(20, $auto->reservedForSessions($ownerId, now()->format('Y-m')), 'approved but not yet assigned → reserved');
+        $history = $auto->historyRows($ownerId, $this->sites);
+        $this->assertSame(20, $history[0]['target']);
+        $this->assertTrue($history[0]['has_snapshot']);
+        $this->assertSame(0, $history[0]['completed']);
+    }
+
+    public function test_history_without_snapshot_is_not_invented(): void
+    {
+        [$ownerId, , $auto] = $this->automationFixture();
+        $sessions = app(PlanningSessionService::class);
+        $a = $sessions->create($ownerId, $this->sites, ['period_start' => '2026-10', 'period_end' => '2026-10', 'new_percent' => 80, 'rewrite_percent' => 20], $ownerId);
+        $b = $sessions->create($ownerId, $this->sites, ['period_start' => '2026-11', 'period_end' => '2026-11', 'new_percent' => 80, 'rewrite_percent' => 20], $ownerId);
+        DB::connection('omi_seo_ai')->table('seo_planning_session_revisions')->update(['gsc_snapshot' => json_encode(['sites' => []])]);
+        $rows = $auto->historyRows($ownerId, $this->sites);
+        $this->assertFalse($rows[0]['has_snapshot']);
+        $this->assertSame('legacy', $rows[0]['phase']);
+        $cmp = app(\Omnichannel\Addons\ContentProjects\Services\Planning\PlanningHistoryService::class)->compare($ownerId, $a['session_ref'], $b['session_ref'], $this->sites);
+        $this->assertNull($cmp['kpi']['left_clicks']);
+        $this->assertNull($cmp['kpi']['right_ctr']);
+        $this->assertNull($cmp['kpi']['left_position']);
+        $this->assertFalse($cmp['kpi']['left_has_snapshot']);
+        $this->assertSame('none', $auto->board($ownerId, $this->sites)['phase'], 'legacy drafts never become the active session');
+    }
+
+    // ---------------------------------------------------------------- strict Prepare gate + export
+
+    /** A website whose Prepare is complete (SiteFoundationService::status shape). */
+    private function readyStatus(): array
+    {
+        return [
+            'state' => 'applied', 'unlocked' => true, 'gate' => true, 'unlocked_at' => '2026-12-15 09:00:00', 'verified_at' => '2026-12-15 09:00:00',
+            'run_ref' => 'fr_1', 'legacy_execution' => false, 'requires_reinit' => false, 'methodology_version' => 'm2', 'current_methodology' => 'm2', 'reasons' => [],
+            'strategy' => ['active_version' => 2, 'draft_version' => null, 'draft_legacy' => false, 'active_legacy' => false],
+            'industry_init' => [
+                'state' => 'confirmed', 'step0_ready' => true, 'website_direction_confirmed' => true, 'cluster_direction_ready' => true,
+                'cluster_direction_total_sites' => 6, 'cluster_direction_confirmed_count' => 6, 'direction_confirmed_at' => '2026-12-10 10:00:00',
+                'industry_context_key' => 'balo', 'core_revision_id' => 5, 'confirmed_at' => '2026-12-01 10:00:00', 'reasons' => [],
+            ],
+            'strategy_init' => ['state' => 'confirmed', 'confirmed_version' => 2, 'confirmed_at' => '2026-12-12 10:00:00', 'audit_strategy_version' => 2],
+        ];
+    }
+
+    private function installPrepareGate(): PlanningPrepareGate
+    {
+        $gate = new PlanningPrepareGate;
+        $gate->setStatusProvider(fn (int $siteId): array => array_replace_recursive($this->readyStatus(), $this->prepare[$siteId] ?? []));
+        $this->app->instance(PlanningPrepareGate::class, $gate);
+
+        return $gate;
+    }
+
+    private function blockAll(array $override): void
+    {
+        foreach ($this->sites as $id) {
+            $this->prepare[$id] = $override;
+        }
+    }
+
+    private function assertStartBlocked(PlanningAutomationService $auto, int $ownerId, string $step, int $readySites): array
+    {
+        $before = DB::connection('omi_seo_ai')->table('seo_planning_sessions')->count();
+        try {
+            $auto->start($ownerId, $this->sites, ['duration_months' => 1, 'new_percent' => 80], $ownerId);
+            $this->fail('Start must be blocked: '.$step);
+        } catch (PlanningPrepareBlockedException $e) {
+            $r = $e->readiness();
+            $this->assertFalse($r['ready']);
+            $this->assertSame($readySites, $r['ready_site_count']);
+            $this->assertSame(6, $r['site_count']);
+            $steps = collect($r['steps'])->keyBy('key');
+            $this->assertFalse($steps[$step]['ready'], $step.' must be the missing step');
+            $this->assertSame('Hoàn tất Prepare', $r['cta']['label']);
+            $this->assertNotEmpty($r['affected_domains']);
+            $this->assertSame('not_implemented', $steps['market_research']['status']);
+            $this->assertNull($steps['market_research']['ready'], 'Step 1.5 is never a fake PASS');
+        }
+        $this->assertSame($before, DB::connection('omi_seo_ai')->table('seo_planning_sessions')->count(), 'no session created');
+
+        return $r;
+    }
+
+    public function test_prepare_gate_blocks_every_incomplete_prepare_even_with_gsc(): void
+    {
+        [$ownerId, , $auto] = $this->automationFixture();
+        // GSC data present does not matter: Prepare decides.
+        $cols = \Illuminate\Support\Facades\Schema::connection('omi_seo_ai')->getColumnListing('seo_gsc_daily_metrics');
+        $row = array_intersect_key(['site_id' => $this->sites[0], 'metric_date' => '2026-12-01', 'query' => 'balo', 'page' => 'https://site0.test/', 'clicks' => 10, 'impressions' => 100, 'ctr' => 0.1, 'position' => 3, 'property_id' => 1, 'data_hash' => str_repeat('a', 64), 'created_at' => now(), 'updated_at' => now()], array_flip($cols));
+        DB::connection('omi_seo_ai')->table('seo_gsc_daily_metrics')->insert($row);
+        $this->assertGreaterThan(0, DB::connection('omi_seo_ai')->table('seo_gsc_daily_metrics')->count());
+
+        // Website Direction 0/6.
+        $this->blockAll(['industry_init' => ['website_direction_confirmed' => false, 'cluster_direction_ready' => false, 'cluster_direction_confirmed_count' => 0, 'direction_confirmed_at' => null]]);
+        $r = $this->assertStartBlocked($auto, $ownerId, 'website_direction', 0);
+        $this->assertSame(6, count($r['affected_site_ids']));
+        $this->assertSame('website-strategy', $r['next_step']['prepare_step']);
+
+        // Direction missing on one website: the whole cluster is not ready.
+        $this->prepare = [$this->sites[3] => ['industry_init' => ['website_direction_confirmed' => false, 'direction_confirmed_at' => null]]];
+        foreach ($this->sites as $id) {
+            $this->prepare[$id]['industry_init']['cluster_direction_ready'] = false;
+        }
+        $this->assertStartBlocked($auto, $ownerId, 'website_direction', 0);
+
+        // Legacy Master Strategy.
+        $this->prepare = [$this->sites[1] => ['strategy' => ['active_legacy' => true]]];
+        $r = $this->assertStartBlocked($auto, $ownerId, 'master_strategy', 5);
+        $this->assertSame(['site1.test'], $r['affected_domains']);
+
+        // Master Strategy confirmed before the current Website Direction = outdated.
+        $this->prepare = [$this->sites[2] => ['strategy_init' => ['confirmed_at' => '2026-12-01 10:00:00']]];
+        $r = $this->assertStartBlocked($auto, $ownerId, 'master_strategy', 5);
+        $this->assertContains('strategy_predates_website_direction', array_column($r['blocking'], 'reason'));
+
+        // Master Strategy not confirmed (production shape: draft only).
+        $this->prepare = [$this->sites[4] => ['strategy' => ['active_version' => null], 'strategy_init' => ['state' => 'not_started', 'confirmed_version' => null, 'confirmed_at' => null]]];
+        $this->assertStartBlocked($auto, $ownerId, 'master_strategy', 5);
+
+        // Keyword Foundation locked on one website.
+        $this->prepare = [$this->sites[5] => ['unlocked' => false, 'unlocked_at' => null, 'reasons' => ['decisions_pending']]];
+        $r = $this->assertStartBlocked($auto, $ownerId, 'keyword_foundation', 5);
+        $this->assertSame('foundation', $r['next_step']['prepare_step']);
+
+        // Status unreadable: fail closed.
+        $gate = app(PlanningPrepareGate::class);
+        $gate->setStatusProvider(fn (int $id): array => $id === $this->sites[0] ? throw new \RuntimeException('db down') : $this->readyStatus());
+        $this->assertStartBlocked($auto, $ownerId, 'industry_context', 5);
+
+        // Prepare complete: start allowed and the gate provenance is kept on the session.
+        $this->installPrepareGate();
+        $this->prepare = [];
+        $board = $auto->start($ownerId, $this->sites, ['duration_months' => 1, 'new_percent' => 80], $ownerId);
+        $this->assertSame('analyzing', $board['phase']);
+        $this->assertTrue($board['prepare']['ready']);
+        $this->assertTrue($board['session']['eligibility']['eligible']);
+        $meta = json_decode((string) DB::connection('omi_seo_ai')->table('seo_planning_sessions')->value('meta'), true);
+        $this->assertTrue($meta['prepare_gate']['passed']);
+        $this->assertSame(PlanningPrepareGate::VERSION, $meta['prepare_gate']['version']);
+        $this->assertSame(2, $meta['prepare_gate']['sites'][0]['provenance']['strategy_active_version']);
+    }
+
+    public function test_prepare_regression_blocks_agent_advance_and_deploy_without_writes(): void
+    {
+        [$ownerId, , $auto] = $this->automationFixture();
+        $ref = $auto->start($ownerId, $this->sites, ['duration_months' => 1, 'new_percent' => 80], $ownerId)['session']['session_ref'];
+        $auto->advance($ownerId, $this->sites, $ref, $ownerId);
+        $this->prepare = [$this->sites[2] => ['unlocked' => false, 'unlocked_at' => null]];
+        $metaBefore = DB::connection('omi_seo_ai')->table('seo_planning_sessions')->value('meta');
+        $blocked = $auto->advance($ownerId, $this->sites, $ref, $ownerId);
+        $this->assertSame('prepare_required', $blocked['blocked']);
+        $this->assertSame($metaBefore, DB::connection('omi_seo_ai')->table('seo_planning_sessions')->value('meta'), 'blocked advance writes nothing');
+        foreach ([
+            fn () => $auto->agentContext($ownerId, $this->sites, $ref),
+            fn () => $auto->storeAgentResult($ownerId, $this->sites, $ref, $this->agentProposal([20, 20, 15, 15, 15, 15]), $ownerId),
+            fn () => $auto->retryStep($ownerId, $this->sites, $ref, $ownerId),
+        ] as $call) {
+            try {
+                $call();
+                $this->fail('Agent/retry must be blocked while Prepare is incomplete.');
+            } catch (PlanningPrepareBlockedException $e) {
+                $this->assertSame('planning_prepare_required', $e->errorCode());
+            }
+        }
+        $this->assertSame(0, \Omnichannel\Addons\ContentProjects\Models\SeoContentPlan::query()->count());
+
+        // Prepare complete again → Agent result accepted, then Prepare regresses before approval.
+        $this->prepare = [];
+        $auto->storeAgentResult($ownerId, $this->sites, $ref, $this->agentProposal([20, 20, 15, 15, 15, 15]), $ownerId, 'test-provider', ['prompt' => 'P', 'raw_response' => '```manager-task {} ```', 'model' => 'm-1']);
+        $this->prepare = [$this->sites[0] => ['strategy' => ['active_legacy' => true]]];
+        try {
+            $auto->deploy($ownerId, $this->sites, $ref, $ownerId);
+            $this->fail('Deploy re-checks readiness.');
+        } catch (PlanningPrepareBlockedException) {
+        }
+        $this->assertSame('draft', DB::connection('omi_seo_ai')->table('seo_planning_sessions')->value('status'), 'not approved');
+        $this->assertSame(0, (int) DB::connection('omi_seo_ai')->table('seo_project_tasks')->count());
+    }
+
+    /** Production case: a session that ran while Prepare was incomplete. */
+    private function trialSession(PlanningAutomationService $auto, int $ownerId): string
+    {
+        $ref = $auto->start($ownerId, $this->sites, ['duration_months' => 1, 'new_percent' => 80], $ownerId)['session']['session_ref'];
+        $auto->advance($ownerId, $this->sites, $ref, $ownerId);
+        $auto->storeAgentResult($ownerId, $this->sites, $ref, $this->agentProposal([20, 20, 15, 15, 15, 15]), $ownerId, 'test-provider');
+        $db = DB::connection('omi_seo_ai');
+        $meta = json_decode((string) $db->table('seo_planning_sessions')->where('session_ref', $ref)->value('meta'), true);
+        unset($meta['prepare_gate'], $meta['agent_attempts']);
+        $meta['workflow']['steps']['prepare'] = ['status' => 'attention', 'message' => '5 website chưa mở khóa Keyword Foundation (Prepare).', 'data' => ['locked_site_ids' => [801, 802]]];
+        $meta['data_sources']['api_key'] = 'sk-live-ABCDEFGHIJKLMNOPQRSTUV';
+        $meta['data_sources']['note'] = 'token ya29.a0AfH6SMBxxxxxxxxxxxxxxxxxxxx';
+        $db->table('seo_planning_sessions')->where('session_ref', $ref)->update(['meta' => json_encode($meta, JSON_UNESCAPED_UNICODE)]);
+        $rev = (int) $db->table('seo_planning_sessions')->where('session_ref', $ref)->value('current_revision');
+        $sid = (int) $db->table('seo_planning_sessions')->where('session_ref', $ref)->value('id');
+        $p = json_decode((string) $db->table('seo_planning_session_revisions')->where('session_id', $sid)->where('revision', $rev)->value('agent_proposal'), true);
+        unset($p['agent_run'], $p['based_on_revision']);
+        $db->table('seo_planning_session_revisions')->where('session_id', $sid)->where('revision', $rev)->update(['agent_proposal' => json_encode($p, JSON_UNESCAPED_UNICODE)]);
+
+        return $ref;
+    }
+
+    public function test_trial_session_is_kept_readonly_not_approvable_and_never_blocks_a_valid_session(): void
+    {
+        [$ownerId, , $auto] = $this->automationFixture();
+        $ref = $this->trialSession($auto, $ownerId);
+        $db = DB::connection('omi_seo_ai');
+        $before = [$db->table('seo_planning_sessions')->get()->toJson(), $db->table('seo_planning_session_revisions')->get()->toJson(), $db->table('seo_content_plan_items')->count()];
+
+        $board = $auto->board($ownerId, $this->sites, $ref);
+        $this->assertSame('review', $board['phase'], 'reopened as it was');
+        $this->assertFalse($board['session']['eligibility']['eligible']);
+        $this->assertSame('Chưa đủ điều kiện triển khai', $board['session']['eligibility']['label']);
+        $this->assertNotNull($board['agent_summary']);
+        foreach ([
+            fn () => $auto->deploy($ownerId, $this->sites, $ref, $ownerId),
+            fn () => $auto->adjust($ownerId, $this->sites, $ref, ['weights' => array_combine($this->sites, [20, 20, 15, 15, 15, 15])], $ownerId),
+            fn () => $auto->reanalyze($ownerId, $this->sites, $ref, true, $ownerId),
+        ] as $call) {
+            try {
+                $call();
+                $this->fail('Trial session must stay read only.');
+            } catch (PlanningPrepareBlockedException $e) {
+                $this->assertSame('planning_session_ineligible', $e->errorCode());
+            }
+        }
+        $this->assertSame('session_ineligible', $auto->advance($ownerId, $this->sites, $ref, $ownerId)['blocked']);
+
+        // Route level: old approve endpoint is refused too; nothing bypasses the gate.
+        $actor = new ExternalAgentManagerActor($ownerId, 1, $this->sites, 'owner', $ownerId);
+        $wf = app(PlanningWorkflow::class);
+        $res = $wf->handle('session-approve', 'POST', ['session_ref' => $ref], $actor);
+        $this->assertSame(423, $res['status']);
+        $this->assertSame('planning_session_ineligible', $res['body']['error']['code']);
+        $planRef = \Omnichannel\Addons\ContentProjects\Models\SeoContentPlan::query()->value('plan_ref');
+        $res = $wf->handle('execution-confirm', 'POST', ['plan_ref' => $planRef, 'month' => now()->format('Y-m'), 'writer_ids' => [1], 'preview_hash' => 'x'], $actor);
+        $this->assertSame(423, $res['status']);
+        $this->assertSame([$before[0], $before[1], $before[2]], [$db->table('seo_planning_sessions')->get()->toJson(), $db->table('seo_planning_session_revisions')->get()->toJson(), $db->table('seo_content_plan_items')->count()], 'trial session untouched');
+
+        // Export works for the trial session, is read only, separates missing data and leaks no secret.
+        $export = app(PlanningExportService::class)->export($ownerId, $this->sites, $ref);
+        $this->assertSame(PlanningExportService::FILES, array_column($export['files'], 'name'));
+        $all = implode("\n", array_column($export['files'], 'content'));
+        $this->assertStringNotContainsString('sk-live-ABCDEFGHIJKLMNOPQRSTUV', $all);
+        $this->assertStringNotContainsString('ya29.a0AfH6SMB', $all);
+        foreach ($export['files'] as $file) {
+            if (str_ends_with($file['name'], '.json')) {
+                $this->assertIsArray(json_decode($file['content'], true), $file['name'].' is valid UTF-8 JSON');
+            }
+            $this->assertTrue(mb_check_encoding($file['content'], 'UTF-8'));
+        }
+        $sections = array_column($export['manifest']['missing'], 'section');
+        $this->assertContains('prompt', $sections);
+        $this->assertContains('raw_response', $sections);
+        $this->assertContains('snapshot.prepare_gate', $sections);
+        $this->assertContains('market_research', $sections);
+        $this->assertFalse($export['manifest']['guarantees']['external_calls']['ai_provider']);
+        $prepare = json_decode($export['files'][1]['content'], true);
+        $this->assertSame('attention', $prepare['snapshot']['workflow_prepare_step']['status'], 'snapshot is what the session stored');
+        $this->assertTrue($prepare['read_at_export']['ready'], 'current readiness is labelled separately');
+        $this->assertStringContainsString('Chưa đủ điều kiện triển khai', $export['files'][0]['content']);
+        $this->assertSame([$before[0], $before[1], $before[2]], [$db->table('seo_planning_sessions')->get()->toJson(), $db->table('seo_planning_session_revisions')->get()->toJson(), $db->table('seo_content_plan_items')->count()], 'export writes nothing');
+        $res = $wf->handle('session-export', 'GET', ['session_ref' => $ref], $actor);
+        $this->assertSame(200, $res['status']);
+
+        // The trial session does not block a valid new session once Prepare is complete.
+        $this->assertSame('none', $auto->board($ownerId, $this->sites)['phase']);
+        $this->assertSame($ref, $auto->board($ownerId, $this->sites)['trial_sessions'][0]['session_ref']);
+        $new = $auto->start($ownerId, $this->sites, ['duration_months' => 1, 'new_percent' => 80], $ownerId);
+        $this->assertFalse($new['reused']);
+        $this->assertNotSame($ref, $new['session']['session_ref']);
+        $history = collect($auto->historyRows($ownerId, $this->sites))->keyBy('session_ref');
+        $this->assertFalse($history[$ref]['eligibility']['eligible']);
+        $this->assertTrue($history[$new['session']['session_ref']]['eligibility']['eligible']);
+    }
+
+    public function test_export_keeps_agent_run_and_rejected_attempts_as_snapshot(): void
+    {
+        [$ownerId, , $auto] = $this->automationFixture();
+        $ref = $auto->start($ownerId, $this->sites, ['duration_months' => 1, 'new_percent' => 75], $ownerId)['session']['session_ref'];
+        $auto->advance($ownerId, $this->sites, $ref, $ownerId);
+        try {
+            $auto->storeAgentResult($ownerId, $this->sites, $ref, $this->agentProposal([100, 0, 0, 0, 0, 0]), $ownerId, 'p1', ['raw_response' => 'bad']);
+        } catch (\InvalidArgumentException) {
+        }
+        $auto->storeAgentResult($ownerId, $this->sites, $ref, $this->agentProposal([40, 20, 10, 10, 10, 10]), $ownerId, 'p1', [
+            'prompt' => 'PROMPT-TEXT', 'context' => ['sites' => [1], 'access_token' => 'abc'], 'raw_response' => 'RAW-OUT', 'model' => 'model-x',
+        ]);
+        $auto->adjust($ownerId, $this->sites, $ref, ['weights' => array_combine($this->sites, [30, 30, 10, 10, 10, 10])], $ownerId);
+        $files = collect(app(PlanningExportService::class)->export($ownerId, $this->sites, $ref)['files'])->keyBy('name');
+        $input = json_decode($files['08-agent-input.json']['content'], true);
+        $this->assertSame('PROMPT-TEXT', $input['snapshot']['agent_run']['prompt']);
+        $this->assertStringNotContainsString('"abc"', $files['08-agent-input.json']['content']);
+        $output = json_decode($files['09-agent-output.json']['content'], true);
+        $this->assertSame('RAW-OUT', $output['snapshot']['raw_response']);
+        $this->assertSame('model-x', $output['snapshot']['model']);
+        $this->assertFalse($output['snapshot']['attempts'][0]['valid']);
+        $this->assertStringContainsString('70%', $output['snapshot']['attempts'][0]['errors'][0]);
+        $alloc = json_decode($files['10-website-allocation.json']['content'], true);
+        $this->assertNotEmpty($alloc['snapshot']['adjustments_after_agent'], 'Owner adjustments after the Agent are listed');
+        $this->assertSame(75.0, (float) $alloc['snapshot']['mix']['new_percent_setting']);
+        $children = json_decode($files['11-child-plans.json']['content'], true);
+        $this->assertNotEmpty($children['snapshot']['plans']);
+    }
+
+    public function test_standalone_plans_ignore_the_prepare_gate(): void
+    {
+        [$ownerId] = $this->automationFixture();
+        $this->blockAll(['unlocked' => false, 'unlocked_at' => null]);
+        $actor = new ExternalAgentManagerActor($ownerId, 1, $this->sites, 'owner', $ownerId);
+        $wf = app(PlanningWorkflow::class);
+        $res = $wf->handle('plan-create', 'POST', ['standalone' => true, 'plan_group' => 'new', 'title' => 'Lẻ', 'site_ids' => [$this->sites[0]]], $actor);
+        $this->assertSame(200, $res['status']);
+        $res = $wf->handle('plan-add-items', 'POST', ['plan_ref' => $res['body']['plan_ref'], 'items' => [['site_id' => $this->sites[0], 'kind' => 'new', 'object_type' => 'keyword', 'object_id' => 991, 'proposal' => ['title' => 'x']]]], $actor);
+        $this->assertSame(200, $res['status']);
+        $res = $wf->handle('session-start', 'POST', ['duration_months' => 1, 'new_percent' => 80], $actor);
+        $this->assertSame(423, $res['status']);
+        $this->assertSame('planning_prepare_required', $res['body']['error']['code']);
+        $this->assertFalse($res['body']['prepare']['ready']);
+        $res = $wf->handle('session-create', 'POST', ['period_start' => now()->format('Y-m'), 'period_end' => now()->format('Y-m'), 'new_percent' => 80, 'rewrite_percent' => 20], $actor);
+        $this->assertSame(423, $res['status']);
+        $life = app(PlanningAutomationService::class)->lifecycle($ownerId, $this->sites);
+        $this->assertSame('Hoàn tất Prepare', $life['cta']['label']);
+        $this->assertSame(0, DB::connection('omi_seo_ai')->table('seo_planning_sessions')->count());
+    }
+
     private function bootGscConnectionSchema(): void
     {
         $core = Schema::connection('mysql');
@@ -863,6 +1574,7 @@ final class PlanningV2ImplementationTest extends TestCase
             'seo_planning_execution_confirms', 'seo_planning_execution_records', 'seo_planning_quota_ledger',
             'seo_planning_gsc_sync_runs', 'seo_planning_gsc_site_states', 'seo_planning_session_revisions',
             'seo_planning_sessions', 'seo_planning_settings', 'seo_gsc_daily_metrics',
+            'seo_gsc_collection_checkpoints', 'seo_gsc_site_daily_performance',
             'seo_content_plan_items', 'seo_content_plans', 'seo_content_quarantines',
             'seo_content_project_item_origins', 'seo_project_archive_items', 'seo_project_archives',
             'seo_project_tasks', 'seo_projects', 'articles', 'keywords', 'site_meta',

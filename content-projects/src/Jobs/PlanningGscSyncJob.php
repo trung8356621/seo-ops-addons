@@ -39,4 +39,18 @@ final class PlanningGscSyncJob implements ShouldQueue
             self::dispatch($this->runRef);
         }
     }
+
+    /** Worker timeout or fatal error: close the run instead of leaving it running until stale. */
+    public function failed(?\Throwable $exception): void
+    {
+        try {
+            app(SeoDatabaseConnectionService::class)->bootstrapLegacySharedConnection();
+            app(PlanningGscRunService::class)->markFailed(
+                $this->runRef,
+                $exception ? (get_class($exception).': '.$exception->getMessage()) : 'job_failed',
+            );
+        } catch (\Throwable $e) {
+            \Illuminate\Support\Facades\Log::error('planning.gsc.batch_mark_failed_failed', ['run_ref' => $this->runRef, 'error' => $e->getMessage()]);
+        }
+    }
 }

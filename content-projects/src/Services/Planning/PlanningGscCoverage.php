@@ -96,6 +96,7 @@ final class PlanningGscCoverage
             'synced_empty_days' => count($zero),
             'missing_days' => count($missing),
             'missing_sample' => array_slice($missing, 0, 40),
+            'missing_months' => array_values(array_unique(array_map(static fn (string $day): string => substr($day, 0, 7), $missing))),
             'coverage_ratio' => $expected > 0 ? round((count($presentDates) + count($zero)) / $expected, 4) : 0,
             'short_of_twelve_months' => $missing !== [] || count($presentDates) + count($zero) < $expected,
             'snapshot_only' => $snapshotOnly,

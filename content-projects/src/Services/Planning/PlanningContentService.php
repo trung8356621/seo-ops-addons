@@ -25,7 +25,7 @@ final class PlanningContentService
      * @param  list<int>  $siteIds
      * @return list<array<string, mixed>>
      */
-    public function list(int $ownerId, array $siteIds, ?int $filterSiteId, ?int $sessionId = null): array
+    public function list(int $ownerId, array $siteIds, ?int $filterSiteId, ?int $sessionId = null, ?string $scope = null): array
     {
         $q = SeoContentPlan::query()->whereIn('site_id', $siteIds)->orderByDesc('id')->limit(100);
         if ($filterSiteId !== null) {
@@ -44,10 +44,30 @@ final class PlanningContentService
                 && (int) $plan->owner_user_id !== $ownerId) {
                 continue;
             }
-            $out[] = $this->present($plan);
+            $presented = $this->present($plan);
+            if ($scope === 'standalone' && $presented['plan_kind'] === 'child') {
+                continue; // Child plans belong to their Owner-wide session, never to Kế hoạch lẻ.
+            }
+            if ($scope === 'child' && $presented['plan_kind'] !== 'child') {
+                continue;
+            }
+            $out[] = $presented;
         }
 
         return $out;
+    }
+
+    /**
+     * child: belongs to a Planning Session (planning_session_id). standalone: Planning V2 plan without session.
+     * legacy: anything older; kept readable, never re-assigned to a session.
+     */
+    public static function planKind(SeoContentPlan $plan): string
+    {
+        if ($plan->planning_session_id) {
+            return 'child';
+        }
+
+        return ($plan->source ?? '') === 'planning_v2' ? 'standalone' : 'legacy';
     }
 
     /**
@@ -57,6 +77,9 @@ final class PlanningContentService
      */
     public function create(int $ownerId, array $allowedSiteIds, array $input, int $actorId): array
     {
+        if (($input['standalone'] ?? false) === true) {
+            return $this->createStandalone($ownerId, $allowedSiteIds, $input, $actorId);
+        }
         $sessionId = (int) ($input['session_id'] ?? 0);
         $sessionRef = (string) ($input['session_ref'] ?? '');
         $sessionQuery = DB::connection('omi_seo_ai')->table('seo_planning_sessions')->where('owner_user_id', $ownerId);
@@ -96,6 +119,48 @@ final class PlanningContentService
                 'period_start' => $session->period_start,
                 'period_end' => $session->period_end,
             ],
+        ]);
+
+        return $this->present($plan->fresh());
+    }
+
+    /**
+     * Kế hoạch lẻ: independent of any Planning Session; shares Owner capacity at execution time.
+     *
+     * @param  list<int>  $allowedSiteIds
+     * @param  array<string, mixed>  $input
+     * @return array<string, mixed>
+     */
+    private function createStandalone(int $ownerId, array $allowedSiteIds, array $input, int $actorId): array
+    {
+        $group = (string) ($input['plan_group'] ?? 'new');
+        if (! in_array($group, ['new', 'rewrite'], true)) {
+            throw new \InvalidArgumentException('Loại kế hoạch phải là Viết mới hoặc Viết lại.');
+        }
+        $siteIds = array_values(array_intersect(array_map('intval', (array) ($input['site_ids'] ?? [])), $allowedSiteIds));
+        if ($siteIds === []) {
+            throw new \InvalidArgumentException('Chọn ít nhất một website trong phạm vi.');
+        }
+        $title = mb_substr(trim((string) ($input['title'] ?? '')), 0, 300);
+        if ($title === '') {
+            throw new \InvalidArgumentException('Nhập tên kế hoạch.');
+        }
+        $plan = SeoContentPlan::query()->create([
+            'plan_ref' => 'cp_'.Str::lower(Str::ulid()->toBase32()),
+            'site_id' => $siteIds[0],
+            'language' => $this->candidates->lang(isset($input['data_language']) ? (string) $input['data_language'] : null),
+            'status' => SeoContentPlan::STATUS_CANDIDATES,
+            'source' => 'planning_v2',
+            'requested_count' => max(0, (int) ($input['count'] ?? 0)),
+            'rewrite_percent' => $group === 'rewrite' ? 100 : 0,
+            'article_scope' => (string) ($input['article_scope'] ?? SeoContentPlan::SCOPE_OUTSIDE),
+            'title' => $title,
+            'created_by' => $actorId,
+            'owner_user_id' => $ownerId,
+            'planning_session_id' => null,
+            'planning_revision' => null,
+            'plan_group' => $group,
+            'meta' => ['planning_v2' => true, 'standalone' => true, 'site_ids' => $siteIds],
         ]);
 
         return $this->present($plan->fresh());
@@ -322,6 +387,9 @@ final class PlanningContentService
             'source' => $plan->source,
             'plan_group' => $plan->plan_group ?? null,
             'planning_session_id' => $plan->planning_session_id ?? null,
+            'planning_revision' => $plan->planning_revision ?? null,
+            'plan_kind' => self::planKind($plan),
+            'created_at' => $plan->created_at?->toIso8601String(),
             'legacy' => ($plan->source ?? '') !== 'planning_v2',
             'items' => $items,
             'groups' => $groups,

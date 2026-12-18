@@ -75,7 +75,15 @@ final class PlanningSessionService
             $totalCapacity += (int) $snap['team_capacity'];
         }
         $overlap = $this->overlappingApproved($ownerId, $start, $end, null);
-        $allocations = $this->buildAllocations($weights, $months, $monthSnapshots, $newPercent, $rewritePercent);
+        // 'remaining' plans only what is still free each month, so work already assigned is not counted twice.
+        $basis = ($input['capacity_basis'] ?? 'capacity') === 'remaining' ? 'remaining' : 'capacity';
+        if ($basis === 'remaining') {
+            $totalCapacity = 0;
+            foreach ($monthSnapshots as $snap) {
+                $totalCapacity += max(0, (int) ($snap['team_remaining'] ?? 0));
+            }
+        }
+        $allocations = $this->buildAllocations($weights, $months, $monthSnapshots, $newPercent, $rewritePercent, $basis);
         $gsc = $this->gsc->immutableSnapshot($ownerId, $allowedSiteIds);
         $ref = 'ps_'.Str::lower(Str::ulid()->toBase32());
 
@@ -88,7 +96,7 @@ final class PlanningSessionService
             'status' => 'draft',
             'current_revision' => 1,
             'created_by' => $actorId,
-            'meta' => json_encode(['new_percent' => $newPercent, 'rewrite_percent' => $rewritePercent, 'capacity_total' => $totalCapacity, 'overlap_session_ids' => $overlap]),
+            'meta' => json_encode(['new_percent' => $newPercent, 'rewrite_percent' => $rewritePercent, 'capacity_total' => $totalCapacity, 'capacity_basis' => $basis, 'overlap_session_ids' => $overlap]),
             'previous_session_id' => isset($input['previous_session_id']) ? (int) $input['previous_session_id'] : ($overlap[0] ?? null),
             'created_at' => now(),
             'updated_at' => now(),
@@ -307,11 +315,13 @@ final class PlanningSessionService
      * @param  array<string, array<string, mixed>>  $monthSnapshots
      * @return list<array<string, mixed>>
      */
-    private function buildAllocations(array $weights, array $months, array $monthSnapshots, int $newPercent, int $rewritePercent): array
+    private function buildAllocations(array $weights, array $months, array $monthSnapshots, int $newPercent, int $rewritePercent, string $basis = 'capacity'): array
     {
         $rows = [];
         foreach ($months as $month) {
-            $capacity = (int) ($monthSnapshots[$month]['team_capacity'] ?? 0);
+            $capacity = $basis === 'remaining'
+                ? max(0, (int) ($monthSnapshots[$month]['team_remaining'] ?? 0))
+                : (int) ($monthSnapshots[$month]['team_capacity'] ?? 0);
             $bySite = PlanningMath::allocate($capacity, $weights);
             foreach ($bySite as $siteId => $siteTotal) {
                 $split = PlanningMath::allocate($siteTotal, ['new' => $newPercent, 'rewrite' => $rewritePercent]);

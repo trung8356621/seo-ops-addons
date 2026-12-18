@@ -96,15 +96,19 @@ final class SiteFoundationService
         return DB::connection(self::C)->table('seo_site_foundations')->where('site_id', $siteId)->whereNotNull('unlocked_at')->exists();
     }
 
-    /** @return array<string, mixed> */
-    public function status(int $siteId): array
+    /**
+     * @param  bool  $withCoverage  false = readiness only (no ledger coverage / review-queue counts). Used by the
+     *                              Planning Prepare gate, which needs the lock, strategy and direction state only.
+     * @return array<string, mixed>
+     */
+    public function status(int $siteId, bool $withCoverage = true): array
     {
         if (! self::ready()) {
             return ['site_ref' => 'site:'.$siteId, 'state' => 'unavailable', 'unlocked' => false, 'reasons' => ['foundation_schema_missing']];
         }
         $row = DB::connection(self::C)->table('seo_site_foundations')->where('site_id', $siteId)->first();
         $methodology = $row !== null ? ($row->methodology_version ?? null) : null;
-        $coverage = $row && $row->run_ref ? $this->coverage($siteId, (string) $row->run_ref) : null;
+        $coverage = $withCoverage && $row && $row->run_ref ? $this->coverage($siteId, (string) $row->run_ref) : null;
         $active = $this->strategies->active($siteId);
         $draft = $this->strategies->draft($siteId);
         $unlocked = self::gateEnabled() ? ($row && $row->unlocked_at !== null) : true;
@@ -153,7 +157,7 @@ final class SiteFoundationService
                 } else {
                     $reasons[] = 'not_started';
                 }
-            } else {
+            } elseif ($coverage !== null) {
                 if ($coverage['pending'] > 0) {
                     $reasons[] = 'survey_incomplete';
                 }
@@ -244,6 +248,7 @@ final class SiteFoundationService
             'current_methodology' => self::METHODOLOGY_VERSION,
             'requires_reinit' => $requiresReinit,
             'reasons' => array_values(array_unique($reasons)),
+            'coverage_included' => $withCoverage,
         ];
     }
 

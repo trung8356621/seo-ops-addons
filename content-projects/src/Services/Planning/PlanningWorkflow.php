@@ -82,6 +82,21 @@ final class PlanningWorkflow
             'history' => false,
             'history-compare' => false,
             'compatibility' => false,
+            'session-start' => true,
+            'session-board' => false,
+            'session-advance' => true,
+            'session-retry' => true,
+            'session-agent-context' => false,
+            'session-agent-result' => true,
+            'session-adjust' => true,
+            'session-reanalyze' => true,
+            'session-deploy' => true,
+            'schedule' => false,
+            'schedule-deploy' => true,
+            'standalone-deploy' => true,
+            'history-sessions' => false,
+            'prepare-readiness' => false,
+            'session-export' => false,
         ];
     }
 
@@ -129,6 +144,8 @@ final class PlanningWorkflow
         }
 
         try {
+            // Owner-wide planning mutations never bypass the Prepare gate, whatever endpoint is used.
+            $this->guardLegacyRoutes($action, $ownerId, $siteIds, $input);
             $body = match ($action) {
                 'bootstrap' => $this->overview->bootstrap($ownerId, $siteIds, $filter) + ['legacy' => PlanningLegacyModules::describe()],
                 'overview' => $this->overview->overview($ownerId, $siteIds, $filter, $month),
@@ -145,7 +162,7 @@ final class PlanningWorkflow
                 'settings-save' => $this->capacity->saveOwnerSettings($ownerId, $input, $uid),
                 'sessions' => ['sessions' => $this->sessions->list($ownerId, $siteIds, $filter)],
                 'session-show' => $this->sessions->show($ownerId, (string) ($input['session_ref'] ?? ''), $siteIds),
-                'session-create' => $this->sessions->create($ownerId, $siteIds, $input, $uid),
+                'session-create' => $this->createGatedSession($ownerId, $siteIds, $input, $uid),
                 'session-revise' => $this->sessions->revise($ownerId, (string) ($input['session_ref'] ?? ''), $siteIds, $input, $uid),
                 'session-approve' => $this->sessions->approve($ownerId, (string) ($input['session_ref'] ?? ''), $siteIds, $uid, (string) ($input['reason'] ?? '')),
                 'session-cancel' => $this->sessions->cancel($ownerId, (string) ($input['session_ref'] ?? '')),
@@ -157,7 +174,7 @@ final class PlanningWorkflow
                 'catalog' => $this->catalog->catalog($ownerId, $siteIds, $month),
                 'keyword-search' => ['items' => $this->catalog->searchKeywords($siteIds, (int) ($filter ?? 0), (string) ($input['q'] ?? ''))],
                 'article-search' => ['items' => $this->catalog->searchArticles($siteIds, (int) ($filter ?? 0), (string) ($input['q'] ?? ''))],
-                'plans' => ['plans' => $this->plans->list($ownerId, $siteIds, $filter, isset($input['session_id']) ? (int) $input['session_id'] : null)],
+                'plans' => ['plans' => $this->plans->list($ownerId, $siteIds, $filter, isset($input['session_id']) ? (int) $input['session_id'] : null, isset($input['scope']) ? (string) $input['scope'] : null)],
                 'plan-show' => $this->plans->present($this->plans->requirePlan($ownerId, (string) ($input['plan_ref'] ?? ''), $siteIds)),
                 'plan-create' => $this->plans->create($ownerId, $siteIds, $input, $uid),
                 'plan-add-items' => $this->plans->addItems($ownerId, (string) ($input['plan_ref'] ?? ''), $siteIds, array_values((array) ($input['items'] ?? [])), $uid),
@@ -184,7 +201,24 @@ final class PlanningWorkflow
                 'history' => ['sessions' => $this->sessions->list($ownerId, $siteIds, $filter), 'progress' => $this->archive->progress($ownerId)],
                 'history-compare' => $this->history->compare($ownerId, (string) ($input['left_ref'] ?? ''), (string) ($input['right_ref'] ?? ''), $siteIds),
                 'compatibility' => $this->history->compatibilityChecklist(),
+                'session-start' => $this->automation()->start($ownerId, $siteIds, $input, $uid),
+                'session-board' => $this->automation()->board($ownerId, $siteIds, isset($input['session_ref']) && $input['session_ref'] !== '' ? (string) $input['session_ref'] : null),
+                'session-advance' => $this->automation()->advance($ownerId, $siteIds, (string) ($input['session_ref'] ?? ''), $uid),
+                'session-retry' => $this->automation()->retryStep($ownerId, $siteIds, (string) ($input['session_ref'] ?? ''), $uid),
+                'session-agent-context' => $this->automation()->agentContext($ownerId, $siteIds, (string) ($input['session_ref'] ?? '')),
+                'session-agent-result' => $this->automation()->storeAgentResult($ownerId, $siteIds, (string) ($input['session_ref'] ?? ''), (array) ($input['proposal'] ?? []), $uid, (string) ($input['provider'] ?? ''), is_array($input['agent_run'] ?? null) ? $input['agent_run'] : []),
+                'session-adjust' => $this->automation()->adjust($ownerId, $siteIds, (string) ($input['session_ref'] ?? ''), $input, $uid),
+                'session-reanalyze' => $this->automation()->reanalyze($ownerId, $siteIds, (string) ($input['session_ref'] ?? ''), ($input['confirm'] ?? false) === true, $uid),
+                'session-deploy' => $this->automation()->deploy($ownerId, $siteIds, (string) ($input['session_ref'] ?? ''), $uid),
+                'schedule' => $this->automation()->schedule($ownerId, $siteIds, $month),
+                'schedule-deploy' => $this->automation()->deployMonth($ownerId, $siteIds, (string) ($input['session_ref'] ?? ''), $month, $uid, true),
+                'standalone-deploy' => $this->automation()->deployStandalone($ownerId, $siteIds, (string) ($input['plan_ref'] ?? ''), $uid),
+                'history-sessions' => ['sessions' => $this->automation()->historyRows($ownerId, $siteIds), 'progress' => $this->archive->progress($ownerId)],
+                'prepare-readiness' => app(PlanningPrepareGate::class)->evaluate($ownerId, $siteIds),
+                'session-export' => app(PlanningExportService::class)->export($ownerId, $siteIds, (string) ($input['session_ref'] ?? '')),
             };
+        } catch (PlanningPrepareBlockedException $e) {
+            return ['status' => 423, 'body' => ['error' => ['code' => $e->errorCode(), 'message' => $e->getMessage()], 'prepare' => $e->readiness()]];
         } catch (\InvalidArgumentException $e) {
             return $this->error(422, 'validation_failed', $e->getMessage());
         } catch (\RuntimeException $e) {
@@ -202,6 +236,85 @@ final class PlanningWorkflow
         }
 
         return ['status' => 200, 'body' => $body];
+    }
+
+    /**
+     * Older Planning V2 endpoints that can create, change, approve or execute Owner-wide session plans.
+     * Standalone plans (no session) are never affected.
+     *
+     * @param  list<int>  $siteIds
+     * @param  array<string, mixed>  $input
+     */
+    private function guardLegacyRoutes(string $action, int $ownerId, array $siteIds, array $input): void
+    {
+        $gate = app(PlanningPrepareGate::class);
+        $sessionRef = (string) ($input['session_ref'] ?? '');
+        if (in_array($action, ['session-create', 'session-revise', 'session-approve', 'agent-persist'], true)) {
+            if ($action !== 'session-create') {
+                $this->assertSessionEligible($ownerId, $sessionRef);
+            }
+            $gate->assertReady($ownerId, $siteIds, $action);
+
+            return;
+        }
+        if ($action === 'plan-create' && $sessionRef !== '') {
+            $this->assertSessionEligible($ownerId, $sessionRef);
+            $gate->assertReady($ownerId, $siteIds, $action);
+
+            return;
+        }
+        if (in_array($action, ['plan-add-items', 'plan-approve-item', 'plan-approve-bulk', 'execution-preview', 'execution-confirm'], true)) {
+            $plan = \Omnichannel\Addons\ContentProjects\Models\SeoContentPlan::query()->where('plan_ref', (string) ($input['plan_ref'] ?? ''))->first();
+            if ($plan === null || ! $plan->planning_session_id) {
+                return; // standalone / legacy plan: not part of an Owner-wide session
+            }
+            $session = \Illuminate\Support\Facades\DB::connection('omi_seo_ai')->table('seo_planning_sessions')->where('id', $plan->planning_session_id)->where('owner_user_id', $ownerId)->first();
+            if ($session === null) {
+                return; // requirePlan() refuses it later with the usual scope error
+            }
+            $this->assertSessionEligible($ownerId, (string) $session->session_ref);
+            $gate->assertReady($ownerId, $siteIds, $action);
+        }
+    }
+
+    /**
+     * @param  list<int>  $siteIds
+     * @param  array<string, mixed>  $input
+     * @return array<string, mixed>
+     */
+    private function createGatedSession(int $ownerId, array $siteIds, array $input, int $uid): array
+    {
+        $gate = app(PlanningPrepareGate::class);
+        $readiness = $gate->assertReady($ownerId, $siteIds, 'session-create');
+        $created = $this->sessions->create($ownerId, $siteIds, $input, $uid);
+        $db = \Illuminate\Support\Facades\DB::connection('omi_seo_ai');
+        $meta = json_decode((string) ($db->table('seo_planning_sessions')->where('id', $created['id'])->value('meta') ?? '{}'), true);
+        $meta = is_array($meta) ? $meta : [];
+        $meta['prepare_gate'] = $gate->provenance($readiness);
+        $db->table('seo_planning_sessions')->where('id', $created['id'])->update(['meta' => json_encode($meta, JSON_UNESCAPED_UNICODE)]);
+
+        return $created;
+    }
+
+    private function assertSessionEligible(int $ownerId, string $sessionRef): void
+    {
+        $session = \Illuminate\Support\Facades\DB::connection('omi_seo_ai')->table('seo_planning_sessions')->where('owner_user_id', $ownerId)->where('session_ref', $sessionRef)->first();
+        if ($session === null) {
+            return; // the action itself reports "không tìm thấy"
+        }
+        $eligibility = $this->automation()->eligibility($session);
+        if (! $eligibility['eligible']) {
+            throw new PlanningPrepareBlockedException(
+                'Phiên kế hoạch chưa đủ điều kiện triển khai (tạo khi chưa qua Prepare gate). Chỉ xem và xuất báo cáo.',
+                ['session_eligibility' => $eligibility],
+                'planning_session_ineligible',
+            );
+        }
+    }
+
+    private function automation(): PlanningAutomationService
+    {
+        return app(PlanningAutomationService::class);
     }
 
     /** @param array<string, mixed> $input */
