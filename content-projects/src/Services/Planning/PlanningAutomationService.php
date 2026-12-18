@@ -409,7 +409,15 @@ final class PlanningAutomationService
         }
         $market = $this->gate()->evaluate(0, [])['market_research'] ?? [];
         $data = ['sites' => $sites, 'market_research' => $market['status'] ?? 'not_implemented'];
-        $marketNote = ($market['required'] ?? false) ? 'Market Research bắt buộc.' : 'Market Research (Step 1.5) chưa triển khai, không tính PASS.';
+        $marketNote = match ($market['status'] ?? 'not_implemented') {
+            'required' => 'Market Research bắt buộc.',
+            'advisory' => 'Market Research (Step 1.5) ở chế độ advisory: được kiểm tra, chưa chặn.',
+            'disabled' => 'Market Research (Step 1.5) đang tắt, không tính PASS.',
+            default => 'Market Research (Step 1.5) chưa triển khai, không tính PASS.',
+        };
+        if (($market['status'] ?? null) === 'required' || ($market['status'] ?? null) === 'advisory') {
+            $data['market_research_snapshots'] = $this->marketSnapshots($siteIds);
+        }
         if ($available < count($siteIds)) {
             // Readiness itself is decided by the Prepare gate (step "prepare"); this only reports payload availability.
             return ['attention', 'Nội dung Industry Context đọc được ở '.$available.'/'.count($siteIds).' website. '.$marketNote, $data];
@@ -1993,5 +2001,28 @@ final class PlanningAutomationService
         [$y, $m] = explode('-', $month);
 
         return $m.'/'.$y;
+    }
+
+    /**
+     * Approved Market Research snapshot refs per website (what this plan was built on). Never throws.
+     *
+     * @param  list<int>  $siteIds
+     * @return array<int, array<string, mixed>>
+     */
+    private function marketSnapshots(array $siteIds): array
+    {
+        $out = [];
+        $reader = \Omnichannel\Addons\ContentProjects\Services\MarketResearch\MarketResearchReadiness::class;
+        if (! class_exists($reader)) {
+            return $out;
+        }
+        foreach ($siteIds as $siteId) {
+            $compact = app($reader)->compactForSite((int) $siteId);
+            $out[(int) $siteId] = ($compact['available'] ?? false) === true
+                ? ['snapshot_ref' => $compact['snapshot_ref'], 'version' => $compact['version'], 'approved_at' => $compact['approved_at'], 'content_hash' => $compact['content_hash'], 'ready' => $compact['readiness']['ready'] ?? null]
+                : ['snapshot_ref' => null, 'reason' => $compact['reason'] ?? null];
+        }
+
+        return $out;
     }
 }
