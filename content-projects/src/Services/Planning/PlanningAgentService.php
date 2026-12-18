@@ -34,7 +34,10 @@ final class PlanningAgentService
             'website_direction' => $this->safePrepare('website_direction', $siteIds),
             'master_strategy' => $this->safePrepare('master_strategy', $siteIds),
             'foundation' => $this->safePrepare('foundation', $siteIds),
-            'market_research_1_5' => 'optional',
+            'market_research_1_5' => \Omnichannel\Addons\ContentProjects\Services\MarketResearch\MarketResearchFeature::gateMode(),
+            // Approved immutable snapshot per website (compact). Only approved research is ever passed on.
+            'market_research' => $this->safeMarketResearch($siteIds),
+            'market_research_rules' => \Omnichannel\Addons\ContentProjects\Services\MarketResearch\MarketResearchContract::consumerRules(),
             'gsc' => $gsc,
             'capacity' => $capacity,
             'previous' => $previous,
@@ -44,6 +47,7 @@ final class PlanningAgentService
                 'no_auto_approve' => true,
                 'no_auto_assign' => true,
                 'no_prepare_mutation' => true,
+                'market_research_claim_types_respected' => true,
             ],
         ];
     }
@@ -174,6 +178,33 @@ final class PlanningAgentService
     }
 
     /** @param list<int> $siteIds @return array<string, mixed> */
+    /**
+     * @param  list<int>  $siteIds
+     * @return array<int, array<string, mixed>>
+     */
+    private function safeMarketResearch(array $siteIds): array
+    {
+        $out = [];
+        $reader = \Omnichannel\Addons\ContentProjects\Services\MarketResearch\MarketResearchReadiness::class;
+        if (! class_exists($reader)) {
+            return $out;
+        }
+        $byCluster = [];
+        foreach (array_slice($siteIds, 0, 50) as $siteId) {
+            $compact = app($reader)->compactForSite((int) $siteId);
+            $ref = $compact['snapshot_ref'] ?? null;
+            // One copy of each cluster snapshot; other websites point at it.
+            $out[(int) $siteId] = $ref !== null && isset($byCluster[$ref])
+                ? ['available' => true, 'same_as_site_id' => $byCluster[$ref], 'snapshot_ref' => $ref, 'readiness' => $compact['readiness'] ?? null]
+                : $compact;
+            if ($ref !== null) {
+                $byCluster[$ref] ??= (int) $siteId;
+            }
+        }
+
+        return $out;
+    }
+
     private function safePrepare(string $kind, array $siteIds): array
     {
         try {

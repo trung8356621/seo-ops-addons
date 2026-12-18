@@ -1,0 +1,1063 @@
+<?php
+
+declare(strict_types=1);
+
+namespace Omnichannel\Addons\ContentProjects\Tests\Unit;
+
+use App\Api\ExternalAgent\Contracts\ExternalAgentManagerActor;
+use App\Core\Addon\AddonDiscovery;
+use App\Core\Addon\AddonReadinessValidator;
+use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Schema;
+use Omnichannel\Addons\AiPrompt\Contracts\GoogleDriveStorage;
+use Omnichannel\Addons\ContentProjects\Services\ContentPlanning\ContentPlanningWorkflowProvider;
+use Omnichannel\Addons\ContentProjects\Services\MarketResearch\MarketResearchClusterResolver;
+use Omnichannel\Addons\ContentProjects\Services\MarketResearch\MarketResearchContract;
+use Omnichannel\Addons\ContentProjects\Services\MarketResearch\MarketResearchException;
+use Omnichannel\Addons\ContentProjects\Services\MarketResearch\MarketResearchGscIntelligence;
+use Omnichannel\Addons\ContentProjects\Services\MarketResearch\MarketResearchNoticeService;
+use Omnichannel\Addons\ContentProjects\Services\MarketResearch\MarketResearchInputCollector;
+use Omnichannel\Addons\ContentProjects\Services\MarketResearch\MarketResearchOutputValidator;
+use Omnichannel\Addons\ContentProjects\Services\MarketResearch\MarketResearchReadiness;
+use Omnichannel\Addons\ContentProjects\Services\MarketResearch\MarketResearchService;
+use Omnichannel\Addons\ContentProjects\Services\MarketResearch\MarketResearchWorkflow;
+use Omnichannel\Addons\ContentProjects\Services\Planning\PlanningMarketResearchReadiness;
+use Omnichannel\Addons\ContentProjects\Services\Planning\PlanningPrepareGate;
+use Tests\TestCase;
+
+/**
+ * Prepare Step 1.5 — Market Research. Isolated sqlite, synthetic fixtures, fake Drive. No provider, no network.
+ */
+class MarketResearchTest extends TestCase
+{
+    protected const OWNER = 77;
+
+    protected const KEY = 'demo-backpacks';
+
+    /** @var array<int, array<string, mixed>> */
+    protected array $siteMap = [];
+
+    protected object $drive;
+
+    protected string $directionAt = '2026-12-10 10:00:00';
+
+    protected ?string $strategyAt = '2026-12-12 10:00:00';
+
+    /** @var (callable(): void)|null fires once inside input collection (simulates a concurrent start) */
+    protected $race = null;
+
+    /** @var array<string, mixed> */
+    protected array $driveStatus = ['available' => true, 'status' => 'connected'];
+
+    protected function setUp(): void
+    {
+        parent::setUp();
+        config(['seo-content-ai.market_research.gate' => 'advisory', 'seo-content-ai.market_research.max_age_days' => 180]);
+        $this->configureDatabase();
+        $schema = Schema::connection('omi_seo_ai');
+        foreach (['seo_market_research_notices', 'seo_market_research_links', 'seo_market_research_exports', 'seo_market_research_decisions', 'seo_market_research_snapshots', 'seo_market_research_imports', 'seo_market_research_findings', 'seo_market_research_sources', 'seo_market_research_sessions'] as $t) {
+            $schema->dropIfExists($t);
+        }
+        (require dirname(__DIR__, 2).'/database/migrations/2026_12_18_090000_create_seo_market_research_tables.php')->up();
+        // The module is wired exactly like production: addon discovery -> readiness -> provider classes registered.
+        $this->registerContentProjectsAddon();
+
+        $this->siteMap = [
+            9101 => ['owner_id' => self::OWNER, 'domain' => 'balo-a.test', 'industry_context_key' => self::KEY, 'industry_name' => 'Balo demo', 'core_revision_id' => 5, 'step0_ready' => true],
+            9102 => ['owner_id' => self::OWNER, 'domain' => 'balo-b.test', 'industry_context_key' => self::KEY, 'industry_name' => 'Balo demo', 'core_revision_id' => 5, 'step0_ready' => true],
+            9103 => ['owner_id' => self::OWNER, 'domain' => 'other.test', 'industry_context_key' => 'other-industry', 'industry_name' => 'Other', 'core_revision_id' => 9, 'step0_ready' => true],
+            9104 => ['owner_id' => self::OWNER, 'domain' => 'unbound.test', 'industry_context_key' => null, 'step0_ready' => false],
+            9201 => ['owner_id' => 88, 'domain' => 'tenant-b.test', 'industry_context_key' => self::KEY, 'industry_name' => 'Balo demo', 'core_revision_id' => 5, 'step0_ready' => true],
+        ];
+        $resolver = new MarketResearchClusterResolver;
+        $resolver->setSiteSource(fn (int $id): ?array => $this->siteMap[$id] ?? null);
+        $this->app->instance(MarketResearchClusterResolver::class, $resolver);
+
+        $collector = new MarketResearchInputCollector;
+        $collector->setIndustrySource(fn (int $siteId): array => $this->fireRace() + [
+            'available' => true,
+            'industry_context_key' => self::KEY,
+            'name' => 'Balo demo',
+            'core_revision_id' => $this->siteMap[$siteId]['core_revision_id'] ?? null,
+            'core' => ['identity' => ['name' => 'Balo demo (synthetic)'], 'audiences' => [['name' => 'Phụ huynh']]],
+            'discovery' => ['topics' => ['balo chống gù']],
+            'breakout' => null,
+            'match' => null,
+            'cluster_website_directions' => [['site_id' => 9101, 'direction' => 'Synthetic direction A']],
+        ]);
+        $collector->setGscSource(static fn (array $siteIds): array => [
+            'window' => ['start' => '2025-12-01', 'end' => '2026-11-30', 'days' => 365, 'query_window_days' => 90],
+            'sites' => array_combine($siteIds, array_map(static fn (int $id): array => [
+                'site_id' => $id,
+                'available' => $id === 9101,
+                'performance' => $id === 9101
+                    ? ['days_with_data' => 365, 'source' => 'website_performance', 'total_12m' => ['clicks' => 9100, 'impressions' => 151000], 'seasonality' => ['peak_months' => ['2026-07', '2026-08']]]
+                    : ['days_with_data' => 0, 'source' => 'none'],
+                'queries' => $id === 9101
+                    ? ['available' => true, 'distinct_queries' => 1840, 'lists' => ['top_impressions' => [['query' => 'balo học sinh', 'clicks' => 300, 'impressions' => 5000, 'position' => 8.1]]]]
+                    : ['available' => false, 'distinct_queries' => 0, 'lists' => []],
+                'captured_at' => '2026-12-15T07:00:00+07:00',
+            ], $siteIds)),
+        ]);
+        $collector->setDriveStatusSource(fn (int $ownerId): array => $this->driveStatus);
+        $this->app->instance(MarketResearchInputCollector::class, $collector);
+
+        $this->drive = $this->fakeDrive(true);
+        $this->app->instance(GoogleDriveStorage::class, $this->drive);
+        $notices = $this->app->make(MarketResearchNoticeService::class);
+        $notices->setDriveStatusSource(fn (int $ownerId): array => $this->driveStatus);
+        $this->app->instance(MarketResearchNoticeService::class, $notices);
+    }
+
+    // ------------------------------------------------------------ lifecycle
+
+    public function test_owner_starts_once_agent_submits_owner_approves_immutable_snapshot(): void
+    {
+        $svc = $this->svc();
+        $scope = [9101, 9102, 9103, 9104];
+
+        $started = $svc->start(self::OWNER, self::OWNER, $scope, 9101, null, ['capabilities' => ['web_search']]);
+        $this->assertFalse($started['reused']);
+        $ref = $started['session']['session_ref'];
+        $this->assertSame('awaiting_agent', $started['session']['status']);
+        $this->assertSame([9101, 9102], $started['session']['cluster']['site_ids'], 'cluster = Owner websites bound to the same Industry key; other tenants excluded');
+        $this->assertSame($ref, $svc->start(self::OWNER, self::OWNER, $scope, 9102, null)['session']['session_ref'], 'start is idempotent per cluster');
+        $this->assertSame(1, DB::connection('omi_seo_ai')->table('seo_market_research_sessions')->count());
+
+        // Inputs reused automatically: approved Industry Context, website directions, GSC.
+        $input = $svc->agentInput($ref, self::OWNER, $scope);
+        $this->assertSame(MarketResearchContract::INPUT, $input['contract']);
+        $this->assertSame(5, $input['input']['industry_context']['core_revision_id']);
+        $this->assertSame('Synthetic direction A', $input['input']['sites'][0]['website_direction']['direction']);
+        $this->assertSame(151000, $input['input']['sites'][0]['gsc']['performance']['total_12m']['impressions']);
+        $this->assertSame('balo học sinh', $input['input']['sites'][0]['gsc']['queries']['lists']['top_impressions'][0]['query']);
+        $citable = array_column($input['citable_sources'], null, 'ref');
+        $this->assertSame('internal', $citable['SYS-INDUSTRY']['scope']);
+        $this->assertArrayHasKey('SYS-GSC-9101', $citable);
+        $this->assertArrayHasKey('SYS-GSCQ-9101', $citable);
+        $this->assertArrayNotHasKey('SYS-GSC-9102', $citable, 'no GSC source for a blank property');
+        $this->assertContains('competitor_traffic_tool', $input['capabilities']['missing'], 'missing paid tools are reported, not required');
+        $this->assertSame([], $input['capabilities']['required']);
+        // Declared is not available: an agent tool only counts after the claim probe verifies it.
+        $this->assertSame('declared', $input['capabilities']['statuses']['web_search']['status']);
+        $this->assertSame(['gsc', 'google_drive'], $input['capabilities']['verified']);
+        $this->assertSame(['web_fetch', 'web_search', 'imported_research', 'missing_evidence'], array_column($input['input']['research_plan']['products_pricing']['fallback'], 'step'));
+        $this->assertTrue($input['input']['research_plan']['competitors']['evidence']['external_required']);
+
+        $claim = $svc->claim($ref, self::OWNER, $scope, 'desktop-agent', $this->probe());
+        $this->assertEqualsCanonicalizing(['google_drive', 'gsc', 'web_search', 'web_fetch', 'serp_snapshot', 'trend_tool'], $claim['capabilities']['verified']);
+        $this->assertSame('agent_probe', $claim['capabilities']['statuses']['serp_snapshot']['verified_by']);
+        $this->assertNotEmpty($claim['lease_token']);
+        try {
+            $svc->claim($ref, self::OWNER, $scope);
+            $this->fail('second claim must be refused while leased');
+        } catch (MarketResearchException $e) {
+            $this->assertSame('market_research_leased', $e->errorCode());
+        }
+
+        // Invalid output: nothing stored except the validation record.
+        $bad = $this->agentOutput($ref, $claim['lease_token']);
+        unset($bad['sections']['seasonality']);
+        $bad['sections']['market_demand']['findings'][0]['evidence_refs'] = [];
+        $bad['sources'][0]['url'] = 'ftp://example.org/x';
+        try {
+            $svc->submit($ref, self::OWNER, $scope, $bad, self::OWNER);
+            $this->fail('invalid output must be rejected');
+        } catch (MarketResearchException $e) {
+            $this->assertSame('market_research_output_invalid', $e->errorCode());
+            $codes = array_column($e->details()['validation']['issues'], 'code');
+            $this->assertContains('section_required', $codes);
+            $this->assertContains('verified_fact_unsourced', $codes);
+            $this->assertContains('source_url_invalid', $codes);
+        }
+        $this->assertSame(0, DB::connection('omi_seo_ai')->table('seo_market_research_findings')->count());
+
+        // Wrong lease token is refused.
+        try {
+            $svc->submit($ref, self::OWNER, $scope, $this->agentOutput($ref, 'not-the-token'), self::OWNER);
+            $this->fail('lease mismatch must be refused');
+        } catch (MarketResearchException $e) {
+            $this->assertSame('market_research_lease_mismatch', $e->errorCode());
+        }
+
+        $review = $svc->submit($ref, self::OWNER, $scope, $this->agentOutput($ref, $claim['lease_token']), self::OWNER);
+        $this->assertSame('review', $review['session']['status']);
+        $this->assertSame(['verified_fact' => 7, 'inference' => 4, 'assumption' => 1, 'missing_evidence' => 1], $review['result']['claim_counts']);
+        $basis = collect($review['result']['sections']['market_demand']['findings'])->pluck('evidence_basis', 'key')->all();
+        $this->assertSame(['school-backpack-demand' => 'internal', 'demand-growth' => 'external'], $basis, 'internal GSC evidence is distinguished from external market evidence');
+        $this->assertSame(['competitors/competitor-traffic-share', 'capability:competitor_traffic_tool'], $review['actions']['approve_requires_ack']);
+        $s1 = collect($review['result']['sources'])->firstWhere('ref', 'S1');
+        $this->assertSame('https://example.org/synthetic/school-bag-market-2026', $s1['url'], 'source URL preserved');
+        $this->assertSame('2026-11-20', $s1['research_date'], 'publication date preserved');
+        $this->assertNotNull($s1['retrieved_at'], 'retrieval date preserved');
+        $this->assertSame('exported', $review['exports'][0]['status'], 'session archived to Drive automatically');
+        $this->assertArrayHasKey('02-report.md', $this->drive->files);
+
+        // Readiness: review pending is not ready.
+        $readiness = $this->app->make(MarketResearchReadiness::class);
+        $this->assertSame(['market_research_review_pending'], $readiness->site(self::OWNER, 9101)['reasons']);
+
+        // Never approve silently: every gap must be acknowledged.
+        try {
+            $svc->approve($ref, self::OWNER, $scope, self::OWNER, ['capability:competitor_traffic_tool']);
+            $this->fail('unacknowledged gaps must block approval');
+        } catch (MarketResearchException $e) {
+            $this->assertSame('market_research_gaps_unacknowledged', $e->errorCode());
+            $this->assertSame(['competitors/competitor-traffic-share'], $e->details()['unacknowledged_gaps']);
+        }
+        // A connection that does not see the whole cluster cannot approve for it.
+        try {
+            $svc->approve($ref, self::OWNER, [9101], self::OWNER, $review['actions']['approve_requires_ack']);
+            $this->fail('partial scope must not approve');
+        } catch (MarketResearchException $e) {
+            $this->assertSame('market_research_scope_incomplete', $e->errorCode());
+        }
+
+        $approved = $svc->approve($ref, self::OWNER, $scope, self::OWNER, $review['actions']['approve_requires_ack'], 'Đồng ý, bổ sung traffic sau.');
+        $this->assertSame('approved', $approved['session']['status']);
+        $snap = $approved['snapshot'];
+        $this->assertSame(1, $snap['version']);
+        $this->assertSame('ok', $snap['integrity']);
+        $row = DB::connection('omi_seo_ai')->table('seo_market_research_snapshots')->first();
+        $this->assertSame(hash('sha256', $row->content), $row->content_hash);
+        $doc = json_decode($row->content, true);
+        $this->assertSame(MarketResearchContract::SNAPSHOT, $doc['contract']);
+        $this->assertSame('2026-12-15', $doc['research_date']);
+        $this->assertSame(['competitors/competitor-traffic-share', 'capability:competitor_traffic_tool'], $doc['acknowledged_gaps']);
+        $this->assertSame('missing_evidence', collect($doc['sections']['competitors']['findings'])->firstWhere('key', 'competitor-traffic-share')['claim_type']);
+        $this->assertSame(1, DB::connection('omi_seo_ai')->table('seo_market_research_decisions')->where('decision', 'approved')->count());
+
+        // Drive archive holds the verbatim snapshot (hash-equal) and a history index.
+        $this->assertSame($row->content, $this->drive->files['snapshot.json']);
+        $this->assertArrayHasKey('index.json', $this->drive->files);
+        $this->assertContains('SEO-OPS/Market Research/demo-backpacks/snapshots/v001-'.$row->ref, $this->drive->folders);
+
+        // Ready for every website of the cluster; consumers get the compact snapshot.
+        $ready = $readiness->site(self::OWNER, 9102);
+        $this->assertTrue($ready['ready']);
+        $this->assertSame($row->ref, $ready['version']);
+        $compact = $readiness->compactForSite(9101);
+        $this->assertTrue($compact['available']);
+        $this->assertSame(MarketResearchContract::COMPACT, $compact['contract']);
+        $this->assertSame('verified_fact', $compact['sections']['market_demand']['findings'][0]['claim_type'], 'facts first for consumers');
+        $this->assertSame(MarketResearchContract::consumerRules(), $compact['consumer_rules']);
+        $this->assertArrayHasKey('internal_evidence', $compact['usage_rules']);
+        $this->assertFalse($readiness->site(self::OWNER, 9103)['ready'], 'other industry cluster has its own research');
+        $this->assertSame(['market_research_industry_required'], $readiness->site(self::OWNER, 9104)['reasons']);
+    }
+
+    public function test_refresh_versions_compare_and_history_never_rewritten(): void
+    {
+        $svc = $this->svc();
+        $scope = [9101, 9102];
+        $v1 = $this->approveCycle($svc, $scope, $this->agentOutput('__', '__'));
+        $v1Row = DB::connection('omi_seo_ai')->table('seo_market_research_snapshots')->where('ref', $v1)->first();
+
+        $refresh = $svc->start(self::OWNER, self::OWNER, $scope, 9101, null, [], true);
+        $this->assertSame('refresh', $refresh['session']['trigger']);
+        $this->assertSame($v1, $refresh['session']['parent_snapshot_ref']);
+        $ref = $refresh['session']['session_ref'];
+        $input = $svc->agentInput($ref, self::OWNER, $scope);
+        $this->assertSame($v1, $input['input']['previous_snapshot']['snapshot_ref'], 'agent sees the previous approved snapshot');
+        $this->assertTrue($this->app->make(MarketResearchReadiness::class)->site(self::OWNER, 9101)['ready'], 'v1 stays current while v2 is researched');
+
+        $out = $this->agentOutput($ref, $this->claimProbed($svc, $ref, $scope));
+        // Strengthen an assumption, drop one finding, add one finding.
+        $out['sections']['customer_segments']['findings'][1] = ['key' => 'teen-self-buyers', 'statement' => 'Học sinh THPT tự chọn mẫu và ưu tiên thiết kế.', 'claim_type' => 'verified_fact', 'confidence' => 'medium', 'evidence_refs' => ['S1']];
+        array_pop($out['sections']['market_demand']['findings']);
+        $out['sections']['market_trends']['findings'][] = ['key' => 'eco-fabric', 'statement' => 'Vải tái chế được nhắc đến nhiều hơn.', 'claim_type' => 'assumption'];
+        $review = $svc->submit($ref, self::OWNER, $scope, $out, self::OWNER);
+        $cmp = $review['comparison'];
+        $this->assertTrue($cmp['has_changes']);
+        $this->assertSame(1, $cmp['totals']['added']);
+        $this->assertSame(1, $cmp['totals']['removed']);
+        $this->assertSame(1, $cmp['totals']['strengthened']);
+        $this->assertSame('strengthened', $cmp['sections']['customer_segments']['changed'][0]['evidence']);
+
+        $approved = $svc->approve($ref, self::OWNER, $scope, self::OWNER, $review['actions']['approve_requires_ack']);
+        $v2 = $approved['snapshot']['snapshot_ref'];
+        $this->assertSame(2, $approved['snapshot']['version']);
+
+        $v1After = DB::connection('omi_seo_ai')->table('seo_market_research_snapshots')->where('ref', $v1)->first();
+        $this->assertSame($v1Row->content, $v1After->content, 'superseded snapshot content untouched');
+        $this->assertSame($v1Row->content_hash, $v1After->content_hash);
+        $this->assertNotNull($v1After->superseded_at);
+
+        $history = $svc->history(self::OWNER, $scope, 9101, null);
+        $this->assertSame([2, 1], array_column($history['snapshots'], 'version'));
+        $this->assertSame($v2, $history['current_snapshot']['snapshot_ref']);
+        $this->assertSame($v1, $history['snapshots'][1]['snapshot_ref']);
+        $this->assertSame($v2, $history['snapshots'][1]['superseded_by']);
+        $this->assertSame('ok', $history['snapshots'][1]['integrity']);
+        $this->assertCount(2, $history['sessions']);
+
+        $diff = $svc->compare($v1, $v2, self::OWNER, $scope);
+        $this->assertSame(['added' => 1, 'removed' => 1, 'changed' => 1], array_intersect_key($diff['totals'], array_flip(['added', 'removed', 'changed'])));
+        $this->assertSame($v1, $svc->compare(null, $v2, self::OWNER, $scope)['base']['snapshot_ref'], 'default base = the snapshot it superseded');
+        $this->assertSame($v2, $this->app->make(MarketResearchReadiness::class)->site(self::OWNER, 9102)['version']);
+    }
+
+    // ------------------------------------------------------------ gate integration
+
+    public function test_prepare_gate_modes_enforce_advisory_off(): void
+    {
+        $gate = new PlanningPrepareGate;
+        $gate->setStatusProvider(fn (int $siteId): array => $this->readyPrepareStatus());
+        $this->assertInstanceOf(MarketResearchReadiness::class, $this->app->make(PlanningMarketResearchReadiness::class), 'readiness bound by the real addon provider, no manual binding');
+
+        config(['seo-content-ai.market_research.gate' => 'enforce']);
+        $r = $gate->evaluate(self::OWNER, [9101, 9102]);
+        $this->assertFalse($r['ready'], 'enforce: no approved research blocks Planning');
+        $step = collect($r['steps'])->firstWhere('key', 'market_research');
+        $this->assertSame('required', $step['status']);
+        $this->assertTrue($step['required']);
+        $this->assertFalse($step['ready']);
+        $this->assertSame('market_research', $r['next_step']['step']);
+        $this->assertContains('market_research_required', array_column($r['blocking'], 'reason'));
+
+        config(['seo-content-ai.market_research.gate' => 'advisory']);
+        $r = $gate->evaluate(self::OWNER, [9101, 9102]);
+        $this->assertTrue($r['ready'], 'advisory does not block');
+        $step = collect($r['steps'])->firstWhere('key', 'market_research');
+        $this->assertSame('advisory', $step['status']);
+        $this->assertFalse($step['ready'], 'advisory is never a PASS without a snapshot');
+        $this->assertSame('not_started', $r['sites'][0]['checks']['market_research']['state']);
+
+        config(['seo-content-ai.market_research.gate' => 'off']);
+        $step = collect($gate->evaluate(self::OWNER, [9101])['steps'])->firstWhere('key', 'market_research');
+        $this->assertSame('disabled', $step['status']);
+        $this->assertNull($step['ready']);
+
+        config(['seo-content-ai.market_research.gate' => 'enforce']);
+        $snapshotRef = $this->approveCycle($this->svc(), [9101, 9102], $this->agentOutput('__', '__'));
+        $r = $gate->evaluate(self::OWNER, [9101, 9102]);
+        $this->assertFalse($r['ready'], 'Direction confirmed before the research is outdated in enforce mode');
+        $this->assertSame(['website_direction_predates_market_research'], $r['sites'][0]['checks']['website_direction']['reasons']);
+        $this->assertSame(['website_direction', 'master_strategy', 'keyword_foundation', 'planning'], $r['sites'][0]['provenance']['outdated_by_market_research']);
+        $this->assertSame('website_direction', $r['next_step']['step']);
+
+        config(['seo-content-ai.market_research.gate' => 'advisory']);
+        $r = $gate->evaluate(self::OWNER, [9101, 9102]);
+        $this->assertTrue($r['ready'], 'advisory: outdated Direction is a warning');
+        $this->assertSame('website_direction_predates_market_research', $r['sites'][0]['warnings'][0]['reason']);
+        config(['seo-content-ai.market_research.gate' => 'enforce']);
+
+        // Owner re-confirms Direction after the research: Strategy confirmed earlier now predates the Direction.
+        $this->directionAt = now()->addMinute()->toDateTimeString();
+        $r = $gate->evaluate(self::OWNER, [9101, 9102]);
+        $this->assertFalse($r['ready']);
+        $this->assertSame(['strategy_predates_website_direction'], $r['sites'][0]['checks']['master_strategy']['reasons'], 'change propagates down the chain');
+        $this->strategyAt = now()->addMinutes(2)->toDateTimeString();
+        $r = $gate->evaluate(self::OWNER, [9101, 9102]);
+        $this->assertTrue($r['ready'], 'enforce passes once Direction and Strategy are re-confirmed on the approved research');
+        $this->assertSame($snapshotRef, $gate->provenance($r)['sites'][0]['provenance']['market_research_snapshot'], 'plan provenance pins the snapshot');
+
+
+        // Industry Context changes after approval: stale, never silently accepted; history kept.
+        $this->siteMap[9101]['core_revision_id'] = 6;
+        $this->siteMap[9102]['core_revision_id'] = 6;
+        $r = $gate->evaluate(self::OWNER, [9101, 9102]);
+        $this->assertFalse($r['ready']);
+        $this->assertContains('market_research_stale_industry_context', array_column($r['blocking'], 'reason'));
+        $this->assertSame(1, DB::connection('omi_seo_ai')->table('seo_market_research_snapshots')->count(), 'stale snapshot is kept');
+
+        // A website added to the cluster later is not covered by the old snapshot.
+        $this->siteMap[9101]['core_revision_id'] = 5;
+        $this->siteMap[9102]['core_revision_id'] = 5;
+        $this->siteMap[9103]['industry_context_key'] = self::KEY;
+        $this->siteMap[9103]['core_revision_id'] = 5;
+        $this->assertSame(['market_research_site_not_covered'], $this->app->make(MarketResearchReadiness::class)->site(self::OWNER, 9103)['reasons']);
+
+        // Expiry.
+        config(['seo-content-ai.market_research.max_age_days' => 30]);
+        $this->travel(31)->days();
+        $this->assertContains('market_research_expired', $this->app->make(MarketResearchReadiness::class)->site(self::OWNER, 9101)['reasons']);
+    }
+
+    public function test_gate_fails_closed_when_tables_are_missing(): void
+    {
+        config(['seo-content-ai.market_research.gate' => 'enforce']);
+        Schema::connection('omi_seo_ai')->dropIfExists('seo_market_research_snapshots');
+        $gate = new PlanningPrepareGate;
+        $gate->setStatusProvider(fn (int $siteId): array => $this->readyPrepareStatus());
+        $r = $gate->evaluate(self::OWNER, [9101]);
+        $this->assertFalse($r['ready']);
+        $this->assertSame(['market_research_unavailable'], $r['sites'][0]['checks']['market_research']['reasons']);
+    }
+
+    public function test_approval_refused_when_industry_context_changed_after_collection(): void
+    {
+        $svc = $this->svc();
+        $ref = $svc->start(self::OWNER, self::OWNER, [9101, 9102], 9101, null)['session']['session_ref'];
+        $review = $svc->submit($ref, self::OWNER, [9101, 9102], $this->agentOutput($ref, $this->claimProbed($svc, $ref, [9101, 9102])), self::OWNER);
+        $this->siteMap[9101]['core_revision_id'] = 6;
+        $this->siteMap[9102]['core_revision_id'] = 6;
+        try {
+            $svc->approve($ref, self::OWNER, [9101, 9102], self::OWNER, $review['actions']['approve_requires_ack']);
+            $this->fail('stale input must not be approved');
+        } catch (MarketResearchException $e) {
+            $this->assertSame('market_research_input_stale', $e->errorCode());
+        }
+        $this->assertSame(0, DB::connection('omi_seo_ai')->table('seo_market_research_snapshots')->count());
+    }
+
+    // ------------------------------------------------------------ optional capabilities, imports, Drive
+
+    public function test_drive_unavailable_and_missing_tools_do_not_block(): void
+    {
+        $this->app->instance(GoogleDriveStorage::class, $this->fakeDrive(false));
+        $this->driveStatus = ['available' => false, 'status' => 'not_connected'];
+        $svc = $this->svc();
+        $started = $svc->start(self::OWNER, self::OWNER, [9101, 9102], 9101, null); // no capabilities declared
+        $this->assertNotContains('google_drive', $started['session']['capabilities']['available']);
+        $ref = $started['session']['session_ref'];
+        $review = $svc->submit($ref, self::OWNER, [9101, 9102], $this->agentOutput($ref, $this->claimProbed($svc, $ref, [9101, 9102])), self::OWNER);
+        $this->assertSame('drive_unavailable', $review['exports'][0]['status']);
+        $approved = $svc->approve($ref, self::OWNER, [9101, 9102], self::OWNER, $review['actions']['approve_requires_ack']);
+        $this->assertSame('approved', $approved['session']['status'], 'Drive is an archive, never a gate');
+        $this->assertSame(2, DB::connection('omi_seo_ai')->table('seo_market_research_exports')->where('status', 'drive_unavailable')->count());
+
+        // Once Drive is connected the pending archives are retried.
+        $drive = $this->fakeDrive(true);
+        $this->app->instance(GoogleDriveStorage::class, $drive);
+        $res = $this->workflow()->handle('export', 'POST', [], $this->actor([9101, 9102]));
+        $this->assertCount(2, $res['body']['requeued_export_ids']);
+        $this->assertSame(2, DB::connection('omi_seo_ai')->table('seo_market_research_exports')->where('status', 'exported')->count());
+        $this->assertArrayHasKey('snapshot.json', $drive->files);
+    }
+
+    public function test_desktop_dataset_import_is_citable_evidence(): void
+    {
+        $svc = $this->svc();
+        $scope = [9101, 9102];
+        $ref = $svc->start(self::OWNER, self::OWNER, $scope, 9101, null)['session']['session_ref'];
+        $envelope = $this->dataset();
+        $import = $svc->import($ref, self::OWNER, $scope, $envelope, self::OWNER);
+        $this->assertSame(2, $import['rows_stored']);
+        $this->assertSame(180, $import['row_count'], 'total rows of the Desktop dataset are kept as metadata');
+        $this->assertTrue($svc->import($ref, self::OWNER, $scope, $envelope, self::OWNER)['duplicate'], 'same dataset id is not imported twice');
+        $again = $envelope;
+        $again['dataset']['id'] = 'ds_other';
+        $this->assertTrue($svc->import($ref, self::OWNER, $scope, $again, self::OWNER)['duplicate'], 'same file hash is not imported twice');
+
+        foreach ([['dataset_type' => 'pdf'], ['vendor' => 'unknown'], ['mode' => 'live'], ['collected_at' => null], ['site_id' => 9201]] as $broken) {
+            $bad = $envelope;
+            $bad['dataset'] = array_merge($bad['dataset'], $broken, ['id' => 'ds_bad', 'file_hash' => 'x'.md5((string) json_encode($broken))]);
+            try {
+                $svc->import($ref, self::OWNER, $scope, $bad, self::OWNER);
+                $this->fail('invalid dataset accepted: '.json_encode($broken));
+            } catch (MarketResearchException $e) {
+                $this->assertSame('market_research_import_invalid', $e->errorCode());
+            }
+        }
+
+        $session = $svc->show($ref, self::OWNER, $scope);
+        $this->assertSame('verified', $session['session']['capabilities']['statuses']['imported_research']['status'], 'server verifies imported research');
+        $this->assertSame(['dataset_id' => 'ds_01JFSYNTH', 'vendor' => 'semrush', 'dataset_type' => 'competitors', 'subject' => 'competitor'], array_intersect_key($session['imports'][0], array_flip(['dataset_id', 'vendor', 'dataset_type', 'subject'])));
+        $input = $svc->agentInput($ref, self::OWNER, $scope);
+        $this->assertSame('shop-a.test', $input['imported_data'][0]['rows'][0]['domain']);
+
+        $out = $this->agentOutput($ref, $this->claimProbed($svc, $ref, $scope));
+        $out['sections']['competitors']['findings'][1] = ['key' => 'competitor-traffic-share', 'statement' => 'shop-a.test có traffic tự nhiên ước tính cao nhất.', 'claim_type' => 'verified_fact', 'confidence' => 'medium', 'evidence_refs' => [$import['source_ref']]];
+        $out['capabilities_missing'] = [];
+        $review = $svc->submit($ref, self::OWNER, $scope, $out, self::OWNER);
+        $this->assertSame([], $review['actions']['approve_requires_ack'], 'imported data closes the gap');
+        $approved = $svc->approve($ref, self::OWNER, $scope, self::OWNER);
+        $doc = json_decode((string) DB::connection('omi_seo_ai')->table('seo_market_research_snapshots')->where('ref', $approved['snapshot']['snapshot_ref'])->value('content'), true);
+        $src = collect($doc['sources'])->firstWhere('ref', $import['source_ref']);
+        $this->assertSame('import', $src['source_type']);
+        $this->assertSame('2026-12-14', $src['research_date'], 'collected_at of the tool export is the research date');
+        $this->assertSame('import.semrush', $src['tool'], 'Desktop seo-tool-catalog id preserved');
+    }
+
+    // ------------------------------------------------------------ external research discipline
+
+    public function test_capabilities_must_be_verified_and_internal_evidence_is_not_market_evidence(): void
+    {
+        $svc = $this->svc();
+        $scope = [9101, 9102];
+        $ref = $svc->start(self::OWNER, self::OWNER, $scope, 9101, null, ['capabilities' => ['web_search', 'serp_snapshot', 'trend_tool', 'web_fetch']])['session']['session_ref'];
+        // Probe: serp failed, trend tested 3 days ago, gsc cannot be self-verified.
+        $probe = $this->probe();
+        $probe[2]['status'] = 'failed';
+        $probe[3]['checked_at'] = now()->subDays(3)->toIso8601String();
+        $probe[] = ['capability' => 'gsc', 'status' => 'verified', 'checked_at' => now()->toIso8601String(), 'evidence' => 'x'];
+        $claim = $svc->claim($ref, self::OWNER, $scope, 'desktop-agent', $probe);
+        $this->assertSame(['probe_stale', 'capability_server_verified'], array_column($claim['probe_issues'], 'code'));
+        $this->assertEqualsCanonicalizing(['google_drive', 'gsc', 'web_search', 'web_fetch'], $claim['capabilities']['verified']);
+
+        $out = $this->agentOutput($ref, $claim['lease_token']);
+        $out['sections']['market_demand']['findings'][0]['site_ids'] = []; // market-level fact backed only by GSC
+        $out['sources'][] = ['ref' => 'S9', 'source_type' => 'web', 'url' => 'https://example.org/x', 'retrieved_at' => '2026-12-15T09:00:00+07:00'];
+        try {
+            $svc->submit($ref, self::OWNER, $scope, $out, self::OWNER);
+            $this->fail('unverified capabilities and internal-only market facts must be rejected');
+        } catch (MarketResearchException $e) {
+            $byCode = [];
+            foreach ($e->details()['validation']['issues'] as $i) {
+                $byCode[$i['code']][] = $i['path'];
+            }
+            $this->assertSame(['sources[1].capability', 'sources[2].capability', 'capabilities_used'], array_slice($byCode['capability_not_verified'], 0, 3), 'serp (failed) and trend (stale probe) are not available');
+            $this->assertSame(['sources[4].capability'], $byCode['source_capability_required']);
+            $this->assertCount(1, $byCode['market_fact_internal_only']);
+        }
+
+        // Validator rules: freshness and retrieval date.
+        $v = new MarketResearchOutputValidator;
+        $extras = [['ref' => 'SYS-GSC-9101', 'source_type' => 'gsc', 'origin' => 'system'], ['ref' => 'SYS-WEB-9101', 'source_type' => 'website', 'origin' => 'system']];
+        $o = $this->agentOutput('mr_x', '');
+        $o['sources'][3]['published_at'] = '2025-01-01';
+        $res = $v->validate($o, 'mr_x', $scope, $extras, ['web_search', 'web_fetch', 'serp_snapshot', 'trend_tool', 'gsc']);
+        $this->assertTrue($res['ok'], (string) json_encode($res['issues']));
+        $this->assertContains('source_outdated', array_column($res['warnings'], 'code'), 'price source older than 90 days is flagged');
+        $o['sources'][0]['retrieved_at'] = '2026-12-17T12:00:00+07:00';
+        $this->assertContains('retrieved_after_research_date', array_column($v->validate($o, 'mr_x', $scope, $extras, null)['issues'], 'code'));
+    }
+
+    // ------------------------------------------------------------ GSC intelligence
+
+    public function test_gsc_intelligence_uses_12_months_bounded_aggregation_and_targeted_retrieval(): void
+    {
+        $this->seedGsc();
+        $gsc = new MarketResearchGscIntelligence;
+        $res = $gsc->forSites([9101, 9102], '2026-11-30');
+        $site = $res['sites'][9101];
+        $perf = $site['performance'];
+        $this->assertSame('website_performance', $perf['source']);
+        $this->assertSame(365, $perf['days_with_data']);
+        $this->assertCount(12, $perf['monthly']);
+        $this->assertSame(['2026-08', '2026-07'], array_slice($perf['seasonality']['peak_months'], 0, 2));
+        $this->assertSame('up', $perf['trend']['direction']);
+        $this->assertSame(28, $perf['windows']['last_28']['current']['days']);
+        $this->assertNotNull($perf['windows']['last_90']['change']['impressions_pct']);
+
+        $q = $site['queries'];
+        $this->assertSame(120, $q['distinct_queries'], 'all queries counted, not only the top 50');
+        $this->assertCount(50, $q['lists']['top_impressions']);
+        $this->assertFalse($q['coverage']['pool_truncated']);
+        $this->assertEquals(1.0, $q['coverage']['pool_impressions_share']);
+        $this->assertSame('balo mới 2027', $q['lists']['new_28d'][0]['query']);
+        $this->assertSame('balo q1', $q['lists']['rising_28d'][0]['query']);
+        $this->assertNotEmpty($q['lists']['position_4_20_opportunities']);
+        $this->assertFalse($res['sites'][9102]['available']);
+
+        $t = $gsc->queries(9101, ['Q99', 'q42'], 365, 5, 'impressions', '2026-11-30');
+        $this->assertSame(['balo q99', 'balo q42'], array_column($t['rows'], 'query'), 'case-insensitive term match');
+        $this->assertFalse($t['truncated']);
+        $this->assertSame(500, $gsc->queries(9101, [], 90, 10000, 'impressions', '2026-11-30')['limit'], 'targeted retrieval is bounded');
+
+        // Fallback: no Website Performance rows -> sum of query rows, flagged.
+        DB::connection('omi_seo_ai')->table('seo_gsc_site_daily_performance')->delete();
+        $fallback = $gsc->forSites([9101], '2026-11-30')['sites'][9101];
+        $this->assertSame('query_rows_sum', $fallback['performance']['source']);
+        $this->assertNotEmpty(array_filter($fallback['limitations'], static fn (string $l): bool => str_contains($l, 'truy vấn ẩn danh')));
+
+        // API: targeted retrieval only for an open session's websites.
+        $provider = $this->app->make(ContentPlanningWorkflowProvider::class);
+        $actor = $this->actor([9101, 9102]);
+        $ref = $provider->handle('market-research', 'start', 'POST', ['site_id' => 9101], $actor)['body']['session']['session_ref'];
+        $api = $provider->handle('market-research', 'gsc-queries', 'GET', ['session_ref' => $ref, 'site_id' => 9101, 'terms' => 'q1', 'days' => 90], $actor);
+        $this->assertSame(200, $api['status']);
+        $this->assertSame('SYS-GSCQ-9101', $api['body']['source_ref']);
+        $this->assertSame(403, $provider->handle('market-research', 'gsc-queries', 'GET', ['session_ref' => $ref, 'site_id' => 9201], $actor)['status']);
+        $this->assertSame(422, $provider->handle('market-research', 'gsc-queries', 'GET', ['session_ref' => $ref], $actor)['status']);
+    }
+
+    // ------------------------------------------------------------ automation
+
+    public function test_bulk_gap_acknowledgement_is_bound_to_the_reviewed_attempt(): void
+    {
+        $svc = $this->svc();
+        $scope = [9101, 9102];
+        $ref = $svc->start(self::OWNER, self::OWNER, $scope, 9101, null)['session']['session_ref'];
+        $review = $svc->submit($ref, self::OWNER, $scope, $this->agentOutput($ref, $this->claimProbed($svc, $ref, $scope)), self::OWNER);
+        $hash = $review['actions']['gaps_hash'];
+        try {
+            $svc->acknowledgeGaps($ref, self::OWNER, $scope, self::OWNER, 'all', 'stale-hash');
+            $this->fail('a changed gap list must not be acknowledged blindly');
+        } catch (MarketResearchException $e) {
+            $this->assertSame('market_research_gaps_changed', $e->errorCode());
+        }
+        $acked = $svc->acknowledgeGaps($ref, self::OWNER, $scope, self::OWNER, 'all', $hash, 'Đã xem.');
+        $this->assertSame([], $acked['actions']['approve_requires_ack']);
+        $this->assertCount(2, $acked['actions']['acknowledged_gaps']);
+
+        // Request changes + resubmission: a new attempt needs a new review.
+        $svc->requestChanges($ref, self::OWNER, $scope, self::OWNER, 'Bổ sung nguồn.');
+        $again = $svc->submit($ref, self::OWNER, $scope, $this->agentOutput($ref, $this->claimProbed($svc, $ref, $scope)), self::OWNER);
+        $this->assertCount(2, $again['actions']['approve_requires_ack'], 'acknowledgements of the previous attempt do not carry over');
+        $this->assertNotSame($hash, $again['actions']['gaps_hash']);
+        $provider = $this->app->make(ContentPlanningWorkflowProvider::class);
+        $res = $provider->handle('market-research', 'acknowledge-gaps', 'POST', ['session_ref' => $ref, 'gap_ids' => 'all', 'gaps_hash' => $again['actions']['gaps_hash']], $this->actor($scope));
+        $this->assertSame(200, $res['status']);
+        $approved = $svc->approve($ref, self::OWNER, $scope, self::OWNER);
+        $this->assertSame('approved', $approved['session']['status'], 'stored acknowledgements are used by approve');
+        $this->assertSame(2, DB::connection('omi_seo_ai')->table('seo_market_research_decisions')->where('decision', 'gaps_acknowledged')->count());
+    }
+
+    public function test_refresh_notices_stale_snapshots_and_drive_retry_after_reconnect(): void
+    {
+        $svc = $this->svc();
+        $scope = [9101, 9102];
+        $notices = $this->app->make(MarketResearchNoticeService::class);
+        $this->assertSame(['research_missing'], $this->kinds($this->scan($notices, $scope)));
+
+        $this->siteMap[9101]['direction_confirmed_at'] = '2026-12-01 08:00:00';
+        $this->driveStatus = ['available' => false, 'status' => 'not_connected'];
+        $this->app->instance(GoogleDriveStorage::class, $this->fakeDrive(false));
+        $this->approveCycle($svc, $scope, $this->agentOutput('__', '__'));
+        $open = $this->scan($notices, $scope);
+        $this->assertSame(['direction_outdated', 'drive_export_pending'], $this->kinds($open), 'approval surfaces outdated downstream decisions; research_missing resolved');
+        $this->assertSame(['website_direction', 'master_strategy', 'keyword_foundation', 'planning'], collect($open)->firstWhere('kind', 'direction_outdated')['context']['affects']);
+        $this->assertSame(2, DB::connection('omi_seo_ai')->table('seo_market_research_exports')->where('status', 'drive_unavailable')->count());
+
+        // Drive reconnected: the scheduled scan pushes the pending archives without an Owner action.
+        $drive = $this->fakeDrive(true);
+        $this->app->instance(GoogleDriveStorage::class, $drive);
+        $this->driveStatus = ['available' => true, 'status' => 'connected'];
+        $stats = $notices->scan(self::OWNER, $scope);
+        $this->assertSame(2, $stats['exports_requeued']);
+        $this->assertSame(2, DB::connection('omi_seo_ai')->table('seo_market_research_exports')->where('status', 'exported')->count());
+        $this->assertArrayHasKey('snapshot.json', $drive->files);
+        $this->assertNotContains('drive_export_pending', $this->kinds($this->scan($notices, $scope)));
+
+        // Dismissed notices stay dismissed for the same condition.
+        $dirNotice = collect($notices->forOwner(self::OWNER, $scope))->firstWhere('kind', 'direction_outdated');
+        $notices->dismiss($dirNotice['notice_id'], self::OWNER, $scope, self::OWNER);
+        $this->assertNotContains('direction_outdated', $this->kinds($this->scan($notices, $scope)));
+
+        // Expiry approaching, then expired: notices only, history untouched.
+        $this->travel(160)->days();
+        $this->assertContains('snapshot_expiring', $this->kinds($this->scan($notices, $scope)));
+        $this->travel(30)->days();
+        $kinds = $this->kinds($this->scan($notices, $scope));
+        $this->assertContains('snapshot_expired', $kinds);
+        $this->assertNotContains('snapshot_expiring', $kinds);
+        $this->assertFalse($this->app->make(MarketResearchReadiness::class)->site(self::OWNER, 9101)['ready']);
+        $this->assertSame(1, DB::connection('omi_seo_ai')->table('seo_market_research_snapshots')->count());
+
+        // Refresh + approval resolves the stale notices.
+        $this->approveCycle($svc, $scope, $this->agentOutput('__', '__'), true);
+        $this->assertNotContains('snapshot_expired', $this->kinds($this->scan($notices, $scope)));
+        $this->assertSame(2, DB::connection('omi_seo_ai')->table('seo_market_research_snapshots')->count());
+
+        $res = $this->app->make(ContentPlanningWorkflowProvider::class)->handle('market-research', 'notices', 'GET', ['status' => 'all'], $this->actor($scope));
+        $this->assertSame(200, $res['status']);
+        $this->assertContains('resolved', array_column($res['body']['notices'], 'status'));
+    }
+
+    // ------------------------------------------------------------ concurrency & recovery
+
+    public function test_concurrent_start_reuses_the_winner_and_lease_expiry_recovers(): void
+    {
+        $svc = $this->svc();
+        $scope = [9101, 9102];
+        // Another request creates the cluster session between our open-session check and our insert.
+        $this->race = function (): void {
+            DB::connection('omi_seo_ai')->table('seo_market_research_sessions')->insert([
+                'ref' => 'mr_concurrent', 'owner_user_id' => self::OWNER, 'industry_context_key' => self::KEY, 'site_ids' => '[9101,9102]',
+                'status' => 'awaiting_agent', 'open_lock' => MarketResearchService::openLock(self::OWNER, self::KEY), 'created_at' => now(), 'updated_at' => now(),
+            ]);
+        };
+        $started = $svc->start(self::OWNER, self::OWNER, $scope, 9101, null);
+        $this->assertTrue($started['reused']);
+        $this->assertSame('mr_concurrent', $started['session']['session_ref']);
+        $this->assertSame(1, DB::connection('omi_seo_ai')->table('seo_market_research_sessions')->count(), 'unique open lock prevents a duplicate open session');
+        $svc->cancel('mr_concurrent', self::OWNER, $scope, self::OWNER, 'test');
+        $this->assertNull(DB::connection('omi_seo_ai')->table('seo_market_research_sessions')->where('ref', 'mr_concurrent')->value('open_lock'), 'closing releases the lock');
+
+        $ref = $svc->start(self::OWNER, self::OWNER, $scope, 9101, null)['session']['session_ref'];
+        $first = $this->claimProbed($svc, $ref, $scope);
+        // Agent crashes; lease expires; another agent recovers the session.
+        $this->travel(91)->minutes();
+        $this->assertTrue($svc->queue(self::OWNER, $scope)[0]['claimable']);
+        $second = $this->claimProbed($svc, $ref, $scope);
+        try {
+            $svc->submit($ref, self::OWNER, $scope, $this->agentOutput($ref, $first), self::OWNER);
+            $this->fail('the crashed agent must not overwrite the recovered session');
+        } catch (MarketResearchException $e) {
+            $this->assertSame('market_research_lease_mismatch', $e->errorCode());
+        }
+        $this->assertSame('review', $svc->submit($ref, self::OWNER, $scope, $this->agentOutput($ref, $second), self::OWNER)['session']['status']);
+
+        // Two clusters research in parallel; they never share sessions or snapshots.
+        $other = $svc->start(self::OWNER, self::OWNER, [9103], 9103, null);
+        $this->assertFalse($other['reused']);
+        $this->assertSame(2, DB::connection('omi_seo_ai')->table('seo_market_research_sessions')->whereNotNull('open_lock')->count());
+    }
+
+    public function test_direction_gate_blocks_confirmation_only_in_enforce_mode(): void
+    {
+        $readiness = $this->app->make(MarketResearchReadiness::class);
+        config(['seo-content-ai.market_research.gate' => 'enforce']);
+        $gate = $readiness->directionGate(self::OWNER, [9101, 9102]);
+        $this->assertFalse($gate['allowed']);
+        $this->assertSame(['market_research_required'], $gate['blocked'][9101]);
+        config(['seo-content-ai.market_research.gate' => 'advisory']);
+        $gate = $readiness->directionGate(self::OWNER, [9101, 9102]);
+        $this->assertTrue($gate['allowed']);
+        $this->assertSame(['market_research_required'], $gate['warnings'][9102]);
+        config(['seo-content-ai.market_research.gate' => 'off']);
+        $this->assertTrue($readiness->directionGate(self::OWNER, [9101])['allowed']);
+
+        config(['seo-content-ai.market_research.gate' => 'enforce']);
+        $snap = $this->approveCycle($this->svc(), [9101, 9102], $this->agentOutput('__', '__'));
+        $gate = $readiness->directionGate(self::OWNER, [9101, 9102]);
+        $this->assertTrue($gate['allowed']);
+        $this->assertSame($snap, $gate['snapshot_ref']);
+
+        $source = (string) file_get_contents(dirname(__DIR__, 2).'/src/Services/Foundation/IndustryContextNativeService.php');
+        $this->assertMatchesRegularExpression('/\$saved = \$this->saveDirectionDrafts\(\$key.*?marketResearchDirectionGate.*?MARKET_RESEARCH_REQUIRED/s', $source, 'drafts are saved before the confirmation gate');
+    }
+
+    // ------------------------------------------------------------ API contract
+
+    public function test_manager_workflow_api_contract_and_scope(): void
+    {
+        $provider = $this->app->make(ContentPlanningWorkflowProvider::class);
+        $this->assertContains('market-research', $provider->workflows());
+        $actor = $this->actor([9101, 9102, 9104]);
+
+        $contract = $provider->handle('market-research', 'contract', 'GET', [], $actor);
+        $this->assertSame(200, $contract['status']);
+        $this->assertSame(MarketResearchWorkflow::API, $contract['body']['api']);
+        $this->assertSame(array_keys(MarketResearchContract::SECTIONS), $contract['body']['output_schema']['properties']['sections']['required']);
+
+        $this->assertSame(405, $provider->handle('market-research', 'start', 'GET', [], $actor)['status']);
+        $this->assertSame(404, $provider->handle('market-research', 'nope', 'GET', [], $actor)['status']);
+        $this->assertSame(403, $provider->handle('market-research', 'start', 'POST', ['site_id' => 9201], $actor)['status'], 'other tenant site is out of scope');
+        $this->assertSame(423, $provider->handle('market-research', 'start', 'POST', ['site_id' => 9104], $actor)['status'], 'unbound website cannot start');
+
+        $start = $provider->handle('market-research', 'start', 'POST', ['site_id' => 9101, 'capabilities' => ['web_search', 'serp_snapshot']], $actor);
+        $this->assertSame(201, $start['status']);
+        $ref = $start['body']['session']['session_ref'];
+        $this->assertSame(200, $provider->handle('market-research', 'start', 'POST', ['site_id' => 9102], $actor)['status'], 'reuse returns 200');
+
+        $queue = $provider->handle('market-research', 'queue', 'GET', [], $actor);
+        $this->assertSame($ref, $queue['body']['sessions'][0]['session_ref']);
+        $claim = $provider->handle('market-research', 'claim', 'POST', ['session_ref' => $ref, 'agent' => 'desktop-agent', 'capability_probe' => $this->probe()], $actor);
+        $this->assertSame(200, $claim['status']);
+        $token = $claim['body']['lease_token'];
+        $this->assertSame(MarketResearchContract::INPUT, $claim['body']['input']['contract']);
+
+        $out = $this->agentOutput($ref, $token);
+        unset($out['lease_token']);
+        $invalid = $out;
+        $invalid['sections']['market_demand']['findings'][1]['evidence_refs'] = [];
+        $bad = $provider->handle('market-research', 'submit', 'POST', ['session_ref' => $ref, 'lease_token' => $token, 'output' => $invalid], $actor);
+        $this->assertSame(422, $bad['status']);
+        $this->assertSame('market_research_output_invalid', $bad['body']['error']['code']);
+        $this->assertSame('inference_without_basis', $bad['body']['error']['details']['validation']['issues'][0]['code']);
+
+        $ok = $provider->handle('market-research', 'submit', 'POST', ['session_ref' => $ref, 'lease_token' => $token, 'output' => $out], $actor);
+        $this->assertSame(200, $ok['status']);
+        $preview = $provider->handle('market-research', 'export-preview', 'GET', ['session_ref' => $ref], $actor);
+        $this->assertSame(['00-input.json', '01-result.json', '02-report.md', '03-sources.json'], array_column($preview['body']['files'], 'name'));
+        $this->assertStringContainsString('[Thiếu bằng chứng]', $preview['body']['files'][2]['content']);
+
+        $changes = $provider->handle('market-research', 'request-changes', 'POST', ['session_ref' => $ref, 'note' => 'Bổ sung nguồn cho xu hướng.'], $actor);
+        $this->assertSame('awaiting_agent', $changes['body']['session']['status']);
+        $token2 = $provider->handle('market-research', 'claim', 'POST', ['session_ref' => $ref, 'capability_probe' => $this->probe()], $actor)['body']['lease_token'];
+        $again = $provider->handle('market-research', 'submit', 'POST', ['session_ref' => $ref, 'lease_token' => $token2, 'output' => $out], $actor);
+        $this->assertSame(200, $again['status']);
+        $this->assertSame(3, $again['body']['session']['attempt'], 'attempts count every submission, invalid ones included');
+        $this->assertContains('resubmitted', array_column($again['body']['decisions'], 'decision'));
+
+        $approve = $provider->handle('market-research', 'approve', 'POST', ['session_ref' => $ref, 'acknowledge_gaps' => $again['body']['actions']['approve_requires_ack']], $actor);
+        $this->assertSame(200, $approve['status']);
+        $snapRef = $approve['body']['snapshot']['snapshot_ref'];
+
+        $status = $provider->handle('market-research', 'status', 'GET', [], $actor);
+        $this->assertSame('advisory', $status['body']['gate_mode']);
+        $this->assertSame([true, true, false], array_column($status['body']['sites'], 'ready'));
+        $overview = $provider->handle('market-research', 'overview', 'GET', [], $actor);
+        $this->assertSame('refresh_optional', $overview['body']['clusters'][0]['next_action']);
+        $this->assertSame(9104, $overview['body']['unbound_sites'][0]['site_id']);
+        $compact = $provider->handle('market-research', 'snapshot', 'GET', ['site_id' => 9102, 'format' => 'compact'], $actor);
+        $this->assertSame($snapRef, $compact['body']['snapshot']['snapshot_ref']);
+
+        // Another tenant's connection cannot read it.
+        $other = new ExternalAgentManagerActor(88, 2, [9201], 'owner', 88);
+        $this->assertSame(404, $provider->handle('market-research', 'session', 'GET', ['session_ref' => $ref], $other)['status']);
+        $this->assertSame(404, $provider->handle('market-research', 'snapshot', 'GET', ['snapshot_ref' => $snapRef], $other)['status']);
+        $this->assertSame(409, $provider->handle('market-research', 'approve', 'POST', ['session_ref' => $ref], $actor)['status'], 'an approved session cannot be approved again');
+    }
+
+    public function test_validator_rejects_secrets_and_reserved_refs(): void
+    {
+        $v = new MarketResearchOutputValidator;
+        $out = $this->agentOutput('mr_x', '');
+        $out['sections']['market_trends']['findings'][0]['statement'] = 'Key sk-live-ABCDEFGHIJKLMNOPQRSTUV leaked';
+        $out['sources'][] = ['ref' => 'SYS-GSC-9101', 'source_type' => 'gsc', 'retrieved_at' => '2026-12-15'];
+        $res = $v->validate($out, 'mr_x', [9101, 9102], [['ref' => 'SYS-GSC-9101', 'source_type' => 'gsc', 'origin' => 'system', 'verifiable' => true]]);
+        $codes = array_column($res['issues'], 'code');
+        $this->assertContains('secret_detected', $codes);
+        $this->assertContains('source_ref_reserved', $codes);
+
+        $out = $this->agentOutput('mr_x', '');
+        $out['sections']['content_gaps']['findings'][0]['site_ids'] = [9201];
+        $this->assertContains('site_outside_cluster', array_column($v->validate($out, 'mr_x', [9101, 9102], [['ref' => 'SYS-GSC-9101', 'source_type' => 'gsc', 'origin' => 'system'], ['ref' => 'SYS-WEB-9101', 'source_type' => 'website', 'origin' => 'system']])['issues'], 'code'));
+    }
+
+    // ------------------------------------------------------------ helpers
+
+    protected function svc(): MarketResearchService
+    {
+        return $this->app->make(MarketResearchService::class);
+    }
+
+    protected function workflow(): MarketResearchWorkflow
+    {
+        return $this->app->make(MarketResearchWorkflow::class);
+    }
+
+    /** @param list<int> $scope */
+    protected function actor(array $scope): ExternalAgentManagerActor
+    {
+        return new ExternalAgentManagerActor(self::OWNER, 1, $scope, 'owner', self::OWNER);
+    }
+
+    /** @return array<string, mixed> */
+    protected function agentOutput(string $ref, string $token): array
+    {
+        $raw = (string) file_get_contents(dirname(__DIR__).'/Fixtures/market-research/agent-output.valid.json');
+        $out = json_decode($raw, true);
+        $out['session_ref'] = $ref;
+        $out['lease_token'] = $token;
+
+        return $out;
+    }
+
+    /**
+     * start → submit → approve with all gaps acknowledged. Returns the snapshot ref.
+     *
+     * @param  list<int>  $scope
+     * @param  array<string, mixed>  $template
+     */
+    protected function approveCycle(MarketResearchService $svc, array $scope, array $template, bool $refresh = false): string
+    {
+        $ref = $svc->start(self::OWNER, self::OWNER, $scope, $scope[0], null, [], $refresh)['session']['session_ref'];
+        $template['session_ref'] = $ref;
+        $template['lease_token'] = $this->claimProbed($svc, $ref, $scope);
+        $review = $svc->submit($ref, self::OWNER, $scope, $template, self::OWNER);
+
+        return $svc->approve($ref, self::OWNER, $scope, self::OWNER, $review['actions']['approve_requires_ack'])['snapshot']['snapshot_ref'];
+    }
+
+    /** Hook for the real-database lanes (PostgreSQL production engine, MySQL local engine). sqlite by default. */
+    protected function configureDatabase(): void {}
+
+    /** @param list<int> $scope */
+    protected function claimProbed(MarketResearchService $svc, string $ref, array $scope): string
+    {
+        return $svc->claim($ref, self::OWNER, $scope, 'desktop-agent', $this->probe())['lease_token'];
+    }
+
+    /** @return list<array<string, mixed>> agent capability probe (synthetic test calls) */
+    protected function probe(): array
+    {
+        $at = now()->toIso8601String();
+
+        return [
+            ['capability' => 'web_search', 'status' => 'verified', 'checked_at' => $at, 'tool_id' => 'web.search', 'evidence' => 'test query returned 10 results'],
+            ['capability' => 'web_fetch', 'status' => 'verified', 'checked_at' => $at, 'tool_id' => 'web.fetch', 'evidence' => 'fetched https://example.org (200)'],
+            ['capability' => 'serp_snapshot', 'status' => 'verified', 'checked_at' => $at, 'tool_id' => 'serp.snapshot', 'evidence' => 'SERP for test query captured'],
+            ['capability' => 'trend_tool', 'status' => 'verified', 'checked_at' => $at, 'tool_id' => 'trends.explore', 'evidence' => '5-year series returned'],
+            ['capability' => 'keyword_volume_tool', 'status' => 'unavailable', 'checked_at' => $at, 'evidence' => 'no API key configured'],
+        ];
+    }
+
+    /** @return array<string, mixed> Desktop seo-data dataset envelope (synthetic) */
+    protected function dataset(): array
+    {
+        return [
+            'contract' => MarketResearchContract::DATASET,
+            'dataset' => [
+                'id' => 'ds_01JFSYNTH', 'vendor' => 'semrush', 'vendor_name' => 'Semrush', 'tool_id' => 'import.semrush',
+                'dataset_type' => 'competitors', 'dataset_label' => 'Đối thủ tự nhiên (synthetic)', 'site_id' => 9101, 'domain' => 'balo-a.test',
+                'subject' => 'competitor', 'collected_at' => '2026-12-14', 'imported_at' => '2026-12-15T08:00:00+07:00',
+                'file_name' => 'competitors.csv', 'file_hash' => 'sha256-synthetic-1', 'format' => 'csv', 'rows' => 180, 'mode' => 'snapshot',
+                'status' => 'active', 'capabilities' => ['competitor.discovery'], 'market' => 'VN',
+            ],
+            'rows' => [
+                ['domain' => 'shop-a.test', 'organic_traffic' => 12000, 'common_keywords' => 340],
+                ['domain' => 'shop-b.test', 'organic_traffic' => 8000, 'common_keywords' => 210],
+            ],
+        ];
+    }
+
+    /** @return array<string, mixed> */
+    protected function fireRace(): array
+    {
+        if ($this->race !== null) {
+            $race = $this->race;
+            $this->race = null;
+            $race();
+        }
+
+        return [];
+    }
+
+    /**
+     * @param  list<int>  $scope
+     * @return list<array<string, mixed>>
+     */
+    protected function scan(MarketResearchNoticeService $notices, array $scope): array
+    {
+        $notices->scan(self::OWNER, $scope);
+
+        return $notices->forOwner(self::OWNER, $scope);
+    }
+
+    /**
+     * @param  list<array<string, mixed>>  $rows
+     * @return list<string>
+     */
+    protected function kinds(array $rows): array
+    {
+        $k = array_values(array_unique(array_column($rows, 'kind')));
+        sort($k);
+
+        return $k;
+    }
+
+    protected function registerContentProjectsAddon(): void
+    {
+        $manifests = $this->app->make(AddonDiscovery::class)->discover(config('addons.discovery_roots', ['addons']), []);
+        $manifest = collect($manifests)->first(static fn ($m): bool => $m->slug === 'content-projects');
+        $this->assertNotNull($manifest, 'content-projects manifest discovered');
+        $this->assertTrue($this->app->make(AddonReadinessValidator::class)->validateManifest($manifest)->isReady());
+        foreach ($manifest->allProviderClasses() as $providerClass) {
+            $this->app->register($providerClass);
+        }
+    }
+
+    protected function seedGsc(): void
+    {
+        $schema = Schema::connection('omi_seo_ai');
+        // Real schema where it exists (PostgreSQL baseline / search-intelligence migration); minimal table on sqlite.
+        if (! $schema->hasTable('seo_gsc_site_daily_performance')) {
+            (require dirname(__DIR__, 3).'/search-intelligence/database/migrations/2026_12_17_220000_create_gsc_collection_tables.php')->up();
+        }
+        if (! $schema->hasTable('seo_gsc_daily_metrics')) {
+            $schema->create('seo_gsc_daily_metrics', function ($t): void {
+                $t->id();
+                $t->unsignedBigInteger('site_id');
+                $t->unsignedBigInteger('property_id')->nullable();
+                $t->date('metric_date');
+                $t->string('search_type', 32)->default('web');
+                $t->string('query', 500)->nullable();
+                $t->string('page', 1000)->nullable();
+                $t->unsignedInteger('clicks');
+                $t->unsignedInteger('impressions');
+                $t->decimal('ctr', 8, 4)->nullable();
+                $t->decimal('position', 8, 2)->nullable();
+                $t->char('data_hash', 64)->nullable();
+            });
+        }
+        foreach (['seo_gsc_site_daily_performance', 'seo_gsc_daily_metrics'] as $table) {
+            DB::connection('omi_seo_ai')->table($table)->whereIn('site_id', [9101, 9102])->delete();
+        }
+        $extra = static fn (array $row): array => $row + ['property_id' => 91010, 'data_hash' => hash('sha256', json_encode($row) ?: '')];
+        $db = DB::connection('omi_seo_ai');
+        $rows = [];
+        $end = \Illuminate\Support\Carbon::parse('2026-11-30');
+        $first = $end->copy()->subDays(364);
+        for ($d = $first->copy(); $d->lte($end); $d->addDay()) {
+            // Peak in July/August, steady growth over the year.
+            $season = in_array($d->month, [7, 8], true) ? 3.0 : 1.0;
+            $growth = 1 + $first->diffInDays($d) / 365;
+            $impr = (int) round(400 * $season * $growth);
+            $rows[] = ['site_id' => 9101, 'property_id' => 91010, 'metric_date' => $d->toDateString(), 'search_type' => 'web', 'clicks' => intdiv($impr, 20), 'impressions' => $impr, 'position' => 12.5];
+        }
+        foreach (array_chunk($rows, 100) as $chunk) {
+            $db->table('seo_gsc_site_daily_performance')->insert($chunk);
+        }
+        $q = [];
+        for ($i = 1; $i <= 119; $i++) {
+            // previous 28 days (2026-10-20) vs last 28 days (2026-11-20)
+            $q[] = ['site_id' => 9101, 'metric_date' => '2026-10-20', 'search_type' => 'web', 'query' => 'balo q'.$i, 'clicks' => 1, 'impressions' => 10 + $i, 'position' => 3 + ($i % 15)];
+            $q[] = ['site_id' => 9101, 'metric_date' => '2026-11-20', 'search_type' => 'web', 'query' => 'balo q'.$i, 'clicks' => 1, 'impressions' => $i === 1 ? 400 : 10 + $i, 'position' => 3 + ($i % 15)];
+        }
+        $q[] = ['site_id' => 9101, 'metric_date' => '2026-11-25', 'search_type' => 'web', 'query' => 'balo mới 2027', 'clicks' => 2, 'impressions' => 90, 'position' => 9];
+        foreach (array_chunk(array_map($extra, $q), 100) as $chunk) {
+            $db->table('seo_gsc_daily_metrics')->insert($chunk);
+        }
+    }
+
+    /** @return array<string, mixed> SiteFoundationService::status() shape, every base Prepare step ready */
+    protected function readyPrepareStatus(): array
+    {
+        return [
+            'state' => 'applied', 'unlocked' => true, 'gate' => true, 'unlocked_at' => '2026-12-15 09:00:00', 'verified_at' => '2026-12-15 09:00:00',
+            'run_ref' => 'fr_1', 'legacy_execution' => false, 'requires_reinit' => false, 'methodology_version' => 'm2', 'current_methodology' => 'm2', 'reasons' => [],
+            'strategy' => ['active_version' => 2, 'active_legacy' => false],
+            'industry_init' => ['state' => 'confirmed', 'step0_ready' => true, 'website_direction_confirmed' => true, 'cluster_direction_ready' => true, 'direction_confirmed_at' => $this->directionAt, 'industry_context_key' => self::KEY, 'core_revision_id' => 5, 'reasons' => []],
+            'strategy_init' => ['state' => 'confirmed', 'confirmed_version' => 2, 'confirmed_at' => $this->strategyAt],
+        ];
+    }
+
+    protected function fakeDrive(bool $available): object
+    {
+        return new class($available) implements GoogleDriveStorage
+        {
+            /** @var array<string, string> */
+            public array $files = [];
+
+            /** @var list<string> */
+            public array $folders = [];
+
+            public function __construct(private readonly bool $available) {}
+
+            public function status(int $ownerId): array
+            {
+                return ['available' => $this->available, 'status' => $this->available ? 'connected' : 'not_connected', 'connection_id' => $this->available ? 1 : null, 'root_folder_id' => 'root', 'root_folder_name' => 'SEO', 'account_email' => null];
+            }
+
+            public function ensureFolderPath(int $ownerId, string|array $path, ?string $parentId = null): array
+            {
+                $p = is_array($path) ? implode('/', $path) : $path;
+                $this->folders[] = $p;
+
+                return ['folder_id' => 'f_'.md5($p), 'path' => $p, 'created' => []];
+            }
+
+            public function putDocument(int $ownerId, ?string $folderId, string $name, string $content, ?string $mimeType = null): array
+            {
+                $this->files[$name] = $content;
+
+                return ['id' => 'file_'.md5($folderId.$name), 'name' => $name, 'version' => 1, 'md5_checksum' => md5($content), 'web_view_link' => 'https://drive.example/'.$name, 'operation' => 'created'];
+            }
+
+            public function listFolder(int $ownerId, ?string $folderId = null): array
+            {
+                return [];
+            }
+
+            public function getFile(int $ownerId, string $fileId): array
+            {
+                return [];
+            }
+
+            public function readDocument(int $ownerId, string $fileId): array
+            {
+                return ['file' => [], 'content' => ''];
+            }
+
+            public function download(int $ownerId, string $fileId): array
+            {
+                return ['file' => [], 'content' => ''];
+            }
+
+            public function detectUpdate(int $ownerId, string $fileId, ?int $knownVersion, ?string $knownMd5 = null): array
+            {
+                return ['changed' => false, 'file' => []];
+            }
+
+            public function syncChanges(int $ownerId): array
+            {
+                return ['mode' => 'none', 'changed' => [], 'removed' => [], 'scanned' => 0, 'truncated' => false];
+            }
+        };
+    }
+}

@@ -18,6 +18,12 @@ final class ContentProjectsServiceProvider extends ServiceProvider
     public function register(): void
     {
         $this->app->singleton(\Omnichannel\Addons\ContentProjects\Services\Planning\PlanningGscService::class);
+        // Prepare Step 1.5: binding the readiness contract makes the Prepare gate evaluate Market Research
+        // (blocking only in gate mode "enforce", see MarketResearchFeature).
+        $this->app->bind(
+            \Omnichannel\Addons\ContentProjects\Services\Planning\PlanningMarketResearchReadiness::class,
+            \Omnichannel\Addons\ContentProjects\Services\MarketResearch\MarketResearchReadiness::class,
+        );
         $this->registerCapabilities();
         $this->registerWorkspaceCleanup();
         $this->registerLegacyAliases();

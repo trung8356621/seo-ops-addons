@@ -460,6 +460,7 @@ class SeoContentAiServiceProvider extends ServiceProvider implements DeclaresDat
                 QueueRuntimeCheckCommand::class,
                 \Omnichannel\Addons\ContentProjects\Console\ContentProjectRunRecoverCommand::class,
                 \Omnichannel\Addons\ContentProjects\Console\ContentProjectWorkerLostWatchdogCommand::class,
+                \Omnichannel\Addons\ContentProjects\Console\MarketResearchMaintainCommand::class,
                 \Omnichannel\Addons\ContentProjects\Console\RepairContentProjectActiveExecutionsCommand::class,
                 \Omnichannel\Addons\ContentProjects\Console\RepairContentProjectFalseSuccessCommand::class,
                 \Omnichannel\Addons\ContentProjects\Console\RepairContentProjectAiFailuresCommand::class,
@@ -620,6 +621,16 @@ class SeoContentAiServiceProvider extends ServiceProvider implements DeclaresDat
                     ->everyMinute()
                     ->name($workerLostWatchdogName)
                     ->withoutOverlapping(1);
+            }
+
+            $marketResearchMaintainName = 'seo-content-ai:market-research-maintain';
+            if (class_exists(\Omnichannel\Addons\ContentProjects\Console\MarketResearchMaintainCommand::class)
+                && ! collect($schedule->events())->contains(static fn ($event): bool => $event->description === $marketResearchMaintainName)) {
+                $schedule
+                    ->command(\Omnichannel\Addons\ContentProjects\Console\MarketResearchMaintainCommand::class)
+                    ->hourlyAt(17)
+                    ->name($marketResearchMaintainName)
+                    ->withoutOverlapping(30);
             }
 
             $siteSyncReconcileName = 'seo-content-ai:site-sync-reconcile-quick';

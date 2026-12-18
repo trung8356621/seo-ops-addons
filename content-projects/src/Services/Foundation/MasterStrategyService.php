@@ -105,6 +105,26 @@ final class MasterStrategyService
      */
     public function activate(int $siteId, int $version, int $actorId): array
     {
+        $result = $this->activateRevision($siteId, $version, $actorId);
+        $this->recordMarketResearchLink($siteId, $version, $actorId);
+
+        return $result;
+    }
+
+    /** Provenance only (insert-only link to the Market Research snapshot current at approval); never throws. */
+    private function recordMarketResearchLink(int $siteId, int $version, int $actorId): void
+    {
+        try {
+            $compact = app(\Omnichannel\Addons\ContentProjects\Services\MarketResearch\MarketResearchReadiness::class)->compactForSite($siteId);
+            $snapshot = ($compact['available'] ?? false) === true
+                ? DB::connection(self::C)->table('seo_market_research_snapshots')->where('ref', $compact['snapshot_ref'])->first() : null;
+            app(\Omnichannel\Addons\ContentProjects\Services\MarketResearch\MarketResearchService::class)->recordLink('master_strategy', $siteId, 'strategy:v'.$version, $snapshot, $actorId);
+        } catch (\Throwable) {
+        }
+    }
+
+    private function activateRevision(int $siteId, int $version, int $actorId): array
+    {
         return DB::connection(self::C)->transaction(function () use ($siteId, $version, $actorId): array {
             $this->lockSite($siteId);
             $db = DB::connection(self::C);
@@ -272,6 +292,9 @@ final class MasterStrategyService
             'selected_direction_status' => $directionId === null ? 'none' : ($selected === null ? 'not_found' : $selected['status']),
             'new_article_ratio' => $s['new_article_ratio'],
             'new_article_ratio_note' => $s['new_article_ratio'] === null ? 'not configured by the owner: do not apply a fixed new/existing ratio; create-first methodology still applies' : null,
+            // Prepare Step 1.5: approved immutable Market Research snapshot (compact; never a draft).
+            'market_research' => app(\Omnichannel\Addons\ContentProjects\Services\MarketResearch\MarketResearchReadiness::class)->compactForSite($siteId),
+            'market_research_rules' => \Omnichannel\Addons\ContentProjects\Services\MarketResearch\MarketResearchContract::consumerRules(),
         ];
     }
 

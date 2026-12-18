@@ -548,7 +548,12 @@ final class IndustryContextNativeService
             ];
         }
         return ['industry_key' => $key, 'industry_context' => $this->payloadForSite($ids[0] ?? 0),
-            'skill_catalog' => $ws['skill_catalog']['active'] ?? null, 'primary_domain' => $summaries['primary_domain'] ?? null, 'sites' => $sites];
+            'skill_catalog' => $ws['skill_catalog']['active'] ?? null, 'primary_domain' => $summaries['primary_domain'] ?? null, 'sites' => $sites,
+            // Prepare Step 1.5 feeds Website Direction: the cluster's approved immutable snapshot (compact).
+            'market_research' => app(\Omnichannel\Addons\ContentProjects\Services\MarketResearch\MarketResearchReadiness::class)
+                ->compactForCluster($ownerId > 0 ? $ownerId : $this->accountOwnerIdForSites($ids), $key, $ids[0] ?? null),
+            'market_research_rules' => \Omnichannel\Addons\ContentProjects\Services\MarketResearch\MarketResearchContract::consumerRules(),
+            'market_research_gate' => \Omnichannel\Addons\ContentProjects\Services\MarketResearch\MarketResearchFeature::gateMode()];
     }
 
     public function saveDirectionDrafts(string $key, array $items, int $actorId, int $ownerId, array $allowedSiteIds): array
@@ -578,7 +583,12 @@ final class IndustryContextNativeService
 
     public function confirmDirections(string $key, array $items, int $actorId, int $ownerId, array $allowedSiteIds): array
     {
+        // Drafts are always saved (editing stays open); confirmation needs approved Market Research in enforce mode.
         $saved = $this->saveDirectionDrafts($key, $items, $actorId, $ownerId, $allowedSiteIds);
+        $research = $this->marketResearchDirectionGate($ownerId, array_map(static fn (array $d): int => (int) $d['site_id'], $saved['drafts']));
+        if (($research['allowed'] ?? true) !== true) {
+            throw new \RuntimeException('MARKET_RESEARCH_REQUIRED: Cần Market Research (Step 1.5) đã duyệt và còn hiệu lực cho cụm trước khi xác nhận Định hướng website. Bản nháp đã được lưu. Chi tiết: '.json_encode($research['blocked'], JSON_UNESCAPED_UNICODE), 423);
+        }
         $hasCriteria = Schema::connection(self::C)->hasColumn('seo_site_foundations', 'group_direction_criteria');
         foreach ($saved['drafts'] as $item) {
             $update = [
@@ -591,8 +601,31 @@ final class IndustryContextNativeService
                 $update['group_direction_criteria'] = json_encode($item['criteria'], JSON_UNESCAPED_UNICODE);
             }
             DB::connection(self::C)->table('seo_site_foundations')->where('site_id', $item['site_id'])->update($update);
+            $this->recordMarketResearchLink((int) $item['site_id'], $research['snapshot_ref'] ?? null, $actorId);
         }
-        return ['industry_key' => $key, 'confirmed' => $saved['drafts']];
+        return ['industry_key' => $key, 'confirmed' => $saved['drafts'], 'market_research' => $research];
+    }
+
+    /** @param list<int> $siteIds */
+    private function marketResearchDirectionGate(int $ownerId, array $siteIds): array
+    {
+        try {
+            return app(\Omnichannel\Addons\ContentProjects\Services\MarketResearch\MarketResearchReadiness::class)->directionGate($ownerId, $siteIds);
+        } catch (\Throwable $e) {
+            $mode = \Omnichannel\Addons\ContentProjects\Services\MarketResearch\MarketResearchFeature::gateMode();
+
+            return ['mode' => $mode, 'allowed' => $mode !== 'enforce', 'blocked' => $mode === 'enforce' ? array_fill_keys($siteIds, ['market_research_unavailable']) : [], 'warnings' => [], 'snapshot_ref' => null];
+        }
+    }
+
+    private function recordMarketResearchLink(int $siteId, ?string $snapshotRef, int $actorId): void
+    {
+        try {
+            $snapshot = $snapshotRef !== null ? DB::connection(self::C)->table('seo_market_research_snapshots')->where('ref', $snapshotRef)->first() : null;
+            app(\Omnichannel\Addons\ContentProjects\Services\MarketResearch\MarketResearchService::class)->recordLink('website_direction', $siteId, 'site:'.$siteId, $snapshot, $actorId);
+        } catch (\Throwable) {
+            // Provenance only; never blocks the confirmation.
+        }
     }
 
     /** @return list<array{id: string, direction: string, weight: int}>|null */

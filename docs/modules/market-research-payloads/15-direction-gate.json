@@ -1,0 +1,20 @@
+{
+  "cluster_with_snapshot": {
+    "mode": "enforce",
+    "allowed": true,
+    "blocked": [],
+    "warnings": [],
+    "snapshot_ref": "mrs_01ma426ehxt2srpp9nnwcmjhzm"
+  },
+  "owner_without_snapshot": {
+    "mode": "enforce",
+    "allowed": false,
+    "blocked": {
+      "9101": [
+        "market_research_unavailable"
+      ]
+    },
+    "warnings": [],
+    "snapshot_ref": null
+  }
+}
