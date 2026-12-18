@@ -3,6 +3,34 @@
 Backend contract for Prepare Step 1.5. This module does not change the Desktop agent; this guide lists what the
 Desktop needs to integrate. Module overview: [MARKET_RESEARCH.md](MARKET_RESEARCH.md).
 
+**Status (2026-12-18):** the backend is live on production in `advisory` mode (addons commit `e4bf65d9`). Contract
+versions are frozen for Desktop integration:
+
+| Contract | Version |
+|---|---|
+| API envelope | `market-research.api.v1` |
+| Agent input | `market-research.agent-input.v1` |
+| Agent output | `market-research.agent-output.v1` |
+| Capability probe | `market-research.capability-probe.v1` |
+| Dataset import | `seo-data.dataset.v1` (the Desktop dataset meta, unchanged) |
+| Snapshot | `market-research.snapshot.v1` |
+| Compact snapshot (consumers) | `market-research.compact.v1` |
+| Readiness | `market-research-readiness.v1` |
+
+A breaking change gets a new version string; fields may only be added inside a version.
+
+### Desktop integration checklist
+
+1. Prepare: add the step between Industry Context and Website Direction, driven by `overview.next_action` and `notices`.
+2. Agent worker: `queue` → probe tools → `claim` with `capability_probe` → follow `research_plan` → `gsc-queries` when
+   needed → `submit`; fix 422 issues with the same lease.
+3. Review screen: sections by claim type and `evidence_basis`, sources with dates and capability, gaps,
+   comparison. Then the bulk acknowledgement button (`acknowledge-gaps` with `gaps_hash`), then `approve`.
+4. Datasets: a "Dùng làm bằng chứng Market Research" action on existing `seo-data` datasets → `import`.
+5. Direction and Strategy prompts: pass `market_research` and `market_research_rules` from the backend context through
+   `marketResearch`. Map or replace the local `MARKET_RESEARCH_RULES` with `consumer_rules`.
+6. Handle 423 `market_research_required` on Direction confirm (enforce mode) by routing to the review screen.
+
 **Complete example payloads**: [market-research-payloads/](market-research-payloads/). Each file holds the
 request, the HTTP status and the full response of one step. They were produced by running the real backend flow on
 synthetic fixtures; the `lease_token` values are masked.
