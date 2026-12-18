@@ -132,6 +132,32 @@ final class ApiConnectionListRow extends Model
         return $id > 0 ? $id : null;
     }
 
+    public static function extractGoogleDriveId(string $rowId): ?int
+    {
+        if (! str_starts_with($rowId, 'gdrive:')) {
+            return null;
+        }
+
+        $id = (int) substr($rowId, 7);
+
+        return $id > 0 ? $id : null;
+    }
+
+    public static function fromGoogleDrive(\Omnichannel\Addons\AiPrompt\Models\GoogleDriveConnection $connection): self
+    {
+        $row = new self;
+        $row->forceFill([
+            'id' => 'gdrive:'.$connection->id,
+            'name' => (string) ($connection->name ?: 'Google Drive'),
+            'provider' => ApiConnectionProviders::GOOGLE_DRIVE,
+            'connection_type' => ApiConnectionType::Storage->value,
+            'status' => app(\Omnichannel\Addons\AiPrompt\Services\GoogleDrive\GoogleDriveConnectionService::class)->uiStatus($connection),
+        ]);
+        $row->exists = true;
+
+        return $row;
+    }
+
     public static function fromExternalAgent(ExternalAgentConnection $connection): self
     {
         $row = new self;

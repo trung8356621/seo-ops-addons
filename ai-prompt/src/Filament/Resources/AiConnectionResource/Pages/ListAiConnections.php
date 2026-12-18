@@ -66,6 +66,14 @@ class ListAiConnections extends ListRecords
                 ->danger()
                 ->send();
         }
+
+        $driveError = session()->pull(\Omnichannel\Addons\AiPrompt\Services\GoogleDrive\GoogleDriveOAuthService::FLASH_ERROR);
+        if (is_string($driveError) && $driveError !== '') {
+            Notification::make()
+                ->title($driveError)
+                ->danger()
+                ->send();
+        }
     }
 
     public function getTitle(): string
@@ -97,7 +105,7 @@ class ListAiConnections extends ListRecords
 
     public function setConnectionTypeFilter(string $filter): void
     {
-        if (! in_array($filter, ['all', ApiConnectionType::Ai->value, ApiConnectionType::Seo->value, ApiConnectionType::ExternalAgent->value], true)) {
+        if (! in_array($filter, ['all', ApiConnectionType::Ai->value, ApiConnectionType::Seo->value, ApiConnectionType::ExternalAgent->value, ApiConnectionType::Storage->value], true)) {
             return;
         }
 
@@ -361,6 +369,20 @@ class ListAiConnections extends ListRecords
                     $result['failed'] === 0
                         ? $notification->success()->send()
                         : $notification->warning()->send();
+                }),
+            Actions\Action::make('google_drive')
+                ->label(__('seo-content-ai::google_drive.open_connection'))
+                ->icon('heroicon-o-cloud')
+                ->color('gray')
+                ->visible(fn (): bool => AiConnectionResource::canCreate())
+                ->action(function (): void {
+                    $drive = app(\Omnichannel\Addons\AiPrompt\Services\GoogleDrive\GoogleDriveConnectionService::class);
+                    $userId = (int) auth()->id();
+                    $ownerId = $drive->ownerIdForUser($userId);
+                    $connection = $drive->resolveForOwner($ownerId)
+                        ?? $drive->createForOwner($ownerId, $userId, ['name' => 'Google Drive']);
+
+                    $this->redirect(AiConnectionResource::googleDriveEditUrl((int) $connection->id));
                 }),
             Actions\CreateAction::make()
                 ->label(__('seo-content-ai::filament.api_connections.add_connection')),

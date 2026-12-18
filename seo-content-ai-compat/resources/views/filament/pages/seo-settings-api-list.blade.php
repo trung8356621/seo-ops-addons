@@ -27,6 +27,7 @@
                         'ai' => __('seo-content-ai::filament.api_connections.type_ai'),
                         'seo' => __('seo-content-ai::filament.api_connections.type_seo'),
                         'external_agent' => __('seo-content-ai::filament.api_connections.type_external_agent'),
+                        'storage' => __('seo-content-ai::google_drive.type_storage'),
                     ] as $filterKey => $filterLabel)
                         <button
                             type="button"

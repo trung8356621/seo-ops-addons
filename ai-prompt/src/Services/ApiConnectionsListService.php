@@ -66,6 +66,11 @@ final class ApiConnectionsListService
             $records->push(ApiConnectionListRow::fromExternalAgent($externalAgent));
         }
 
+        $drive = app(\Omnichannel\Addons\AiPrompt\Services\GoogleDrive\GoogleDriveConnectionService::class);
+        foreach ($drive->allForUser($userId) as $driveConnection) {
+            $records->push(ApiConnectionListRow::fromGoogleDrive($driveConnection));
+        }
+
         return $records->sortBy(static fn (Model $row): string => (string) $row->getAttribute('name'))->values();
     }
 

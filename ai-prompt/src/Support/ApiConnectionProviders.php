@@ -40,6 +40,9 @@ final class ApiConnectionProviders
 
     public const EXTERNAL_AGENT_MCP = 'external_agent_mcp';
 
+    /** Storage integration (owner-scoped OAuth). Not an AI or SEO provider. */
+    public const GOOGLE_DRIVE = 'google_drive';
+
     /**
      * @return array<string, string>
      */
@@ -65,6 +68,10 @@ final class ApiConnectionProviders
     {
         if ($provider === self::EXTERNAL_AGENT_MCP) {
             return __('seo-content-ai::filament.api_connections.external_agent_provider_label');
+        }
+
+        if ($provider === self::GOOGLE_DRIVE) {
+            return 'Google Drive';
         }
 
         if (app(SeoProviderRegistry::class)->has($provider)) {
@@ -150,11 +157,20 @@ final class ApiConnectionProviders
             return ApiConnectionType::ExternalAgent;
         }
 
+        if ($provider === self::GOOGLE_DRIVE) {
+            return ApiConnectionType::Storage;
+        }
+
         $registry = app(SeoProviderRegistry::class);
 
         return $registry->has($provider)
             ? $registry->connectionTypeFor($provider)
             : ApiConnectionType::Ai;
+    }
+
+    public static function isGoogleDrive(?string $provider): bool
+    {
+        return $provider === self::GOOGLE_DRIVE;
     }
 
     public static function isExternalAgent(?string $provider): bool
@@ -164,7 +180,7 @@ final class ApiConnectionProviders
 
     public static function isAi(?string $provider): bool
     {
-        if ($provider === null || trim($provider) === '' || self::isExternalAgent($provider)) {
+        if ($provider === null || trim($provider) === '' || self::isExternalAgent($provider) || self::isGoogleDrive($provider)) {
             return false;
         }
 

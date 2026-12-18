@@ -90,7 +90,8 @@ class AiConnectionResource extends SeoPanelResource
             $provider = (string) $record->getAttribute('provider');
 
             return ApiConnectionProviders::isExternal($provider)
-                || ApiConnectionProviders::isExternalAgent($provider);
+                || ApiConnectionProviders::isExternalAgent($provider)
+                || ApiConnectionProviders::isGoogleDrive($provider);
         }
 
         return ApiConnectionProviders::isAi((string) $record->getAttribute('provider'));
@@ -121,6 +122,15 @@ class AiConnectionResource extends SeoPanelResource
         return static::getUrl('edit-gsc', ['record' => $recordId]);
     }
 
+    public static function googleDriveEditUrl(int $recordId, ?string $connectionHash = null): string
+    {
+        if ($connectionHash !== null && SeoConnectionContext::isValidHashFormat($connectionHash)) {
+            return '/seo/'.$connectionHash.'/settings/api/google-drive/'.$recordId.'/edit';
+        }
+
+        return static::getUrl('edit-google-drive', ['record' => $recordId]);
+    }
+
     public static function externalEditUrl(string $provider, ?string $listRowId = null): string
     {
         if ($provider === ApiConnectionProviders::GOOGLE_SEARCH_CONSOLE) {
@@ -134,6 +144,13 @@ class AiConnectionResource extends SeoPanelResource
             $agentId = ApiConnectionListRow::extractExternalAgentId((string) $listRowId);
             if ($agentId !== null) {
                 return static::getUrl('edit-external-agent', ['record' => $agentId]);
+            }
+        }
+
+        if ($provider === ApiConnectionProviders::GOOGLE_DRIVE) {
+            $driveId = ApiConnectionListRow::extractGoogleDriveId((string) $listRowId);
+            if ($driveId !== null) {
+                return static::googleDriveEditUrl($driveId);
             }
         }
 
@@ -163,7 +180,8 @@ class AiConnectionResource extends SeoPanelResource
             $provider = (string) $record->getAttribute('provider');
 
             return ApiConnectionProviders::isExternal($provider)
-                || ApiConnectionProviders::isExternalAgent($provider);
+                || ApiConnectionProviders::isExternalAgent($provider)
+                || ApiConnectionProviders::isGoogleDrive($provider);
         }
 
         return false;
@@ -199,6 +217,7 @@ class AiConnectionResource extends SeoPanelResource
                             ApiConnectionType::Ai->value => __('seo-content-ai::filament.api_connections.type_ai'),
                             ApiConnectionType::Seo->value => __('seo-content-ai::filament.api_connections.type_seo'),
                             ApiConnectionType::ExternalAgent->value => __('seo-content-ai::filament.api_connections.type_external_agent'),
+                            ApiConnectionType::Storage->value => __('seo-content-ai::google_drive.type_storage'),
                             default => (string) $type,
                         };
                     })
@@ -206,6 +225,7 @@ class AiConnectionResource extends SeoPanelResource
                         ApiConnectionType::Ai->value => 'info',
                         ApiConnectionType::Seo->value => 'success',
                         ApiConnectionType::ExternalAgent->value => 'warning',
+                        ApiConnectionType::Storage->value => 'primary',
                         default => 'gray',
                     })
                     ->sortable(),
@@ -315,6 +335,14 @@ class AiConnectionResource extends SeoPanelResource
                 && app(SeoExtendedProviderConnectionService::class)->deleteById($userId, $extId);
         }
 
+        if ($provider === ApiConnectionProviders::GOOGLE_DRIVE) {
+            $driveId = ApiConnectionListRow::extractGoogleDriveId($rowId);
+            $drive = app(\Omnichannel\Addons\AiPrompt\Services\GoogleDrive\GoogleDriveConnectionService::class);
+
+            return $driveId !== null
+                && $drive->deleteForOwner($drive->ownerIdForUser($userId), $driveId);
+        }
+
         if ($provider === ApiConnectionProviders::EXTERNAL_AGENT_MCP) {
             $agentId = ApiConnectionListRow::extractExternalAgentId($rowId);
             if ($agentId === null) {
@@ -343,6 +371,8 @@ class AiConnectionResource extends SeoPanelResource
             'mapping_required' => __('seo-content-ai::filament.api_connections.mapping_required'),
             'token_expired' => __('seo-content-ai::filament.api_connections.token_expired'),
             'reauthorization_required' => __('seo-content-ai::filament.api_connections.reauthorization_required'),
+            'not_connected' => __('seo-content-ai::google_drive.status_not_connected'),
+            'root_folder_required' => __('seo-content-ai::google_drive.status_root_folder_required'),
             default => __('seo-content-ai::filament.api_connections.not_configured'),
         };
     }
@@ -367,6 +397,7 @@ class AiConnectionResource extends SeoPanelResource
             'edit-serp' => Pages\EditSerpProviderApiConnection::route('/serp/{provider}/edit'),
             'edit-extended' => Pages\EditExtendedProviderApiConnection::route('/extended/{provider}/edit'),
             'edit-external-agent' => Pages\EditExternalAgentApiConnection::route('/external-agent/{record}/edit'),
+            'edit-google-drive' => Pages\EditGoogleDriveApiConnection::route('/google-drive/{record}/edit'),
             'edit' => Pages\EditAiConnection::route('/{record}/edit'),
         ];
     }

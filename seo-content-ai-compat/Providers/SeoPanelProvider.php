@@ -23,6 +23,7 @@ use Omnichannel\Addons\Content\Http\Controllers\ArticleListSeoDetailsController;
 use Omnichannel\Addons\Seo\Http\Controllers\ArticleSeoScorePreviewController;
 use Omnichannel\Addons\WordPress\Http\Controllers\ArticleWpEditRedirectController;
 use Omnichannel\Addons\SearchIntelligence\Http\Controllers\GoogleSearchConsoleOAuthController;
+use Omnichannel\Addons\AiPrompt\Http\Controllers\GoogleDriveOAuthController;
 use Omnichannel\Addons\SearchFoundation\Http\Controllers\KeywordReviewController;
 use Omnichannel\Addons\AiPrompt\Http\Controllers\PromptHookExecuteController;
 use Omnichannel\Addons\Content\Http\Controllers\SeoArticleRevisionController;
@@ -308,8 +309,8 @@ class SeoPanelProvider extends PanelProvider
             ShareErrorsFromSession::class,
             VerifyCsrfToken::class,
             IlluminateAuthenticate::class,
-            CheckMainRole::class,
             \App\Http\Middleware\EnsureActiveMemberAccess::class,
+            CheckMainRole::class,
             SetDynamicSeoDatabase::class,
             SubstituteBindings::class,
         ];
@@ -623,8 +624,8 @@ class SeoPanelProvider extends PanelProvider
             ShareErrorsFromSession::class,
             VerifyCsrfToken::class,
             IlluminateAuthenticate::class,
-            SetDynamicSeoDatabase::class,
             \App\Http\Middleware\EnsureActiveMemberAccess::class,
+            SetDynamicSeoDatabase::class,
             SubstituteBindings::class,
         ];
 
@@ -653,12 +654,23 @@ class SeoPanelProvider extends PanelProvider
             });
 
         Route::middleware($seoWebApiMiddleware)
+            ->prefix('seo/oauth/google-drive')
+            ->group(function (): void {
+                Route::get('/callback', [GoogleDriveOAuthController::class, 'callback'])
+                    ->name('seo.google-drive.oauth.callback');
+            });
+
+        Route::middleware($seoWebApiMiddleware)
             ->prefix('seo/{connection_hash}')
             ->where(['connection_hash' => '[a-zA-Z0-9]{32,64}'])
             ->group(function (): void {
                 Route::get('/settings/api/google-search-console/{record}/connect', [GoogleSearchConsoleOAuthController::class, 'redirect'])
                     ->whereNumber('record')
                     ->name('seo.gsc.oauth.redirect');
+
+                Route::get('/settings/api/google-drive/{record}/connect', [GoogleDriveOAuthController::class, 'redirect'])
+                    ->whereNumber('record')
+                    ->name('seo.google-drive.oauth.redirect');
 
                 Route::get('/articles/wp-edit-redirect', ArticleWpEditRedirectController::class)
                     ->name('seo.articles.wp-edit-redirect');

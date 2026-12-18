@@ -11,7 +11,8 @@
     "legacy": false,
     "provides": [
         "ai.prompt",
-        "ai.runner"
+        "ai.runner",
+        "integration.google-drive"
     ],
     "requires": [],
     "optional": []

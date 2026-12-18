@@ -34,6 +34,10 @@ final class AiPromptServiceProvider extends ServiceProvider
         $this->registerCapabilities();
         $this->registerPromptHookRuntimeBindings();
         $this->app->bind(WordPressSiteProfileSource::class, WordPressSiteProfileReader::class);
+        $this->app->bind(
+            \Omnichannel\Addons\AiPrompt\Contracts\GoogleDriveStorage::class,
+            \Omnichannel\Addons\AiPrompt\Services\GoogleDrive\GoogleDriveStorageGateway::class,
+        );
         $this->app->bind(DomainPromptContextFieldPatcher::class, SiteDomainPromptContextService::class);
         $this->app->bind(WordPressFieldSyncAccessChecker::class, WordPressFieldSyncAccessGate::class);
         $this->app->bind(PromptHookBindingRunner::class, PromptHookExplicitBindingExecutor::class);
