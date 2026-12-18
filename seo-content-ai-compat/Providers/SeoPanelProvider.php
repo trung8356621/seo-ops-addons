@@ -309,6 +309,7 @@ class SeoPanelProvider extends PanelProvider
             VerifyCsrfToken::class,
             IlluminateAuthenticate::class,
             CheckMainRole::class,
+            \App\Http\Middleware\EnsureActiveMemberAccess::class,
             SetDynamicSeoDatabase::class,
             SubstituteBindings::class,
         ];
@@ -623,6 +624,7 @@ class SeoPanelProvider extends PanelProvider
             VerifyCsrfToken::class,
             IlluminateAuthenticate::class,
             SetDynamicSeoDatabase::class,
+            \App\Http\Middleware\EnsureActiveMemberAccess::class,
             SubstituteBindings::class,
         ];
 

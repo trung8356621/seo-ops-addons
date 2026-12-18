@@ -139,6 +139,7 @@ final class SearchIntelligenceServiceProvider extends ServiceProvider
             VerifyCsrfToken::class,
             \Illuminate\Auth\Middleware\Authenticate::class,
             SubstituteBindings::class,
+            \App\Http\Middleware\EnsureActiveMemberAccess::class,
         ];
 
         Route::middleware($middleware)
