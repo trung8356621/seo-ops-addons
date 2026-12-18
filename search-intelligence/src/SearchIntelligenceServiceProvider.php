@@ -124,6 +124,7 @@ final class SearchIntelligenceServiceProvider extends ServiceProvider
                 \Omnichannel\Addons\SearchIntelligence\Console\VocabularySemanticSyncCommand::class,
                 KeywordGroupAnalysisCommand::class,
                 AnalyzeSiteTopicGroupingCommand::class,
+                \Omnichannel\Addons\SearchIntelligence\Console\GscCollectBackfillCommand::class,
             ]);
         }
     }
@@ -138,8 +139,8 @@ final class SearchIntelligenceServiceProvider extends ServiceProvider
             ShareErrorsFromSession::class,
             VerifyCsrfToken::class,
             \Illuminate\Auth\Middleware\Authenticate::class,
-            SubstituteBindings::class,
             \App\Http\Middleware\EnsureActiveMemberAccess::class,
+            SubstituteBindings::class,
         ];
 
         Route::middleware($middleware)

@@ -382,7 +382,38 @@ final class GoogleSearchConsoleSyncService
     }
 
     /**
-     * @return array{ok: bool, message: string|null, rows: list<array<string, mixed>>}
+     * Resolve token and encoded property for a site without calling Search Analytics.
+     * Used by the paginated collector; the token is returned to the caller only, never persisted.
+     *
+     * @return array{ok: bool, message: string, token?: string, encoded_property?: string, property_url?: string, mapping_id?: int}
+     */
+    public function apiContextForSite(int $siteId, int $userId): array
+    {
+        $mapping = $siteId > 0 ? $this->resolveMappingForSite($siteId) : null;
+        if ($mapping === null || trim((string) $mapping->property_url) === '') {
+            return ['ok' => false, 'message' => __('seo-content-ai::filament.api_connections.gsc_mapping_missing')];
+        }
+        $connection = app(GoogleSearchConsoleConnectionService::class)->resolveByIdForUser($userId, (int) $mapping->gsc_connection_id);
+        if ($connection === null) {
+            return ['ok' => false, 'message' => __('seo-content-ai::filament.api_connections.gsc_sync_failed')];
+        }
+        $token = $this->resolveAccessToken($connection);
+        if ($token === null) {
+            return ['ok' => false, 'message' => __('seo-content-ai::filament.api_connections.gsc_missing_credentials')];
+        }
+
+        return [
+            'ok' => true,
+            'message' => '',
+            'token' => $token,
+            'encoded_property' => rawurlencode((string) $mapping->property_url),
+            'property_url' => (string) $mapping->property_url,
+            'mapping_id' => (int) $mapping->id,
+        ];
+    }
+
+    /**
+     * @return array{ok: bool, message: string|null, rows: list<array<string, mixed>>, status?: int, retryable?: bool}
      */
     public function fetchSearchAnalytics(
         string $token,
@@ -391,21 +422,33 @@ final class GoogleSearchConsoleSyncService
         string $endDate,
         array $dimensions,
         int $rowLimit = 1000,
+        int $startRow = 0,
     ): array {
+        $payload = [
+            'startDate' => $startDate,
+            'endDate' => $endDate,
+            'dimensions' => $dimensions,
+            'rowLimit' => $rowLimit,
+        ];
+        if ($startRow > 0) {
+            $payload['startRow'] = $startRow;
+        }
+
+        // Connection errors still throw, as before; the paginated collector catches and retries them.
         $response = Http::withToken($token)
             ->timeout(40)
-            ->post(self::API_BASE."/sites/{$encodedProperty}/searchAnalytics/query", [
-                'startDate' => $startDate,
-                'endDate' => $endDate,
-                'dimensions' => $dimensions,
-                'rowLimit' => $rowLimit,
-            ]);
+            ->post(self::API_BASE."/sites/{$encodedProperty}/searchAnalytics/query", $payload);
 
         if (! $response->successful()) {
+            $status = $response->status();
+
             return [
                 'ok' => false,
                 'message' => $this->sanitizeMessage($response->json('error.message') ?? $response->body()),
                 'rows' => [],
+                'status' => $status,
+                // Rate limit and transient server errors are retried by the paginated collector.
+                'retryable' => $status === 429 || $status === 408 || $status >= 500,
             ];
         }
 
@@ -415,6 +458,7 @@ final class GoogleSearchConsoleSyncService
             'ok' => true,
             'message' => null,
             'rows' => is_array($rows) ? $rows : [],
+            'status' => $response->status(),
         ];
     }
 
