@@ -582,4 +582,35 @@ class ApiEvidenceTest extends ApiEvidenceTestCase
         $this->assertSame('failed', $cap['state'], '401 is recorded (redacted)');
         $this->assertNotNull($cap['last_error']);
     }
+
+    public function test_process_local_lock_store_is_refused_outside_tests_and_shared_store_is_used(): void
+    {
+        $this->connect();
+        $n = $this->fakeSerpApi(250, fn (array $q) => Http::response($this->serpBody((string) $q['q'])));
+        config(['cache.default' => 'array', 'search-intelligence.api_evidence.lock_store' => null]);
+        $this->app['env'] = 'production';
+        try {
+            $this->svc()->serpSearch(self::OWNER, ['queries' => ['may balo']]);
+            $this->fail('expected lock_store_unsafe');
+        } catch (ApiEvidenceException $e) {
+            $this->assertSame('lock_store_unsafe', $e->errorCode());
+            $this->assertSame(503, $e->httpStatus());
+        } finally {
+            $this->app['env'] = 'testing';
+        }
+        $this->assertSame(0, $n['search'], 'refused before any request');
+        $this->assertSame(0, (int) DB::connection('omi_seo_ai')->table('seo_api_quota_ledger')->where('outcome', 'used')->count());
+        // A shared store (file here) is accepted in production; its lock is held and released around the run.
+        $dir = sys_get_temp_dir().'/api-ev-lock-'.getmypid();
+        config(['cache.stores.api_ev_file' => ['driver' => 'file', 'path' => $dir], 'search-intelligence.api_evidence.lock_store' => 'api_ev_file']);
+        $this->app['env'] = 'production';
+        try {
+            $r = $this->svc()->serpSearch(self::OWNER, ['queries' => ['may balo']]);
+        } finally {
+            $this->app['env'] = 'testing';
+        }
+        $this->assertSame(1, $r['requests_used']);
+        $this->assertTrue(\Illuminate\Support\Facades\Cache::store('api_ev_file')->lock('api-evidence:serpapi:'.self::OWNER, 5)->get(), 'released after the run');
+        \Illuminate\Support\Facades\File::deleteDirectory($dir);
+    }
 }
