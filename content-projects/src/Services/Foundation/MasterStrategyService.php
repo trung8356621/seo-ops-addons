@@ -24,6 +24,9 @@ final class MasterStrategyService
 
     public const LIST_FIELDS = ['core_topics', 'support_topics'];
 
+    /** Topic registry limit for ADDING topics. Approved topics already in the registry are never cut by it. */
+    public const MAX_DIRECTIONS = 30;
+
     public const DIRECTION_FIELDS = ['name', 'goal', 'audience', 'content_scope', 'limits', 'keywords_hint', 'focus', 'objective', 'reason', 'content_ideas'];
 
     /** @return array<string, mixed>|null */
@@ -173,6 +176,9 @@ final class MasterStrategyService
             $note = '';
             if ($op === 'add') {
                 $new = $this->direction($direction, null, $active['version'] + 1);
+                if (count($dirs) >= self::MAX_DIRECTIONS) {
+                    throw new InvalidArgumentException('STRATEGY_TOPIC_LIMIT: Master Strategy giữ tối đa '.self::MAX_DIRECTIONS.' chủ đề.');
+                }
                 foreach ($dirs as $d) {
                     if ($this->sameName($d['name'], $new['name'])) {
                         throw new InvalidArgumentException('DIRECTION_DUPLICATE: a direction with this name already exists ('.$d['name'].').');
@@ -415,7 +421,15 @@ final class MasterStrategyService
                 $dirs[] = ['status' => 'paused'] + $this->direction($d, $d, (int) ($d['created_in'] ?? 0));
             }
         }
-        $out['directions'] = array_slice($dirs, 0, 30);
+        // Never drop a topic that already exists in the base revision; the limit only caps new entries.
+        $room = max(self::MAX_DIRECTIONS, count($baseDirs)) - count(array_filter($dirs, static fn (array $d): bool => isset($baseDirs[$d['id']])));
+        $out['directions'] = array_values(array_filter($dirs, static function (array $d) use ($baseDirs, &$room): bool {
+            if (isset($baseDirs[$d['id']])) {
+                return true;
+            }
+
+            return $room-- > 0;
+        }));
         $out['scope_counts'] = isset($in['scope_counts']) && is_array($in['scope_counts']) ? $in['scope_counts'] : ($base['scope_counts'] ?? null);
         // WP4 — strategic Skill Node scope (not equal to Directions; not Radar targets).
         $nodeIds = array_key_exists('skill_node_ids', $in) ? $in['skill_node_ids'] : ($base['skill_node_ids'] ?? []);
@@ -478,7 +492,74 @@ final class MasterStrategyService
 
     private function sameName(string $a, string $b): bool
     {
-        return mb_strtolower(trim($a)) === mb_strtolower(trim($b));
+        return self::nameKey($a) === self::nameKey($b);
+    }
+
+    /** Topic name identity: case-insensitive, surrounding/inner whitespace collapsed (diacritics are significant). */
+    public static function nameKey(string $name): string
+    {
+        return mb_strtolower(trim((string) preg_replace('/\s+/u', ' ', $name)));
+    }
+
+    /**
+     * Adds several topics to the active Master Strategy in ONE new active revision. Existing topics are carried over
+     * unchanged (id, status, content, created_in); names already in the registry are skipped, never replaced.
+     * Refuses instead of truncating when the registry would exceed the limit.
+     *
+     * @param  list<array<string, mixed>>  $directions
+     * @param  list<string>  $skillNodeIds  extra strategic Skill Nodes (union with the current scope)
+     * @return array{strategy: array<string, mixed>, added: list<array{id: string, name: string}>, skipped: list<string>}
+     */
+    public function addDirections(int $siteId, array $directions, array $skillNodeIds, int $actorId, ?array $provenance = null): array
+    {
+        return DB::connection(self::C)->transaction(function () use ($siteId, $directions, $skillNodeIds, $actorId, $provenance): array {
+            $this->lockSite($siteId);
+            $active = $this->active($siteId);
+            if ($active === null) {
+                throw new InvalidArgumentException('STRATEGY_NOT_ACTIVE: approve the Master Strategy first.');
+            }
+            $body = $active['body'];
+            $dirs = array_values((array) $body['directions']);
+            $names = [];
+            foreach ($dirs as $d) {
+                $names[self::nameKey((string) $d['name'])] = true;
+            }
+            $added = [];
+            $skipped = [];
+            foreach ($directions as $in) {
+                $new = $this->direction($in, null, (int) $active['version'] + 1);
+                $key = self::nameKey($new['name']);
+                if ($new['name'] === '' || isset($names[$key])) {
+                    $skipped[] = $new['name'];
+
+                    continue;
+                }
+                $names[$key] = true;
+                $dirs[] = $new;
+                $added[] = ['id' => $new['id'], 'name' => $new['name']];
+            }
+            if ($added === []) {
+                return ['strategy' => $active, 'added' => [], 'skipped' => $skipped];
+            }
+            if (count($dirs) > self::MAX_DIRECTIONS) {
+                throw new InvalidArgumentException('STRATEGY_TOPIC_LIMIT: Master Strategy giữ tối đa '.self::MAX_DIRECTIONS.' chủ đề; không thêm để tránh cắt bớt chủ đề đã duyệt.');
+            }
+            $body['directions'] = $dirs;
+            $body['skill_node_ids'] = array_values(array_unique(array_merge((array) ($body['skill_node_ids'] ?? []), array_map('strval', $skillNodeIds), ...array_map(static fn (array $d): array => $d['skill_node_ids'], array_slice($dirs, -count($added))))));
+            $db = DB::connection(self::C);
+            $version = (int) $db->table('seo_master_strategies')->where('site_id', $siteId)->max('version') + 1;
+            $db->table('seo_master_strategies')->where('site_id', $siteId)->where('status', 'active')->update(['status' => 'superseded', 'updated_at' => now()]);
+            $id = $db->table('seo_master_strategies')->insertGetId([
+                'site_id' => $siteId, 'version' => $version, 'status' => 'active',
+                'body' => json_encode($body, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES),
+                'new_article_ratio' => $active['new_article_ratio'],
+                'provenance' => json_encode($this->provenance($provenance ?? ['source' => 'manual']), JSON_UNESCAPED_UNICODE),
+                'change_note' => mb_substr('Thêm chủ đề: '.implode(', ', array_column($added, 'name')), 0, 500),
+                'created_by' => $actorId, 'approved_by' => $actorId, 'approved_at' => now(), 'created_at' => now(), 'updated_at' => now(),
+            ]);
+
+            return ['strategy' => $this->present($db->table('seo_master_strategies')->where('id', $id)->first()), 'added' => $added, 'skipped' => $skipped];
+        });
     }
 
     private function ratio(mixed $v): ?int
