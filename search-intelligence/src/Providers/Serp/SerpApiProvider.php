@@ -108,7 +108,7 @@ final class SerpApiProvider extends AbstractSerpRankProvider
         $body = is_array($response['body'] ?? null) ? $response['body'] : null;
         $params = $query;
         unset($params['api_key']);
-        $redact = static fn (?string $s): ?string => $s === null ? null : mb_substr((string) preg_replace('/api_key=[^&\s"\']+/i', 'api_key=[redacted]', $s), 0, 500);
+        $redact = static fn (?string $s): ?string => \Omnichannel\Addons\SearchIntelligence\ApiEvidence\ApiEvidenceRedactor::redact($s, [(string) $connection->api_key]);
         $error = null;
         $status = SerpRankResult::STATUS_SUCCESS_FOUND;
         if ($body !== null && isset($body['error']) && is_string($body['error']) && trim($body['error']) !== '') {
@@ -126,6 +126,57 @@ final class SerpApiProvider extends AbstractSerpRankProvider
             'error' => $redact($error),
             'body' => $error === null ? $body : null,
             'params' => $params,
+            'duration_ms' => (int) ($response['duration_ms'] ?? 0),
+        ];
+    }
+
+    /** Non-SERP SerpApi engines the evidence layer may call (same key, same search.json endpoint, 1 search each). */
+    public const EVIDENCE_ENGINES = [
+        'google_trends' => ['q', 'geo', 'date', 'data_type', 'hl', 'tz', 'cat', 'gprop'],
+        'google_autocomplete' => ['q', 'gl', 'hl', 'client'],
+    ];
+
+    /**
+     * One request to a whitelisted SerpApi engine (Google Trends, Google Autocomplete). Only the parameters listed in
+     * EVIDENCE_ENGINES are forwarded; the URL is fixed. Same result envelope as fetchSerpEvidence().
+     *
+     * @param  array<string, scalar|null>  $params
+     * @return array{ok: bool, status: string, http_status: int, error: ?string, body: ?array<string, mixed>, params: array<string, mixed>, duration_ms: int}
+     */
+    public function fetchEngineEvidence(SeoSerpProviderConnection $connection, string $engine, array $params): array
+    {
+        if (! isset(self::EVIDENCE_ENGINES[$engine])) {
+            throw new \InvalidArgumentException('Unsupported SerpApi engine '.$engine);
+        }
+        $query = ['engine' => $engine];
+        foreach (self::EVIDENCE_ENGINES[$engine] as $k) {
+            $v = $params[$k] ?? null;
+            if ($v !== null && $v !== '' && is_scalar($v)) {
+                $query[$k] = mb_substr((string) $v, 0, 200);
+            }
+        }
+        $query['api_key'] = (string) $connection->api_key;
+        $response = $this->sendRequest($connection, 'GET', self::SEARCH_URL, $query, 60);
+        $body = is_array($response['body'] ?? null) ? $response['body'] : null;
+        unset($query['api_key']);
+        $redact = static fn (?string $s): ?string => \Omnichannel\Addons\SearchIntelligence\ApiEvidence\ApiEvidenceRedactor::redact($s, [(string) $connection->api_key]);
+        $error = null;
+        $status = SerpRankResult::STATUS_SUCCESS_FOUND;
+        if ($body !== null && isset($body['error']) && is_string($body['error']) && trim($body['error']) !== '') {
+            $error = $body['error'];
+            $status = $this->resolveErrorStatus((int) ($response['status'] ?? 200), $body, (string) ($response['raw'] ?? ''));
+        } elseif (! ($response['ok'] ?? false) || $body === null) {
+            $error = $this->extractErrorMessage($body, (string) ($response['raw'] ?? ''));
+            $status = $this->resolveErrorStatus((int) ($response['status'] ?? 0), $body, (string) ($response['raw'] ?? ''));
+        }
+
+        return [
+            'ok' => $error === null,
+            'status' => $status,
+            'http_status' => (int) ($response['status'] ?? 0),
+            'error' => $redact($error),
+            'body' => $error === null ? $body : null,
+            'params' => $query,
             'duration_ms' => (int) ($response['duration_ms'] ?? 0),
         ];
     }

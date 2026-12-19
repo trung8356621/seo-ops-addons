@@ -244,6 +244,17 @@ class AiConnectionResource extends SeoPanelResource
                         },
                     )
                     ->sortable(),
+                // Shared API Capability tags: declared / discovered / verified / failed / stale per capability.
+                Tables\Columns\TextColumn::make('capability_tags')
+                    ->label(__('seo-content-ai::filament.api_connections.col_capabilities'))
+                    ->state(fn (Model $record): array => $record instanceof ApiConnection
+                        ? []
+                        : app(\Omnichannel\Addons\SearchIntelligence\ApiEvidence\ApiCapabilityTagPresenter::class)->tokens((int) auth()->id(), (string) $record->getKey()))
+                    ->badge()
+                    ->formatStateUsing(fn (string $state): string => \Omnichannel\Addons\SearchIntelligence\ApiEvidence\ApiCapabilityTagPresenter::label($state))
+                    ->color(fn (string $state): string => \Omnichannel\Addons\SearchIntelligence\ApiEvidence\ApiCapabilityTagPresenter::color($state))
+                    ->wrap()
+                    ->toggleable(),
                 Tables\Columns\ViewColumn::make('status')
                     ->label(__('seo-content-ai::filament.api_connections.col_status'))
                     ->view('seo-content-ai::filament.tables.columns.api-connection-status-toggle')

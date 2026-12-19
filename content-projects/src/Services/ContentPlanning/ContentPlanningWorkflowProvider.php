@@ -32,13 +32,18 @@ final class ContentPlanningWorkflowProvider implements ExternalAgentManagerWorkf
 
     public function workflows(): array
     {
-        return ['content-plans', 'quarantine', 'link-pool', 'seo-audit', 'plan-v2', 'topic-groups', 'generation', 'foundation', 'industry', 'planning', 'market-research'];
+        return ['content-plans', 'quarantine', 'link-pool', 'seo-audit', 'plan-v2', 'topic-groups', 'generation', 'foundation', 'industry', 'planning', 'market-research', 'api-evidence'];
     }
 
     public function handle(string $workflow, string $action, string $method, array $input, ExternalAgentManagerActor $actor): array
     {
         $key = $workflow.'.'.$action;
         $write = $method !== 'GET';
+        if ($workflow === 'api-evidence') {
+            // Shared API Capability and Evidence layer (owner-scoped). The handler returns its own error envelope.
+            return app(\Omnichannel\Addons\ContentProjects\Services\ApiEvidence\ApiEvidenceWorkflow::class)
+                ->handle($action, $method, $input, $actor);
+        }
         if ($workflow === 'market-research') {
             // Prepare Step 1.5. The handler owns scope checks and returns its own error envelope.
             return app(\Omnichannel\Addons\ContentProjects\Services\MarketResearch\MarketResearchWorkflow::class)

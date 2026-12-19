@@ -105,7 +105,11 @@ final class MarketResearchWorkflow
                 ],
                 'tools' => $this->tools->tools($ownerId),
                 // The session must be visible to this connection; the search itself never touches the session.
-                'serp-quick-audit' => ['session_ref' => (string) ($this->research->show($ref, $ownerId, $scope)['session']['session_ref'] ?? $ref)] + $this->tools->quickAudit($ownerId, $input),
+                'serp-quick-audit' => (function () use ($ref, $ownerId, $scope, $input, $uid): array {
+                    $sessionRef = (string) ($this->research->show($ref, $ownerId, $scope)['session']['session_ref'] ?? $ref);
+
+                    return ['session_ref' => $sessionRef] + $this->tools->quickAudit($ownerId, ['session_ref' => $sessionRef] + $input, $uid);
+                })(),
                 'gsc-queries' => $this->gscQueries($input, $ownerId, $scope, $siteId),
                 'notices' => ['notices' => $this->notices->forOwner($ownerId, $scope, ($input['status'] ?? 'open') === 'all')],
                 'notice-dismiss' => $this->notices->dismiss((int) ($input['notice_id'] ?? 0), $ownerId, $scope, $uid),
@@ -137,7 +141,7 @@ final class MarketResearchWorkflow
         } catch (MarketResearchException $e) {
             return ['status' => $e->httpStatus(), 'body' => ['api' => self::API, 'error' => array_filter(['code' => $e->errorCode(), 'message' => $e->getMessage(), 'details' => $e->details() ?: null])]];
         } catch (\Throwable $e) {
-            Log::error('market_research.workflow.failed', ['action' => $action, 'error' => $e->getMessage()]);
+            Log::error('market_research.workflow.failed', ['action' => $action, 'error' => \Omnichannel\Addons\SearchIntelligence\ApiEvidence\ApiEvidenceRedactor::redact($e->getMessage())]);
 
             return $this->error(500, 'market_research_failed', 'Market Research lỗi cục bộ.');
         }
