@@ -93,6 +93,43 @@ final class SerpApiProvider extends AbstractSerpRankProvider
         );
     }
 
+    /**
+     * One Google search as full SERP evidence (Market Research Quick Audit): the whole response body, not only the
+     * organic results kept by search(). One call = one SerpApi search. The API key never leaves this method: the
+     * returned params and error text are redacted.
+     *
+     * @return array{ok: bool, status: string, http_status: int, error: ?string, body: ?array<string, mixed>, params: array<string, mixed>, duration_ms: int}
+     */
+    public function fetchSerpEvidence(SeoSerpProviderConnection $connection, SerpRankRequest $request): array
+    {
+        $request = $this->resolveDefaults($connection, $request);
+        $query = $this->buildQuery($connection, $request);
+        $response = $this->sendRequest($connection, 'GET', self::SEARCH_URL, $query, 60);
+        $body = is_array($response['body'] ?? null) ? $response['body'] : null;
+        $params = $query;
+        unset($params['api_key']);
+        $redact = static fn (?string $s): ?string => $s === null ? null : mb_substr((string) preg_replace('/api_key=[^&\s"\']+/i', 'api_key=[redacted]', $s), 0, 500);
+        $error = null;
+        $status = SerpRankResult::STATUS_SUCCESS_FOUND;
+        if ($body !== null && isset($body['error']) && is_string($body['error']) && trim($body['error']) !== '') {
+            $error = $body['error'];
+            $status = $this->resolveErrorStatus((int) ($response['status'] ?? 200), $body, (string) ($response['raw'] ?? ''));
+        } elseif (! ($response['ok'] ?? false) || $body === null) {
+            $error = $this->extractErrorMessage($body, (string) ($response['raw'] ?? ''));
+            $status = $this->resolveErrorStatus((int) ($response['status'] ?? 0), $body, (string) ($response['raw'] ?? ''));
+        }
+
+        return [
+            'ok' => $error === null,
+            'status' => $status,
+            'http_status' => (int) ($response['status'] ?? 0),
+            'error' => $redact($error),
+            'body' => $error === null ? $body : null,
+            'params' => $params,
+            'duration_ms' => (int) ($response['duration_ms'] ?? 0),
+        ];
+    }
+
     public function getUsageOrCredits(SeoSerpProviderConnection $connection): ?SerpProviderUsage
     {
         try {

@@ -33,6 +33,9 @@ final class MarketResearchWorkflow
         'contract' => false,
         'gsc-queries' => false,
         'notices' => false,
+        // Tool readiness (API Connections) and SERP Quick Audit through the Owner's existing SerpApi connection.
+        'tools' => false,
+        'serp-quick-audit' => true,
         'start' => true,
         'refresh' => true,
         'claim' => true,
@@ -54,6 +57,7 @@ final class MarketResearchWorkflow
         private readonly MarketResearchExportService $exports,
         private readonly MarketResearchGscIntelligence $gsc,
         private readonly MarketResearchNoticeService $notices,
+        private readonly MarketResearchToolAccess $tools,
     ) {}
 
     /**
@@ -99,6 +103,9 @@ final class MarketResearchWorkflow
                     'limits' => MarketResearchContract::LIMITS,
                     'gate_mode' => MarketResearchFeature::gateMode(),
                 ],
+                'tools' => $this->tools->tools($ownerId),
+                // The session must be visible to this connection; the search itself never touches the session.
+                'serp-quick-audit' => ['session_ref' => (string) ($this->research->show($ref, $ownerId, $scope)['session']['session_ref'] ?? $ref)] + $this->tools->quickAudit($ownerId, $input),
                 'gsc-queries' => $this->gscQueries($input, $ownerId, $scope, $siteId),
                 'notices' => ['notices' => $this->notices->forOwner($ownerId, $scope, ($input['status'] ?? 'open') === 'all')],
                 'notice-dismiss' => $this->notices->dismiss((int) ($input['notice_id'] ?? 0), $ownerId, $scope, $uid),
