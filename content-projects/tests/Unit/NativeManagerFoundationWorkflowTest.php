@@ -393,6 +393,106 @@ final class NativeManagerFoundationWorkflowTest extends TestCase
     }
 
 
+    public function test_master_strategy_topic_registry_survives_repeated_generate_and_confirm(): void
+    {
+        $key = $this->desktopKey($this->manager);
+        $this->confirmOrientations($key);
+        $db = DB::connection('omi_seo_ai');
+        $ideas = ['Idea 1', 'Idea 2'];
+        $active = fn (): array => $this->api($key)->getJson($this->url('foundation', 'strategy', ['site_id' => self::SITE]))->json('active');
+        $byName = static fn (array $s): array => array_column($s['body']['directions'], null, 'name');
+        $v1 = $active();
+        $product = $byName($v1)['Sản phẩm']['id'];
+        $b2b = $byName($v1)['B2B']['id'];
+        // Owner pauses one topic; a Keyword Audit run is pinned to the confirmed version (Keyword Foundation reference).
+        $this->api($key)->postJson($this->url('foundation', 'direction'), ['site_id' => self::SITE, 'op' => 'pause', 'direction' => ['id' => $b2b]])->assertOk();
+        $row = $db->table('seo_site_foundations')->where('site_id', self::SITE)->first();
+        $db->table('seo_site_foundations')->where('site_id', self::SITE)->update(['run_ref' => 'fnd_pinned_run', 'audit_strategy_version' => (int) $row->strategy_confirmed_version]);
+        $confirmedVersion = (int) $row->strategy_confirmed_version;
+
+        // Generate again (Agent proposal round 2): an existing topic by id with changed text, an existing one by name, two new.
+        $round2 = [
+            ['id' => $product, 'name' => 'Sản phẩm', 'goal' => 'REWRITTEN', 'content_ideas' => $ideas],
+            ['name' => '  b2b ', 'goal' => 'dup by name', 'content_ideas' => $ideas],
+            ['name' => 'Case Study', 'goal' => 'Uy tín', 'content_ideas' => $ideas],
+            ['name' => 'Quy trình may', 'goal' => 'GEO', 'content_ideas' => $ideas],
+        ];
+        $saved = $this->api($key)->postJson($this->url('foundation', 'orientation-save'), ['site_id' => self::SITE, 'directions' => $round2])->assertOk();
+        $saved->assertJsonPath('strategy_init.state', 'confirmed')->assertJsonPath('strategy_init.can_start_keyword_audit', true);
+        self::assertSame('fnd_pinned_run', $db->table('seo_site_foundations')->where('site_id', self::SITE)->value('run_ref'), 'saving a proposal never detaches the Keyword Audit run');
+        self::assertCount(2, $saved->json('strategy_init.draft.directions'), 'the confirmed orientation snapshot is not overwritten by a proposal');
+
+        $r = $this->api($key)->postJson($this->url('foundation', 'orientation-confirm'), ['site_id' => self::SITE])->assertOk();
+        $r->assertJsonPath('strategy_init.state', 'confirmed')->assertJsonPath('topics.mode', 'additions');
+        self::assertSame(['Case Study', 'Quy trình may'], array_column($r->json('topics.added'), 'name'));
+        self::assertEqualsCanonicalizing([$product, $b2b], array_column($r->json('topics.already_in_registry'), 'id'));
+        $v2 = $active();
+        $dirs = $byName($v2);
+        self::assertCount(4, $dirs);
+        self::assertSame([$product, 'Traffic', 'active'], [$dirs['Sản phẩm']['id'], $dirs['Sản phẩm']['goal'], $dirs['Sản phẩm']['status']], 'existing topic kept unchanged, never replaced');
+        self::assertSame([$b2b, 'paused'], [$dirs['B2B']['id'], $dirs['B2B']['status']], 'Owner pause is kept; nothing re-activated or re-created');
+        self::assertSame(['active', 'active'], [$dirs['Case Study']['status'], $dirs['Quy trình may']['status']]);
+        $fnd = $db->table('seo_site_foundations')->where('site_id', self::SITE)->first();
+        self::assertSame(['fnd_pinned_run', $confirmedVersion, $confirmedVersion], [$fnd->run_ref, (int) $fnd->strategy_confirmed_version, (int) $fnd->audit_strategy_version], 'Keyword Foundation pin untouched');
+        self::assertNotContains('strategy_revision_mismatch', (array) $r->json('reasons'));
+        self::assertNull(json_decode((string) $fnd->orientation_draft, true)['proposed_additions'] ?? null, 'proposal consumed');
+        // Planning reference: the agent context still resolves a topic id from before the additions.
+        $ctx = $this->api($key)->getJson($this->url('foundation', 'agent-context', ['site_id' => self::SITE, 'direction_id' => $product]))->json('strategy');
+        self::assertSame([(int) $v2['version'], 'active'], [$ctx['strategy_version'], $ctx['selected_direction_status']]);
+
+        // Confirming the same set again (Desktop override payload) adds nothing and creates no revision.
+        $again = $this->api($key)->postJson($this->url('foundation', 'orientation-confirm'), ['site_id' => self::SITE, 'directions' => $round2])->assertOk();
+        self::assertSame([], $again->json('topics.added'));
+        self::assertSame($v2['version'], $active()['version']);
+
+        // Round 3: one more new topic; all earlier ids survive.
+        $this->api($key)->postJson($this->url('foundation', 'orientation-save'), ['site_id' => self::SITE, 'directions' => [['name' => 'Vải không dệt', 'goal' => 'Mở rộng', 'content_ideas' => $ideas]]])->assertOk();
+        $this->api($key)->postJson($this->url('foundation', 'orientation-confirm'), ['site_id' => self::SITE])->assertOk();
+        $v3 = $active();
+        foreach ($v2['body']['directions'] as $d) {
+            self::assertSame($d, $byName($v3)[$d['name']], 'topic '.$d['name'].' byte-identical across revisions');
+        }
+        self::assertCount(5, $v3['body']['directions']);
+
+        // A new topic still needs sample ideas; an over-limit batch is refused instead of truncating approved topics.
+        $this->api($key)->postJson($this->url('foundation', 'orientation-confirm'), ['site_id' => self::SITE, 'directions' => [['name' => 'Không ý tưởng', 'goal' => 'x']]])
+            ->assertStatus(422);
+        self::assertSame($v3['version'], $active()['version']);
+        $batch = static fn (int $from, int $to): array => array_map(static fn (int $i): array => ['name' => 'Chủ đề '.$i, 'goal' => 'g', 'content_ideas' => $ideas], range($from, $to));
+        $this->api($key)->postJson($this->url('foundation', 'orientation-confirm'), ['site_id' => self::SITE, 'directions' => $batch(1, 20)])->assertOk();
+        $v4 = $active();
+        self::assertCount(25, $v4['body']['directions']);
+        $this->api($key)->postJson($this->url('foundation', 'orientation-confirm'), ['site_id' => self::SITE, 'directions' => $batch(21, 26)])
+            ->assertStatus(422)->assertJsonPath('error.code', 'strategy_topic_limit');
+        self::assertSame($v4['version'], $active()['version']);
+        $this->api($key)->postJson($this->url('foundation', 'direction'), ['site_id' => self::SITE, 'op' => 'add', 'direction' => ['name' => 'Chủ đề 99']])->assertOk();
+        $this->api($key)->postJson($this->url('foundation', 'direction'), ['site_id' => self::SITE, 'op' => 'add', 'direction' => ['name' => 'Chủ đề 98']])->assertOk();
+        $this->api($key)->postJson($this->url('foundation', 'direction'), ['site_id' => self::SITE, 'op' => 'add', 'direction' => ['name' => 'Chủ đề 97']])->assertOk();
+        $this->api($key)->postJson($this->url('foundation', 'direction'), ['site_id' => self::SITE, 'op' => 'add', 'direction' => ['name' => 'Chủ đề 96']])->assertOk();
+        $this->api($key)->postJson($this->url('foundation', 'direction'), ['site_id' => self::SITE, 'op' => 'add', 'direction' => ['name' => 'Chủ đề 95']])->assertOk();
+        $this->api($key)->postJson($this->url('foundation', 'direction'), ['site_id' => self::SITE, 'op' => 'add', 'direction' => ['name' => 'Chủ đề 94']])
+            ->assertStatus(422)->assertJsonPath('error.code', 'strategy_topic_limit');
+        self::assertCount(30, $active()['body']['directions']);
+    }
+
+    public function test_first_orientation_confirm_keeps_topics_of_an_existing_strategy(): void
+    {
+        $key = $this->desktopKey($this->manager);
+        $this->api($key)->postJson($this->url('foundation', 'strategy-save'), ['site_id' => self::SITE, 'body' => [
+            'business_profile' => 'Xưởng may', 'goals' => 'GEO',
+            'directions' => [['name' => 'Legacy topic', 'goal' => 'Giữ'], ['name' => 'Sản phẩm', 'goal' => 'Bản cũ']],
+        ]])->assertOk();
+        $legacy = $this->api($key)->postJson($this->url('foundation', 'strategy-activate'), ['site_id' => self::SITE, 'version' => 1])->assertOk()->json('active');
+        $ids = array_column($legacy['body']['directions'], 'id', 'name');
+
+        $this->confirmOrientations($key);
+        $dirs = array_column($this->api($key)->getJson($this->url('foundation', 'strategy', ['site_id' => self::SITE]))->json('active.body.directions'), null, 'name');
+        self::assertCount(3, $dirs, 'Legacy topic + Sản phẩm (same name, kept) + B2B (new)');
+        self::assertSame([$ids['Legacy topic'], 'active'], [$dirs['Legacy topic']['id'], $dirs['Legacy topic']['status']], 'not paused automatically');
+        self::assertSame([$ids['Sản phẩm'], 'Bản cũ'], [$dirs['Sản phẩm']['id'], $dirs['Sản phẩm']['goal']], 'same-name topic keeps its id and content');
+        self::assertSame('initialization', $dirs['B2B']['origin']);
+    }
+
     private function topic(string $name, array $keywordIds, bool $locked = false): int
     {
         $id = (int) DB::connection('omi_seo_ai')->table('seo_topics')->insertGetId(['site_id' => self::SITE, 'name' => $name, 'source' => 'manual', 'status' => 'active', 'created_at' => now(), 'updated_at' => now()]);

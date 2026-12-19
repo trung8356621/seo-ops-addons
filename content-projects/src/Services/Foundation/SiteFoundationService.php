@@ -2258,6 +2258,19 @@ final class SiteFoundationService
         DB::connection(self::C)->transaction(function () use ($siteId, $payload): void {
             $db = DB::connection(self::C);
             $db->table('seo_site_foundations')->insertOrIgnore(['site_id' => $siteId, 'state' => 'not_started', 'created_at' => now(), 'updated_at' => now()]);
+            $row = $db->table('seo_site_foundations')->where('site_id', $siteId)->lockForUpdate()->first();
+            if ($this->strategyRegistryConfirmed($siteId, $row)) {
+                // Confirmed topic registry: a new draft is a proposal of additions. The confirmed registry, lifecycle
+                // state, Keyword Audit gate and the confirmed orientation snapshot stay exactly as they are.
+                $current = $row->orientation_draft ? (json_decode((string) $row->orientation_draft, true) ?: []) : [];
+                $current['proposed_additions'] = $payload;
+                $db->table('seo_site_foundations')->where('site_id', $siteId)->update([
+                    'orientation_draft' => json_encode($current, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES),
+                    'updated_at' => now(),
+                ]);
+
+                return;
+            }
             $db->table('seo_site_foundations')->where('site_id', $siteId)->update([
                 'strategy_init_state' => 'awaiting_confirm',
                 'orientation_draft' => json_encode($payload, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES),
@@ -2266,6 +2279,133 @@ final class SiteFoundationService
         });
 
         return $this->status($siteId);
+    }
+
+    /** Step 1 already confirmed and its Master Strategy active: the topic registry only grows from here. */
+    private function strategyRegistryConfirmed(int $siteId, ?object $row): bool
+    {
+        return $row !== null
+            && trim((string) ($row->strategy_init_state ?? '')) === 'confirmed'
+            && (int) ($row->strategy_confirmed_version ?? 0) > 0
+            && $this->strategies->active($siteId) !== null;
+    }
+
+    /**
+     * Topic preservation: splits orientation directions into those already in the active registry (same dir_ id or
+     * same normalized name; the registry entry is kept unchanged) and genuinely new ones.
+     *
+     * @param  list<array<string, mixed>>  $dirs  normalized orientation directions
+     * @param  list<array<string, mixed>>  $registry  active Master Strategy directions
+     * @return array{new: list<array<string, mixed>>, existing: list<array{id: string, name: string, matched_by: string}>}
+     */
+    private function splitAgainstRegistry(array $dirs, array $registry): array
+    {
+        $byId = [];
+        $byName = [];
+        foreach ($registry as $d) {
+            if (is_array($d) && isset($d['id'])) {
+                $byId[(string) $d['id']] = $d;
+                $byName[MasterStrategyService::nameKey((string) ($d['name'] ?? ''))] = $d;
+            }
+        }
+        $new = [];
+        $existing = [];
+        foreach ($dirs as $d) {
+            $id = is_string($d['id'] ?? null) ? $d['id'] : '';
+            $hit = ($id !== '' ? ($byId[$id] ?? null) : null);
+            $by = 'id';
+            if ($hit === null) {
+                $hit = $byName[MasterStrategyService::nameKey((string) $d['name'])] ?? null;
+                $by = 'name';
+            }
+            if ($hit !== null) {
+                $existing[] = ['id' => (string) $hit['id'], 'name' => (string) $hit['name'], 'matched_by' => $by];
+
+                continue;
+            }
+            $new[] = $d;
+        }
+
+        return ['new' => $new, 'existing' => $existing];
+    }
+
+    /** @return array<string, mixed> Master Strategy direction input from a normalized orientation direction. */
+    private function orientationToDirection(array $d, string $origin): array
+    {
+        return [
+            'name' => $d['name'],
+            'goal' => $d['goal'],
+            'objective' => $d['objective'] ?? '',
+            'audience' => $d['audience'] ?? '',
+            'content_scope' => $d['content_scope'] ?? '',
+            'reason' => $d['reason'] ?? '',
+            'focus' => $d['focus'] ?? '',
+            'limits' => $d['limits'] ?? '',
+            'keywords_hint' => $d['keywords_hint'] ?? [],
+            'content_ideas' => $d['content_ideas'] ?? [],
+            'skill_node_ids' => $d['skill_node_ids'] ?? [],
+            'supports_product' => array_key_exists('supports_product', $d) && is_bool($d['supports_product']) ? $d['supports_product'] : null,
+            'status' => 'active',
+            'origin' => $origin,
+        ];
+    }
+
+    /**
+     * Confirm on an already confirmed registry: adds only new topics in one new active revision. Existing topics keep
+     * id, status, content and created_in; nothing is paused or replaced. The Keyword Audit run, the confirmed version
+     * the audit is pinned to and the lifecycle state are untouched. Confirming nothing new changes nothing.
+     *
+     * @param  list<array<string, mixed>>  $dirs  selected, normalized orientation directions
+     * @return array<string, mixed>
+     */
+    private function confirmAdditions(int $siteId, int $actorId, object $row, array $raw, array $dirs): array
+    {
+        $active = $this->strategies->active($siteId);
+        $split = $this->splitAgainstRegistry($dirs, (array) ($active['body']['directions'] ?? []));
+        foreach ($split['new'] as $d) {
+            if (count($d['content_ideas'] ?? []) < 1) {
+                throw new InvalidArgumentException('ORIENTATION_IDEAS_REQUIRED: Mỗi Direction cần Content Ideas mẫu.');
+            }
+        }
+        $added = [];
+        if ($split['new'] !== []) {
+            $result = $this->strategies->addDirections(
+                $siteId,
+                array_map(fn (array $d): array => $this->orientationToDirection($d, 'generated'), $split['new']),
+                $this->normalizeNodeIdList($raw['skill_node_ids'] ?? null),
+                $actorId,
+                ['source' => 'strategy_orientation_additions', 'actor_id' => $actorId],
+            );
+            $added = $result['added'];
+            $active = $result['strategy'];
+        }
+        $draft = $row->orientation_draft ? (json_decode((string) $row->orientation_draft, true) ?: []) : [];
+        unset($draft['proposed_additions']);
+        if ($added !== []) {
+            $ids = [];
+            foreach ($added as $a) {
+                $ids[MasterStrategyService::nameKey($a['name'])] = $a['id'];
+            }
+            foreach ($split['new'] as $d) {
+                $draft['directions'][] = ['id' => $ids[MasterStrategyService::nameKey($d['name'])] ?? null] + $d;
+            }
+            $draft['additions'] = array_slice(array_merge((array) ($draft['additions'] ?? []), [[
+                'strategy_version' => (int) $active['version'],
+                'ids' => array_column($added, 'id'),
+                'at' => now()->toIso8601String(),
+                'by' => $actorId,
+            ]]), -50);
+        }
+        DB::connection(self::C)->table('seo_site_foundations')->where('site_id', $siteId)->update([
+            'orientation_draft' => json_encode($draft, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES),
+            'updated_at' => now(),
+        ]);
+
+        return $this->status($siteId) + [
+            'strategy' => ['active' => $active],
+            'legacy_run_ref' => null,
+            'topics' => ['added' => $added, 'already_in_registry' => $split['existing'], 'mode' => 'additions'],
+        ];
     }
 
     /**
@@ -2280,6 +2420,10 @@ final class SiteFoundationService
         $this->assertIndustryReady($siteId);
         $row = DB::connection(self::C)->table('seo_site_foundations')->where('site_id', $siteId)->first();
         $raw = $draftOverride ?? ($row && $row->orientation_draft ? (json_decode((string) $row->orientation_draft, true) ?: []) : []);
+        $registryConfirmed = $this->strategyRegistryConfirmed($siteId, $row);
+        if ($registryConfirmed && $draftOverride === null && is_array($raw['proposed_additions'] ?? null)) {
+            $raw = $raw['proposed_additions'];
+        }
         $dirs = array_values(array_filter(
             $this->normalizeOrientationDirections($raw['directions'] ?? []),
             static fn (array $d): bool => ($d['selected'] ?? true) !== false,
@@ -2287,10 +2431,21 @@ final class SiteFoundationService
         if ($dirs === []) {
             throw new InvalidArgumentException('ORIENTATION_EMPTY: Chọn ít nhất một Direction trước khi xác nhận.');
         }
-        foreach ($dirs as $d) {
+        if ($registryConfirmed) {
+            return $this->confirmAdditions($siteId, $actorId, $row, $raw, $dirs);
+        }
+        // First confirmation. Topics already in an active (e.g. pre-two-stage) strategy are kept with their id and
+        // status; only new topics are added. Nothing is paused or re-created.
+        $existingActive = $this->strategies->active($siteId);
+        $registry = array_values(array_filter((array) ($existingActive['body']['directions'] ?? []), static fn ($d): bool => is_array($d) && isset($d['id'])));
+        $split = $this->splitAgainstRegistry($dirs, $registry);
+        foreach ($split['new'] as $d) {
             if (count($d['content_ideas'] ?? []) < 1) {
                 throw new InvalidArgumentException('ORIENTATION_IDEAS_REQUIRED: Mỗi Direction cần Content Ideas mẫu.');
             }
+        }
+        if ($split['new'] !== [] && count($registry) + count($split['new']) > MasterStrategyService::MAX_DIRECTIONS) {
+            throw new InvalidArgumentException('STRATEGY_TOPIC_LIMIT: Master Strategy giữ tối đa '.MasterStrategyService::MAX_DIRECTIONS.' chủ đề; không thêm để tránh cắt bớt chủ đề đã duyệt.');
         }
         $siteContext = [];
         try {
@@ -2322,24 +2477,8 @@ final class SiteFoundationService
             'foundation_summary' => '',
             'core_topics' => [],
             'support_topics' => [],
-            'directions' => array_map(static function (array $d): array {
-                return [
-                    'name' => $d['name'],
-                    'goal' => $d['goal'],
-                    'objective' => $d['objective'] ?? '',
-                    'audience' => $d['audience'] ?? '',
-                    'content_scope' => $d['content_scope'] ?? '',
-                    'reason' => $d['reason'] ?? '',
-                    'focus' => $d['focus'] ?? '',
-                    'limits' => $d['limits'] ?? '',
-                    'keywords_hint' => $d['keywords_hint'] ?? [],
-                    'content_ideas' => $d['content_ideas'] ?? [],
-                    'skill_node_ids' => $d['skill_node_ids'] ?? [],
-                    'supports_product' => array_key_exists('supports_product', $d) && is_bool($d['supports_product']) ? $d['supports_product'] : null,
-                    'status' => 'active',
-                    'origin' => 'initialization',
-                ];
-            }, $dirs),
+            // Existing registry entries first, unchanged (id, status, created_in); then the new topics.
+            'directions' => array_merge($registry, array_map(fn (array $d): array => $this->orientationToDirection($d, 'initialization'), $split['new'])),
             'skill_node_ids' => (static function () use ($raw, $dirs): array {
                 $fromDraft = [];
                 if (is_array($raw['skill_node_ids'] ?? null)) {
