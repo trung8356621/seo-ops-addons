@@ -51,7 +51,7 @@ final class MarketResearchExportService
                 ['name' => 'snapshot.json', 'mime' => 'application/json', 'content' => (string) $snapshot->content],
                 ['name' => 'snapshot.md', 'mime' => 'text/markdown', 'content' => $this->markdown($doc, 'Snapshot v'.(int) $snapshot->version)],
                 ['name' => 'manifest.json', 'mime' => 'application/json', 'content' => $this->json([
-                    'contract' => MarketResearchContract::SNAPSHOT,
+                    'contract' => $doc['contract'] ?? MarketResearchContract::SNAPSHOT,
                     'snapshot_ref' => $snapshot->ref,
                     'version' => (int) $snapshot->version,
                     'content_hash' => $snapshot->content_hash,
@@ -77,6 +77,12 @@ final class MarketResearchExportService
             $files[] = ['name' => '02-report.md', 'mime' => 'text/markdown', 'content' => $this->markdown($content + ['cluster' => ['name' => $session->cluster_name, 'industry_context_key' => $session->industry_context_key, 'site_ids' => json_decode((string) $session->site_ids, true)], 'session_ref' => $session->ref], 'Phiên '.$session->ref.' (đang duyệt)')];
         }
         $files[] = ['name' => '03-sources.json', 'mime' => 'application/json', 'content' => $this->json(['session_ref' => $session->ref, 'sources' => $sources])];
+        // Finding revision history (previous versions, objections, audits): archived, never shown as a transcript.
+        $revisions = DB::connection(self::C)->table('seo_market_research_finding_revisions')->where('session_id', $session->id)->orderBy('id')->get()
+            ->map(static fn ($r): array => ['finding_id' => (int) $r->finding_id, 'finding' => $r->section.'/'.$r->finding_key, 'revision' => (int) $r->revision, 'event' => $r->event, 'changed' => (bool) $r->changed, 'draft_revision' => (int) $r->draft_revision, 'status' => $r->status, 'claim_type' => $r->claim_type, 'confidence' => $r->confidence, 'statement' => $r->statement, 'evidence_refs' => json_decode((string) $r->evidence_refs, true), 'audit' => json_decode((string) $r->audit, true), 'actor_id' => $r->actor_id, 'at' => (string) $r->created_at])->all();
+        if ($revisions !== []) {
+            $files[] = ['name' => '04-finding-revisions.json', 'mime' => 'application/json', 'content' => $this->json(['session_ref' => $session->ref, 'draft_revision' => (int) ($session->draft_revision ?? 0), 'revisions' => $revisions])];
+        }
 
         return ['kind' => 'session', 'folder' => $folder, 'files' => $files];
     }

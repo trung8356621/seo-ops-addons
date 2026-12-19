@@ -20,6 +20,15 @@ final class MarketResearchContract
 
     public const SNAPSHOT = 'market-research.snapshot.v1';
 
+    /** v2 adds: approval (single version, draft_hash), unresolved_gaps, finding_revisions, withdrawn_findings; finding id/revision. */
+    public const SNAPSHOT_V2 = 'market-research.snapshot.v2';
+
+    /** Snapshot contracts consumers may read (v1 snapshots stay readable unchanged). */
+    public const SNAPSHOTS = [self::SNAPSHOT, self::SNAPSHOT_V2];
+
+    /** Claim types that are analytical input downstream. missing_evidence and withdrawn findings never are. */
+    public const ANALYTICAL_CLAIM_TYPES = ['verified_fact', 'inference', 'assumption'];
+
     public const COMPACT = 'market-research.compact.v1';
 
     public const PROBE = 'market-research.capability-probe.v1';
@@ -312,7 +321,9 @@ final class MarketResearchContract
             'verified_fact: may be stated as fact; keep its source refs.',
             'inference: present as an assessment ("có khả năng", "nhận định"), never as fact.',
             'assumption: use only when labelled as an assumption; do not build mandatory targets on it.',
-            'missing_evidence: the topic is unknown; do not estimate numbers for it; you may recommend obtaining the evidence.',
+            'Only verified_fact, inference and assumption findings are analytical input. missing_evidence topics appear only in evidence_gaps: they are not findings; never use them as input or estimate them. You may recommend obtaining the evidence.',
+            'If a recommendation directly depends on an evidence gap, list the gap id (section/key) in depends_on_gaps so the Owner sees it flagged.',
+            'Withdrawn or disproven findings are not part of the research; never reintroduce them.',
             'Findings with site_ids apply to those websites only; findings without site_ids describe the market.',
             'Internal GSC numbers describe the Owner websites, not market size.',
             'If research is stale or not approved (available=false), say so and do not use unapproved research.',

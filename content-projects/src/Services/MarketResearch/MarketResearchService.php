@@ -19,8 +19,13 @@ use Omnichannel\Addons\ContentProjects\Jobs\MarketResearchDriveExportJob;
  *   request-changes ─► awaiting_agent · reject / cancel ─► terminal
  *
  * Nothing is approved implicitly: approval needs status review, full scope, current Industry Context revision and
- * an explicit acknowledgement of every evidence gap. History (sessions, sources, findings, snapshots, decisions)
- * is never deleted or rewritten.
+ * one explicit Owner approval of the exact draft version shown (draft_hash) together with its unresolved-gap
+ * summary. History (sessions, sources, findings, finding revisions, snapshots, decisions) is never deleted.
+ *
+ * Draft findings keep their id for the life of the draft. An accepted selective re-audit (apply-audit) or a
+ * resubmission updates the finding in place (revision + 1) and appends the previous content to
+ * seo_market_research_finding_revisions. Withdrawn findings leave the active report but stay in history.
+ * Approved snapshots are immutable; changing approved research means opening a new draft (openRevision).
  */
 final class MarketResearchService
 {
@@ -37,7 +42,8 @@ final class MarketResearchService
     {
         try {
             return Schema::connection(self::C)->hasTable('seo_market_research_sessions')
-                && Schema::connection(self::C)->hasTable('seo_market_research_snapshots');
+                && Schema::connection(self::C)->hasTable('seo_market_research_snapshots')
+                && Schema::connection(self::C)->hasTable('seo_market_research_finding_revisions');
         } catch (\Throwable) {
             return false;
         }
@@ -72,7 +78,7 @@ final class MarketResearchService
         }
 
         $current = $this->currentSnapshotRow($ownerId, $cluster['industry_context_key']);
-        $previous = $current !== null ? $this->compactContent($current) : null;
+        $previous = $current !== null ? $this->compactContent($current, 'research') : null;
         $collected = $this->collector->collect($ownerId, $cluster, $previous, $options);
         $inputJson = $this->json($collected['input']);
         $ref = 'mr_'.strtolower((string) Str::ulid());
@@ -252,31 +258,13 @@ final class MarketResearchService
                 // A resubmission after request-changes: keep the replaced output's fingerprint in the decision log.
                 $this->decision((int) $row->id, null, 'resubmitted', $actorId, null, null, ['replaced_output_hash' => hash('sha256', (string) $fresh->agent_output), 'attempt' => $attempt]);
             }
-            $this->db()->table('seo_market_research_findings')->where('session_id', $row->id)->delete();
             $this->db()->table('seo_market_research_sources')->where('session_id', $row->id)->where('origin', 'agent')->delete();
             foreach ($normalized['sources'] as $source) {
                 $this->insertSource((int) $row->id, $source);
             }
-            $position = 0;
-            foreach ($normalized['sections'] as $section => $data) {
-                foreach ($data['findings'] as $f) {
-                    $this->db()->table('seo_market_research_findings')->insert([
-                        'session_id' => $row->id,
-                        'section' => $section,
-                        'finding_key' => $f['key'],
-                        'claim_type' => $f['claim_type'],
-                        'evidence_basis' => $f['evidence_basis'] ?? null,
-                        'confidence' => $f['confidence'],
-                        'statement' => $f['statement'],
-                        'evidence_refs' => $this->json($f['evidence_refs']),
-                        'site_ids' => $this->json($f['site_ids']),
-                        'data' => $this->json(array_filter(['data' => $f['data'], 'missing' => $f['missing']], static fn ($v): bool => $v !== null)),
-                        'position' => $position++,
-                        'created_at' => now(),
-                        'updated_at' => now(),
-                    ]);
-                }
-            }
+            // Findings are upserted by (section, key): ids stay stable, changes become revisions, dropped keys are
+            // withdrawn (kept in history), new keys are inserted.
+            $changed = $this->upsertFindings((int) $row->id, $normalized['sections'], $actorId, $hadOutput);
             $stored = $normalized;
             foreach ($stored['sections'] as $s => $d) {
                 $stored['sections'][$s] = ['label' => $d['label'], 'summary' => $d['summary']];
@@ -285,6 +273,7 @@ final class MarketResearchService
             $this->db()->table('seo_market_research_sessions')->where('id', $row->id)->update([
                 'status' => MarketResearchContract::STATUS_REVIEW,
                 'attempt' => $attempt,
+                'draft_revision' => (int) ($fresh->draft_revision ?? 0) + ($hadOutput && $changed > 0 ? 1 : 0),
                 'agent_output' => $this->json($stored),
                 'validation' => $this->json($validation),
                 'lease_token' => null,
@@ -443,13 +432,18 @@ final class MarketResearchService
     // ---------------------------------------------------------------- Owner decisions
 
     /**
-     * Approves the session into an immutable snapshot.
+     * Approves the current draft version into an immutable snapshot. One explicit Owner approval covers the whole
+     * version, including its unresolved evidence gaps (recorded as unresolved_gaps, never silently dropped). There is
+     * no per-gap acknowledgement requirement any more; acknowledge-gaps is still accepted and recorded.
+     *
+     * $draftHash names the draft version the Owner saw (actions.draft_hash). A changed draft is refused (409). Without
+     * it the call is accepted only while market_research.require_draft_hash is off (deployed Desktop compatibility).
      *
      * @param  list<int>  $scope
-     * @param  list<string>  $acknowledgedGaps  gap ids from the review ("section/key" or "capability:x")
+     * @param  list<string>  $acknowledgedGaps  legacy: gap ids the old Desktop sends; recorded, not required
      * @return array<string, mixed>
      */
-    public function approve(string $ref, int $ownerId, array $scope, int $actorId, array $acknowledgedGaps = [], ?string $note = null): array
+    public function approve(string $ref, int $ownerId, array $scope, int $actorId, array $acknowledgedGaps = [], ?string $note = null, ?string $draftHash = null): array
     {
         $this->assertReady();
         $row = $this->session($ref, $ownerId, $scope);
@@ -457,13 +451,8 @@ final class MarketResearchService
         if ($row->status !== MarketResearchContract::STATUS_REVIEW) {
             throw new MarketResearchException('market_research_not_reviewable', 'Chỉ duyệt được phiên ở trạng thái review (hiện tại: '.$row->status.').', 409);
         }
-        $content = $this->sessionContent($row);
-        $gaps = array_map(static fn (array $g): string => $g['id'], $this->gaps($content));
-        $stored = (int) ($row->acknowledged_attempt ?? 0) === (int) $row->attempt ? ($this->decode($row->acknowledged_gaps) ?: []) : [];
-        $ack = array_values(array_intersect(array_unique(array_merge($stored, array_map('strval', $acknowledgedGaps))), $gaps));
-        $unack = array_values(array_diff($gaps, $ack));
-        if ($unack !== []) {
-            throw new MarketResearchException('market_research_gaps_unacknowledged', 'Còn '.count($unack).' khoảng trống bằng chứng chưa được Owner xác nhận. Không duyệt ngầm khi thiếu nghiên cứu.', 422, ['unacknowledged_gaps' => $unack]);
+        if (($draftHash === null || $draftHash === '') && MarketResearchFeature::requireDraftHash()) {
+            throw new MarketResearchException('market_research_draft_hash_required', 'Cần draft_hash của phiên bản đang xem để duyệt. Tải lại phiên.', 422, ['draft_hash' => $this->draftHash($row)]);
         }
         $siteIds = $this->decode($row->site_ids) ?: [];
         $cluster = $this->clusters->cluster((int) $row->owner_user_id, $siteIds, null, (string) $row->industry_context_key);
@@ -472,11 +461,21 @@ final class MarketResearchService
             throw new MarketResearchException('market_research_input_stale', 'Industry Context đã đổi phiên bản sau khi thu thập dữ liệu. Chạy refresh để nghiên cứu trên bản hiện hành.', 409, ['session_revision' => (int) $row->industry_core_revision_id, 'current_revision' => (int) $currentRevision]);
         }
 
-        [$snapshotId, $exportId] = DB::connection(self::C)->transaction(function () use ($row, $content, $actorId, $ack, $note, $siteIds): array {
+        [$snapshotId, $exportId] = DB::connection(self::C)->transaction(function () use ($row, $actorId, $acknowledgedGaps, $note, $siteIds, $draftHash): array {
             $fresh = $this->db()->table('seo_market_research_sessions')->where('id', $row->id)->lockForUpdate()->first();
             if ($fresh === null || $fresh->status !== MarketResearchContract::STATUS_REVIEW) {
                 throw new MarketResearchException('market_research_not_reviewable', 'Phiên đã đổi trạng thái.', 409);
             }
+            $currentHash = $this->draftHash($fresh);
+            if ($draftHash !== null && $draftHash !== '' && ! hash_equals($currentHash, $draftHash)) {
+                throw new MarketResearchException('market_research_draft_changed', 'Bản nháp đã thay đổi sau khi bạn xem (audit lại hoặc agent gửi lại). Tải lại và duyệt phiên bản hiện tại.', 409, ['draft_hash' => $currentHash, 'draft_revision' => (int) ($fresh->draft_revision ?? 0)]);
+            }
+            $content = $this->sessionContent($fresh);
+            $gapList = $this->gaps($content);
+            $gapIds = array_map(static fn (array $g): string => $g['id'], $gapList);
+            $unresolved = self::unresolvedSummary($gapList);
+            $stored = (int) ($fresh->acknowledged_attempt ?? 0) === (int) $fresh->attempt ? ($this->decode($fresh->acknowledged_gaps) ?: []) : [];
+            $legacyAck = array_values(array_intersect(array_unique(array_merge($stored, array_map('strval', $acknowledgedGaps))), $gapIds));
             $owner = (int) $row->owner_user_id;
             $key = (string) $row->industry_context_key;
             $version = (int) $this->db()->table('seo_market_research_snapshots')->where('owner_user_id', $owner)->where('industry_context_key', $key)->max('version') + 1;
@@ -484,7 +483,7 @@ final class MarketResearchService
             $snapshotRef = 'mrs_'.strtolower((string) Str::ulid());
             $approvedAt = now();
             $document = [
-                'contract' => MarketResearchContract::SNAPSHOT,
+                'contract' => MarketResearchContract::SNAPSHOT_V2,
                 'snapshot_ref' => $snapshotRef,
                 'version' => $version,
                 'cluster' => ['owner_user_id' => $owner, 'industry_context_key' => $key, 'name' => $row->cluster_name, 'site_ids' => $siteIds],
@@ -494,16 +493,22 @@ final class MarketResearchService
                 'approved_at' => $approvedAt->toIso8601String(),
                 'approved_by' => $actorId,
                 'approval_note' => $note !== null ? mb_substr($note, 0, 2000) : null,
-                'acknowledged_gaps' => $ack,
+                'approval' => ['mode' => 'single_version', 'draft_hash' => $currentHash, 'draft_revision' => (int) ($fresh->draft_revision ?? 0), 'attempt' => (int) $fresh->attempt],
+                // v1 readers: every gap of the approved version (the Owner approved the version knowing them).
+                'acknowledged_gaps' => $gapIds,
+                'unresolved_gaps' => $unresolved,
                 'summary' => $content['summary'],
                 'sections' => $content['sections'],
                 'sources' => $content['sources'],
                 'claim_counts' => $content['claim_counts'],
+                'finding_revisions' => $content['finding_revisions'],
+                'withdrawn_findings' => array_map(static fn (array $w): array => ['id' => $w['id'], 'section' => $w['section'], 'key' => $w['key'], 'revision' => $w['revision']], $content['withdrawn']),
                 'provenance' => [
                     'session_ref' => $row->ref,
                     'trigger' => $row->trigger,
                     'input_hash' => $row->input_hash,
                     'previous_snapshot_ref' => $previous?->ref,
+                    'derived_from_snapshot_ref' => ($fresh->derived_from_snapshot_id ?? null) !== null ? $this->db()->table('seo_market_research_snapshots')->where('id', $fresh->derived_from_snapshot_id)->value('ref') : null,
                     'agent' => $content['agent'],
                     'capabilities_used' => $content['capabilities_used'],
                     'capabilities_missing' => $content['capabilities_missing'],
@@ -520,7 +525,7 @@ final class MarketResearchService
                 'site_ids' => $this->json($siteIds),
                 'industry_core_revision_id' => $row->industry_core_revision_id,
                 'research_date' => $content['research_date'],
-                'schema_version' => MarketResearchContract::SNAPSHOT,
+                'schema_version' => MarketResearchContract::SNAPSHOT_V2,
                 'content' => $json,
                 'content_hash' => hash('sha256', $json),
                 'approved_by' => $actorId,
@@ -533,12 +538,12 @@ final class MarketResearchService
                 $this->db()->table('seo_market_research_snapshots')->where('id', $previous->id)->whereNull('superseded_at')
                     ->update(['superseded_at' => $approvedAt, 'superseded_by_snapshot_id' => $snapshotId]);
             }
-            $this->decision((int) $row->id, $snapshotId, 'approved', $actorId, $note, $ack, ['version' => $version, 'content_hash' => hash('sha256', $json), 'supersedes' => $previous?->ref]);
+            $this->decision((int) $row->id, $snapshotId, 'approved', $actorId, $note, $gapIds, ['version' => $version, 'content_hash' => hash('sha256', $json), 'supersedes' => $previous?->ref, 'mode' => 'single_version', 'draft_hash' => $currentHash, 'draft_revision' => (int) ($fresh->draft_revision ?? 0), 'unresolved_gaps' => ['count' => $unresolved['count'], 'by_section' => $unresolved['by_section'], 'capabilities' => $unresolved['capabilities']], 'legacy_acknowledged' => $legacyAck, 'hash_supplied' => $draftHash !== null && $draftHash !== '']);
             $this->db()->table('seo_market_research_sessions')->where('id', $row->id)->update([
                 'status' => MarketResearchContract::STATUS_APPROVED,
                 'open_lock' => null,
-                'acknowledged_gaps' => $this->json($ack),
-                'acknowledged_attempt' => (int) $row->attempt,
+                'acknowledged_gaps' => $this->json($gapIds),
+                'acknowledged_attempt' => (int) $fresh->attempt,
                 'decided_by' => $actorId,
                 'decided_at' => $approvedAt,
                 'updated_at' => $approvedAt,
@@ -556,6 +561,39 @@ final class MarketResearchService
         $snap = $this->db()->table('seo_market_research_snapshots')->where('id', $snapshotId)->first();
 
         return ['snapshot' => $this->presentSnapshot($snap, false)] + $this->present($this->sessionById((int) $row->id), $scope);
+    }
+
+    /**
+     * Unresolved-gap summary shown next to the single approval and stored with the snapshot.
+     *
+     * @param  list<array<string, mixed>>  $gaps
+     * @return array{count: int, by_section: array<string, int>, capabilities: list<string>, items: list<array<string, mixed>>}
+     */
+    public static function unresolvedSummary(array $gaps): array
+    {
+        $bySection = [];
+        $caps = [];
+        foreach ($gaps as $g) {
+            if (($g['kind'] ?? '') === 'capability_missing') {
+                $caps[] = (string) $g['capability'];
+            } else {
+                $bySection[(string) $g['section']] = ($bySection[(string) $g['section']] ?? 0) + 1;
+            }
+        }
+
+        return ['count' => count($gaps), 'by_section' => $bySection, 'capabilities' => $caps, 'items' => array_values(array_map(static fn (array $g): array => array_filter([
+            'id' => $g['id'], 'kind' => $g['kind'], 'section' => $g['section'] ?? null, 'key' => $g['key'] ?? null, 'finding_id' => $g['finding_id'] ?? null,
+            'statement' => isset($g['statement']) ? mb_substr((string) $g['statement'], 0, 500) : null, 'what' => $g['what'] ?? null, 'capability' => $g['capability'] ?? null, 'label' => $g['label'] ?? null,
+        ], static fn ($v): bool => $v !== null), $gaps))];
+    }
+
+    /** Fingerprint of the exact draft version the Owner reviews: attempt, draft revision and every finding's revision. */
+    public function draftHash(object $session): string
+    {
+        $parts = $this->db()->table('seo_market_research_findings')->where('session_id', $session->id)->orderBy('id')->get(['id', 'revision', 'status'])
+            ->map(static fn ($f): string => $f->id.':'.(int) $f->revision.':'.$f->status)->all();
+
+        return hash('sha256', (int) $session->attempt.'|'.(int) ($session->draft_revision ?? 0).'|'.implode(',', $parts));
     }
 
     /**
@@ -583,6 +621,541 @@ final class MarketResearchService
     public function cancel(string $ref, int $ownerId, array $scope, int $actorId, ?string $note): array
     {
         return $this->decide($ref, $ownerId, $scope, $actorId, 'cancelled', $note, MarketResearchContract::OPEN_STATUSES, MarketResearchContract::STATUS_CANCELLED);
+    }
+
+    // ---------------------------------------------------------------- draft finding revisions
+
+    /** Allowed shapes of evidence a re-audit may bring in (Quick Audit SERP, trends, Owner context, external, report). */
+    public const AUDIT_EVIDENCE_REF = '/^(SERP|TRD|CTX|EXT|API|RPT)-[A-Za-z0-9_.-]{1,48}$/';
+
+    /** Claim strength, weakest first. Moving right is a promotion and needs the evidence that claim type requires. */
+    public const CLAIM_STRENGTH = ['missing_evidence' => 0, 'assumption' => 1, 'inference' => 2, 'verified_fact' => 3];
+
+    /**
+     * Applies an Owner-accepted selective re-audit to ONE finding of the draft under review. The finding keeps its
+     * id; content changes become revision N+1 and the previous content stays in the revision log together with the
+     * audit (objection, verdict, reasoning, evidence, provider/model). Counts, gaps and colours follow because they
+     * are recomputed from the current rows.
+     *
+     *  - revised   : statement / claim_type / confidence / evidence_refs replaced (evidence rules re-checked)
+     *  - withdrawn : finding leaves the active report and every downstream input; kept in history (not a gap)
+     *  - upheld    : no content change; the audit is recorded in the finding history
+     *  - needs_evidence : not applicable (the finding stays as it is until evidence exists)
+     *
+     * Refused: session not in review (an approved session is never edited: open a new draft with openRevision),
+     * stale expected_revision (409), unknown evidence refs, and promotions the evidence does not support (422).
+     *
+     * @param  array<string, mixed>  $input
+     * @param  list<int>  $scope
+     * @return array<string, mixed>
+     */
+    public function applyAudit(string $ref, int $ownerId, array $scope, int $actorId, array $input): array
+    {
+        $this->assertReady();
+        $verdict = (string) ($input['verdict'] ?? '');
+        if (! in_array($verdict, ['revised', 'withdrawn', 'upheld'], true)) {
+            throw new MarketResearchException('market_research_audit_not_applicable', $verdict === 'needs_evidence'
+                ? 'Kết quả "cần thêm bằng chứng" không thay đổi phát hiện. Bổ sung bằng chứng rồi audit lại.'
+                : 'verdict phải là revised, withdrawn hoặc upheld.', 422);
+        }
+        if (! isset($input['expected_revision']) || ! is_numeric($input['expected_revision'])) {
+            throw new MarketResearchException('market_research_expected_revision_required', 'Cần expected_revision (revision của phát hiện khi audit).', 422);
+        }
+        $expected = (int) $input['expected_revision'];
+        $audit = $this->auditRecord($input);
+
+        $id = DB::connection(self::C)->transaction(function () use ($ref, $ownerId, $scope, $actorId, $input, $verdict, $expected, $audit): int {
+            $row = $this->sessionForUpdate($ref, $ownerId, $scope);
+            $this->assertFullScope($row, $scope);
+            if ($row->status !== MarketResearchContract::STATUS_REVIEW) {
+                throw new MarketResearchException('market_research_not_reviewable', $row->status === MarketResearchContract::STATUS_APPROVED
+                    ? 'Phiên đã được duyệt: snapshot không bao giờ bị sửa. Mở bản nháp mới từ snapshot (revise) để audit lại.'
+                    : 'Chỉ áp dụng audit cho bản nháp đang chờ duyệt (hiện tại: '.$row->status.').', 409);
+            }
+            $finding = $this->findingForUpdate((int) $row->id, $input);
+            if ((int) $finding->revision !== $expected) {
+                throw new MarketResearchException('market_research_finding_stale', 'Phát hiện đã đổi sau lần audit này (revision '.(int) $finding->revision.'). Audit lại trên nội dung hiện tại.', 409, ['finding_id' => (int) $finding->id, 'revision' => (int) $finding->revision]);
+            }
+            if ($finding->status !== 'active') {
+                throw new MarketResearchException('market_research_finding_withdrawn', 'Phát hiện đã bị rút khỏi báo cáo.', 409, ['finding_id' => (int) $finding->id]);
+            }
+            $draft = (int) ($row->draft_revision ?? 0);
+            if ($verdict === 'upheld') {
+                $this->appendRevision($finding, 'reaudit_upheld', false, $draft, $actorId, $audit);
+                $this->decision((int) $row->id, null, 'audit_upheld', $actorId, null, null, ['finding_id' => (int) $finding->id, 'finding' => $finding->section.'/'.$finding->finding_key, 'revision' => (int) $finding->revision, 'audit_ref' => $audit['audit_ref'] ?? null]);
+
+                return (int) $row->id;
+            }
+            $update = ['updated_by' => $actorId, 'updated_at' => now()];
+            if ($verdict === 'withdrawn') {
+                $update += ['status' => 'withdrawn', 'withdrawn_at' => now(), 'last_event' => 'reaudit_withdrawn'];
+                $event = 'reaudit_withdrawn';
+            } else {
+                $update += $this->revisedContent($row, $finding, (array) ($input['revised'] ?? []), $input) + ['last_event' => 'reaudit_revised'];
+                $event = 'reaudit_revised';
+            }
+            $update['revision'] = (int) $finding->revision + 1;
+            $this->db()->table('seo_market_research_findings')->where('id', $finding->id)->update($update);
+            $this->db()->table('seo_market_research_sessions')->where('id', $row->id)->update(['draft_revision' => $draft + 1, 'updated_at' => now()]);
+            $after = $this->db()->table('seo_market_research_findings')->where('id', $finding->id)->first();
+            $this->appendRevision($after, $event, true, $draft + 1, $actorId, $audit);
+            $this->decision((int) $row->id, null, $event === 'reaudit_withdrawn' ? 'finding_withdrawn' : 'finding_revised', $actorId, null, null, [
+                'finding_id' => (int) $finding->id, 'finding' => $finding->section.'/'.$finding->finding_key,
+                'from' => ['revision' => (int) $finding->revision, 'claim_type' => $finding->claim_type, 'confidence' => $finding->confidence],
+                'to' => ['revision' => (int) $after->revision, 'claim_type' => $after->claim_type, 'confidence' => $after->confidence, 'status' => $after->status],
+                'draft_revision' => $draft + 1, 'audit_ref' => $audit['audit_ref'] ?? null,
+            ]);
+
+            return (int) $row->id;
+        });
+        $session = $this->sessionById($id);
+        $finding = $this->db()->table('seo_market_research_findings')->where('session_id', $id)->where('id', (int) ($input['finding_id'] ?? 0))->first()
+            ?? $this->findingByKey($id, (string) ($input['finding'] ?? ''));
+
+        return ['applied' => ['verdict' => $verdict, 'finding_id' => $finding !== null ? (int) $finding->id : null, 'revision' => $finding !== null ? (int) $finding->revision : null, 'status' => $finding?->status]] + $this->present($session, $scope);
+    }
+
+    /**
+     * Revision history of one draft finding (oldest first). Read-only; shown collapsed in Desktop.
+     *
+     * @param  list<int>  $scope
+     * @return array<string, mixed>
+     */
+    public function findingHistory(string $ref, int $ownerId, array $scope, int $findingId): array
+    {
+        $this->assertReady();
+        $row = $this->session($ref, $ownerId, $scope);
+        $finding = $this->db()->table('seo_market_research_findings')->where('session_id', $row->id)->where('id', $findingId)->first();
+        if ($finding === null) {
+            throw new MarketResearchException('market_research_finding_not_found', 'Không tìm thấy phát hiện trong phiên.', 404);
+        }
+
+        return [
+            'session_ref' => $row->ref,
+            'finding' => ['id' => (int) $finding->id, 'section' => $finding->section, 'key' => $finding->finding_key, 'revision' => (int) $finding->revision, 'status' => $finding->status],
+            'revisions' => $this->db()->table('seo_market_research_finding_revisions')->where('finding_id', $finding->id)->orderBy('id')->get()
+                ->map(fn ($r): array => [
+                    'revision' => (int) $r->revision,
+                    'event' => $r->event,
+                    'changed' => (bool) $r->changed,
+                    'draft_revision' => (int) $r->draft_revision,
+                    'status' => $r->status,
+                    'claim_type' => $r->claim_type,
+                    'evidence_basis' => $r->evidence_basis,
+                    'confidence' => $r->confidence,
+                    'statement' => $r->statement,
+                    'evidence_refs' => $this->decode($r->evidence_refs) ?: [],
+                    'audit' => $this->decode($r->audit),
+                    'actor_id' => $r->actor_id !== null ? (int) $r->actor_id : null,
+                    'at' => (string) $r->created_at,
+                ])->all(),
+        ];
+    }
+
+    /**
+     * Opens a new draft from the current approved snapshot of a cluster without touching the snapshot or its
+     * session. Findings, sources and the original input are copied; the copy is in review immediately so the Owner
+     * can re-audit findings and approve it as the next version. Refused while another session is open.
+     *
+     * @param  list<int>  $scope
+     * @return array<string, mixed>
+     */
+    public function openRevision(string $snapshotRef, int $ownerId, array $scope, int $actorId, ?string $note = null): array
+    {
+        $this->assertReady();
+        $snap = $this->db()->table('seo_market_research_snapshots')->where('ref', $snapshotRef)->first();
+        if ($snap === null || ($ownerId > 0 && (int) $snap->owner_user_id !== $ownerId) || ! $this->inScope($snap, $scope)) {
+            throw new MarketResearchException('market_research_snapshot_not_found', 'Không tìm thấy snapshot trong phạm vi của bạn.', 404);
+        }
+        if ($snap->superseded_at !== null) {
+            throw new MarketResearchException('market_research_snapshot_superseded', 'Chỉ mở bản nháp mới từ snapshot hiện hành.', 409);
+        }
+        $source = $this->sessionById((int) $snap->session_id);
+        $this->assertFullScope($source, $scope);
+        $owner = (int) $snap->owner_user_id;
+        $key = (string) $snap->industry_context_key;
+        if (($open = $this->openSessionRow($owner, $key)) !== null) {
+            throw new MarketResearchException('market_research_session_open', 'Cụm đang có phiên nghiên cứu mở ('.$open->ref.'). Hoàn tất hoặc hủy phiên đó trước.', 409, ['session_ref' => $open->ref]);
+        }
+        $ref = 'mr_'.strtolower((string) Str::ulid());
+        $doc = $this->decode($snap->content) ?: [];
+        try {
+            $id = DB::connection(self::C)->transaction(function () use ($snap, $source, $owner, $key, $ref, $actorId, $note, $doc): int {
+                $id = (int) $this->db()->table('seo_market_research_sessions')->insertGetId([
+                    'ref' => $ref,
+                    'owner_user_id' => $owner,
+                    'industry_context_key' => $key,
+                    'open_lock' => self::openLock($owner, $key),
+                    'cluster_name' => $source->cluster_name,
+                    'site_ids' => $snap->site_ids,
+                    'status' => MarketResearchContract::STATUS_REVIEW,
+                    'trigger' => 'revision',
+                    'parent_snapshot_id' => $snap->id,
+                    'derived_from_snapshot_id' => $snap->id,
+                    'attempt' => 1,
+                    'draft_revision' => 0,
+                    'research_language' => $source->research_language,
+                    'research_market' => $source->research_market,
+                    'input_snapshot' => $source->input_snapshot,
+                    'input_hash' => $source->input_hash,
+                    'industry_core_revision_id' => $snap->industry_core_revision_id,
+                    'capabilities' => $source->capabilities,
+                    'agent_output' => $source->agent_output,
+                    'validation' => $source->validation,
+                    'requested_by' => $actorId,
+                    'collected_at' => $source->collected_at,
+                    'submitted_at' => now(),
+                    'review_note' => $note !== null ? mb_substr($note, 0, 2000) : null,
+                    'created_at' => now(),
+                    'updated_at' => now(),
+                ]);
+                foreach ($this->db()->table('seo_market_research_sources')->where('session_id', $source->id)->orderBy('id')->get() as $src) {
+                    $copy = (array) $src;
+                    unset($copy['id']);
+                    $this->db()->table('seo_market_research_sources')->insert(['session_id' => $id, 'created_at' => now(), 'updated_at' => now()] + $copy);
+                }
+                // Findings come from the approved document (what the Owner approved), not from mutable rows.
+                $position = 0;
+                foreach ((array) ($doc['sections'] ?? []) as $section => $data) {
+                    foreach ((array) ($data['findings'] ?? []) as $f) {
+                        $fid = (int) $this->db()->table('seo_market_research_findings')->insertGetId([
+                            'session_id' => $id,
+                            'section' => $section,
+                            'finding_key' => (string) $f['key'],
+                            'claim_type' => (string) $f['claim_type'],
+                            'evidence_basis' => $f['evidence_basis'] ?? null,
+                            'confidence' => $f['confidence'] ?? null,
+                            'statement' => (string) $f['statement'],
+                            'evidence_refs' => $this->json($f['evidence_refs'] ?? []),
+                            'site_ids' => $this->json($f['site_ids'] ?? []),
+                            'data' => $this->json(array_filter(['data' => $f['data'] ?? null, 'missing' => $f['missing'] ?? null, 'derived_from' => ['snapshot_ref' => $snap->ref, 'finding_id' => $f['id'] ?? null, 'revision' => $f['revision'] ?? null]], static fn ($v): bool => $v !== null)),
+                            'position' => $position++,
+                            'revision' => 1,
+                            'status' => 'active',
+                            'last_event' => 'derived',
+                            'updated_by' => $actorId,
+                            'created_at' => now(),
+                            'updated_at' => now(),
+                        ]);
+                        $this->appendRevision($this->db()->table('seo_market_research_findings')->where('id', $fid)->first(), 'derived', true, 0, $actorId, null);
+                    }
+                }
+                $this->decision($id, null, 'revision_opened', $actorId, $note, null, ['from_snapshot' => $snap->ref, 'version' => (int) $snap->version]);
+
+                return $id;
+            });
+        } catch (\Illuminate\Database\QueryException $e) {
+            $open = $this->openSessionRow($owner, $key);
+            if ($open === null) {
+                throw $e;
+            }
+            throw new MarketResearchException('market_research_session_open', 'Cụm đang có phiên nghiên cứu mở ('.$open->ref.').', 409, ['session_ref' => $open->ref]);
+        }
+        Log::info('market_research.revision.opened', ['ref' => $ref, 'from' => $snap->ref]);
+
+        return $this->present($this->sessionById($id), $scope);
+    }
+
+    /**
+     * Upserts the normalized agent findings of a (re)submission. Returns how many findings changed.
+     *
+     * @param  array<string, array<string, mixed>>  $sections
+     */
+    private function upsertFindings(int $sessionId, array $sections, int $actorId, bool $resubmission): int
+    {
+        $existing = [];
+        foreach ($this->db()->table('seo_market_research_findings')->where('session_id', $sessionId)->lockForUpdate()->get() as $f) {
+            $existing[$f->section.'/'.$f->finding_key] = $f;
+        }
+        $draft = (int) ($this->db()->table('seo_market_research_sessions')->where('id', $sessionId)->value('draft_revision') ?? 0);
+        $changed = 0;
+        $seen = [];
+        $position = 0;
+        foreach ($sections as $section => $data) {
+            foreach ($data['findings'] as $f) {
+                $k = $section.'/'.$f['key'];
+                $seen[$k] = true;
+                $content = [
+                    'claim_type' => $f['claim_type'],
+                    'evidence_basis' => $f['evidence_basis'] ?? null,
+                    'confidence' => $f['confidence'],
+                    'statement' => $f['statement'],
+                    'evidence_refs' => $this->json($f['evidence_refs']),
+                    'site_ids' => $this->json($f['site_ids']),
+                    'data' => $this->json(array_filter(['data' => $f['data'], 'missing' => $f['missing']], static fn ($v): bool => $v !== null)),
+                ];
+                $old = $existing[$k] ?? null;
+                if ($old === null) {
+                    $id = (int) $this->db()->table('seo_market_research_findings')->insertGetId(['session_id' => $sessionId, 'section' => $section, 'finding_key' => $f['key'], 'position' => $position++, 'revision' => 1, 'status' => 'active', 'last_event' => 'created', 'updated_by' => $actorId, 'created_at' => now(), 'updated_at' => now()] + $content);
+                    $this->appendRevision($this->db()->table('seo_market_research_findings')->where('id', $id)->first(), 'created', true, $draft + ($resubmission ? 1 : 0), $actorId, null);
+                    $changed++;
+
+                    continue;
+                }
+                $same = $old->status === 'active';
+                foreach ($content as $col => $val) {
+                    $same = $same && (string) ($old->{$col} ?? '') === (string) ($val ?? '');
+                }
+                if ($same) {
+                    $this->db()->table('seo_market_research_findings')->where('id', $old->id)->update(['position' => $position++]);
+
+                    continue;
+                }
+                $this->db()->table('seo_market_research_findings')->where('id', $old->id)->update($content + ['position' => $position++, 'revision' => (int) $old->revision + 1, 'status' => 'active', 'withdrawn_at' => null, 'last_event' => 'agent_resubmit', 'updated_by' => $actorId, 'updated_at' => now()]);
+                $this->appendRevision($this->db()->table('seo_market_research_findings')->where('id', $old->id)->first(), 'agent_resubmit', true, $draft + 1, $actorId, null);
+                $changed++;
+            }
+        }
+        foreach ($existing as $k => $old) {
+            if (isset($seen[$k]) || $old->status !== 'active') {
+                continue;
+            }
+            $this->db()->table('seo_market_research_findings')->where('id', $old->id)->update(['status' => 'withdrawn', 'withdrawn_at' => now(), 'revision' => (int) $old->revision + 1, 'last_event' => 'agent_dropped', 'updated_by' => $actorId, 'updated_at' => now()]);
+            $this->appendRevision($this->db()->table('seo_market_research_findings')->where('id', $old->id)->first(), 'agent_dropped', true, $draft + 1, $actorId, null);
+            $changed++;
+        }
+
+        return $changed;
+    }
+
+    /** @param array<string, mixed>|null $audit */
+    private function appendRevision(object $finding, string $event, bool $changed, int $draftRevision, ?int $actorId, ?array $audit): void
+    {
+        $this->db()->table('seo_market_research_finding_revisions')->insert([
+            'finding_id' => $finding->id,
+            'session_id' => $finding->session_id,
+            'revision' => (int) $finding->revision,
+            'event' => $event,
+            'changed' => $changed,
+            'draft_revision' => $draftRevision,
+            'section' => $finding->section,
+            'finding_key' => $finding->finding_key,
+            'status' => $finding->status ?? 'active',
+            'claim_type' => $finding->claim_type,
+            'evidence_basis' => $finding->evidence_basis,
+            'confidence' => $finding->confidence,
+            'statement' => $finding->statement,
+            'evidence_refs' => $finding->evidence_refs,
+            'site_ids' => $finding->site_ids,
+            'data' => $finding->data,
+            'audit' => $audit !== null ? $this->json($audit) : null,
+            'actor_id' => $actorId,
+            'created_at' => now(),
+        ]);
+    }
+
+    /** @param array<string, mixed> $input */
+    private function findingForUpdate(int $sessionId, array $input): object
+    {
+        $q = $this->db()->table('seo_market_research_findings')->where('session_id', $sessionId);
+        if (isset($input['finding_id']) && is_numeric($input['finding_id'])) {
+            $q->where('id', (int) $input['finding_id']);
+        } else {
+            [$section, $key] = array_pad(explode('/', (string) ($input['finding'] ?? ''), 2), 2, '');
+            $q->where('section', $section)->where('finding_key', $key);
+        }
+        $row = $q->lockForUpdate()->first();
+        if ($row === null) {
+            throw new MarketResearchException('market_research_finding_not_found', 'Không tìm thấy phát hiện trong bản nháp.', 404);
+        }
+
+        return $row;
+    }
+
+    private function findingByKey(int $sessionId, string $finding): ?object
+    {
+        [$section, $key] = array_pad(explode('/', $finding, 2), 2, '');
+
+        return $this->db()->table('seo_market_research_findings')->where('session_id', $sessionId)->where('section', $section)->where('finding_key', $key)->first();
+    }
+
+    /**
+     * The audit that caused a revision, as stored in history (bounded, no secrets).
+     *
+     * @param  array<string, mixed>  $input
+     * @return array<string, mixed>
+     */
+    private function auditRecord(array $input): array
+    {
+        $clip = static fn (mixed $v, int $n): ?string => is_scalar($v) && trim((string) $v) !== '' ? mb_substr(trim((string) $v), 0, $n) : null;
+        $record = array_filter([
+            'audit_ref' => $clip($input['audit_ref'] ?? null, 64),
+            'verdict' => $clip($input['verdict'] ?? null, 24),
+            'objection' => $clip($input['objection'] ?? null, 4000),
+            'reasoning' => $clip($input['reasoning'] ?? null, 4000),
+            'provider' => $clip($input['provider'] ?? null, 64),
+            'model' => $clip($input['model'] ?? null, 120),
+            'audited_at' => $clip($input['audited_at'] ?? null, 40),
+            'untraced_numbers' => array_slice(array_values(array_map('strval', array_filter((array) ($input['untraced_numbers'] ?? []), 'is_scalar'))), 0, 30) ?: null,
+            'evidence' => array_slice(array_values(array_map(static fn ($e): array => array_filter([
+                'ref' => is_array($e) ? mb_substr((string) ($e['ref'] ?? ''), 0, 64) : null,
+                'title' => is_array($e) && isset($e['title']) ? mb_substr((string) $e['title'], 0, 300) : null,
+                'url' => is_array($e) && isset($e['url']) ? mb_substr((string) $e['url'], 0, 2048) : null,
+                'date' => is_array($e) && isset($e['retrieved_at']) ? mb_substr((string) $e['retrieved_at'], 0, 40) : (is_array($e) && isset($e['date']) ? mb_substr((string) $e['date'], 0, 40) : null),
+            ], static fn ($v): bool => $v !== null && $v !== ''), array_filter((array) ($input['evidence'] ?? []), 'is_array'))), 0, 30) ?: null,
+        ], static fn ($v): bool => $v !== null);
+        $text = json_encode($record, JSON_UNESCAPED_UNICODE) ?: '';
+        foreach (MarketResearchOutputValidator::SECRET_PATTERNS as $pattern) {
+            if (preg_match($pattern, $text) === 1) {
+                throw new MarketResearchException('market_research_secret_detected', 'Nội dung audit chứa thứ giống thông tin đăng nhập. Xóa rồi gửi lại.', 422);
+            }
+        }
+
+        return $record;
+    }
+
+    /**
+     * Validates a revised finding against the evidence discipline of the agent contract and imports new evidence
+     * items as session sources (origin review). Returns the finding columns to write.
+     *
+     * @param  array<string, mixed>  $revised
+     * @param  array<string, mixed>  $input
+     * @return array<string, mixed>
+     */
+    private function revisedContent(object $session, object $finding, array $revised, array $input): array
+    {
+        $claim = (string) ($revised['claim_type'] ?? $finding->claim_type);
+        $statement = trim((string) ($revised['statement'] ?? ''));
+        $confidence = $revised['confidence'] ?? $finding->confidence;
+        if (! array_key_exists($claim, MarketResearchContract::CLAIM_TYPES)) {
+            throw new MarketResearchException('market_research_audit_invalid', 'claim_type không hợp lệ.', 422);
+        }
+        if ($statement === '') {
+            throw new MarketResearchException('market_research_audit_invalid', 'revised.statement là bắt buộc.', 422);
+        }
+        if ($confidence !== null && ! in_array($confidence, MarketResearchContract::CONFIDENCE, true)) {
+            throw new MarketResearchException('market_research_audit_invalid', 'confidence phải là high|medium|low.', 422);
+        }
+        $refs = array_values(array_unique(array_filter(array_map(static fn ($r): string => trim((string) $r), (array) ($revised['evidence_refs'] ?? $input['evidence_refs'] ?? [])), static fn (string $r): bool => $r !== '')));
+        $siteIds = $this->decode($finding->site_ids) ?: [];
+
+        // Known sources of the session plus the evidence items the audit brings in.
+        $sources = [];
+        foreach ($this->sourceRows((int) $session->id, ['agent', 'import', 'system', 'review']) as $s) {
+            $sources[$s['ref']] = $s;
+        }
+        $incoming = [];
+        foreach ((array) ($input['evidence'] ?? []) as $e) {
+            if (! is_array($e) || ! isset($e['ref'])) {
+                continue;
+            }
+            $r = (string) $e['ref'];
+            if (isset($sources[$r]) || ! in_array($r, $refs, true)) {
+                continue;
+            }
+            if (preg_match(self::AUDIT_EVIDENCE_REF, $r) !== 1) {
+                throw new MarketResearchException('market_research_evidence_invalid', 'Ref bằng chứng '.$r.' không hợp lệ.', 422);
+            }
+            $incoming[$r] = $this->reviewSource($e);
+        }
+        $active = [];
+        foreach ($this->db()->table('seo_market_research_findings')->where('session_id', $session->id)->where('status', 'active')->get(['section', 'finding_key']) as $f) {
+            $active[$f->section.'/'.$f->finding_key] = true;
+        }
+        $sourceRefs = [];
+        foreach ($refs as $r) {
+            if (str_contains($r, '/')) {
+                if (! isset($active[$r]) || $r === $finding->section.'/'.$finding->finding_key) {
+                    throw new MarketResearchException('market_research_evidence_invalid', 'Tham chiếu phát hiện '.$r.' không có trong báo cáo hiện hành.', 422);
+                }
+
+                continue;
+            }
+            if (! isset($sources[$r]) && ! isset($incoming[$r])) {
+                throw new MarketResearchException('market_research_evidence_invalid', 'Ref bằng chứng '.$r.' không có trong phiên và không kèm dữ liệu nguồn.', 422);
+            }
+            $sourceRefs[] = $r;
+        }
+        $all = $sources + $incoming;
+        $internal = array_values(array_filter($sourceRefs, static fn (string $r): bool => in_array($all[$r]['source_type'] ?? '', MarketResearchContract::INTERNAL_SOURCE_TYPES, true)));
+        $external = array_values(array_diff($sourceRefs, $internal));
+        $basis = $sourceRefs === [] ? ($refs !== [] ? 'findings' : 'none') : ($internal === [] ? 'external' : ($external === [] ? 'internal' : 'mixed'));
+        $promotion = self::CLAIM_STRENGTH[$claim] > (self::CLAIM_STRENGTH[$finding->claim_type] ?? 0);
+
+        if ($claim === 'verified_fact') {
+            $verifiable = array_values(array_filter($sourceRefs, static fn (string $r): bool => ($all[$r]['verifiable'] ?? false) === true));
+            if ($verifiable === []) {
+                throw new MarketResearchException('market_research_evidence_insufficient', 'verified_fact cần ít nhất một nguồn có URL và ngày truy xuất (báo cáo Owner dán và tham chiếu phát hiện khác không đủ). Phát hiện giữ nguyên.', 422, ['finding' => $finding->section.'/'.$finding->finding_key]);
+            }
+            if ($siteIds === [] && array_filter($verifiable, static fn (string $r): bool => ! in_array($all[$r]['source_type'] ?? '', MarketResearchContract::INTERNAL_SOURCE_TYPES, true)) === []) {
+                throw new MarketResearchException('market_research_evidence_insufficient', 'Phát hiện cấp thị trường cần nguồn bên ngoài; dữ liệu GSC/website chỉ xác minh các website của bạn. Phát hiện giữ nguyên.', 422, ['finding' => $finding->section.'/'.$finding->finding_key]);
+            }
+            if (array_filter((array) ($input['untraced_numbers'] ?? []), 'is_scalar') !== []) {
+                throw new MarketResearchException('market_research_evidence_insufficient', 'Kết luận có số liệu không truy được về nguồn; không thể nâng thành dữ kiện. Phát hiện giữ nguyên.', 422, ['untraced_numbers' => array_values((array) $input['untraced_numbers'])]);
+            }
+        }
+        if ($claim === 'inference' && $refs === []) {
+            throw new MarketResearchException('market_research_evidence_insufficient', 'inference cần trích nguồn hoặc phát hiện làm cơ sở.', 422);
+        }
+        if ($promotion && $claim !== 'assumption' && $sourceRefs !== [] && array_filter($sourceRefs, static fn (string $r): bool => ! isset($all[$r]) || ! str_starts_with($r, 'RPT-')) === []) {
+            throw new MarketResearchException('market_research_evidence_insufficient', 'Chỉ có báo cáo Owner dán (chưa xác minh): không đủ để nâng mức bằng chứng. Phát hiện giữ nguyên.', 422);
+        }
+        $extra = $this->decode($finding->data) ?: [];
+        if ($claim === 'missing_evidence') {
+            $what = trim((string) ($revised['missing_what'] ?? ($extra['missing']['what'] ?? '')));
+            $extra['missing'] = ['what' => $what !== '' ? mb_substr($what, 0, 500) : mb_substr($statement, 0, 500)] + (array) ($extra['missing'] ?? []);
+        } else {
+            unset($extra['missing']);
+        }
+        foreach ($incoming as $r => $src) {
+            $this->insertSource((int) $session->id, $src);
+        }
+
+        return [
+            'claim_type' => $claim,
+            'statement' => mb_substr($statement, 0, 2000),
+            'confidence' => $confidence,
+            'evidence_refs' => $this->json($refs),
+            'evidence_basis' => $basis,
+            'data' => $this->json($extra),
+        ];
+    }
+
+    /**
+     * A re-audit evidence item turned into a session source (origin review). Report text pasted by the Owner (RPT-)
+     * is stored unverified: no URL/date, so it can never back a verified fact.
+     *
+     * @param  array<string, mixed>  $e
+     * @return array<string, mixed>
+     */
+    private function reviewSource(array $e): array
+    {
+        $ref = (string) $e['ref'];
+        $url = isset($e['url']) && is_string($e['url']) && preg_match('#^https?://#i', $e['url']) === 1 && filter_var($e['url'], FILTER_VALIDATE_URL) !== false ? $e['url'] : null;
+        $type = match (true) {
+            str_starts_with($ref, 'SERP-') => 'serp',
+            str_starts_with($ref, 'TRD-'), str_starts_with($ref, 'API-') => 'tool',
+            str_starts_with($ref, 'EXT-') => 'web',
+            default => 'manual',
+        };
+        $retrieved = null;
+        $rawDate = $e['retrieved_at'] ?? $e['date'] ?? null;
+        if (! str_starts_with($ref, 'RPT-') && is_string($rawDate) && trim($rawDate) !== '') {
+            try {
+                $at = \Illuminate\Support\Carbon::parse($rawDate);
+                $retrieved = $at->greaterThan(now()->addDay()) ? null : $at->toIso8601String();
+            } catch (\Throwable) {
+                $retrieved = null;
+            }
+        }
+        if (str_starts_with($ref, 'RPT-')) {
+            $url = null;
+        }
+
+        return [
+            'ref' => $ref,
+            'origin' => 'review',
+            'source_type' => $type,
+            'tool' => isset($e['tool']) ? (string) $e['tool'] : ($type === 'serp' ? 'serpapi' : null),
+            'capability' => $type === 'serp' ? 'serp_snapshot' : ($type === 'tool' && str_starts_with($ref, 'TRD-') ? 'trend_tool' : null),
+            'url' => $url,
+            'title' => isset($e['title']) ? (string) $e['title'] : null,
+            'publisher' => isset($e['publisher']) ? (string) $e['publisher'] : null,
+            'retrieved_at' => $retrieved,
+            'excerpt' => isset($e['excerpt']) ? mb_substr((string) $e['excerpt'], 0, MarketResearchContract::LIMITS['excerpt_chars']) : null,
+            // Same rule as session sources: dated and locatable. Never true for a pasted report.
+            'verifiable' => $retrieved !== null && $url !== null,
+        ];
     }
 
     // ---------------------------------------------------------------- reads
@@ -692,17 +1265,36 @@ final class MarketResearchService
     }
 
     /**
-     * Compact, consumer-facing view of a snapshot (Website Direction, Master Strategy, Planning).
+     * Compact, consumer-facing view of a snapshot.
+     *
+     * consumer 'analysis' (default: Website Direction, Master Strategy, Planning): only verified facts, inferences and
+     * assumptions are analytical input, each with its claim type and usage rule. missing_evidence findings are NOT
+     * input: they are listed separately under evidence_gaps (ids, so a decision that depends on one can be flagged).
+     * Withdrawn findings never reach a snapshot. The 15-per-section cap applies after filtering.
+     * consumer 'research' (the next research session): every finding, gaps included, so the agent can close them.
      *
      * @return array<string, mixed>
      */
-    public function compactContent(object $snapshot): array
+    public function compactContent(object $snapshot, string $consumer = 'analysis'): array
     {
         $doc = $this->decode($snapshot->content) ?: [];
+        $analysis = $consumer !== 'research';
+        $order = array_keys(MarketResearchContract::CLAIM_TYPES);
         $sections = [];
+        $gapItems = [];
+        $bySection = [];
         foreach ((array) ($doc['sections'] ?? []) as $section => $data) {
             $findings = (array) ($data['findings'] ?? []);
-            usort($findings, static fn (array $a, array $b): int => array_search($a['claim_type'] ?? '', array_keys(MarketResearchContract::CLAIM_TYPES), true) <=> array_search($b['claim_type'] ?? '', array_keys(MarketResearchContract::CLAIM_TYPES), true));
+            if ($analysis) {
+                foreach ($findings as $f) {
+                    if (($f['claim_type'] ?? null) === 'missing_evidence') {
+                        $gapItems[] = array_filter(['id' => $section.'/'.($f['key'] ?? ''), 'section' => $section, 'key' => $f['key'] ?? null, 'statement' => isset($f['statement']) ? mb_substr((string) $f['statement'], 0, 300) : null, 'what' => $f['missing']['what'] ?? null, 'capability' => $f['missing']['capability'] ?? null], static fn ($v): bool => $v !== null);
+                        $bySection[$section] = ($bySection[$section] ?? 0) + 1;
+                    }
+                }
+                $findings = array_values(array_filter($findings, static fn (array $f): bool => in_array($f['claim_type'] ?? null, MarketResearchContract::ANALYTICAL_CLAIM_TYPES, true) && ($f['status'] ?? 'active') === 'active'));
+            }
+            usort($findings, static fn (array $a, array $b): int => array_search($a['claim_type'] ?? '', $order, true) <=> array_search($b['claim_type'] ?? '', $order, true));
             $sections[$section] = [
                 'label' => $data['label'] ?? (MarketResearchContract::SECTIONS[$section] ?? $section),
                 'summary' => $data['summary'] ?? null,
@@ -714,15 +1306,20 @@ final class MarketResearchService
                     'evidence_basis' => $f['evidence_basis'] ?? null,
                     'site_ids' => ($f['site_ids'] ?? []) ?: null,
                     'evidence_refs' => ($f['evidence_refs'] ?? []) ?: null,
+                    'missing' => ($f['claim_type'] ?? null) === 'missing_evidence' ? ($f['missing'] ?? null) : null,
                 ], static fn ($v): bool => $v !== null), array_slice($findings, 0, 15)),
                 'finding_count' => count($findings),
             ];
         }
+        $capabilities = array_values((array) ($doc['unresolved_gaps']['capabilities'] ?? array_map(static fn (string $id): string => substr($id, 11), array_values(array_filter((array) ($doc['acknowledged_gaps'] ?? []), static fn ($id): bool => is_string($id) && str_starts_with($id, 'capability:'))))));
+        $counts = $doc['claim_counts'] ?? null;
 
-        return [
+        $out = [
             'contract' => MarketResearchContract::COMPACT,
+            'consumer' => $analysis ? 'analysis' : 'research',
             'snapshot_ref' => $snapshot->ref,
             'version' => (int) $snapshot->version,
+            'snapshot_contract' => $doc['contract'] ?? $snapshot->schema_version ?? null,
             'industry_context_key' => $snapshot->industry_context_key,
             'site_ids' => $this->decode($snapshot->site_ids) ?: [],
             'research_date' => $doc['research_date'] ?? null,
@@ -730,20 +1327,50 @@ final class MarketResearchService
             'content_hash' => $snapshot->content_hash,
             'superseded' => $snapshot->superseded_at !== null,
             'summary' => $doc['summary'] ?? null,
-            'claim_counts' => $doc['claim_counts'] ?? null,
+            'claim_counts' => $counts,
             'acknowledged_gaps' => $doc['acknowledged_gaps'] ?? [],
             'sections' => $sections,
             'sources' => array_map(static fn (array $s): array => array_filter(['ref' => $s['ref'] ?? null, 'source_type' => $s['source_type'] ?? null, 'url' => $s['url'] ?? null, 'title' => $s['title'] ?? null, 'retrieved_at' => $s['retrieved_at'] ?? null], static fn ($v): bool => $v !== null), array_slice((array) ($doc['sources'] ?? []), 0, 100)),
             'usage_rules' => [
                 'verified_fact' => 'Dùng như dữ kiện, giữ nguồn.',
                 'inference' => 'Dùng như nhận định, không trình bày là dữ kiện.',
-                'assumption' => 'Chỉ dùng khi ghi rõ là giả định.',
-                'missing_evidence' => 'Không suy diễn số liệu cho mục này.',
+                'assumption' => 'Chỉ dùng khi ghi rõ là giả định; giữ giới hạn của giả định, không đặt mục tiêu bắt buộc trên nó.',
+                'missing_evidence' => $analysis
+                    ? 'Không phải dữ liệu đầu vào phân tích. Chỉ liệt kê trong evidence_gaps; không suy diễn, không ước tính. Quyết định phụ thuộc trực tiếp vào một khoảng trống phải ghi id vào depends_on_gaps.'
+                    : 'Không suy diễn số liệu cho mục này.',
                 'internal_evidence' => 'evidence_basis=internal: dữ liệu GSC/website của chính các site, không phải quy mô thị trường.',
                 'site_scope' => 'Có site_ids: chỉ áp dụng cho các website đó; không có: cấp thị trường.',
             ],
             'consumer_rules' => MarketResearchContract::consumerRules(),
         ];
+        if ($analysis) {
+            $out['analytical_input'] = ['claim_types' => MarketResearchContract::ANALYTICAL_CLAIM_TYPES, 'excluded' => ['missing_evidence', 'withdrawn']];
+            $out['evidence_gaps'] = [
+                'note' => 'Không phải phát hiện; không dùng làm đầu vào phân tích.',
+                'count' => count($gapItems),
+                'by_section' => $bySection,
+                'capabilities' => $capabilities,
+                'items' => array_slice($gapItems, 0, 60),
+            ];
+        }
+
+        return $out;
+    }
+
+    /** Gap ids (section/key) of a snapshot: the only values a decision may name in depends_on_gaps. @return list<string> */
+    public function snapshotGapIds(object $snapshot): array
+    {
+        $doc = $this->decode($snapshot->content) ?: [];
+        $ids = [];
+        foreach ((array) ($doc['sections'] ?? []) as $section => $data) {
+            foreach ((array) ($data['findings'] ?? []) as $f) {
+                if (($f['claim_type'] ?? null) === 'missing_evidence') {
+                    $ids[] = $section.'/'.($f['key'] ?? '');
+                }
+            }
+        }
+
+        return $ids;
     }
 
     // ---------------------------------------------------------------- presentation
@@ -793,6 +1420,7 @@ final class MarketResearchService
                 'summary' => $content['summary'],
                 'claim_counts' => $content['claim_counts'],
                 'sections' => $content['sections'],
+                'withdrawn' => $content['withdrawn'],
                 'sources' => $content['sources'],
                 'capabilities_used' => $content['capabilities_used'],
                 'capabilities_missing' => $content['capabilities_missing'],
@@ -800,6 +1428,8 @@ final class MarketResearchService
             'imports' => $this->db()->table('seo_market_research_imports')->where('session_id', $row->id)->orderBy('id')->get()
                 ->map(static fn ($i): array => ['import_ref' => $i->ref, 'source_ref' => self::importSourceRef((string) $i->ref), 'dataset_id' => $i->dataset_id, 'vendor' => $i->vendor, 'dataset_type' => $i->dataset_type, 'subject' => $i->subject, 'tool' => $i->tool, 'label' => $i->label, 'row_count' => (int) $i->row_count, 'rows_stored' => (int) $i->rows_stored, 'collected_at' => $i->research_date])->all(),
             'gaps' => $gaps,
+            'unresolved_gaps' => $content !== null ? self::unresolvedSummary($gaps) : null,
+            'draft' => $content !== null ? ['draft_revision' => (int) ($row->draft_revision ?? 0), 'draft_hash' => $this->draftHash($row), 'derived_from_snapshot_ref' => ($row->derived_from_snapshot_id ?? null) !== null ? $this->db()->table('seo_market_research_snapshots')->where('id', $row->derived_from_snapshot_id)->value('ref') : null, 'revised_findings' => count(array_filter($content['finding_revisions'], static fn (array $r): bool => $r['revision'] > 1)), 'withdrawn_findings' => count($content['withdrawn'])] : null,
             'validation' => $this->decode($row->validation),
             'comparison' => $comparison,
             'snapshot' => $snapshot !== null ? $this->presentSnapshot($snapshot, false) : null,
@@ -811,10 +1441,16 @@ final class MarketResearchService
                 'can_claim' => in_array($row->status, [MarketResearchContract::STATUS_AWAITING_AGENT, MarketResearchContract::STATUS_RESEARCHING], true),
                 'can_import' => in_array($row->status, MarketResearchContract::OPEN_STATUSES, true),
                 'can_approve' => $row->status === MarketResearchContract::STATUS_REVIEW && $fullScope,
-                'approve_requires_ack' => array_values(array_diff(array_map(static fn (array $g): string => $g['id'], $gaps), $acked)),
+                'approval_mode' => 'single_version',
+                'draft_hash' => $content !== null ? $this->draftHash($row) : null,
+                'can_apply_audit' => $row->status === MarketResearchContract::STATUS_REVIEW && $fullScope,
+                // Legacy (deployed Desktop): no longer required; an empty list lets the old approval path proceed.
+                'approve_requires_ack' => [],
                 'gaps_hash' => $content !== null ? self::gapsHash(array_map(static fn (array $g): string => $g['id'], $gaps), (int) $row->attempt) : null,
                 'acknowledged_gaps' => $acked,
                 'can_request_changes' => $row->status === MarketResearchContract::STATUS_REVIEW,
+                // Approved research is never edited: a new draft can be opened from the current snapshot.
+                'can_open_revision' => $snapshot !== null && $snapshot->superseded_at === null && $fullScope,
                 'can_cancel' => in_array($row->status, MarketResearchContract::OPEN_STATUSES, true),
             ],
         ];
@@ -847,22 +1483,35 @@ final class MarketResearchService
     }
 
     /**
-     * Research content of a session (normalized output + findings + all sources).
+     * Research content of a session: the CURRENT revision of every active finding (withdrawn findings are listed
+     * apart and never counted), with all sources. Counts and gaps are recomputed here, so they always follow the
+     * current revision.
      *
      * @return array<string, mixed>
      */
     public function sessionContent(object $row): array
     {
         $out = $this->decode($row->agent_output) ?: [];
-        $findings = $this->db()->table('seo_market_research_findings')->where('session_id', $row->id)->orderBy('position')->get();
+        $findings = $this->db()->table('seo_market_research_findings')->where('session_id', $row->id)->orderBy('position')->orderBy('id')->get();
         $sections = [];
         $counts = array_fill_keys(array_keys(MarketResearchContract::CLAIM_TYPES), 0);
         foreach (MarketResearchContract::SECTIONS as $section => $label) {
             $sections[$section] = ['label' => $label, 'summary' => $out['sections'][$section]['summary'] ?? null, 'findings' => []];
         }
+        $revisions = [];
+        $withdrawn = [];
         foreach ($findings as $f) {
             $extra = $this->decode($f->data) ?: [];
+            $status = $f->status ?? 'active';
+            $revisions[] = ['id' => (int) $f->id, 'section' => $f->section, 'key' => $f->finding_key, 'revision' => (int) ($f->revision ?? 1), 'status' => $status, 'last_event' => $f->last_event ?? null];
+            if ($status !== 'active') {
+                $withdrawn[] = ['id' => (int) $f->id, 'section' => $f->section, 'key' => $f->finding_key, 'statement' => $f->statement, 'claim_type' => $f->claim_type, 'revision' => (int) ($f->revision ?? 1), 'last_event' => $f->last_event ?? null, 'withdrawn_at' => $f->withdrawn_at ?? null];
+
+                continue;
+            }
             $sections[$f->section]['findings'][] = [
+                'id' => (int) $f->id,
+                'revision' => (int) ($f->revision ?? 1),
                 'key' => $f->finding_key,
                 'statement' => $f->statement,
                 'claim_type' => $f->claim_type,
@@ -872,26 +1521,32 @@ final class MarketResearchService
                 'site_ids' => $this->decode($f->site_ids) ?: [],
                 'missing' => $extra['missing'] ?? null,
                 'data' => $extra['data'] ?? null,
+                'last_event' => $f->last_event ?? null,
+                'revised_at' => (int) ($f->revision ?? 1) > 1 ? (string) $f->updated_at : null,
             ];
             $counts[$f->claim_type] = ($counts[$f->claim_type] ?? 0) + 1;
         }
+        $sources = $this->sourceRows((int) $row->id, ['agent', 'import', 'system', 'review']);
 
         return [
             'research_date' => $out['research_date'] ?? null,
             'language' => $out['language'] ?? $row->research_language,
             'summary' => $out['summary'] ?? null,
             'sections' => $sections,
-            'sources' => $this->sourceRows((int) $row->id, ['agent', 'import', 'system']),
+            'sources' => $sources,
             'claim_counts' => $counts,
+            'withdrawn' => $withdrawn,
+            'finding_revisions' => $revisions,
             'agent' => $out['agent'] ?? [],
             'capabilities_used' => $out['capabilities_used'] ?? [],
             'capabilities_missing' => $out['capabilities_missing'] ?? [],
-            'imports' => $this->db()->table('seo_market_research_imports')->where('session_id', $row->id)->orderBy('id')->pluck('ref')->all(),
+            'imports' => $this->db()->table('seo_market_research_sources')->where('session_id', $row->id)->where('origin', 'import')->whereNotNull('import_ref')->orderBy('id')->pluck('import_ref')->unique()->values()->all(),
         ];
     }
 
     /**
-     * Evidence gaps the Owner must acknowledge before approval.
+     * Unresolved evidence gaps of the current draft (active missing_evidence findings and missing capabilities).
+     * Shown as one summary next to the single approval; no per-gap acknowledgement is required.
      *
      * @param  array<string, mixed>  $content
      * @return list<array<string, mixed>>
@@ -902,7 +1557,7 @@ final class MarketResearchService
         foreach ((array) ($content['sections'] ?? []) as $section => $data) {
             foreach ((array) ($data['findings'] ?? []) as $f) {
                 if (($f['claim_type'] ?? null) === 'missing_evidence') {
-                    $gaps[] = ['id' => $section.'/'.$f['key'], 'kind' => 'missing_evidence', 'section' => $section, 'key' => $f['key'], 'statement' => $f['statement'], 'what' => $f['missing']['what'] ?? null, 'capability' => $f['missing']['capability'] ?? null];
+                    $gaps[] = ['id' => $section.'/'.$f['key'], 'kind' => 'missing_evidence', 'section' => $section, 'key' => $f['key'], 'finding_id' => $f['id'] ?? null, 'statement' => $f['statement'], 'what' => $f['missing']['what'] ?? null, 'capability' => $f['missing']['capability'] ?? null];
                 }
             }
         }

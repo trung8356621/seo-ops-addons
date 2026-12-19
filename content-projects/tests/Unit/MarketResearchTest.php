@@ -55,10 +55,11 @@ class MarketResearchTest extends TestCase
         config(['seo-content-ai.market_research.gate' => 'advisory', 'seo-content-ai.market_research.max_age_days' => 180]);
         $this->configureDatabase();
         $schema = Schema::connection('omi_seo_ai');
-        foreach (['seo_market_research_notices', 'seo_market_research_links', 'seo_market_research_exports', 'seo_market_research_decisions', 'seo_market_research_snapshots', 'seo_market_research_imports', 'seo_market_research_findings', 'seo_market_research_sources', 'seo_market_research_sessions'] as $t) {
+        foreach (['seo_market_research_finding_revisions', 'seo_market_research_notices', 'seo_market_research_links', 'seo_market_research_exports', 'seo_market_research_decisions', 'seo_market_research_snapshots', 'seo_market_research_imports', 'seo_market_research_findings', 'seo_market_research_sources', 'seo_market_research_sessions'] as $t) {
             $schema->dropIfExists($t);
         }
         (require dirname(__DIR__, 2).'/database/migrations/2026_12_18_090000_create_seo_market_research_tables.php')->up();
+        (require dirname(__DIR__, 2).'/database/migrations/2026_12_20_090000_market_research_finding_revisions.php')->up();
         // The module is wired exactly like production: addon discovery -> readiness -> provider classes registered.
         $this->registerContentProjectsAddon();
 
@@ -185,7 +186,11 @@ class MarketResearchTest extends TestCase
         $this->assertSame(['verified_fact' => 7, 'inference' => 4, 'assumption' => 1, 'missing_evidence' => 1], $review['result']['claim_counts']);
         $basis = collect($review['result']['sections']['market_demand']['findings'])->pluck('evidence_basis', 'key')->all();
         $this->assertSame(['school-backpack-demand' => 'internal', 'demand-growth' => 'external'], $basis, 'internal GSC evidence is distinguished from external market evidence');
-        $this->assertSame(['competitors/competitor-traffic-share', 'capability:competitor_traffic_tool'], $review['actions']['approve_requires_ack']);
+        $this->assertSame([], $review['actions']['approve_requires_ack'], 'no per-gap acknowledgement any more');
+        $this->assertSame('single_version', $review['actions']['approval_mode']);
+        $this->assertSame(['competitors/competitor-traffic-share', 'capability:competitor_traffic_tool'], array_column($review['unresolved_gaps']['items'], 'id'));
+        $this->assertSame(['competitors' => 1], $review['unresolved_gaps']['by_section']);
+        $this->assertSame(['competitor_traffic_tool'], $review['unresolved_gaps']['capabilities']);
         $s1 = collect($review['result']['sources'])->firstWhere('ref', 'S1');
         $this->assertSame('https://example.org/synthetic/school-bag-market-2026', $s1['url'], 'source URL preserved');
         $this->assertSame('2026-11-20', $s1['research_date'], 'publication date preserved');
@@ -197,13 +202,12 @@ class MarketResearchTest extends TestCase
         $readiness = $this->app->make(MarketResearchReadiness::class);
         $this->assertSame(['market_research_review_pending'], $readiness->site(self::OWNER, 9101)['reasons']);
 
-        // Never approve silently: every gap must be acknowledged.
+        // One explicit approval of the version the Owner saw; a stale draft_hash is refused.
         try {
-            $svc->approve($ref, self::OWNER, $scope, self::OWNER, ['capability:competitor_traffic_tool']);
-            $this->fail('unacknowledged gaps must block approval');
+            $svc->approve($ref, self::OWNER, $scope, self::OWNER, [], null, 'stale-hash');
+            $this->fail('approval must name the current draft version');
         } catch (MarketResearchException $e) {
-            $this->assertSame('market_research_gaps_unacknowledged', $e->errorCode());
-            $this->assertSame(['competitors/competitor-traffic-share'], $e->details()['unacknowledged_gaps']);
+            $this->assertSame('market_research_draft_changed', $e->errorCode());
         }
         // A connection that does not see the whole cluster cannot approve for it.
         try {
@@ -213,7 +217,7 @@ class MarketResearchTest extends TestCase
             $this->assertSame('market_research_scope_incomplete', $e->errorCode());
         }
 
-        $approved = $svc->approve($ref, self::OWNER, $scope, self::OWNER, $review['actions']['approve_requires_ack'], 'Đồng ý, bổ sung traffic sau.');
+        $approved = $svc->approve($ref, self::OWNER, $scope, self::OWNER, [], 'Đồng ý, bổ sung traffic sau.', $review['actions']['draft_hash']);
         $this->assertSame('approved', $approved['session']['status']);
         $snap = $approved['snapshot'];
         $this->assertSame(1, $snap['version']);
@@ -221,7 +225,11 @@ class MarketResearchTest extends TestCase
         $row = DB::connection('omi_seo_ai')->table('seo_market_research_snapshots')->first();
         $this->assertSame(hash('sha256', $row->content), $row->content_hash);
         $doc = json_decode($row->content, true);
-        $this->assertSame(MarketResearchContract::SNAPSHOT, $doc['contract']);
+        $this->assertSame(MarketResearchContract::SNAPSHOT_V2, $doc['contract']);
+        $this->assertSame(2, $doc['unresolved_gaps']['count'], 'unresolved gaps are stored with the approved version');
+        $this->assertSame('single_version', $doc['approval']['mode']);
+        $approvedDecision = DB::connection('omi_seo_ai')->table('seo_market_research_decisions')->where('decision', 'approved')->first();
+        $this->assertSame(2, json_decode($approvedDecision->context, true)['unresolved_gaps']['count']);
         $this->assertSame('2026-12-15', $doc['research_date']);
         $this->assertSame(['competitors/competitor-traffic-share', 'capability:competitor_traffic_tool'], $doc['acknowledged_gaps']);
         $this->assertSame('missing_evidence', collect($doc['sections']['competitors']['findings'])->firstWhere('key', 'competitor-traffic-share')['claim_type']);
@@ -240,6 +248,10 @@ class MarketResearchTest extends TestCase
         $this->assertTrue($compact['available']);
         $this->assertSame(MarketResearchContract::COMPACT, $compact['contract']);
         $this->assertSame('verified_fact', $compact['sections']['market_demand']['findings'][0]['claim_type'], 'facts first for consumers');
+        $this->assertSame([], $compact['sections']['competitors']['findings'] === [] ? [] : array_values(array_filter(array_column($compact['sections']['competitors']['findings'], 'claim_type'), static fn ($c): bool => $c === 'missing_evidence')), 'missing evidence is not analytical input');
+        $this->assertSame(1, $compact['evidence_gaps']['count']);
+        $this->assertSame('competitors/competitor-traffic-share', $compact['evidence_gaps']['items'][0]['id']);
+        $this->assertSame(['competitor_traffic_tool'], $compact['evidence_gaps']['capabilities']);
         $this->assertSame(MarketResearchContract::consumerRules(), $compact['consumer_rules']);
         $this->assertArrayHasKey('internal_evidence', $compact['usage_rules']);
         $this->assertFalse($readiness->site(self::OWNER, 9103)['ready'], 'other industry cluster has its own research');
@@ -565,7 +577,7 @@ class MarketResearchTest extends TestCase
 
     // ------------------------------------------------------------ automation
 
-    public function test_bulk_gap_acknowledgement_is_bound_to_the_reviewed_attempt(): void
+    public function test_legacy_gap_acknowledgement_is_recorded_but_no_longer_required(): void
     {
         $svc = $this->svc();
         $scope = [9101, 9102];
@@ -582,16 +594,21 @@ class MarketResearchTest extends TestCase
         $this->assertSame([], $acked['actions']['approve_requires_ack']);
         $this->assertCount(2, $acked['actions']['acknowledged_gaps']);
 
-        // Request changes + resubmission: a new attempt needs a new review.
+        // Request changes + resubmission: acknowledgements of the previous attempt do not carry over (recorded only).
         $svc->requestChanges($ref, self::OWNER, $scope, self::OWNER, 'Bổ sung nguồn.');
         $again = $svc->submit($ref, self::OWNER, $scope, $this->agentOutput($ref, $this->claimProbed($svc, $ref, $scope)), self::OWNER);
-        $this->assertCount(2, $again['actions']['approve_requires_ack'], 'acknowledgements of the previous attempt do not carry over');
+        $this->assertSame([], $again['actions']['acknowledged_gaps']);
+        $this->assertSame([], $again['actions']['approve_requires_ack'], 'approval never requires per-gap acknowledgement');
         $this->assertNotSame($hash, $again['actions']['gaps_hash']);
         $provider = $this->app->make(ContentPlanningWorkflowProvider::class);
         $res = $provider->handle('market-research', 'acknowledge-gaps', 'POST', ['session_ref' => $ref, 'gap_ids' => 'all', 'gaps_hash' => $again['actions']['gaps_hash']], $this->actor($scope));
         $this->assertSame(200, $res['status']);
+        // Old Desktop path (no draft_hash) still approves while require_draft_hash is off.
         $approved = $svc->approve($ref, self::OWNER, $scope, self::OWNER);
-        $this->assertSame('approved', $approved['session']['status'], 'stored acknowledgements are used by approve');
+        $this->assertSame('approved', $approved['session']['status']);
+        $ctx = json_decode((string) DB::connection('omi_seo_ai')->table('seo_market_research_decisions')->where('decision', 'approved')->value('context'), true);
+        $this->assertCount(2, $ctx['legacy_acknowledged']);
+        $this->assertFalse($ctx['hash_supplied']);
         $this->assertSame(2, DB::connection('omi_seo_ai')->table('seo_market_research_decisions')->where('decision', 'gaps_acknowledged')->count());
     }
 
@@ -752,7 +769,7 @@ class MarketResearchTest extends TestCase
         $ok = $provider->handle('market-research', 'submit', 'POST', ['session_ref' => $ref, 'lease_token' => $token, 'output' => $out], $actor);
         $this->assertSame(200, $ok['status']);
         $preview = $provider->handle('market-research', 'export-preview', 'GET', ['session_ref' => $ref], $actor);
-        $this->assertSame(['00-input.json', '01-result.json', '02-report.md', '03-sources.json'], array_column($preview['body']['files'], 'name'));
+        $this->assertSame(['00-input.json', '01-result.json', '02-report.md', '03-sources.json', '04-finding-revisions.json'], array_column($preview['body']['files'], 'name'));
         $this->assertStringContainsString('[Thiếu bằng chứng]', $preview['body']['files'][2]['content']);
 
         $changes = $provider->handle('market-research', 'request-changes', 'POST', ['session_ref' => $ref, 'note' => 'Bổ sung nguồn cho xu hướng.'], $actor);
@@ -797,6 +814,214 @@ class MarketResearchTest extends TestCase
         $out = $this->agentOutput('mr_x', '');
         $out['sections']['content_gaps']['findings'][0]['site_ids'] = [9201];
         $this->assertContains('site_outside_cluster', array_column($v->validate($out, 'mr_x', [9101, 9102], [['ref' => 'SYS-GSC-9101', 'source_type' => 'gsc', 'origin' => 'system'], ['ref' => 'SYS-WEB-9101', 'source_type' => 'website', 'origin' => 'system']])['issues'], 'code'));
+    }
+
+    // ------------------------------------------------------------ decision lifecycle: finding revisions, single approval
+
+    public function test_reaudit_updates_the_draft_finding_in_place_and_keeps_history(): void
+    {
+        $svc = $this->svc();
+        $scope = [9101, 9102];
+        $ref = $svc->start(self::OWNER, self::OWNER, $scope, 9101, null)['session']['session_ref'];
+        $review = $svc->submit($ref, self::OWNER, $scope, $this->agentOutput($ref, $this->claimProbed($svc, $ref, $scope)), self::OWNER);
+        $gap = collect($review['gaps'])->firstWhere('id', 'competitors/competitor-traffic-share');
+        $gapId = (int) $gap['finding_id'];
+        $this->assertGreaterThan(0, $gapId);
+        $hash0 = $review['actions']['draft_hash'];
+        $counts0 = $review['result']['claim_counts'];
+        $db = DB::connection('omi_seo_ai');
+        $sources0 = $db->table('seo_market_research_sources')->count();
+        $serp = ['ref' => 'SERP-ab12cd34', 'title' => 'SERP: balo học sinh', 'url' => 'https://www.google.com/search?q=balo+h%E1%BB%8Dc+sinh', 'retrieved_at' => now()->subHour()->toIso8601String(), 'excerpt' => 'Top 10: shop-a.test, shop-b.test …'];
+
+        // Red stays red: a pasted report (unverified), internal data and "needs evidence" never promote a gap.
+        foreach ([
+            [['ref' => 'RPT-1a2b3c4d', 'title' => 'Báo cáo Owner dán', 'excerpt' => 'Đối thủ A chiếm 40%'], ['RPT-1a2b3c4d'], 'market_research_evidence_insufficient'],
+            [null, ['SYS-GSC-9101'], 'market_research_evidence_insufficient'],
+            [null, ['S9'], 'market_research_evidence_invalid'],
+        ] as [$evidence, $refs, $code]) {
+            try {
+                $svc->applyAudit($ref, self::OWNER, $scope, self::OWNER, ['finding_id' => $gapId, 'expected_revision' => 1, 'verdict' => 'revised', 'revised' => ['statement' => 'Đối thủ A chiếm 40% traffic.', 'claim_type' => 'verified_fact', 'confidence' => 'high', 'evidence_refs' => $refs], 'evidence' => $evidence !== null ? [$evidence] : []]);
+                $this->fail('limited evidence must not change the finding');
+            } catch (MarketResearchException $e) {
+                $this->assertSame($code, $e->errorCode());
+            }
+        }
+        try {
+            $svc->applyAudit($ref, self::OWNER, $scope, self::OWNER, ['finding_id' => $gapId, 'expected_revision' => 1, 'verdict' => 'needs_evidence']);
+            $this->fail('needs_evidence is not applicable');
+        } catch (MarketResearchException $e) {
+            $this->assertSame('market_research_audit_not_applicable', $e->errorCode());
+        }
+        $still = $svc->show($ref, self::OWNER, $scope);
+        $this->assertSame('missing_evidence', collect($still['result']['sections']['competitors']['findings'])->firstWhere('id', $gapId)['claim_type'], 'red finding remains red');
+        $this->assertSame($counts0, $still['result']['claim_counts']);
+        $this->assertSame($hash0, $still['actions']['draft_hash']);
+        $this->assertSame($sources0, $db->table('seo_market_research_sources')->count(), 'rejected evidence is not imported');
+
+        // Valid external evidence + accepted re-audit: same id, revision 2, now eligible (not a gap any more).
+        $applied = $svc->applyAudit($ref, self::OWNER, $scope, self::OWNER, [
+            'finding_id' => $gapId, 'expected_revision' => 1, 'verdict' => 'revised', 'audit_ref' => 'aud_01', 'objection' => 'Đã có SERP cho nhóm truy vấn chính.', 'reasoning' => 'SERP cho thấy 2 đối thủ chiếm top 3.', 'provider' => 'opencode', 'model' => 'm',
+            'revised' => ['statement' => 'Hai đối thủ shop-a.test và shop-b.test chiếm top 3 cho "balo học sinh".', 'claim_type' => 'verified_fact', 'confidence' => 'medium', 'evidence_refs' => ['SERP-ab12cd34']],
+            'evidence' => [$serp],
+        ]);
+        $this->assertSame(['verdict' => 'revised', 'finding_id' => $gapId, 'revision' => 2, 'status' => 'active'], $applied['applied']);
+        $current = collect($applied['result']['sections']['competitors']['findings'])->firstWhere('id', $gapId);
+        $this->assertSame('verified_fact', $current['claim_type']);
+        $this->assertSame(['SERP-ab12cd34'], $current['evidence_refs']);
+        $this->assertSame('external', $current['evidence_basis']);
+        $this->assertSame('competitor-traffic-share', $current['key'], 'the finding keeps its key and id');
+        $this->assertSame($counts0['verified_fact'] + 1, $applied['result']['claim_counts']['verified_fact']);
+        $this->assertSame(0, $applied['result']['claim_counts']['missing_evidence'], 'counts follow the current revision');
+        $this->assertSame(['capability:competitor_traffic_tool'], array_column($applied['gaps'], 'id'));
+        $this->assertSame(1, $applied['unresolved_gaps']['count']);
+        $this->assertSame(1, $applied['draft']['draft_revision']);
+        $this->assertNotSame($hash0, $applied['actions']['draft_hash']);
+        $this->assertSame('review', $db->table('seo_market_research_sources')->where('ref', 'SERP-ab12cd34')->value('origin'));
+        $this->assertSame(1, $db->table('seo_market_research_findings')->where('session_id', $db->table('seo_market_research_sessions')->where('ref', $ref)->value('id'))->where('finding_key', 'competitor-traffic-share')->count(), 'updated in place, no duplicate row');
+
+        // Stale concurrent edit.
+        try {
+            $svc->applyAudit($ref, self::OWNER, $scope, self::OWNER, ['finding_id' => $gapId, 'expected_revision' => 1, 'verdict' => 'withdrawn']);
+            $this->fail('stale revision must be refused');
+        } catch (MarketResearchException $e) {
+            $this->assertSame('market_research_finding_stale', $e->errorCode());
+            $this->assertSame(2, $e->details()['revision']);
+        }
+
+        // Withdrawn: out of the active report and counts, not a gap, kept in history.
+        $teen = collect($applied['result']['sections']['customer_segments']['findings'])->firstWhere('key', 'teen-self-buyers');
+        $w = $svc->applyAudit($ref, self::OWNER, $scope, self::OWNER, ['finding' => 'customer_segments/teen-self-buyers', 'expected_revision' => $teen['revision'], 'verdict' => 'withdrawn', 'reasoning' => 'Không có cơ sở.']);
+        $this->assertNull(collect($w['result']['sections']['customer_segments']['findings'])->firstWhere('key', 'teen-self-buyers'));
+        $this->assertSame(0, $w['result']['claim_counts']['assumption']);
+        $this->assertSame('teen-self-buyers', $w['result']['withdrawn'][0]['key']);
+        $this->assertNotContains('customer_segments/teen-self-buyers', array_column($w['gaps'], 'id'), 'withdrawn is not missing evidence');
+
+        // Upheld: recorded in history only.
+        $trend = $w['result']['sections']['market_trends']['findings'][0];
+        $u = $svc->applyAudit($ref, self::OWNER, $scope, self::OWNER, ['finding_id' => $trend['id'], 'expected_revision' => 1, 'verdict' => 'upheld', 'reasoning' => 'Nguồn vẫn đúng.']);
+        $this->assertSame(1, collect($u['result']['sections']['market_trends']['findings'])->firstWhere('id', $trend['id'])['revision']);
+        $this->assertSame($w['actions']['draft_hash'], $u['actions']['draft_hash'], 'upheld does not change the draft');
+
+        // History: previous versions readable, objection and evidence kept; the report itself shows only the current text.
+        $history = $svc->findingHistory($ref, self::OWNER, $scope, $gapId);
+        $this->assertSame([[1, 'created', 'missing_evidence'], [2, 'reaudit_revised', 'verified_fact']], array_map(static fn (array $r): array => [$r['revision'], $r['event'], $r['claim_type']], $history['revisions']));
+        $this->assertSame('Chưa xác định được thị phần traffic của đối thủ.', $history['revisions'][0]['statement']);
+        $this->assertSame('Đã có SERP cho nhóm truy vấn chính.', $history['revisions'][1]['audit']['objection']);
+        $this->assertSame('SERP-ab12cd34', $history['revisions'][1]['audit']['evidence'][0]['ref']);
+        $this->assertSame(['created', 'reaudit_upheld'], array_column($svc->findingHistory($ref, self::OWNER, $scope, $trend['id'])['revisions'], 'event'));
+
+        // Approval of the current version (with an unresolved capability gap) succeeds; an older hash does not.
+        try {
+            $svc->approve($ref, self::OWNER, $scope, self::OWNER, [], null, $hash0);
+            $this->fail('approving an older draft version must be refused');
+        } catch (MarketResearchException $e) {
+            $this->assertSame('market_research_draft_changed', $e->errorCode());
+        }
+        $approved = $svc->approve($ref, self::OWNER, $scope, self::OWNER, [], 'Duyệt bản đã audit.', $u['actions']['draft_hash']);
+        $snapRow = $db->table('seo_market_research_snapshots')->where('ref', $approved['snapshot']['snapshot_ref'])->first();
+        $doc = json_decode($snapRow->content, true);
+        $inSnap = collect($doc['sections']['competitors']['findings'])->firstWhere('key', 'competitor-traffic-share');
+        $this->assertSame(['verified_fact', $gapId, 2], [$inSnap['claim_type'], $inSnap['id'], $inSnap['revision']]);
+        $this->assertSame('teen-self-buyers', $doc['withdrawn_findings'][0]['key']);
+        $this->assertNull(collect($doc['sections']['customer_segments']['findings'])->firstWhere('key', 'teen-self-buyers'), 'withdrawn findings never reach the snapshot');
+        $this->assertSame(['capability:competitor_traffic_tool'], array_column($doc['unresolved_gaps']['items'], 'id'));
+
+        // Approved research is immutable: no edit, only a new draft.
+        try {
+            $svc->applyAudit($ref, self::OWNER, $scope, self::OWNER, ['finding_id' => $gapId, 'expected_revision' => 2, 'verdict' => 'withdrawn']);
+            $this->fail('an approved session must never be edited');
+        } catch (MarketResearchException $e) {
+            $this->assertSame('market_research_not_reviewable', $e->errorCode());
+        }
+        $this->assertTrue($approved['actions']['can_open_revision']);
+        $draft = $svc->openRevision($snapRow->ref, self::OWNER, $scope, self::OWNER, 'Cập nhật đối thủ.');
+        $this->assertSame(['review', 'revision'], [$draft['session']['status'], $draft['session']['trigger']]);
+        $this->assertSame($snapRow->ref, $draft['draft']['derived_from_snapshot_ref']);
+        $this->assertSame($approved['result']['claim_counts'], $draft['result']['claim_counts']);
+        $copy = collect($draft['result']['sections']['competitors']['findings'])->firstWhere('key', 'competitor-traffic-share');
+        $this->assertNotSame($gapId, $copy['id']);
+        $v2 = $svc->applyAudit($draft['session']['session_ref'], self::OWNER, $scope, self::OWNER, ['finding_id' => $copy['id'], 'expected_revision' => 1, 'verdict' => 'revised', 'revised' => ['statement' => 'Shop-a.test dẫn đầu top 3.', 'claim_type' => 'inference', 'confidence' => 'medium', 'evidence_refs' => ['SERP-ab12cd34']]]);
+        $approved2 = $svc->approve($draft['session']['session_ref'], self::OWNER, $scope, self::OWNER, [], null, $v2['actions']['draft_hash']);
+        $this->assertSame(2, $approved2['snapshot']['version']);
+        $after = $db->table('seo_market_research_snapshots')->where('ref', $snapRow->ref)->first();
+        $this->assertSame([$snapRow->content, $snapRow->content_hash], [$after->content, $after->content_hash], 'approved snapshot untouched');
+        $this->assertSame($snapRow->ref, json_decode($db->table('seo_market_research_snapshots')->where('ref', $approved2['snapshot']['snapshot_ref'])->value('content'), true)['provenance']['derived_from_snapshot_ref']);
+
+        // API routes.
+        $provider = $this->app->make(ContentPlanningWorkflowProvider::class);
+        $actor = $this->actor($scope);
+        $this->assertSame(200, $provider->handle('market-research', 'finding-history', 'GET', ['session_ref' => $ref, 'finding_id' => $gapId], $actor)['status']);
+        $this->assertSame(404, $provider->handle('market-research', 'finding-history', 'GET', ['session_ref' => $ref, 'finding_id' => $gapId], new ExternalAgentManagerActor(88, 2, [9201], 'owner', 88))['status']);
+        $this->assertSame(409, $provider->handle('market-research', 'apply-audit', 'POST', ['session_ref' => $ref, 'finding_id' => $gapId, 'expected_revision' => 2, 'verdict' => 'upheld'], $actor)['status']);
+        $this->assertSame(422, $provider->handle('market-research', 'apply-audit', 'POST', ['session_ref' => $ref, 'finding_id' => $gapId, 'verdict' => 'upheld'], $actor)['status'], 'expected_revision is required');
+        $this->assertSame(409, $provider->handle('market-research', 'revise', 'POST', ['snapshot_ref' => $snapRow->ref], $actor)['status'], 'only the current snapshot can be revised');
+    }
+
+    public function test_resubmission_keeps_finding_ids_and_withdraws_dropped_keys(): void
+    {
+        $svc = $this->svc();
+        $scope = [9101, 9102];
+        $ref = $svc->start(self::OWNER, self::OWNER, $scope, 9101, null)['session']['session_ref'];
+        $first = $svc->submit($ref, self::OWNER, $scope, $this->agentOutput($ref, $this->claimProbed($svc, $ref, $scope)), self::OWNER);
+        $ids = [];
+        foreach ($first['result']['sections'] as $section => $data) {
+            foreach ($data['findings'] as $f) {
+                $ids[$section.'/'.$f['key']] = $f['id'];
+            }
+        }
+        $svc->requestChanges($ref, self::OWNER, $scope, self::OWNER, 'Chỉnh xu hướng.');
+        $out = $this->agentOutput($ref, $this->claimProbed($svc, $ref, $scope));
+        $out['sections']['customer_segments']['findings'][1]['statement'] = 'Học sinh THPT tự chọn mẫu.';
+        array_pop($out['sections']['market_demand']['findings']);
+        $out['sections']['market_trends']['findings'][] = ['key' => 'eco-fabric', 'statement' => 'Vải tái chế được nhắc nhiều hơn.', 'claim_type' => 'assumption'];
+        $again = $svc->submit($ref, self::OWNER, $scope, $out, self::OWNER);
+        $now = [];
+        foreach ($again['result']['sections'] as $section => $data) {
+            foreach ($data['findings'] as $f) {
+                $now[$section.'/'.$f['key']] = $f;
+            }
+        }
+        $this->assertSame($ids['customer_segments/parents-primary'], $now['customer_segments/parents-primary']['id']);
+        $this->assertSame(1, $now['customer_segments/parents-primary']['revision'], 'unchanged finding keeps revision 1');
+        $this->assertSame([$ids['customer_segments/teen-self-buyers'], 2, 'agent_resubmit'], [$now['customer_segments/teen-self-buyers']['id'], $now['customer_segments/teen-self-buyers']['revision'], $now['customer_segments/teen-self-buyers']['last_event']]);
+        $this->assertArrayNotHasKey('market_demand/demand-growth', $now);
+        $this->assertSame(['market_demand', 'demand-growth', 'agent_dropped'], [$again['result']['withdrawn'][0]['section'], $again['result']['withdrawn'][0]['key'], $again['result']['withdrawn'][0]['last_event']]);
+        $this->assertSame(1, $now['market_trends/eco-fabric']['revision']);
+        $this->assertSame(1, $again['draft']['draft_revision']);
+        $this->assertSame(['created', 'agent_dropped'], array_column($svc->findingHistory($ref, self::OWNER, $scope, $ids['market_demand/demand-growth'])['revisions'], 'event'));
+    }
+
+    public function test_existing_findings_and_v1_snapshots_stay_readable_after_the_migration(): void
+    {
+        $svc = $this->svc();
+        $scope = [9101, 9102];
+        $db = DB::connection('omi_seo_ai');
+        // Production state before the migration: findings without revision rows, a v1 snapshot approved with per-gap acks.
+        $ref = $svc->start(self::OWNER, self::OWNER, $scope, 9101, null)['session']['session_ref'];
+        $svc->submit($ref, self::OWNER, $scope, $this->agentOutput($ref, $this->claimProbed($svc, $ref, $scope)), self::OWNER);
+        $db->table('seo_market_research_finding_revisions')->delete();
+        (require dirname(__DIR__, 2).'/database/migrations/2026_12_20_090000_market_research_finding_revisions.php')->up();
+        (require dirname(__DIR__, 2).'/database/migrations/2026_12_20_090000_market_research_finding_revisions.php')->up();
+        $findings = $db->table('seo_market_research_findings')->count();
+        $this->assertSame($findings, $db->table('seo_market_research_finding_revisions')->count(), 'backfill: one revision per finding, idempotent');
+        $one = $db->table('seo_market_research_findings')->first();
+        $this->assertSame([[1, 'created']], array_map(static fn (array $r): array => [$r['revision'], $r['event']], $svc->findingHistory($ref, self::OWNER, $scope, (int) $one->id)['revisions']));
+        // The open session is still in review: nothing about it was approved by the migration.
+        $this->assertSame('review', $svc->show($ref, self::OWNER, $scope)['session']['status']);
+
+        // A v1 snapshot (old Desktop, every gap acknowledged one by one) is read as is; consumers still drop its gaps.
+        $doc = json_decode((string) file_get_contents(dirname(__DIR__).'/Fixtures/market-research/agent-output.valid.json'), true);
+        $v1 = ['contract' => MarketResearchContract::SNAPSHOT, 'snapshot_ref' => 'mrs_legacy', 'version' => 1, 'research_date' => '2026-12-15', 'acknowledged_gaps' => ['competitors/competitor-traffic-share', 'capability:competitor_traffic_tool'], 'summary' => 'legacy', 'sections' => $doc['sections'], 'sources' => [], 'claim_counts' => ['verified_fact' => 7, 'inference' => 4, 'assumption' => 1, 'missing_evidence' => 1]];
+        $json = json_encode($v1, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES);
+        $db->table('seo_market_research_snapshots')->insert(['ref' => 'mrs_legacy', 'session_id' => 999999, 'owner_user_id' => self::OWNER, 'industry_context_key' => 'legacy-key', 'version' => 1, 'site_ids' => '[9101]', 'schema_version' => MarketResearchContract::SNAPSHOT, 'content' => $json, 'content_hash' => hash('sha256', $json), 'approved_by' => self::OWNER, 'approved_at' => now(), 'created_at' => now(), 'updated_at' => now()]);
+        $row = $db->table('seo_market_research_snapshots')->where('ref', 'mrs_legacy')->first();
+        $this->assertSame('ok', $svc->presentSnapshot($row, false)['integrity']);
+        $compact = $svc->compactContent($row);
+        $this->assertSame(MarketResearchContract::SNAPSHOT, $compact['snapshot_contract']);
+        $this->assertSame([], array_values(array_filter(array_merge(...array_map(static fn (array $s): array => array_column($s['findings'], 'claim_type'), array_values($compact['sections']))), static fn (string $c): bool => $c === 'missing_evidence')));
+        $this->assertSame(1, $compact['evidence_gaps']['count']);
+        $this->assertSame(['competitor_traffic_tool'], $compact['evidence_gaps']['capabilities'], 'v1 capability gaps come from acknowledged_gaps');
+        $this->assertSame(1, $svc->compactContent($row, 'research')['sections']['competitors']['finding_count'] - 1, 'the research consumer still sees gaps');
     }
 
     // ------------------------------------------------------------ helpers

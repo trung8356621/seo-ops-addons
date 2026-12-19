@@ -32,6 +32,15 @@ final class MarketResearchFeature
         return max(0, (int) (config('seo-content-ai.market_research.max_age_days') ?? env('SEO_MARKET_RESEARCH_MAX_AGE_DAYS', 180)));
     }
 
+    /**
+     * When true, approve must name the draft version the Owner saw (draft_hash). Off by default so the deployed
+     * Desktop (no draft_hash) keeps working; switch on after the Desktop with single approval is rolled out.
+     */
+    public static function requireDraftHash(): bool
+    {
+        return filter_var(config('seo-content-ai.market_research.require_draft_hash') ?? env('SEO_MARKET_RESEARCH_REQUIRE_DRAFT_HASH', false), FILTER_VALIDATE_BOOL);
+    }
+
     public static function leaseMinutes(): int
     {
         return max(5, (int) (config('seo-content-ai.market_research.lease_minutes') ?? 90));

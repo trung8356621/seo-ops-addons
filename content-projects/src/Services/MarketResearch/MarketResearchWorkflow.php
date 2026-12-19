@@ -41,7 +41,13 @@ final class MarketResearchWorkflow
         'claim' => true,
         'submit' => true,
         'import' => true,
+        // Legacy (deployed Desktop): recorded, no longer required for approval.
         'acknowledge-gaps' => true,
+        // Draft finding revisions: an accepted re-audit updates the finding in place; history is read-only.
+        'apply-audit' => true,
+        'finding-history' => false,
+        // A new draft from the current approved snapshot (the snapshot itself is never edited).
+        'revise' => true,
         'approve' => true,
         'request-changes' => true,
         'reject' => true,
@@ -87,7 +93,11 @@ final class MarketResearchWorkflow
                 'contract' => [
                     'input_contract' => MarketResearchContract::INPUT,
                     'output_contract' => MarketResearchContract::OUTPUT,
-                    'snapshot_contract' => MarketResearchContract::SNAPSHOT,
+                    'snapshot_contract' => MarketResearchContract::SNAPSHOT_V2,
+                    'snapshot_contracts' => MarketResearchContract::SNAPSHOTS,
+                    'approval_mode' => 'single_version',
+                    'require_draft_hash' => MarketResearchFeature::requireDraftHash(),
+                    'analytical_claim_types' => MarketResearchContract::ANALYTICAL_CLAIM_TYPES,
                     'output_schema' => MarketResearchContract::outputSchema(),
                     'sections' => MarketResearchContract::SECTIONS,
                     'claim_types' => MarketResearchContract::CLAIM_TYPES,
@@ -132,7 +142,10 @@ final class MarketResearchWorkflow
                 'claim' => $this->research->claim($ref, $ownerId, $scope, isset($input['agent']) ? (string) $input['agent'] : null, $input['capability_probe'] ?? null),
                 'submit' => $this->research->submit($ref, $ownerId, $scope, ['lease_token' => $input['lease_token'] ?? null] + (array) ($input['output'] ?? []), $uid),
                 'import' => $this->research->import($ref, $ownerId, $scope, $input, $uid),
-                'approve' => $this->research->approve($ref, $ownerId, $scope, $uid, array_values(array_map('strval', (array) ($input['acknowledge_gaps'] ?? []))), isset($input['note']) ? (string) $input['note'] : null),
+                'approve' => $this->research->approve($ref, $ownerId, $scope, $uid, array_values(array_map('strval', (array) ($input['acknowledge_gaps'] ?? []))), isset($input['note']) ? (string) $input['note'] : null, isset($input['draft_hash']) ? (string) $input['draft_hash'] : null),
+                'apply-audit' => $this->research->applyAudit($ref, $ownerId, $scope, $uid, $input),
+                'finding-history' => $this->research->findingHistory($ref, $ownerId, $scope, (int) ($input['finding_id'] ?? 0)),
+                'revise' => $this->research->openRevision((string) ($input['snapshot_ref'] ?? ''), $ownerId, $scope, $uid, isset($input['note']) ? (string) $input['note'] : null),
                 'request-changes' => $this->research->requestChanges($ref, $ownerId, $scope, $uid, (string) ($input['note'] ?? '')),
                 'reject' => $this->research->reject($ref, $ownerId, $scope, $uid, isset($input['note']) ? (string) $input['note'] : null),
                 'cancel' => $this->research->cancel($ref, $ownerId, $scope, $uid, isset($input['note']) ? (string) $input['note'] : null),
