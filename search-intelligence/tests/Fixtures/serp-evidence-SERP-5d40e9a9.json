@@ -1,0 +1,228 @@
+{
+  "quick_audit": {
+    "id": "qa_83fe32bc67ab",
+    "at": "2026-12-19T07:21:48.703Z",
+    "ran_at": "2026-12-19T07:21:55+00:00",
+    "provider": "serpapi",
+    "connection_id": 1,
+    "queries": [
+      "in túi vải không dệt"
+    ],
+    "config": {
+      "engine": "google",
+      "gl": "vn",
+      "hl": "vi",
+      "device": "desktop",
+      "num": 10
+    },
+    "requests_used": 1,
+    "credits_before": 250,
+    "credits_after": 250,
+    "status": "completed",
+    "results": [
+      {
+        "query": "in túi vải không dệt",
+        "ok": true,
+        "status": "success_found",
+        "error": null,
+        "ref": "SERP-5d40e9a9"
+      }
+    ],
+    "refs": [
+      "SERP-5d40e9a9"
+    ],
+    "features_observed": [
+      "ai_overview",
+      "inline_images",
+      "related_searches"
+    ],
+    "affected_findings": [
+      "search_intent/missing_full_serp_snapshot_and_features"
+    ],
+    "unlocked": [
+      "search_intent/missing_full_serp_snapshot_and_features"
+    ],
+    "coverage": {
+      "level": "sample",
+      "queries": 1,
+      "imports": 0,
+      "note": "Bằng chứng mẫu: mẫu SERP 1 truy vấn (\"in túi vải không dệt\"), một vị trí/thiết bị/thời điểm. Đủ để audit lại phát hiện, chưa đủ để kết luận cho toàn thị trường."
+    }
+  },
+  "evidence": [
+    {
+      "ref": "SERP-5d40e9a9",
+      "query": "in túi vải không dệt",
+      "config": {
+        "engine": "google",
+        "gl": "vn",
+        "hl": "vi",
+        "device": "desktop",
+        "num": 10
+      },
+      "retrieved_at": "2026-12-19T07:21:55+00:00",
+      "provenance": {
+        "provider": "serpapi",
+        "search_id": "6b26308d92b329cc54b4b1dc",
+        "status": "Success",
+        "created_at": "2026-12-19 07:21:49 UTC",
+        "processed_at": "2026-12-19 07:21:49 UTC",
+        "google_url": "https://www.google.com/search?q=in+t%C3%BAi+v%E1%BA%A3i+kh%C3%B4ng+d%E1%BB%87t&oq=in+t%C3%BAi+v%E1%BA%A3i+kh%C3%B4ng+d%E1%BB%87t&hl=vi&gl=vn&sourceid=chrome&ie=UTF-8",
+        "json_endpoint": "https://serpapi.com/searches/Fx8i7mwwPSBz3TvWqhktEHKjgXmKcJoUvZsDULk0Biw/6b26308d92b329cc54b4b1dc.json",
+        "total_time_taken": 5.41
+      },
+      "organic": [
+        {
+          "position": 1,
+          "title": "Túi Vải Không Dệt TVKD14 | Xưởng May Trực Tiếp Theo ...",
+          "link": "https://canavibag.com/tui-vai-khong-det-tvkd14",
+          "domain": "canavibag.com",
+          "displayed_link": "https://canavibag.com › Túi vải không dệt",
+          "source": "Túi vải Việt Canavi",
+          "snippet": "Xưởng sản xuất túi vải không dệt in may theo yêu cầu làm quà tặng khách hàng, quà tặng doanh nghiệp. Giá cạnh tranh, đa dạng mẫu mã, hỗ trợ thiết kế miễn ..."
+        },
+        {
+          "position": 2,
+          "title": "Xưởng May Túi Vải Không Dệt Giá Rẻ In Logo TP.HCM & ...",
+          "link": "https://tuivaigiare.com.vn/tui-vai-khong-det/",
+          "domain": "tuivaigiare.com.vn",
+          "displayed_link": "https://tuivaigiare.com.vn › tui-vai-khong-det",
+          "source": "Túi Vải Giá Rẻ",
+          "snippet": "Bảng giá túi vải không dệt tại xưởng chúng tôi thường dao động từ 4.900đ – 8.000đ/túi, tùy thuộc vào số lượng và quy cách đặt hàng của quý khách. Lưu ý rằng khi ..."
+        },
+        {
+          "position": 3,
+          "title": "In túi vải không dệt",
+          "link": "https://thegioiinan.com/sanpham/in-tui-vai-khong-det.html?srsltid=AY6E963x69Sn26dD214Mssj-aOQMzN-YXmekA1cxTVyT5V0WFcNMx1qQ",
+          "domain": "thegioiinan.com",
+          "displayed_link": "https://thegioiinan.com › Túi giấy - Paper bags",
+          "source": "thegioiinan.com",
+          "snippet": "Có 2 kiểu túi: Túi may chặn đáy và Túi may dạng hộp. Kích thước chuẩn: 30 x 34 x 10cm (Ngang x cao x hông). Có thể đặt theo kích thước riêng."
+        },
+        {
+          "position": 4,
+          "title": "#1 Túi Vải Không Dệt TKD103 Kiểu Chặn Đáy In Logo",
+          "link": "https://quatangviva.com/tui-vai-khong-det-tkd103-kieu-chan-day-in-logo/?srsltid=AY6E961SOLyqGhpWR3pAIKD-RMTB2ZM0QM-52Qe_U3HERVbMKR9H4jAE",
+          "domain": "quatangviva.com",
+          "displayed_link": "https://quatangviva.com › tui-vai-khong-det-tkd103-kie...",
+          "source": "Quà Tặng Doanh Nghiệp Vivagift",
+          "snippet": "Túi vải không dệt chặn đáy TKD103 có độ bền cao và đặc tính thấm hút thấp, giúp bảo vệ đồ đạc bên trong khỏi bụi bẩn, nước và ánh sáng mặt trời."
+        },
+        {
+          "position": 5,
+          "title": "Xưởng May In Logo Túi Vải Không Dệt Giá Rẻ HCM, Hà Nội",
+          "link": "https://tuivaithanhtien.com/tui-vai-khong-det-gia-bao-nhieu/?srsltid=AY6E960TwsfZJFWHCNoSGlCxgnnGKUoqhMqBLBt2BJqwIb9MfIOzrJ50",
+          "domain": "tuivaithanhtien.com",
+          "displayed_link": "https://tuivaithanhtien.com › tui-vai-khong-det-gia-bao-...",
+          "source": "Túi Vải Thành Tiến",
+          "snippet": "Xưởng Túi Vải Thành Tiến chuyên sản xuất may túi vải không dệt in logo làm quà tặng tại Hà Nội & TP.HCM. In theo yêu cầu đa dạng kiểu dáng. Liên hệ ngay!"
+        },
+        {
+          "position": 6,
+          "title": "Túi Vải Không Dệt Các Loại, In Logo Theo Yêu Cầu Từ 200 Túi",
+          "link": "https://vinpack.vn/tui-vai/tui-vai-khong-det/",
+          "domain": "vinpack.vn",
+          "displayed_link": "https://vinpack.vn › Túi vải",
+          "source": "vinpack.vn",
+          "snippet": "Túi vải không dệt giá rẻ chỉ từ 2.800 VND/túi, in logo theo yêu cầu, thiết kế miễn phí, lỗi 1 đổi 1, hỗ trợ test mẫu. Hotline 0901 80 8687."
+        },
+        {
+          "position": 7,
+          "title": "Túi vải không dệt sản xuất và in ấn theo yêu cầu",
+          "link": "https://thegioituivai.com/tui-vai-khong-det.html",
+          "domain": "thegioituivai.com",
+          "displayed_link": "https://thegioituivai.com › Sản phẩm",
+          "source": "Thế Giới Túi Vải",
+          "snippet": "Xưởng may túi vải không dệt in logo cho doanh nghiệp: từ 100 túi, công suất 500.000 túi/tháng, miễn phí làm mẫu, sản xuất 5–7 ngày. Xem bảng giá sỉ."
+        },
+        {
+          "position": 8,
+          "title": "In Túi Vải Không Dệt Theo Yêu Cầu, In Logo Theo Mẫu",
+          "link": "https://tuivaihoangminh.vn/in-tui-vai-khong-det",
+          "domain": "tuivaihoangminh.vn",
+          "displayed_link": "https://tuivaihoangminh.vn › Tin tức",
+          "source": "tuivaihoangminh.vn",
+          "snippet": "In túi vải không dệt là giải pháp giúp doanh nghiệp đưa logo, hình ảnh và thông tin thương hiệu lên túi dùng để đóng gói, tặng quà hoặc ...",
+          "date": "8 ngày trước"
+        }
+      ],
+      "features": {
+        "ads": {
+          "label": "Quảng cáo (Ads)",
+          "status": "not_observed"
+        },
+        "local_results": {
+          "label": "Local Pack / bản đồ",
+          "status": "not_observed"
+        },
+        "related_questions": {
+          "label": "People Also Ask",
+          "status": "not_observed"
+        },
+        "knowledge_graph": {
+          "label": "Knowledge Graph",
+          "status": "not_observed"
+        },
+        "answer_box": {
+          "label": "Answer box / featured snippet",
+          "status": "not_observed"
+        },
+        "ai_overview": {
+          "label": "AI Overview",
+          "status": "present",
+          "count": 1,
+          "sample": []
+        },
+        "shopping_results": {
+          "label": "Shopping",
+          "status": "not_observed"
+        },
+        "immersive_products": {
+          "label": "Sản phẩm (immersive)",
+          "status": "not_observed"
+        },
+        "top_stories": {
+          "label": "Top stories",
+          "status": "not_observed"
+        },
+        "inline_videos": {
+          "label": "Video",
+          "status": "not_observed"
+        },
+        "inline_images": {
+          "label": "Hình ảnh",
+          "status": "present",
+          "count": 9,
+          "sample": [
+            "Túi Vải Không Dệt TVKD011 - In Logo Theo Yêu Cầu · https://canavibag.com/tui-vai-khong-det-tvkd011",
+            "In túi vải không dệt giá rẻ, nhận số lượng ít theo yêu cầu · https://innguyenphong.com/in-tui-vai-khong-det",
+            "Xưởng In Túi Vải Không Dệt Chất Lượng, Giá Sỉ - Mikapack · https://mikapack.vn/in-tui-vai/in-tui-vai-khong-det.html",
+            "Túi Vải Không Dệt In Logo Giá Rẻ | Xưởng Sản Xuất Theo Yêu ... · https://quatanganan.com/tui-vai-khong-det-in-logo-gia-re-giai-phap-quang-ba-thuong-hieu-hieu-qua-tiet-kiem"
+          ]
+        },
+        "discussions_and_forums": {
+          "label": "Thảo luận / diễn đàn",
+          "status": "not_observed"
+        },
+        "related_searches": {
+          "label": "Tìm kiếm liên quan",
+          "status": "present",
+          "count": 8,
+          "sample": [
+            "In túi vải không dệt TPHCM · https://www.google.com/search?sca_esv=817160e748c05704&hl=vi&gl=vn&sxsrf=AKL5yDitgIg_CoS12PMLcOHmDEPQiBKMjg:1797664914615&q=In+t%C3%BAi+v%E1%BA%A3i+kh%C3%B4ng+d%E1%BB%87t+TPHCM&sa=X&ved=2ahUKEwjkp6TV9",
+            "Túi vải không dệt in logo · https://www.google.com/search?sca_esv=817160e748c05704&hl=vi&gl=vn&sxsrf=AKL5yDitgIg_CoS12PMLcOHmDEPQiBKMjg:1797664914615&q=T%C3%BAi+v%E1%BA%A3i+kh%C3%B4ng+d%E1%BB%87t+in+logo&sa=X&ved=2ahUKEwjkp6TV99",
+            "Bảng giá túi vải không dệt · https://www.google.com/search?sca_esv=817160e748c05704&hl=vi&gl=vn&sxsrf=AKL5yDitgIg_CoS12PMLcOHmDEPQiBKMjg:1797664914615&q=B%E1%BA%A3ng+gi%C3%A1+t%C3%BAi+v%E1%BA%A3i+kh%C3%B4ng+d%E1%BB%87t&sa=X&ved=2",
+            "Túi vải không dệt shopee · https://www.google.com/search?sca_esv=817160e748c05704&hl=vi&gl=vn&sxsrf=AKL5yDitgIg_CoS12PMLcOHmDEPQiBKMjg:1797664914615&q=T%C3%BAi+v%E1%BA%A3i+kh%C3%B4ng+d%E1%BB%87t+shopee&sa=X&ved=2ahUKEwjkp6TV996"
+          ]
+        }
+      },
+      "present_unparsed": [],
+      "search_information": {
+        "total_results": 138,
+        "query_displayed": "in túi vải không dệt",
+        "organic_results_state": "Results for exact spelling"
+      },
+      "quick_audit_id": "qa_83fe32bc67ab"
+    }
+  ]
+}

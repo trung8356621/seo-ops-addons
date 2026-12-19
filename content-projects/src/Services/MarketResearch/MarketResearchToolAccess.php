@@ -4,13 +4,12 @@ declare(strict_types=1);
 
 namespace Omnichannel\Addons\ContentProjects\Services\MarketResearch;
 
-use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\Log;
 use Omnichannel\Addons\AiPrompt\Filament\Resources\AiConnectionResource;
 use Omnichannel\Addons\AiPrompt\Support\ApiConnectionProviders;
-use Omnichannel\Addons\Content\DataTransfer\SerpRankRequest;
-use Omnichannel\Addons\SearchIntelligence\Providers\Serp\SerpApiProvider;
-use Omnichannel\Addons\SearchIntelligence\Providers\Serp\SerpRankProviderRegistry;
+use Omnichannel\Addons\SearchIntelligence\ApiEvidence\ApiEvidenceException;
+use Omnichannel\Addons\SearchIntelligence\ApiEvidence\ApiEvidenceRedactor;
+use Omnichannel\Addons\SearchIntelligence\ApiEvidence\ApiEvidenceService;
 use Omnichannel\Addons\SearchIntelligence\Services\SeoProviderConnectionStatusService;
 use Omnichannel\Addons\SearchIntelligence\Services\SeoSerpProviderConnectionService;
 
@@ -48,13 +47,14 @@ final class MarketResearchToolAccess
     public function __construct(
         private readonly SeoProviderConnectionStatusService $status,
         private readonly SeoSerpProviderConnectionService $serp,
-        private readonly SerpRankProviderRegistry $registry,
+        private readonly ApiEvidenceService $evidence,
     ) {}
 
     /** @return array<string, mixed> */
     public function tools(int $ownerId): array
     {
         $rows = [];
+        $tags = $this->capabilityTags($ownerId);
         foreach (self::PROVIDERS as $provider => $caps) {
             try {
                 if (in_array($provider, self::SERP, true)) {
@@ -67,81 +67,58 @@ final class MarketResearchToolAccess
             } catch (\Throwable $e) {
                 $row = ['configured' => false, 'active' => false, 'status' => 'error', 'status_label' => 'Không đọc được trạng thái kết nối.', 'connection_id' => null, 'last_checked_at' => null, 'usage_label' => null];
             }
-            $rows[] = ['provider' => $provider, 'label' => $this->label($provider), 'capabilities' => $caps, 'quick_audit' => in_array($provider, self::QUICK_AUDIT, true), 'config_path' => $this->configPath($provider)] + $row;
+            $rows[] = ['provider' => $provider, 'label' => $this->label($provider), 'capabilities' => $caps, 'quick_audit' => in_array($provider, self::QUICK_AUDIT, true), 'config_path' => $this->configPath($provider), 'capability_tags' => $tags[$provider] ?? $tags['*'] ?? []] + $row;
         }
 
         return ['tools' => $rows, 'config_path' => $this->configPath(null), 'checked_at' => now()->toIso8601String(), 'quick_audit_max_queries' => self::MAX_QUERIES];
     }
 
     /**
-     * @param  array<string, mixed>  $input  {queries[], gl?, hl?, device?, location?, num?, dry_run?}
+     * SERP Quick Audit through the shared API Evidence layer: queries with fresh stored evidence are reused (0
+     * requests), the rest are searched once each under the quota guard, and every result is persisted server-side
+     * with its ref so any Desktop client of the owner sees it. Response shape is a superset of the previous one.
+     *
+     * @param  array<string, mixed>  $input  {queries[], gl?, hl?, device?, location?, num?, dry_run?, force_refresh?, session_ref?}
      * @return array<string, mixed>
      */
-    public function quickAudit(int $ownerId, array $input): array
+    public function quickAudit(int $ownerId, array $input, ?int $actorUserId = null): array
     {
-        $queries = array_values(array_unique(array_filter(array_map(static fn ($q): string => trim(mb_substr((string) $q, 0, 120)), (array) ($input['queries'] ?? [])), static fn (string $q): bool => $q !== '')));
-        if ($queries === [] || count($queries) > self::MAX_QUERIES) {
-            throw new MarketResearchException('quick_audit_queries_invalid', 'Quick Audit cần 1–'.self::MAX_QUERIES.' truy vấn.', 422);
-        }
-        $connection = $this->serp->resolveForUser($ownerId, ApiConnectionProviders::SERPAPI);
-        if ($connection === null || ! $connection->isActive()) {
-            throw new MarketResearchException('tool_not_connected', 'SerpApi chưa được kết nối hoặc đang tắt trong API Connections của SEO-OPS.', 409, ['provider' => ApiConnectionProviders::SERPAPI, 'config_path' => $this->configPath(ApiConnectionProviders::SERPAPI)]);
-        }
-        $provider = $this->registry->get(ApiConnectionProviders::SERPAPI);
-        if (! $provider instanceof SerpApiProvider) {
-            throw new MarketResearchException('quick_audit_unsupported', 'SerpApi provider không hỗ trợ lấy SERP đầy đủ.', 422);
-        }
-        $device = in_array($input['device'] ?? null, ['desktop', 'mobile', 'tablet'], true) ? (string) $input['device'] : null;
-        $gl = isset($input['gl']) && preg_match('/^[a-z]{2}$/i', (string) $input['gl']) ? strtolower((string) $input['gl']) : null;
-        $hl = isset($input['hl']) && preg_match('/^[a-z]{2}(-[A-Za-z]{2})?$/', (string) $input['hl']) ? (string) $input['hl'] : null;
-        $location = isset($input['location']) ? (mb_substr(trim((string) $input['location']), 0, 120) ?: null) : null;
-        $num = max(10, min(20, (int) ($input['num'] ?? 10)));
-        $before = $provider->getUsageOrCredits($connection);
-        $plan = [
-            'provider' => ApiConnectionProviders::SERPAPI,
-            'label' => $this->label(ApiConnectionProviders::SERPAPI),
-            'connection_id' => (int) $connection->id,
-            'queries' => $queries,
-            'requests' => count($queries),
-            'config' => array_filter(['engine' => 'google', 'gl' => $gl ?: $connection->default_country, 'hl' => $hl ?: $connection->default_language, 'location' => $location ?: $connection->default_location, 'device' => $device ?: ($connection->default_device ?: 'desktop'), 'num' => $num], static fn ($v): bool => $v !== null && $v !== ''),
-            'credits_remaining' => $before?->creditsRemaining,
-            'plan_label' => $before?->planLabel,
-            'usage_checked' => (bool) $before?->available,
-        ];
-        if (($input['dry_run'] ?? false) === true || ($input['dry_run'] ?? null) === '1' || ($input['dry_run'] ?? null) === 1) {
-            return ['dry_run' => true, 'plan' => $plan];
-        }
-        $lock = Cache::lock('market-research:serp-quick-audit:'.$ownerId, 180);
-        if (! $lock->get()) {
-            throw new MarketResearchException('conflict', 'Đang chạy một Quick Audit khác.', 409);
-        }
         try {
-            $results = [];
-            foreach ($queries as $q) {
-                $r = $provider->fetchSerpEvidence($connection, new SerpRankRequest(keyword: $q, country: $gl, language: $hl, location: $location, device: $device, depth: $num));
-                $results[] = [
-                    'query' => $q,
-                    'ok' => $r['ok'],
-                    'status' => $r['status'],
-                    'http_status' => $r['http_status'],
-                    'error' => $r['error'],
-                    'duration_ms' => $r['duration_ms'],
-                    'evidence' => $r['ok'] && is_array($r['body']) ? MarketResearchSerpEvidence::normalize($r['body'], $r['params']) : null,
-                ];
-            }
-            $after = $provider->getUsageOrCredits($connection);
-            Log::info('market_research.serp_quick_audit', ['owner_id' => $ownerId, 'connection_id' => (int) $connection->id, 'queries' => count($queries), 'ok' => count(array_filter($results, static fn (array $r): bool => $r['ok']))]);
+            return $this->evidence->serpSearch($ownerId, $input, [
+                'consumer' => 'market-research',
+                'consumer_ref' => isset($input['session_ref']) ? mb_substr((string) $input['session_ref'], 0, 64) : null,
+                'actor_user_id' => $actorUserId,
+                'created_via' => 'market-research.serp-quick-audit',
+            ]);
+        } catch (ApiEvidenceException $e) {
+            throw match ($e->errorCode()) {
+                'queries_invalid' => new MarketResearchException('quick_audit_queries_invalid', 'Quick Audit cần 1–'.self::MAX_QUERIES.' truy vấn.', 422),
+                'tool_not_connected' => new MarketResearchException('tool_not_connected', $e->getMessage(), 409, ['provider' => ApiConnectionProviders::SERPAPI, 'config_path' => $this->configPath(ApiConnectionProviders::SERPAPI)]),
+                'provider_unsupported' => new MarketResearchException('quick_audit_unsupported', $e->getMessage(), 422),
+                default => new MarketResearchException($e->errorCode(), $e->getMessage(), $e->httpStatus(), $e->details()),
+            };
+        }
+    }
 
-            return [
-                'dry_run' => false,
-                'plan' => $plan,
-                'ran_at' => now()->toIso8601String(),
-                'requests_used' => count($queries),
-                'credits_after' => $after?->creditsRemaining,
-                'results' => $results,
-            ];
-        } finally {
-            $lock->release();
+    /**
+     * Capability tags (declared / discovered / verified / failed / stale) per provider, from the shared store.
+     * Unreadable state is reported as "unknown", never as "absent".
+     *
+     * @return array<string, list<array<string, mixed>>>
+     */
+    private function capabilityTags(int $ownerId): array
+    {
+        try {
+            $tags = [];
+            foreach ($this->evidence->overview($ownerId)['connections'] as $c) {
+                $tags[$c['provider']] = array_map(static fn (array $t): array => ['capability' => $t['capability'], 'operation' => $t['operation'], 'state' => $t['effective_state'], 'source' => $t['source'], 'verified_at' => $t['verified_at'], 'evidence_ref' => $t['evidence_ref'], 'last_error' => $t['last_error']], $c['capabilities']);
+            }
+
+            return $tags;
+        } catch (\Throwable $e) {
+            Log::warning('market_research.capability_tags_unavailable', ['error' => ApiEvidenceRedactor::redact($e->getMessage())]);
+
+            return ['*' => [['capability' => '*', 'operation' => '', 'state' => 'unknown', 'source' => null, 'verified_at' => null, 'evidence_ref' => null, 'last_error' => null]]];
         }
     }
 

@@ -21,6 +21,7 @@ use Omnichannel\Addons\SearchIntelligence\Console\IndustryGroupConceptMatchComma
 use Omnichannel\Addons\SearchIntelligence\Console\KeywordDatasetSyncCommand;
 use Omnichannel\Addons\SearchIntelligence\Console\KeywordGroupAnalysisCommand;
 use Omnichannel\Addons\SearchIntelligence\Console\KeywordGroupingEligibilityCommand;
+use Omnichannel\Addons\SearchIntelligence\Console\ApiEvidenceRecoverCommand;
 use Omnichannel\Addons\SearchIntelligence\Console\SemanticDoctorCommand;
 use Omnichannel\Addons\SearchIntelligence\Console\SemanticFeedbackMaintainCommand;
 use Omnichannel\Addons\SearchIntelligence\Console\SemanticFeedbackStatsCommand;
@@ -115,6 +116,7 @@ final class SearchIntelligenceServiceProvider extends ServiceProvider
                 ReclusterSiteTopicsCommand::class,
                 PreviewTopicSeedEvidenceCommand::class,
                 SemanticDoctorCommand::class,
+                ApiEvidenceRecoverCommand::class,
                 SemanticMonitorCommand::class,
                 SemanticFeedbackStatsCommand::class,
                 SemanticFeedbackMaintainCommand::class,

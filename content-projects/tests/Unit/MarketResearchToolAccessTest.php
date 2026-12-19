@@ -51,6 +51,14 @@ final class MarketResearchToolAccessTest extends TestCase
             $table->text('last_error')->nullable();
             $table->timestamps();
         });
+        $this->evidenceTables();
+    }
+
+    private function evidenceTables(): void
+    {
+        config(['database.connections.omi_seo_ai' => ['driver' => 'sqlite', 'database' => ':memory:', 'prefix' => '']]);
+        DB::purge('omi_seo_ai');
+        (require dirname(__DIR__, 3).'/search-intelligence/database/migrations/2026_12_19_160000_create_seo_api_capability_evidence_tables.php')->up();
     }
 
     private function connect(string $status = 'active'): void
@@ -170,5 +178,57 @@ final class MarketResearchToolAccessTest extends TestCase
     {
         $this->assertFalse(MarketResearchWorkflow::ACTIONS['tools']);
         $this->assertTrue(MarketResearchWorkflow::ACTIONS['serp-quick-audit']);
+    }
+
+    public function test_quick_audit_persists_evidence_server_side_and_a_second_client_reuses_it(): void
+    {
+        $this->connect();
+        $searches = 0;
+        Http::fake([
+            'serpapi.com/account.json*' => Http::response(['total_searches_left' => 250]),
+            'serpapi.com/search.json*' => function (Request $req) use (&$searches) {
+                $searches++;
+                parse_str((string) parse_url($req->url(), PHP_URL_QUERY), $q);
+
+                return Http::response($this->serpBody((string) $q['q']));
+            },
+        ]);
+        $first = app(MarketResearchToolAccess::class)->quickAudit(self::OWNER, ['queries' => ['may balo'], 'session_ref' => 'mr_abc'], 5);
+        $this->assertSame(1, $first['requests_used']);
+        $ref = $first['results'][0]['ref'];
+        $this->assertMatchesRegularExpression('/^SERP-[0-9a-f]{8}$/', $ref);
+        $this->assertSame($ref, $first['results'][0]['evidence']['ref']);
+        $this->assertFalse($first['results'][0]['reused']);
+        $this->assertSame('mr_abc', DB::connection('omi_seo_ai')->table('seo_api_evidence')->value('consumer_ref'));
+
+        // Another Desktop client of the same owner: dry run shows 0 requests, the run reuses the stored evidence.
+        $plan = app(MarketResearchToolAccess::class)->quickAudit(self::OWNER, ['queries' => ['May Balo'], 'dry_run' => true]);
+        $this->assertSame(0, $plan['plan']['requests']);
+        $this->assertSame($ref, $plan['plan']['reuse'][0]['ref']);
+        $second = app(MarketResearchToolAccess::class)->quickAudit(self::OWNER, ['queries' => ['may balo']]);
+        $this->assertSame(0, $second['requests_used']);
+        $this->assertTrue($second['results'][0]['reused']);
+        $this->assertSame(1, $searches);
+
+        $tools = app(MarketResearchToolAccess::class)->tools(self::OWNER);
+        $tags = collect(collect($tools['tools'])->firstWhere('provider', 'serpapi')['capability_tags']);
+        $this->assertSame('verified', $tags->first(fn (array $t): bool => $t['capability'] === 'serp_snapshot' && $t['operation'] === 'google')['state']);
+        $this->assertSame('declared', $tags->firstWhere('operation', 'google_trends:TIMESERIES')['state']);
+        $this->assertStringNotContainsString(self::KEY, json_encode($tools));
+    }
+
+    public function test_quick_audit_quota_refusal_is_a_market_research_error(): void
+    {
+        $this->connect();
+        config(['search-intelligence.api_evidence.daily_requests' => 0]);
+        Http::fake(['serpapi.com/account.json*' => Http::response(['total_searches_left' => 250])]);
+        try {
+            app(MarketResearchToolAccess::class)->quickAudit(self::OWNER, ['queries' => ['may balo']]);
+            $this->fail('expected api_quota_exceeded');
+        } catch (MarketResearchException $e) {
+            $this->assertSame('api_quota_exceeded', $e->errorCode());
+            $this->assertSame(429, $e->httpStatus());
+        }
+        Http::assertNotSent(fn (Request $req): bool => str_contains($req->url(), '/search.json'));
     }
 }
