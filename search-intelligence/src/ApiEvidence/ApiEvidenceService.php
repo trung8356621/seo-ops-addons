@@ -4,6 +4,8 @@ declare(strict_types=1);
 
 namespace Omnichannel\Addons\SearchIntelligence\ApiEvidence;
 
+use Illuminate\Cache\ArrayStore;
+use Illuminate\Contracts\Cache\LockProvider;
 use Illuminate\Contracts\Cache\LockTimeoutException;
 use Illuminate\Support\Carbon;
 use Illuminate\Support\Facades\Cache;
@@ -32,6 +34,9 @@ use Omnichannel\Addons\SearchIntelligence\Services\SeoSerpProviderConnectionServ
 final class ApiEvidenceService
 {
     public const MAX_ITEMS = 3;
+
+    /** Longest live run: 3 items x 15 s request timeout + the account check, with margin. */
+    public const LOCK_TTL_SECONDS = 180;
 
     private const TRANSIENT = [SerpRankResult::STATUS_RATE_LIMITED, SerpRankResult::STATUS_PROVIDER_UNAVAILABLE, SerpRankResult::STATUS_TIMEOUT, SerpRankResult::STATUS_QUOTA_EXHAUSTED];
 
@@ -453,7 +458,7 @@ final class ApiEvidenceService
             // One live run per owner+provider at a time. Waiting callers re-check reuse and budget once they hold the
             // lock, so concurrent clients asking for the same query get the first client's evidence, and concurrent
             // runs cannot together exceed the daily cap.
-            $lock = Cache::lock('api-evidence:serpapi:'.$ownerId, 180);
+            $lock = $this->lockStore()->lock('api-evidence:serpapi:'.$ownerId, self::LOCK_TTL_SECONDS);
             try {
                 $lock->block($this->lockWaitSeconds());
             } catch (LockTimeoutException) {
@@ -564,6 +569,24 @@ final class ApiEvidenceService
         $p['limits'] ??= 'Một truy vấn, một vị trí/thiết bị, một thời điểm. Tính năng "not_observed" chỉ là không thấy trong lần lấy này, không có nghĩa thị trường không có.';
 
         return $p;
+    }
+
+    /**
+     * Cache store whose locks every HTTP worker shares (redis, database, memcached, dynamodb; file on a single host).
+     * Config `search-intelligence.api_evidence.lock_store` picks a store; null = the default cache store. An array
+     * store only locks inside one PHP process, so outside unit tests it is refused before any request is sent.
+     */
+    private function lockStore(): LockProvider
+    {
+        $name = config('search-intelligence.api_evidence.lock_store');
+        $repo = Cache::store(is_string($name) && $name !== '' ? $name : null);
+        $store = $repo->getStore();
+        if (! $store instanceof LockProvider || ($store instanceof ArrayStore && ! app()->runningUnitTests())) {
+            Log::error('api_evidence.lock_store_unsafe', ['store' => $store::class]);
+            throw new ApiEvidenceException('lock_store_unsafe', 'Cache store hiện tại không khóa được giữa các worker; cấu hình search-intelligence.api_evidence.lock_store (redis/database/file).', 503, ['store' => class_basename($store)]);
+        }
+
+        return $store;
     }
 
     private function lockWaitSeconds(): int
