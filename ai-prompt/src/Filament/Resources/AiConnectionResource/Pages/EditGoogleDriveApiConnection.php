@@ -153,24 +153,19 @@ class EditGoogleDriveApiConnection extends ResourcePage implements HasForms
             return [];
         }
 
-        $hash = SeoConnectionContext::hash();
         $status = $this->drive->resolveEffectiveStatus($connection);
         $connected = in_array($status, ['connected', 'token_expired'], true);
-        $canConnect = $hash !== null && $this->drive->hasOAuthApp($connection);
-        $connectUrl = $canConnect ? route(GoogleDriveOAuthService::REDIRECT_ROUTE, [
-            'connection_hash' => $hash,
-            'record' => $connection->id,
-            'reconnect' => $connected || $status === 'reauthorization_required' ? 1 : 0,
-        ]) : null;
         $t = static fn (string $key): string => __('seo-content-ai::google_drive.'.$key);
 
+        // Not disabled from a snapshot: header actions are cached in booted(), before
+        // save() runs, and credentials typed but not saved live only in form state.
+        // startAuthorization() persists typed credentials, then checks the stored ones.
         $actions = [
             Action::make($connected ? 'reconnect' : 'connect')
                 ->label($connected ? $t('reconnect') : $t('connect'))
                 ->icon($connected ? 'heroicon-o-arrow-path' : 'heroicon-o-link')
-                ->disabled(! $canConnect)
-                ->tooltip($canConnect ? null : $t('oauth_app_required'))
-                ->url($connectUrl),
+                ->tooltip($this->drive->hasOAuthApp($connection) ? null : $t('oauth_app_required'))
+                ->action('startAuthorization'),
         ];
 
         if ($connected || $status === 'reauthorization_required') {
@@ -232,6 +227,43 @@ class EditGoogleDriveApiConnection extends ResourcePage implements HasForms
 
         Notification::make()->title(__('seo-content-ai::google_drive.saved'))->success()->send();
         $this->fillForm($connection->fresh() ?? $connection);
+    }
+
+    /**
+     * Start OAuth from the stored (encrypted) client secret. Credentials typed in the
+     * form but not saved yet are persisted first; a blank secret keeps the stored one.
+     */
+    public function startAuthorization(): void
+    {
+        $connection = $this->mutableConnection();
+        if ($connection === null) {
+            return;
+        }
+
+        $state = $this->form->getRawState();
+        $clientId = trim((string) ($state['oauth_client_id'] ?? ''));
+        $secret = trim((string) ($state['oauth_client_secret'] ?? ''));
+        if (($clientId !== '' && $clientId !== (string) $connection->oauth_client_id) || $secret !== '') {
+            $connection = $this->drive->saveSettings($connection, [
+                'oauth_client_id' => $clientId,
+                'oauth_client_secret' => $secret,
+            ]);
+            $this->fillForm($connection->fresh() ?? $connection);
+        }
+
+        $hash = SeoConnectionContext::hash();
+        if ($hash === null || ! $this->oauth->hasOAuthApp($connection)) {
+            Notification::make()->title(__('seo-content-ai::google_drive.oauth_app_required'))->danger()->send();
+
+            return;
+        }
+
+        $status = $this->drive->resolveEffectiveStatus($connection);
+        $this->redirect(route(GoogleDriveOAuthService::REDIRECT_ROUTE, [
+            'connection_hash' => $hash,
+            'record' => $connection->id,
+            'reconnect' => in_array($status, ['connected', 'token_expired', 'reauthorization_required'], true) ? 1 : 0,
+        ]));
     }
 
     public function testConnection(): void
@@ -405,6 +437,13 @@ class EditGoogleDriveApiConnection extends ResourcePage implements HasForms
             'callback_url' => $this->oauth->redirectUri(),
             'root_folder_id' => $info['root_folder_id'],
         ]);
+
+        // Filament caches header actions in booted(), before an action method runs.
+        // Rebuild them so the buttons reflect the state just saved (empty = still mounting).
+        if ($this->cachedHeaderActions !== []) {
+            $this->cachedHeaderActions = [];
+            $this->cacheHeaderActions();
+        }
     }
 
     private function formatTime(mixed $value): string
