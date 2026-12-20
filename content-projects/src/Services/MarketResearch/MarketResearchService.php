@@ -16,7 +16,7 @@ use Omnichannel\Addons\ContentProjects\Jobs\MarketResearchDriveExportJob;
  *   start/refresh (Owner, once) ─► inputs collected automatically ─► awaiting_agent
  *   claim (Desktop agent, lease) ─► researching ─► submit (validated) ─► review  (+ Drive archive, comparison)
  *   approve (Owner) ─► immutable snapshot vN (previous one superseded, kept) ─► consumed downstream
- *   request-changes ─► awaiting_agent · reject / cancel ─► terminal
+ *   request-changes ─► awaiting_agent · reject / cancel ─► terminal · reopen: rejected ─► review (Owner, in place)
  *
  * Nothing is approved implicitly: approval needs status review, full scope, current Industry Context revision and
  * one explicit Owner approval of the exact draft version shown (draft_hash) together with its unresolved-gap
@@ -621,6 +621,76 @@ final class MarketResearchService
     public function cancel(string $ref, int $ownerId, array $scope, int $actorId, ?string $note): array
     {
         return $this->decide($ref, $ownerId, $scope, $actorId, 'cancelled', $note, MarketResearchContract::OPEN_STATUSES, MarketResearchContract::STATUS_CANCELLED);
+    }
+
+    /**
+     * Owner reopens a REJECTED session for review, in place: same session ref, same finding ids, revisions, objections,
+     * evidence and decision log (a "reopened" decision is appended; the rejection stays in the log). No agent run, no
+     * AI or API call, no snapshot touched. Refused when another session of the cluster is open, when research approved
+     * after the rejection exists (that research is newer), or without full cluster scope.
+     *
+     * @param  list<int>  $scope
+     * @return array<string, mixed>
+     */
+    public function reopen(string $ref, int $ownerId, array $scope, int $actorId, ?string $note): array
+    {
+        $this->assertReady();
+        $id = DB::connection(self::C)->transaction(function () use ($ref, $ownerId, $scope, $actorId, $note): int {
+            $row = $this->sessionForUpdate($ref, $ownerId, $scope);
+            $this->assertFullScope($row, $scope);
+            if ($row->status !== MarketResearchContract::STATUS_REJECTED) {
+                throw new MarketResearchException('market_research_invalid_transition', 'Chỉ mở lại được phiên đã bị từ chối (hiện tại: '.$row->status.').', 409);
+            }
+            $owner = (int) $row->owner_user_id;
+            $key = (string) $row->industry_context_key;
+            if (($open = $this->openSessionRow($owner, $key)) !== null) {
+                throw new MarketResearchException('market_research_session_open', 'Cụm đang có phiên nghiên cứu mở ('.$open->ref.'). Hoàn tất hoặc hủy phiên đó trước.', 409, ['session_ref' => $open->ref]);
+            }
+            $newer = $this->db()->table('seo_market_research_snapshots')->where('owner_user_id', $owner)->where('industry_context_key', $key)
+                ->when($row->decided_at !== null, fn ($q) => $q->where('approved_at', '>', $row->decided_at))->orderByDesc('version')->first();
+            if ($newer !== null && $row->decided_at !== null) {
+                throw new MarketResearchException('market_research_reopen_superseded', 'Đã có nghiên cứu được duyệt sau lần từ chối ('.$newer->ref.'). Mở bản nháp mới từ snapshot đó thay vì mở lại phiên cũ.', 409, ['snapshot_ref' => $newer->ref]);
+            }
+            $this->decision((int) $row->id, null, 'reopened', $actorId, $note !== null ? mb_substr($note, 0, 2000) : null, null, ['from' => $row->status, 'rejected_at' => $row->decided_at !== null ? (string) $row->decided_at : null, 'rejected_by' => $row->decided_by !== null ? (int) $row->decided_by : null]);
+            $this->db()->table('seo_market_research_sessions')->where('id', $row->id)->update([
+                'status' => MarketResearchContract::STATUS_REVIEW,
+                'open_lock' => self::openLock($owner, $key),
+                'decided_by' => null,
+                'decided_at' => null,
+                'updated_at' => now(),
+            ]);
+
+            return (int) $row->id;
+        });
+
+        return $this->present($this->sessionById($id), $scope);
+    }
+
+    /**
+     * Most recent session of a cluster that is no longer open (rejected / cancelled / approved), so a client can tell
+     * "no research yet" from "the last research was rejected". Read only.
+     *
+     * @return array<string, mixed>|null
+     */
+    public function latestClosedSession(int $ownerId, string $key): ?array
+    {
+        $row = $this->db()->table('seo_market_research_sessions')->where('owner_user_id', $ownerId)->where('industry_context_key', $key)
+            ->whereNotIn('status', MarketResearchContract::OPEN_STATUSES)->orderByDesc('id')->first();
+        if ($row === null) {
+            return null;
+        }
+        $last = $this->db()->table('seo_market_research_decisions')->where('session_id', $row->id)->orderByDesc('id')->first();
+        $findings = $this->db()->table('seo_market_research_findings')->where('session_id', $row->id);
+
+        return [
+            'session_ref' => $row->ref,
+            'status' => $row->status,
+            'trigger' => $row->trigger,
+            'decided_at' => $row->decided_at !== null ? (string) $row->decided_at : null,
+            'last_decision' => $last !== null ? ['decision' => $last->decision, 'actor_id' => (int) $last->actor_id, 'at' => (string) $last->created_at, 'note' => $last->note] : null,
+            'findings' => (clone $findings)->count(),
+            'active_findings' => (clone $findings)->where('status', 'active')->count(),
+        ];
     }
 
     // ---------------------------------------------------------------- draft finding revisions
@@ -1452,6 +1522,8 @@ final class MarketResearchService
                 // Approved research is never edited: a new draft can be opened from the current snapshot.
                 'can_open_revision' => $snapshot !== null && $snapshot->superseded_at === null && $fullScope,
                 'can_cancel' => in_array($row->status, MarketResearchContract::OPEN_STATUSES, true),
+                // A rejected session can be reopened for review in place (no agent run); refused server-side when stale.
+                'can_reopen' => $row->status === MarketResearchContract::STATUS_REJECTED && $fullScope,
             ],
         ];
     }

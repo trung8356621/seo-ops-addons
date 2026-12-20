@@ -51,6 +51,8 @@ final class MarketResearchWorkflow
         'approve' => true,
         'request-changes' => true,
         'reject' => true,
+        // Owner reopens a rejected session for review in place (no agent run).
+        'reopen' => true,
         'cancel' => true,
         'export' => true,
         'notice-dismiss' => true,
@@ -148,6 +150,7 @@ final class MarketResearchWorkflow
                 'revise' => $this->research->openRevision((string) ($input['snapshot_ref'] ?? ''), $ownerId, $scope, $uid, isset($input['note']) ? (string) $input['note'] : null),
                 'request-changes' => $this->research->requestChanges($ref, $ownerId, $scope, $uid, (string) ($input['note'] ?? '')),
                 'reject' => $this->research->reject($ref, $ownerId, $scope, $uid, isset($input['note']) ? (string) $input['note'] : null),
+                'reopen' => $this->research->reopen($ref, $ownerId, $scope, $uid, isset($input['note']) ? (string) $input['note'] : null),
                 'cancel' => $this->research->cancel($ref, $ownerId, $scope, $uid, isset($input['note']) ? (string) $input['note'] : null),
                 'export' => ['requeued_export_ids' => $this->exports->retryOwner($ownerId)],
             };
@@ -242,6 +245,8 @@ final class MarketResearchWorkflow
                 'sites' => array_map(fn (array $s): array => ['site_id' => $s['site_id'], 'domain' => $s['domain'], 'industry_ready' => $s['step0_ready'], 'readiness' => $this->safeReadiness($owner, $s['site_id'])], $sites),
                 'current_snapshot' => $current !== null ? $this->research->presentSnapshot($current, false) : null,
                 'open_session' => $open !== null ? ['session_ref' => $open->ref, 'status' => $open->status, 'trigger' => $open->trigger] : null,
+                // Lets a client tell "no research yet" from "the last research was rejected / cancelled".
+                'latest_session' => $open === null ? $this->research->latestClosedSession($owner, $key) : null,
                 'next_action' => $open !== null
                     ? ($open->status === MarketResearchContract::STATUS_REVIEW ? 'review' : 'wait_agent')
                     : ($current === null ? 'start' : 'refresh_optional'),

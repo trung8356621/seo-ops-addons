@@ -910,6 +910,100 @@ class MarketResearchTest extends TestCase
         $this->assertContains('missing_evidence', array_merge(...array_map(static fn (array $s): array => array_column((array) ($s['findings'] ?? []), 'claim_type'), array_values($research['sections']))), 'the research agent still sees them');
     }
 
+    /**
+     * Production case mr_01ma56p9…: all gaps acknowledged, then rejected 6 s later with the old one-click button.
+     * The rejected research must stay visible (overview latest_session), keep every finding, and be reopenable for
+     * review IN PLACE (same ref, ids, revisions, decision log) without any agent run.
+     */
+    public function test_a_rejected_session_stays_visible_and_reopens_in_place_without_an_agent_run(): void
+    {
+        $svc = $this->svc();
+        $scope = [9101, 9102];
+        $actor = $this->actor($scope);
+        $ref = $svc->start(self::OWNER, self::OWNER, $scope, 9101, null)['session']['session_ref'];
+        $review = $svc->submit($ref, self::OWNER, $scope, $this->agentOutput($ref, $this->claimProbed($svc, $ref, $scope)), self::OWNER);
+        $db = DB::connection('omi_seo_ai');
+        $sid = (int) $db->table('seo_market_research_sessions')->where('ref', $ref)->value('id');
+        $ids0 = $db->table('seo_market_research_findings')->where('session_id', $sid)->orderBy('id')->pluck('revision', 'id')->all();
+        $gapId = (int) collect($review['gaps'])->firstWhere('id', 'competitors/competitor-traffic-share')['finding_id'];
+        $serp = ['ref' => 'SERP-ab12cd34', 'title' => 'SERP', 'url' => 'https://www.google.com/search?q=balo', 'retrieved_at' => now()->subHour()->toIso8601String(), 'excerpt' => 'Top 10'];
+        $svc->applyAudit($ref, self::OWNER, $scope, self::OWNER, ['finding_id' => $gapId, 'expected_revision' => 1, 'verdict' => 'revised', 'revised' => ['statement' => 'Hai đối thủ chiếm top 3.', 'claim_type' => 'verified_fact', 'confidence' => 'medium', 'evidence_refs' => ['SERP-ab12cd34']], 'evidence' => [$serp]]);
+        $svc->acknowledgeGaps($ref, self::OWNER, $scope, self::OWNER, 'all', $svc->show($ref, self::OWNER, $scope)['actions']['gaps_hash']);
+        $rejected = $svc->reject($ref, self::OWNER, $scope, self::OWNER, null);
+        $this->assertSame('rejected', $rejected['session']['status']);
+        $this->assertTrue($rejected['actions']['can_reopen']);
+        $this->assertFalse($rejected['actions']['can_approve']);
+        $runs0 = $db->table('seo_market_research_sessions')->count();
+
+        // Visible, not "no research": the cluster has no open session and no snapshot, but a latest (rejected) session.
+        $ov = $this->workflow()->handle('overview', 'GET', [], $actor)['body']['clusters'][0];
+        $this->assertNull($ov['open_session']);
+        $this->assertNull($ov['current_snapshot']);
+        $this->assertSame('start', $ov['next_action']);
+        $this->assertSame($ref, $ov['latest_session']['session_ref']);
+        $this->assertSame('rejected', $ov['latest_session']['status']);
+        $this->assertSame('rejected', $ov['latest_session']['last_decision']['decision']);
+        $this->assertSame(count($ids0), $ov['latest_session']['findings']);
+        // Cluster level: the same answer whichever website of the cluster is asked about.
+        foreach ($scope as $site) {
+            $this->assertSame($ref, $svc->history(self::OWNER, $scope, $site, null)['sessions'][0]['session_ref']);
+        }
+
+        // Partial scope cannot reopen; nor can a non-rejected session.
+        try {
+            $svc->reopen($ref, self::OWNER, [9101], self::OWNER, null);
+            $this->fail('partial scope must not reopen');
+        } catch (MarketResearchException $e) {
+            $this->assertContains($e->httpStatus(), [403, 404]);
+        }
+
+        $reopened = $this->workflow()->handle('reopen', 'POST', ['session_ref' => $ref, 'note' => 'Từ chối nhầm'], $actor)['body'];
+        $this->assertSame('review', $reopened['session']['status']);
+        $this->assertSame($ref, $reopened['session']['session_ref']);
+        $this->assertTrue($reopened['actions']['can_approve']);
+        $this->assertSame($runs0, $db->table('seo_market_research_sessions')->count(), 'no new session, no agent run');
+        $this->assertSame($ids0 === [] ? [] : array_keys($ids0), $db->table('seo_market_research_findings')->where('session_id', $sid)->orderBy('id')->pluck('id')->all(), 'same finding ids');
+        $this->assertSame(2, (int) $db->table('seo_market_research_findings')->where('id', $gapId)->value('revision'), 'revisions kept');
+        $this->assertCount(2, $svc->findingHistory($ref, self::OWNER, $scope, $gapId)['revisions']);
+        $this->assertSame(['gaps_acknowledged', 'rejected', 'reopened'], array_values(array_filter(array_column($reopened['decisions'], 'decision'), static fn ($d): bool => in_array($d, ['gaps_acknowledged', 'rejected', 'reopened'], true))));
+        $ov = $this->workflow()->handle('overview', 'GET', [], $actor)['body']['clusters'][0];
+        $this->assertSame(['session_ref' => $ref, 'status' => 'review', 'trigger' => 'start'], $ov['open_session']);
+        $this->assertNull($ov['latest_session']);
+
+        // Reopen twice is refused; a second open session in the cluster blocks reopening another rejected one.
+        try {
+            $svc->reopen($ref, self::OWNER, $scope, self::OWNER, null);
+            $this->fail('only rejected sessions reopen');
+        } catch (MarketResearchException $e) {
+            $this->assertSame('market_research_invalid_transition', $e->errorCode());
+        }
+
+        // Approval of the reopened draft works with unresolved gaps (single approval), snapshot as usual.
+        $approved = $svc->approve($ref, self::OWNER, $scope, self::OWNER, [], null, $reopened['actions']['draft_hash']);
+        $this->assertSame('approved', $approved['session']['status']);
+        $this->assertNotNull($approved['snapshot']['snapshot_ref']);
+    }
+
+    public function test_a_rejected_session_cannot_reopen_over_newer_approved_research(): void
+    {
+        $svc = $this->svc();
+        $scope = [9101, 9102];
+        $old = $svc->start(self::OWNER, self::OWNER, $scope, 9101, null)['session']['session_ref'];
+        $svc->submit($old, self::OWNER, $scope, $this->agentOutput($old, $this->claimProbed($svc, $old, $scope)), self::OWNER);
+        $svc->reject($old, self::OWNER, $scope, self::OWNER, 'sai');
+        $this->travel(1)->minutes();
+        $new = $svc->start(self::OWNER, self::OWNER, $scope, 9101, null)['session']['session_ref'];
+        $review = $svc->submit($new, self::OWNER, $scope, $this->agentOutput($new, $this->claimProbed($svc, $new, $scope)), self::OWNER);
+        $svc->approve($new, self::OWNER, $scope, self::OWNER, [], null, $review['actions']['draft_hash']);
+        try {
+            $svc->reopen($old, self::OWNER, $scope, self::OWNER, null);
+            $this->fail('newer approved research wins');
+        } catch (MarketResearchException $e) {
+            $this->assertSame('market_research_reopen_superseded', $e->errorCode());
+        }
+        $this->assertSame('rejected', DB::connection('omi_seo_ai')->table('seo_market_research_sessions')->where('ref', $old)->value('status'));
+    }
+
     public function test_reaudit_updates_the_draft_finding_in_place_and_keeps_history(): void
     {
         $svc = $this->svc();
