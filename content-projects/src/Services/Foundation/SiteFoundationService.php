@@ -223,6 +223,8 @@ final class SiteFoundationService
                 'draft_version' => $draft['version'] ?? null,
                 'draft_legacy' => (bool) ($draft['legacy'] ?? false),
                 'active_legacy' => (bool) ($active['legacy'] ?? false),
+                // Accumulated topic registry: approved topics are kept; new research only proposes additions.
+                'topics_summary' => $this->topicsSummary($active, $orientationDraft),
             ],
             'industry_init' => $industry,
             'strategy_init' => [
@@ -231,6 +233,7 @@ final class SiteFoundationService
                 'confirmed_at' => $row->strategy_confirmed_at ?? null,
                 'audit_strategy_version' => $auditVersion,
                 'draft' => $orientationDraft,
+                'proposed_additions' => $this->proposedAdditionsView($orientationDraft, $active),
                 'can_start_orientations' => (bool) ($industry['can_start_strategy'] ?? false),
                 'cluster_direction_ready' => $clusterDirectionReady,
                 'website_direction_confirmed' => (bool) ($industry['website_direction_confirmed'] ?? false),
@@ -2291,6 +2294,57 @@ final class SiteFoundationService
     }
 
     /**
+     * Counts of the accumulated topic registry (active Master Strategy) plus pending proposed additions.
+     *
+     * @param  array<string, mixed>|null  $active
+     * @param  array<string, mixed>|null  $orientationDraft
+     * @return array{total: int, active: int, paused: int, by_origin: array<string, int>, proposed_pending: int}
+     */
+    private function topicsSummary(?array $active, ?array $orientationDraft): array
+    {
+        $dirs = array_values(array_filter((array) ($active['body']['directions'] ?? []), 'is_array'));
+        $byOrigin = [];
+        foreach ($dirs as $d) {
+            $o = (string) ($d['origin'] ?? 'generated');
+            $byOrigin[$o] = ($byOrigin[$o] ?? 0) + 1;
+        }
+        $view = $this->proposedAdditionsView($orientationDraft, $active);
+
+        return [
+            'total' => count($dirs),
+            'active' => count(array_filter($dirs, static fn (array $d): bool => ($d['status'] ?? 'active') === 'active')),
+            'paused' => count(array_filter($dirs, static fn (array $d): bool => ($d['status'] ?? 'active') === 'paused')),
+            'by_origin' => $byOrigin,
+            'proposed_pending' => count($view['new'] ?? []),
+        ];
+    }
+
+    /**
+     * Pending proposed additions of a confirmed registry, split against the registry: only "new" topics would be
+     * added on confirm; "already_in_registry" ones are shown so the Owner sees nothing is replaced.
+     *
+     * @param  array<string, mixed>|null  $orientationDraft
+     * @param  array<string, mixed>|null  $active
+     * @return array<string, mixed>|null
+     */
+    private function proposedAdditionsView(?array $orientationDraft, ?array $active): ?array
+    {
+        $proposal = is_array($orientationDraft['proposed_additions'] ?? null) ? $orientationDraft['proposed_additions'] : null;
+        if ($proposal === null) {
+            return null;
+        }
+        $dirs = array_values(array_filter((array) ($proposal['directions'] ?? []), static fn ($d): bool => is_array($d) && trim((string) ($d['name'] ?? '')) !== ''));
+        $split = $this->splitAgainstRegistry($dirs, array_values(array_filter((array) ($active['body']['directions'] ?? []), 'is_array')));
+
+        return [
+            'new' => array_values($split['new']),
+            'already_in_registry' => $split['existing'],
+            'updated_at' => $proposal['updated_at'] ?? null,
+            'provenance' => $proposal['provenance'] ?? null,
+        ];
+    }
+
+    /**
      * Topic preservation: splits orientation directions into those already in the active registry (same dir_ id or
      * same normalized name; the registry entry is kept unchanged) and genuinely new ones.
      *
@@ -2345,6 +2399,7 @@ final class SiteFoundationService
             'content_ideas' => $d['content_ideas'] ?? [],
             'skill_node_ids' => $d['skill_node_ids'] ?? [],
             'supports_product' => array_key_exists('supports_product', $d) && is_bool($d['supports_product']) ? $d['supports_product'] : null,
+            'depends_on_gaps' => is_array($d['depends_on_gaps'] ?? null) ? $d['depends_on_gaps'] : [],
             'status' => 'active',
             'origin' => $origin,
         ];
@@ -2996,6 +3051,8 @@ final class SiteFoundationService
                 'content_ideas' => $ideas,
                 'skill_node_ids' => $this->normalizeNodeIdList($d['skill_node_ids'] ?? null),
                 'supports_product' => array_key_exists('supports_product', $d) && is_bool($d['supports_product']) ? $d['supports_product'] : null,
+                // Market Research evidence-gap ids (section/key) this topic directly relies on; validated in MasterStrategyService.
+                'depends_on_gaps' => array_values(array_slice(array_filter(array_map(static fn ($x): string => trim((string) $x), is_array($d['depends_on_gaps'] ?? null) ? $d['depends_on_gaps'] : []), static fn (string $x): bool => $x !== ''), 0, 10)),
                 'selected' => ($d['selected'] ?? true) !== false,
             ];
         }

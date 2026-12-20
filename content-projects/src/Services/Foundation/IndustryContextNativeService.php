@@ -444,6 +444,7 @@ final class IndustryContextNativeService
         }
         $siteIds = array_values(array_filter($allowed, static fn (int $sid): bool => ($bindings[$sid] ?? '') === $key));
         $clusterDir = $this->clusterDirectionStatus($key, $ownerId);
+        $currentSnapshot = $this->currentResearchSnapshot($ownerId, $key);
         $hasDirection = Schema::connection(self::C)->hasColumn('seo_site_foundations', 'group_direction');
         $hasCriteria = Schema::connection(self::C)->hasColumn('seo_site_foundations', 'group_direction_criteria');
         $rows = $hasDirection
@@ -467,6 +468,8 @@ final class IndustryContextNativeService
                 'direction_confirmed_at' => $dirState['direction_confirmed'] ? $row?->group_direction_confirmed_at : null,
                 'criteria_draft' => $hasCriteria ? $this->decodeDirectionCriteria($row?->group_direction_criteria_draft) : null,
                 'criteria' => $hasCriteria && $dirState['criteria_confirmed'] ? $this->decodeDirectionCriteria($row?->group_direction_criteria) : null,
+                // Version in effect and the impact review against the current approved research (never an invalidation).
+                'direction_lifecycle' => $this->directionLifecycle($sid, $currentSnapshot, $dirState['direction_confirmed'] ? $row?->group_direction_confirmed_at : null),
             ];
         }
         usort($sites, static fn (array $a, array $b): int => ((int) $b['is_primary_domain'] <=> (int) $a['is_primary_domain']) ?: ($a['site_id'] <=> $b['site_id']));
@@ -531,6 +534,7 @@ final class IndustryContextNativeService
         }
         $ids = array_values(array_filter(array_map('intval', (array) ($ws['membership_site_ids'] ?? [])), static fn (int $id): bool => in_array($id, $allowedSiteIds, true)));
         $summaries = $this->siteSummaries($ids);
+        $currentSnapshot = $this->currentResearchSnapshot($ownerId > 0 ? $ownerId : $this->accountOwnerIdForSites($ids), $key);
         $hasDirection = Schema::connection(self::C)->hasColumn('seo_site_foundations', 'group_direction');
         $hasCriteria = Schema::connection(self::C)->hasColumn('seo_site_foundations', 'group_direction_criteria');
         $rows = $hasDirection
@@ -545,6 +549,7 @@ final class IndustryContextNativeService
                 'direction_confirmed_at' => $row?->group_direction_confirmed_at,
                 'criteria_draft' => $hasCriteria ? $this->decodeDirectionCriteria($row?->group_direction_criteria_draft) : null,
                 'criteria' => $hasCriteria ? $this->decodeDirectionCriteria($row?->group_direction_criteria) : null,
+                'direction_lifecycle' => $this->directionLifecycle($sid, $currentSnapshot, $row?->group_direction_confirmed_at),
             ];
         }
         return ['industry_key' => $key, 'industry_context' => $this->payloadForSite($ids[0] ?? 0),
@@ -553,6 +558,13 @@ final class IndustryContextNativeService
             'market_research' => app(\Omnichannel\Addons\ContentProjects\Services\MarketResearch\MarketResearchReadiness::class)
                 ->compactForCluster($ownerId > 0 ? $ownerId : $this->accountOwnerIdForSites($ids), $key, $ids[0] ?? null),
             'market_research_rules' => \Omnichannel\Addons\ContentProjects\Services\MarketResearch\MarketResearchContract::consumerRules(),
+            // Durable positioning (direction + criteria) is kept unless the Owner confirms a change; current-period
+            // priorities come from the research. New research proposes, it never replaces a confirmed direction.
+            'direction_rules' => [
+                'A confirmed direction is the website\'s durable positioning. Propose a change only when the research gives a clear reason; otherwise keep it and say so.',
+                'period_priorities: 1-5 short priorities for the current research period, drawn only from analytical findings.',
+                'depends_on_gaps: ids from market_research.evidence_gaps.items the direction directly relies on (normally none).',
+            ],
             'market_research_gate' => \Omnichannel\Addons\ContentProjects\Services\MarketResearch\MarketResearchFeature::gateMode()];
     }
 
@@ -583,14 +595,23 @@ final class IndustryContextNativeService
 
     public function confirmDirections(string $key, array $items, int $actorId, int $ownerId, array $allowedSiteIds): array
     {
-        // Drafts are always saved (editing stays open); confirmation needs approved Market Research in enforce mode.
+        // Drafts are always saved (editing stays open). Confirmation is the Owner's explicit decision; in enforce mode
+        // it needs approved Market Research (expired research is a warning, not a block — Owner decision O3).
         $saved = $this->saveDirectionDrafts($key, $items, $actorId, $ownerId, $allowedSiteIds);
         $research = $this->marketResearchDirectionGate($ownerId, array_map(static fn (array $d): int => (int) $d['site_id'], $saved['drafts']));
         if (($research['allowed'] ?? true) !== true) {
-            throw new \RuntimeException('MARKET_RESEARCH_REQUIRED: Cần Market Research (Step 1.5) đã duyệt và còn hiệu lực cho cụm trước khi xác nhận Định hướng website. Bản nháp đã được lưu. Chi tiết: '.json_encode($research['blocked'], JSON_UNESCAPED_UNICODE), 423);
+            throw new \RuntimeException('MARKET_RESEARCH_REQUIRED: Cần Market Research (Step 1.5) đã duyệt cho cụm trước khi xác nhận Định hướng website. Bản nháp đã được lưu. Chi tiết: '.json_encode($research['blocked'], JSON_UNESCAPED_UNICODE), 423);
         }
+        $raw = [];
+        foreach ($items as $item) {
+            $raw[(int) ($item['site_id'] ?? 0)] = is_array($item) ? $item : [];
+        }
+        $gapIds = $this->snapshotGapIds($research['snapshot_ref'] ?? null);
         $hasCriteria = Schema::connection(self::C)->hasColumn('seo_site_foundations', 'group_direction_criteria');
+        $versions = app(WebsiteDirectionVersions::class);
+        $out = [];
         foreach ($saved['drafts'] as $item) {
+            $sid = (int) $item['site_id'];
             $update = [
                 'group_direction' => $item['direction'],
                 'group_direction_confirmed_at' => now(),
@@ -600,10 +621,108 @@ final class IndustryContextNativeService
             if ($hasCriteria && $item['criteria'] !== null) {
                 $update['group_direction_criteria'] = json_encode($item['criteria'], JSON_UNESCAPED_UNICODE);
             }
-            DB::connection(self::C)->table('seo_site_foundations')->where('site_id', $item['site_id'])->update($update);
-            $this->recordMarketResearchLink((int) $item['site_id'], $research['snapshot_ref'] ?? null, $actorId);
+            DB::connection(self::C)->table('seo_site_foundations')->where('site_id', $sid)->update($update);
+            $this->recordMarketResearchLink($sid, $research['snapshot_ref'] ?? null, $actorId);
+            $criteria = $item['criteria'] ?? ($hasCriteria ? $this->decodeDirectionCriteria(DB::connection(self::C)->table('seo_site_foundations')->where('site_id', $sid)->value('group_direction_criteria')) : null);
+            $priorities = array_values(array_filter(array_map(static fn ($p): string => mb_substr(trim((string) $p), 0, 300), array_filter((array) ($raw[$sid]['period_priorities'] ?? []), 'is_scalar')), static fn (string $p): bool => $p !== ''));
+            // Only gaps of the snapshot the direction is confirmed on can be named; anything else is dropped.
+            $depends = array_values(array_intersect(array_map('strval', array_filter((array) ($raw[$sid]['depends_on_gaps'] ?? []), 'is_scalar')), $gapIds));
+            $version = WebsiteDirectionVersions::safely(fn () => $versions->record($sid, $key, (string) $item['direction'], $criteria, array_slice($priorities, 0, 10), $research['snapshot_ref'] ?? null, $depends, $actorId, isset($raw[$sid]['change_note']) ? (string) $raw[$sid]['change_note'] : null), 'record');
+            $out[] = $item + ['version' => $version['version'] ?? null, 'version_created' => (bool) ($version['created'] ?? false), 'depends_on_gaps' => $depends, 'period_priorities' => $priorities];
         }
-        return ['industry_key' => $key, 'confirmed' => $saved['drafts'], 'market_research' => $research];
+
+        return ['industry_key' => $key, 'confirmed' => $out, 'market_research' => $research];
+    }
+
+    /**
+     * Impact review outcome "keep": the Owner keeps the direction in effect on the current approved research.
+     * No new version; a provenance link (gate_mode kept) ends the review suggestion for these websites.
+     *
+     * @param  list<int>  $siteIds
+     * @return array<string, mixed>
+     */
+    public function keepDirections(string $key, array $siteIds, int $actorId, int $ownerId, array $allowedSiteIds): array
+    {
+        $ctx = $this->directionContext($key, $ownerId, $allowedSiteIds);
+        $bySite = [];
+        foreach ($ctx['sites'] as $s) {
+            $bySite[(int) $s['site_id']] = $s;
+        }
+        $snapshotRef = $ctx['market_research']['snapshot_ref'] ?? null;
+        if ($snapshotRef === null) {
+            throw new InvalidArgumentException('MARKET_RESEARCH_REQUIRED: Chưa có Market Research đã duyệt để xem lại định hướng.');
+        }
+        $snapshot = DB::connection(self::C)->table('seo_market_research_snapshots')->where('ref', $snapshotRef)->first();
+        $kept = [];
+        foreach (array_values(array_unique(array_map('intval', $siteIds))) as $sid) {
+            $site = $bySite[$sid] ?? null;
+            if ($site === null || trim((string) ($site['direction'] ?? '')) === '' || ($site['direction_confirmed_at'] ?? null) === null) {
+                throw new InvalidArgumentException('GROUP_DIRECTION_INVALID: Website '.$sid.' chưa có định hướng đã xác nhận để giữ.');
+            }
+            try {
+                if (Schema::connection(self::C)->hasTable('seo_market_research_links')) {
+                    DB::connection(self::C)->table('seo_market_research_links')->insert([
+                        'consumer' => 'website_direction', 'site_id' => $sid, 'consumer_ref' => 'site:'.$sid, 'snapshot_id' => $snapshot?->id, 'snapshot_ref' => $snapshotRef,
+                        'gate_mode' => 'kept', 'actor_id' => $actorId, 'created_at' => now(),
+                    ]);
+                }
+            } catch (\Throwable $e) {
+                throw new RuntimeException('DIRECTION_KEEP_FAILED: '.$e->getMessage());
+            }
+            $kept[] = ['site_id' => $sid, 'snapshot_ref' => $snapshotRef, 'version' => app(WebsiteDirectionVersions::class)->active($sid)['version'] ?? null];
+        }
+        WebsiteDirectionVersions::safely(fn () => app(\Omnichannel\Addons\ContentProjects\Services\MarketResearch\MarketResearchNoticeService::class)->afterDirectionDecision($ownerId > 0 ? $ownerId : $this->accountOwnerIdForSites($siteIds), $key), 'notices');
+
+        return ['industry_key' => $key, 'kept' => $kept];
+    }
+
+    /** @return list<array<string, mixed>> versions of one website's direction, newest first */
+    public function directionHistory(string $key, int $siteId, int $ownerId, array $allowedSiteIds): array
+    {
+        if (! in_array($siteId, array_map('intval', $allowedSiteIds), true)) {
+            throw new InvalidArgumentException('GROUP_DIRECTION_INVALID: Website ngoài phạm vi.');
+        }
+
+        return app(WebsiteDirectionVersions::class)->history($siteId);
+    }
+
+    /** @return list<string> */
+    private function snapshotGapIds(?string $snapshotRef): array
+    {
+        if ($snapshotRef === null) {
+            return [];
+        }
+        try {
+            $snap = DB::connection(self::C)->table('seo_market_research_snapshots')->where('ref', $snapshotRef)->first();
+
+            return $snap !== null ? app(\Omnichannel\Addons\ContentProjects\Services\MarketResearch\MarketResearchService::class)->snapshotGapIds($snap) : [];
+        } catch (\Throwable) {
+            return [];
+        }
+    }
+
+    /** Current approved Market Research snapshot of a cluster (null when none or unreadable). */
+    private function currentResearchSnapshot(int $ownerId, string $key): ?object
+    {
+        try {
+            return $ownerId > 0 && $key !== '' && \Omnichannel\Addons\ContentProjects\Services\MarketResearch\MarketResearchService::ready()
+                ? app(\Omnichannel\Addons\ContentProjects\Services\MarketResearch\MarketResearchService::class)->currentSnapshotRow($ownerId, $key)
+                : null;
+        } catch (\Throwable) {
+            return null;
+        }
+    }
+
+    /** @return array<string, mixed> */
+    private function directionLifecycle(int $siteId, ?object $snapshot, mixed $confirmedAt): array
+    {
+        try {
+            $versions = app(WebsiteDirectionVersions::class);
+
+            return ['active' => $versions->active($siteId)] + ['review' => $versions->reviewState($siteId, $snapshot?->ref, $snapshot?->approved_at, $confirmedAt)];
+        } catch (\Throwable) {
+            return ['active' => null, 'review' => ['state' => 'none']];
+        }
     }
 
     /** @param list<int> $siteIds */

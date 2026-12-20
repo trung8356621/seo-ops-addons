@@ -16,8 +16,10 @@ use Omnichannel\Addons\ContentProjects\Services\Foundation\SiteFoundationService
  * Every website in the plan scope must have, at the moment of the check:
  *  1. Industry Context valid (Step 0 ready: 4 branches + semantic Skill Catalog + Manager confirm).
  *  2. Website Direction confirmed for the website AND for the whole cluster.
- *  3. Master Strategy confirmed, active, not legacy, not from an outdated methodology, not older than the
- *     confirmed Website Direction.
+ *  3. Master Strategy confirmed, active, not legacy, not from an outdated methodology. A strategy confirmed before
+ *     the current Website Direction is reported as strategy_review_suggested (warning), never invalidated.
+ *  New Market Research never invalidates Website Direction: it is reported as website_direction_review_suggested
+ *  (impact review). Expired research is a warning. Each site also carries a four-axis `lifecycle` read model.
  *  4. Keyword Foundation valid and unlocked (current methodology run).
  *  5. No required dependency unavailable or failed.
  * Market Research (Step 1.5) is reported through PlanningMarketResearchReadiness. Not bound: "not_implemented".
@@ -49,6 +51,8 @@ final class PlanningPrepareGate
         'strategy_outdated_methodology' => 'Master Strategy/Foundation thuộc phương pháp cũ, cần khởi tạo lại.',
         'strategy_predates_website_direction' => 'Master Strategy được xác nhận trước Định hướng website hiện hành; cần cập nhật.',
         'website_direction_predates_market_research' => 'Định hướng website được xác nhận trước snapshot Market Research hiện hành; cần xem lại và xác nhận lại (Strategy, Keyword Foundation, Planning sẽ cập nhật theo).',
+        'website_direction_review_suggested' => 'Có Market Research mới hơn: nên xem lại Định hướng website (giữ hoặc xác nhận thay đổi). Định hướng hiện tại vẫn có hiệu lực.',
+        'strategy_review_suggested' => 'Định hướng website đã đổi sau khi xác nhận Master Strategy: nên xem lại tác động. Chủ đề và Keyword Foundation hiện có vẫn giữ nguyên.',
         'strategy_revision_mismatch' => 'Keyword Audit dùng phiên bản Master Strategy khác bản đã xác nhận.',
         'foundation_locked' => 'Keyword Foundation chưa được mở khóa (chưa Apply/Verify đạt).',
         'foundation_legacy_run' => 'Keyword Foundation đang gắn run của phương pháp cũ.',
@@ -60,7 +64,7 @@ final class PlanningPrepareGate
         'market_research_review_pending' => 'Market Research đã có kết quả, chờ Owner duyệt.',
         'market_research_site_not_covered' => 'Snapshot Market Research hiện hành chưa bao gồm website này.',
         'market_research_stale_industry_context' => 'Industry Context đã đổi sau khi duyệt Market Research; cần refresh.',
-        'market_research_expired' => 'Snapshot Market Research đã quá hạn; cần refresh.',
+        'market_research_expired' => 'Snapshot Market Research đã quá hạn; nên refresh. Quyết định hiện có vẫn giữ hiệu lực.',
     ];
 
     /** @var (callable(int): array<string, mixed>)|null */
@@ -101,6 +105,8 @@ final class PlanningPrepareGate
                 'total' => count($sites),
                 'blocked_site_ids' => array_map(static fn (array $s): int => $s['site_id'], $blocked),
                 'blocked_domains' => array_map(static fn (array $s): string => (string) ($s['domain'] ?? 'site:'.$s['site_id']), $blocked),
+                // Impact review is advisory: listed, never counted as blocked.
+                'review_suggested_site_ids' => array_values(array_map(static fn (array $s): int => $s['site_id'], array_filter($sites, static fn (array $s): bool => ($s['lifecycle'][$key]['review'] ?? null) === 'review_suggested'))),
                 'cta' => ['view' => 'prepare', 'step' => $def['view']],
             ];
         }
@@ -242,21 +248,26 @@ final class PlanningPrepareGate
         }
         $checks = $this->checks(is_array($status) ? $status : null);
         $warnings = [];
-        $outdated = [];
+        $industryRow = is_array($status['industry_init'] ?? null) ? $status['industry_init'] : [];
+        $initRow = is_array($status['strategy_init'] ?? null) ? $status['strategy_init'] : [];
+        $directionReview = ['state' => 'none'];
         if ($market['evaluated']) {
             $checks['market_research'] = $this->marketCheck($ownerId, $siteId, $market['required']);
-            $industryRow = is_array($status['industry_init'] ?? null) ? $status['industry_init'] : [];
-            if (self::directionPredatesResearch($industryRow['direction_confirmed_at'] ?? null, $checks['market_research']['approved_at'] ?? null)) {
-                // Research approved after the Direction was confirmed: everything built on that Direction is outdated.
-                // History stays; the chain re-opens from Website Direction (Strategy/Foundation follow via their own rules).
-                $outdated = ['website_direction', 'master_strategy', 'keyword_foundation', 'planning'];
-                if ($market['required']) {
-                    $checks['website_direction']['ok'] = false;
-                    $checks['website_direction']['reasons'][] = 'website_direction_predates_market_research';
-                } else {
-                    $warnings[] = ['step' => 'website_direction', 'reason' => 'website_direction_predates_market_research', 'message' => self::REASONS['website_direction_predates_market_research']];
-                }
+            foreach ((array) ($checks['market_research']['warnings'] ?? []) as $w) {
+                $warnings[] = ['step' => 'market_research', 'reason' => $w, 'message' => self::REASONS[$w] ?? $w];
             }
+            // New research never invalidates a confirmed direction (Owner decision 6): it opens an impact review.
+            // The direction stays in effect in every gate mode; the Owner keeps it or confirms a change.
+            $directionReview = $this->directionReview($siteId, $checks['market_research']['version'] ?? null, $checks['market_research']['approved_at'] ?? null, $industryRow['direction_confirmed_at'] ?? null);
+            if ($directionReview['state'] === 'review_suggested') {
+                $warnings[] = ['step' => 'website_direction', 'reason' => 'website_direction_review_suggested', 'message' => self::REASONS['website_direction_review_suggested']];
+            }
+        }
+        // A direction change asks for an impact review of the strategy (O2); it never invalidates the strategy.
+        $strategyReview = ($checks['master_strategy']['ok'] ?? false) && ($checks['website_direction']['ok'] ?? false)
+            && ! $this->strategyAfterDirection($initRow['confirmed_at'] ?? null, $industryRow['direction_confirmed_at'] ?? null);
+        if ($strategyReview) {
+            $warnings[] = ['step' => 'master_strategy', 'reason' => 'strategy_review_suggested', 'message' => self::REASONS['strategy_review_suggested']];
         }
         $ready = true;
         foreach ($checks as $check) {
@@ -292,9 +303,14 @@ final class PlanningPrepareGate
                 'market_research_snapshot' => $checks['market_research']['version'] ?? null,
                 'market_research_state' => $checks['market_research']['state'] ?? null,
                 'market_research_approved_at' => $checks['market_research']['approved_at'] ?? null,
-                'outdated_by_market_research' => $outdated,
+                // Kept for readers of the old shape: new research never marks anything outdated any more.
+                'outdated_by_market_research' => [],
+                'review_suggested' => array_values(array_filter([$directionReview['state'] === 'review_suggested' ? 'website_direction' : null, $strategyReview ? 'master_strategy' : null])),
+                'website_direction_version' => $directionReview['version'] ?? null,
+                'website_direction_based_on' => $directionReview['based_on_snapshot_ref'] ?? null,
             ],
             'warnings' => $warnings,
+            'lifecycle' => $this->lifecycle($status, $checks, $directionReview, $strategyReview),
         ];
     }
 
@@ -344,10 +360,8 @@ final class PlanningPrepareGate
         if (in_array('strategy_revision_mismatch', $reasons, true)) {
             $stratReasons[] = 'strategy_revision_mismatch';
         }
-        if ($stratReasons === [] && ! $this->strategyAfterDirection($init['confirmed_at'] ?? null, $industry['direction_confirmed_at'] ?? null)) {
-            // Confirmed before the current Website Direction (or no confirmed direction at all): built on outdated input.
-            $stratReasons[] = 'strategy_predates_website_direction';
-        }
+        // A strategy confirmed before the current Website Direction is NOT invalidated (Owner decision O2): the gate
+        // reports strategy_review_suggested as a warning (see site()).
 
         $foundReasons = [];
         $gate = ($status['gate'] ?? true) !== false;
@@ -377,6 +391,99 @@ final class PlanningPrepareGate
             'keyword_foundation' => ['ok' => $foundReasons === [], 'required' => true, 'reasons' => $foundReasons],
             'dependencies' => ['ok' => $depReasons === [], 'required' => true, 'reasons' => array_values(array_unique($depReasons))],
         ];
+    }
+
+    /** @return array<string, mixed> impact-review state of the website's direction against the current research */
+    private function directionReview(int $siteId, ?string $snapshotRef, mixed $approvedAt, mixed $directionAt): array
+    {
+        try {
+            return app(\Omnichannel\Addons\ContentProjects\Services\Foundation\WebsiteDirectionVersions::class)->reviewState($siteId, $snapshotRef, $approvedAt, $directionAt);
+        } catch (\Throwable) {
+            return ['state' => 'none', 'version' => null, 'based_on_snapshot_ref' => null];
+        }
+    }
+
+    /**
+     * Prepare lifecycle per step on four separate axes (approval · effect · freshness · review), instead of one
+     * PASS flag. Additive: Planning keeps reading checks[*].ok / ready.
+     *
+     * @param  array<string, mixed>|null  $status
+     * @param  array<string, array<string, mixed>>  $checks
+     * @param  array<string, mixed>  $directionReview
+     * @return array<string, array<string, mixed>>
+     */
+    private function lifecycle(?array $status, array $checks, array $directionReview, bool $strategyReview): array
+    {
+        $industry = is_array($status['industry_init'] ?? null) ? $status['industry_init'] : [];
+        $init = is_array($status['strategy_init'] ?? null) ? $status['strategy_init'] : [];
+        $strategy = is_array($status['strategy'] ?? null) ? $status['strategy'] : [];
+        $industryOk = (bool) ($checks['industry_context']['ok'] ?? false);
+        $dirConfirmed = ($industry['website_direction_confirmed'] ?? false) === true;
+        $stratConfirmed = ($init['state'] ?? '') === 'confirmed' && (int) ($init['confirmed_version'] ?? 0) > 0;
+        $foundationOk = (bool) ($checks['keyword_foundation']['ok'] ?? false);
+        $topics = is_array($strategy['topics_summary'] ?? null) ? $strategy['topics_summary'] : null;
+        $out = [
+            'industry_context' => [
+                'group' => 'foundation',
+                'approval' => $industryOk ? 'approved' : (($industry['state'] ?? '') === 'awaiting_confirm' ? 'awaiting_review' : 'not_started'),
+                'effect' => $industryOk ? 'in_effect' : 'none',
+                'freshness' => null,
+                'review' => 'none',
+                'revision' => $industry['core_revision_id'] ?? null,
+            ],
+            'website_direction' => [
+                'group' => 'research_direction',
+                'approval' => $dirConfirmed ? 'approved' : (($industry['direction_status'] ?? '') === 'draft' ? 'draft' : 'not_started'),
+                'effect' => $dirConfirmed ? 'in_effect' : 'none',
+                'freshness' => null,
+                'review' => $directionReview['state'] ?? 'none',
+                'version' => $directionReview['version'] ?? null,
+                'based_on_snapshot_ref' => $directionReview['based_on_snapshot_ref'] ?? null,
+                'reviewed_snapshot_ref' => $directionReview['reviewed_snapshot_ref'] ?? null,
+                'depends_on_gaps' => $directionReview['depends_on_gaps'] ?? [],
+            ],
+            'master_strategy' => [
+                'group' => 'strategic_assets',
+                'approval' => $stratConfirmed ? 'approved' : (($init['state'] ?? '') === 'awaiting_confirm' ? 'awaiting_review' : 'not_started'),
+                'effect' => ($strategy['active_version'] ?? null) !== null ? 'in_effect' : 'none',
+                'freshness' => null,
+                'review' => $strategyReview ? 'review_suggested' : ((int) ($topics['proposed_pending'] ?? 0) > 0 ? 'proposal_pending' : 'none'),
+                'version' => $strategy['active_version'] ?? null,
+                'topics' => $topics,
+            ],
+            'keyword_foundation' => [
+                'group' => 'strategic_assets',
+                'approval' => $foundationOk ? 'approved' : (($status['run_ref'] ?? null) !== null ? 'in_progress' : 'not_started'),
+                'effect' => $foundationOk ? 'in_effect' : 'none',
+                'freshness' => null,
+                'review' => 'none',
+                'run_ref' => $status['run_ref'] ?? null,
+            ],
+        ];
+        if (isset($checks['market_research'])) {
+            $m = $checks['market_research'];
+            $state = (string) ($m['state'] ?? '');
+            $out['market_research'] = [
+                'group' => 'research_direction',
+                'approval' => match ($state) {
+                    'approved', 'expired', 'stale', 'not_covered' => 'approved',
+                    'review_pending' => 'awaiting_review',
+                    'in_progress' => 'in_progress',
+                    'unavailable' => 'unknown',
+                    default => 'not_started',
+                },
+                'effect' => ($m['version'] ?? null) !== null ? 'in_effect' : 'none',
+                'freshness' => $state === 'stale' ? 'stale' : ($m['freshness'] ?? null),
+                'review' => $state === 'review_pending' ? 'awaiting_review' : 'none',
+                'version' => $m['version'] ?? null,
+                'approved_at' => $m['approved_at'] ?? null,
+                'expires_at' => $m['expires_at'] ?? null,
+                'reasons' => $m['reasons'] ?? [],
+                'warnings' => $m['warnings'] ?? [],
+            ];
+        }
+
+        return $out;
     }
 
     /** True when an approved Market Research snapshot is newer than the confirmed Website Direction. */
@@ -424,17 +531,17 @@ final class PlanningPrepareGate
         ];
     }
 
-    /** @return array{ok: bool, required: bool, reasons: list<string>, state: ?string, version: ?string, approved_at: ?string} */
+    /** @return array{ok: bool, required: bool, reasons: list<string>, state: ?string, version: ?string, approved_at: ?string, warnings: list<string>, freshness: ?string, expires_at: ?string} */
     private function marketCheck(int $ownerId, int $siteId, bool $required = true): array
     {
         try {
             $row = app(PlanningMarketResearchReadiness::class)->site($ownerId, $siteId);
         } catch (\Throwable) {
-            return ['ok' => false, 'required' => $required, 'reasons' => ['market_research_unavailable'], 'state' => 'unavailable', 'version' => null, 'approved_at' => null];
+            return ['ok' => false, 'required' => $required, 'reasons' => ['market_research_unavailable'], 'state' => 'unavailable', 'version' => null, 'approved_at' => null, 'warnings' => [], 'freshness' => null, 'expires_at' => null];
         }
         $ok = ($row['ready'] ?? false) === true;
 
-        return ['ok' => $ok, 'required' => $required, 'reasons' => $ok ? [] : (array_values((array) ($row['reasons'] ?? [])) ?: ['market_research_required']), 'state' => $row['state'] ?? null, 'version' => $row['version'] ?? null, 'approved_at' => $row['confirmed_at'] ?? null];
+        return ['ok' => $ok, 'required' => $required, 'reasons' => $ok ? [] : (array_values((array) ($row['reasons'] ?? [])) ?: ['market_research_required']), 'state' => $row['state'] ?? null, 'version' => $row['version'] ?? null, 'approved_at' => $row['confirmed_at'] ?? null, 'warnings' => array_values((array) ($row['warnings'] ?? [])), 'freshness' => $row['freshness'] ?? null, 'expires_at' => $row['expires_at'] ?? null];
     }
 
     /**

@@ -1286,10 +1286,15 @@ final class PlanningV2ImplementationTest extends TestCase
         $r = $this->assertStartBlocked($auto, $ownerId, 'master_strategy', 5);
         $this->assertSame(['site1.test'], $r['affected_domains']);
 
-        // Master Strategy confirmed before the current Website Direction = outdated.
+        // Master Strategy confirmed before the current Website Direction: impact review, never an invalidation (O2).
         $this->prepare = [$this->sites[2] => ['strategy_init' => ['confirmed_at' => '2026-12-01 10:00:00']]];
-        $r = $this->assertStartBlocked($auto, $ownerId, 'master_strategy', 5);
-        $this->assertContains('strategy_predates_website_direction', array_column($r['blocking'], 'reason'));
+        $r = $this->app->make(PlanningPrepareGate::class)->evaluate($ownerId, $this->sites);
+        $this->assertTrue($r['ready'], 'a direction change does not invalidate the confirmed strategy');
+        $site2 = collect($r['sites'])->firstWhere('site_id', $this->sites[2]);
+        $this->assertSame(['strategy_review_suggested'], array_column($site2['warnings'], 'reason'));
+        $this->assertSame('review_suggested', $site2['lifecycle']['master_strategy']['review']);
+        $this->assertSame([$this->sites[2]], collect($r['steps'])->firstWhere('key', 'master_strategy')['review_suggested_site_ids']);
+        $this->assertNotContains('strategy_predates_website_direction', array_column($r['blocking'], 'reason'));
 
         // Master Strategy not confirmed (production shape: draft only).
         $this->prepare = [$this->sites[4] => ['strategy' => ['active_version' => null], 'strategy_init' => ['state' => 'not_started', 'confirmed_version' => null, 'confirmed_at' => null]]];

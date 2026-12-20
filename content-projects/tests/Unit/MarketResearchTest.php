@@ -11,6 +11,7 @@ use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Schema;
 use Omnichannel\Addons\AiPrompt\Contracts\GoogleDriveStorage;
 use Omnichannel\Addons\ContentProjects\Services\ContentPlanning\ContentPlanningWorkflowProvider;
+use Omnichannel\Addons\ContentProjects\Services\Foundation\WebsiteDirectionVersions;
 use Omnichannel\Addons\ContentProjects\Services\MarketResearch\MarketResearchClusterResolver;
 use Omnichannel\Addons\ContentProjects\Services\MarketResearch\MarketResearchContract;
 use Omnichannel\Addons\ContentProjects\Services\MarketResearch\MarketResearchException;
@@ -55,11 +56,12 @@ class MarketResearchTest extends TestCase
         config(['seo-content-ai.market_research.gate' => 'advisory', 'seo-content-ai.market_research.max_age_days' => 180]);
         $this->configureDatabase();
         $schema = Schema::connection('omi_seo_ai');
-        foreach (['seo_market_research_finding_revisions', 'seo_market_research_notices', 'seo_market_research_links', 'seo_market_research_exports', 'seo_market_research_decisions', 'seo_market_research_snapshots', 'seo_market_research_imports', 'seo_market_research_findings', 'seo_market_research_sources', 'seo_market_research_sessions'] as $t) {
+        foreach (['seo_website_direction_versions', 'seo_market_research_finding_revisions', 'seo_market_research_notices', 'seo_market_research_links', 'seo_market_research_exports', 'seo_market_research_decisions', 'seo_market_research_snapshots', 'seo_market_research_imports', 'seo_market_research_findings', 'seo_market_research_sources', 'seo_market_research_sessions'] as $t) {
             $schema->dropIfExists($t);
         }
         (require dirname(__DIR__, 2).'/database/migrations/2026_12_18_090000_create_seo_market_research_tables.php')->up();
         (require dirname(__DIR__, 2).'/database/migrations/2026_12_20_090000_market_research_finding_revisions.php')->up();
+        (require dirname(__DIR__, 2).'/database/migrations/2026_12_20_090100_create_website_direction_versions.php')->up();
         // The module is wired exactly like production: addon discovery -> readiness -> provider classes registered.
         $this->registerContentProjectsAddon();
 
@@ -343,25 +345,33 @@ class MarketResearchTest extends TestCase
         config(['seo-content-ai.market_research.gate' => 'enforce']);
         $snapshotRef = $this->approveCycle($this->svc(), [9101, 9102], $this->agentOutput('__', '__'));
         $r = $gate->evaluate(self::OWNER, [9101, 9102]);
-        $this->assertFalse($r['ready'], 'Direction confirmed before the research is outdated in enforce mode');
-        $this->assertSame(['website_direction_predates_market_research'], $r['sites'][0]['checks']['website_direction']['reasons']);
-        $this->assertSame(['website_direction', 'master_strategy', 'keyword_foundation', 'planning'], $r['sites'][0]['provenance']['outdated_by_market_research']);
-        $this->assertSame('website_direction', $r['next_step']['step']);
+        // New research does not invalidate the existing Direction (Owner decision 6), even in enforce mode.
+        $this->assertTrue($r['ready'], 'a direction confirmed before the research stays in effect');
+        $this->assertTrue($r['sites'][0]['checks']['website_direction']['ok']);
+        $this->assertSame([], $r['sites'][0]['provenance']['outdated_by_market_research']);
+        $this->assertSame(['website_direction'], $r['sites'][0]['provenance']['review_suggested']);
+        $this->assertSame('website_direction_review_suggested', $r['sites'][0]['warnings'][0]['reason']);
+        $this->assertSame(['approved', 'in_effect', 'review_suggested'], [$r['sites'][0]['lifecycle']['website_direction']['approval'], $r['sites'][0]['lifecycle']['website_direction']['effect'], $r['sites'][0]['lifecycle']['website_direction']['review']]);
+        $this->assertSame([9101, 9102], collect($r['steps'])->firstWhere('key', 'website_direction')['review_suggested_site_ids']);
+        $this->assertSame(['approved', 'in_effect', 'fresh'], [$r['sites'][0]['lifecycle']['market_research']['approval'], $r['sites'][0]['lifecycle']['market_research']['effect'], $r['sites'][0]['lifecycle']['market_research']['freshness']]);
 
-        config(['seo-content-ai.market_research.gate' => 'advisory']);
+        // Impact review outcome "keep": a kept link on the current snapshot ends the suggestion; no new version.
+        DB::connection('omi_seo_ai')->table('seo_market_research_links')->insert(['consumer' => 'website_direction', 'site_id' => 9101, 'consumer_ref' => 'site:9101', 'snapshot_ref' => $snapshotRef, 'gate_mode' => 'kept', 'actor_id' => self::OWNER, 'created_at' => now()]);
         $r = $gate->evaluate(self::OWNER, [9101, 9102]);
-        $this->assertTrue($r['ready'], 'advisory: outdated Direction is a warning');
-        $this->assertSame('website_direction_predates_market_research', $r['sites'][0]['warnings'][0]['reason']);
-        config(['seo-content-ai.market_research.gate' => 'enforce']);
+        $this->assertSame('kept', $r['sites'][0]['lifecycle']['website_direction']['review']);
+        $this->assertSame([], $r['sites'][0]['warnings']);
+        $this->assertSame('review_suggested', $r['sites'][1]['lifecycle']['website_direction']['review'], 'per website');
 
-        // Owner re-confirms Direction after the research: Strategy confirmed earlier now predates the Direction.
+        // Owner confirms a changed Direction after the research: the Strategy is flagged for impact review only.
         $this->directionAt = now()->addMinute()->toDateTimeString();
         $r = $gate->evaluate(self::OWNER, [9101, 9102]);
-        $this->assertFalse($r['ready']);
-        $this->assertSame(['strategy_predates_website_direction'], $r['sites'][0]['checks']['master_strategy']['reasons'], 'change propagates down the chain');
+        $this->assertTrue($r['ready'], 'a direction change does not invalidate the strategy (O2)');
+        $this->assertSame([], $r['sites'][0]['checks']['master_strategy']['reasons']);
+        $this->assertContains('strategy_review_suggested', array_column($r['sites'][0]['warnings'], 'reason'));
         $this->strategyAt = now()->addMinutes(2)->toDateTimeString();
         $r = $gate->evaluate(self::OWNER, [9101, 9102]);
-        $this->assertTrue($r['ready'], 'enforce passes once Direction and Strategy are re-confirmed on the approved research');
+        $this->assertTrue($r['ready']);
+        $this->assertNotContains('strategy_review_suggested', array_column($r['sites'][0]['warnings'], 'reason'));
         $this->assertSame($snapshotRef, $gate->provenance($r)['sites'][0]['provenance']['market_research_snapshot'], 'plan provenance pins the snapshot');
 
 
@@ -380,10 +390,21 @@ class MarketResearchTest extends TestCase
         $this->siteMap[9103]['core_revision_id'] = 5;
         $this->assertSame(['market_research_site_not_covered'], $this->app->make(MarketResearchReadiness::class)->site(self::OWNER, 9103)['reasons']);
 
-        // Expiry.
+        // Expiry: an explicit warning, never an invalidation of the research in effect or of decisions built on it (O3).
         config(['seo-content-ai.market_research.max_age_days' => 30]);
         $this->travel(31)->days();
-        $this->assertContains('market_research_expired', $this->app->make(MarketResearchReadiness::class)->site(self::OWNER, 9101)['reasons']);
+        $expired = $this->app->make(MarketResearchReadiness::class)->site(self::OWNER, 9101);
+        $this->assertTrue($expired['ready']);
+        $this->assertSame([], $expired['reasons']);
+        $this->assertSame(['market_research_expired'], $expired['warnings']);
+        $this->assertSame(['expired', 'expired'], [$expired['state'], $expired['freshness']]);
+        $r = $gate->evaluate(self::OWNER, [9101, 9102]);
+        $this->assertTrue($r['ready'], 'expired research does not block existing decisions');
+        $this->assertContains('market_research_expired', array_column($r['sites'][0]['warnings'], 'reason'));
+        $this->assertSame('expired', $r['sites'][0]['lifecycle']['market_research']['freshness']);
+        $dir = $this->app->make(MarketResearchReadiness::class)->directionGate(self::OWNER, [9101, 9102]);
+        $this->assertTrue($dir['allowed'], 'enforce: expired research warns before a direction confirmation');
+        $this->assertSame(['market_research_expired'], $dir['warnings'][9101]);
     }
 
     public function test_gate_fails_closed_when_tables_are_missing(): void
@@ -624,8 +645,11 @@ class MarketResearchTest extends TestCase
         $this->app->instance(GoogleDriveStorage::class, $this->fakeDrive(false));
         $this->approveCycle($svc, $scope, $this->agentOutput('__', '__'));
         $open = $this->scan($notices, $scope);
-        $this->assertSame(['direction_outdated', 'drive_export_pending'], $this->kinds($open), 'approval surfaces outdated downstream decisions; research_missing resolved');
-        $this->assertSame(['website_direction', 'master_strategy', 'keyword_foundation', 'planning'], collect($open)->firstWhere('kind', 'direction_outdated')['context']['affects']);
+        $this->assertSame(['direction_review_suggested', 'drive_export_pending'], $this->kinds($open), 'approval suggests an impact review of the direction; research_missing resolved');
+        $review = collect($open)->firstWhere('kind', 'direction_review_suggested');
+        $this->assertSame('info', $review['severity']);
+        $this->assertSame([], $review['context']['invalidates'], 'new research invalidates nothing');
+        $this->assertSame(['website_direction'], $review['context']['impact_review']);
         $this->assertSame(2, DB::connection('omi_seo_ai')->table('seo_market_research_exports')->where('status', 'drive_unavailable')->count());
 
         // Drive reconnected: the scheduled scan pushes the pending archives without an Owner action.
@@ -639,9 +663,9 @@ class MarketResearchTest extends TestCase
         $this->assertNotContains('drive_export_pending', $this->kinds($this->scan($notices, $scope)));
 
         // Dismissed notices stay dismissed for the same condition.
-        $dirNotice = collect($notices->forOwner(self::OWNER, $scope))->firstWhere('kind', 'direction_outdated');
+        $dirNotice = collect($notices->forOwner(self::OWNER, $scope))->firstWhere('kind', 'direction_review_suggested');
         $notices->dismiss($dirNotice['notice_id'], self::OWNER, $scope, self::OWNER);
-        $this->assertNotContains('direction_outdated', $this->kinds($this->scan($notices, $scope)));
+        $this->assertNotContains('direction_review_suggested', $this->kinds($this->scan($notices, $scope)));
 
         // Expiry approaching, then expired: notices only, history untouched.
         $this->travel(160)->days();
@@ -650,7 +674,8 @@ class MarketResearchTest extends TestCase
         $kinds = $this->kinds($this->scan($notices, $scope));
         $this->assertContains('snapshot_expired', $kinds);
         $this->assertNotContains('snapshot_expiring', $kinds);
-        $this->assertFalse($this->app->make(MarketResearchReadiness::class)->site(self::OWNER, 9101)['ready']);
+        $expired = $this->app->make(MarketResearchReadiness::class)->site(self::OWNER, 9101);
+        $this->assertSame([true, ['market_research_expired']], [$expired['ready'], $expired['warnings']], 'expired is a warning, not an invalidation (O3)');
         $this->assertSame(1, DB::connection('omi_seo_ai')->table('seo_market_research_snapshots')->count());
 
         // Refresh + approval resolves the stale notices.
@@ -817,6 +842,73 @@ class MarketResearchTest extends TestCase
     }
 
     // ------------------------------------------------------------ decision lifecycle: finding revisions, single approval
+
+    public function test_new_research_suggests_a_direction_review_and_never_invalidates_it(): void
+    {
+        $svc = $this->svc();
+        $scope = [9101, 9102];
+        $versions = $this->app->make(WebsiteDirectionVersions::class);
+        $notices = $this->app->make(MarketResearchNoticeService::class);
+        $v1 = $this->approveCycle($svc, $scope, $this->agentOutput('__', '__'));
+        $v1Row = DB::connection('omi_seo_ai')->table('seo_market_research_snapshots')->where('ref', $v1)->first();
+        $gaps = $svc->snapshotGapIds($v1Row);
+        $this->assertNotEmpty($gaps);
+
+        // Owner confirms a direction on v1 that knowingly relies on one evidence gap.
+        $this->assertSame(['version' => 1, 'created' => true], $versions->record(9101, self::KEY, 'Định hướng A', null, ['Ưu tiên: balo chống gù'], $v1, [$gaps[0]], self::OWNER));
+        DB::connection('omi_seo_ai')->table('seo_market_research_links')->insert(['consumer' => 'website_direction', 'site_id' => 9101, 'consumer_ref' => 'site:9101', 'snapshot_ref' => $v1, 'gate_mode' => 'advisory', 'actor_id' => self::OWNER, 'created_at' => now()]);
+        $this->siteMap[9101]['direction_confirmed_at'] = now()->toDateTimeString();
+        $state = $versions->reviewState(9101, $v1, $v1Row->approved_at, $this->siteMap[9101]['direction_confirmed_at']);
+        $this->assertSame(['current', [$gaps[0]]], [$state['state'], $state['depends_on_gaps']]);
+        $this->assertNotContains('direction_review_suggested', $this->kinds($this->scan($notices, $scope)));
+
+        // New research is approved: the direction stays in effect, an impact review is suggested.
+        $this->travel(1)->minutes();
+        $v2 = $this->approveCycle($svc, $scope, $this->agentOutput('__', '__'), true);
+        $v2Row = DB::connection('omi_seo_ai')->table('seo_market_research_snapshots')->where('ref', $v2)->first();
+        $state = $versions->reviewState(9101, $v2, $v2Row->approved_at, $this->siteMap[9101]['direction_confirmed_at']);
+        $this->assertSame(['review_suggested', $v1, 1], [$state['state'], $state['reviewed_snapshot_ref'], $state['version']]);
+        $active = $versions->active(9101);
+        $this->assertSame(['active', 'Định hướng A', $v1, ['Ưu tiên: balo chống gù']], [$active['status'], $active['direction'], $active['based_on_snapshot_ref'], $active['period_priorities']]);
+        $this->assertCount(1, $versions->history(9101), 'research never writes a direction version');
+        $review = collect($this->scan($notices, $scope))->firstWhere('kind', 'direction_review_suggested');
+        $this->assertSame(['info', 9101, 1, $v1, []], [$review['severity'], $review['context']['site_id'], $review['context']['direction_version'], $review['context']['reviewed_snapshot_ref'], $review['context']['invalidates']]);
+
+        // Owner keeps the direction on v2: provenance link only, notice resolves, still version 1.
+        DB::connection('omi_seo_ai')->table('seo_market_research_links')->insert(['consumer' => 'website_direction', 'site_id' => 9101, 'consumer_ref' => 'site:9101', 'snapshot_ref' => $v2, 'gate_mode' => 'kept', 'actor_id' => self::OWNER, 'created_at' => now()]);
+        $notices->afterDirectionDecision(self::OWNER, self::KEY);
+        $this->assertNotContains('direction_review_suggested', $this->kinds($notices->forOwner(self::OWNER, $scope)));
+        $this->assertSame('kept', $versions->reviewState(9101, $v2, $v2Row->approved_at, $this->siteMap[9101]['direction_confirmed_at'])['state']);
+        $this->assertSame(1, $versions->active(9101)['version']);
+
+        // Owner confirms an actual change on v2: version 2, version 1 superseded and kept.
+        $this->assertSame(['version' => 2, 'created' => true], $versions->record(9101, self::KEY, 'Định hướng A2', null, null, $v2, [], self::OWNER, 'đổi theo v2'));
+        $this->assertSame([[2, 'active', $v2], [1, 'superseded', $v1]], array_map(static fn (array $v): array => [$v['version'], $v['status'], $v['based_on_snapshot_ref']], $versions->history(9101)));
+    }
+
+    public function test_red_findings_are_excluded_downstream_after_approval_with_unresolved_gaps(): void
+    {
+        $svc = $this->svc();
+        $scope = [9101, 9102];
+        $ref = $this->approveCycle($svc, $scope, $this->agentOutput('__', '__'));
+        $snap = DB::connection('omi_seo_ai')->table('seo_market_research_snapshots')->where('ref', $ref)->first();
+        $doc = json_decode((string) $snap->content, true);
+        $this->assertGreaterThan(0, $doc['unresolved_gaps']['count'], 'approved with unresolved red findings');
+        $compact = $svc->compactContent($snap);
+        $types = [];
+        foreach ($compact['sections'] as $section) {
+            foreach ((array) ($section['findings'] ?? []) as $f) {
+                $types[] = $f['claim_type'];
+            }
+        }
+        $this->assertNotContains('missing_evidence', $types, 'Direction, Strategy and Planning never get red findings as input');
+        $this->assertSame([], array_diff(array_unique($types), ['verified_fact', 'inference', 'assumption']));
+        $this->assertSame(array_sum($doc['unresolved_gaps']['by_section']), $compact['evidence_gaps']['count'], 'finding gaps kept separately');
+        $this->assertSame($doc['unresolved_gaps']['capabilities'], $compact['evidence_gaps']['capabilities'], 'capability gaps kept separately');
+        $this->assertSame($svc->snapshotGapIds($snap), array_column($compact['evidence_gaps']['items'], 'id'));
+        $research = $svc->compactContent($snap, 'research');
+        $this->assertContains('missing_evidence', array_merge(...array_map(static fn (array $s): array => array_column((array) ($s['findings'] ?? []), 'claim_type'), array_values($research['sections']))), 'the research agent still sees them');
+    }
 
     public function test_reaudit_updates_the_draft_finding_in_place_and_keeps_history(): void
     {

@@ -14,7 +14,8 @@ use Omnichannel\Addons\AiPrompt\Contracts\GoogleDriveStorage;
  * Proactive Market Research automation, run by `market-research:maintain` (scheduled) and after approvals:
  *
  *  - Refresh notices per Owner cluster: research missing, review pending, snapshot expiring/expired, Industry
- *    Context changed, website not covered, downstream (Website Direction) confirmed before the current snapshot.
+ *    Context changed, website not covered, Website Direction not yet reviewed against the current snapshot
+ *    (impact review only: a direction is never invalidated by new research).
  *    Notices are deduplicated, resolved automatically when the condition clears and can be dismissed by the Owner.
  *    They never change research or downstream state.
  *  - Drive export retry: no "Drive connected" event exists, so pending/drive_unavailable/failed exports are
@@ -37,7 +38,8 @@ final class MarketResearchNoticeService
         'snapshot_expired' => 'Snapshot Market Research đã hết hạn; cần refresh.',
         'industry_context_changed' => 'Industry Context đã đổi sau khi duyệt Market Research; cần refresh.',
         'site_not_covered' => 'Website mới vào cụm chưa được Market Research bao phủ.',
-        'direction_outdated' => 'Website Direction được xác nhận trước snapshot Market Research hiện hành; cần xem lại Direction, Strategy và Planning.',
+        // Impact review, never an invalidation: the Owner keeps the direction or confirms a changed one.
+        'direction_review_suggested' => 'Có Market Research mới hơn định hướng website hiện hành. Xem lại: giữ định hướng hoặc xác nhận thay đổi. Định hướng hiện tại vẫn có hiệu lực.',
         'drive_export_pending' => 'Còn bản lưu Market Research chưa đẩy lên Google Drive.',
     ];
 
@@ -124,13 +126,24 @@ final class MarketResearchNoticeService
         return count($ids);
     }
 
-    /** Called after an approval: resolves notices the new snapshot answers and opens direction_outdated ones. */
+    /** Called after an approval: resolves notices the new snapshot answers and opens direction_review_suggested ones. */
     public function afterApproval(int $ownerId, string $key, int $snapshotId): void
     {
         if (! self::ready()) {
             return;
         }
         $snap = DB::connection(self::C)->table('seo_market_research_snapshots')->where('id', $snapshotId)->first();
+        $sites = $snap !== null ? array_map('intval', (array) (json_decode((string) $snap->site_ids, true) ?: [])) : [];
+        $this->sync($ownerId, $key, $this->clusterConditions($ownerId, $key, $sites));
+    }
+
+    /** After a direction keep/confirm: re-evaluates the cluster so a settled review suggestion resolves. */
+    public function afterDirectionDecision(int $ownerId, string $key): void
+    {
+        if (! self::ready() || $ownerId <= 0) {
+            return;
+        }
+        $snap = $this->research->currentSnapshotRow($ownerId, $key);
         $sites = $snap !== null ? array_map('intval', (array) (json_decode((string) $snap->site_ids, true) ?: [])) : [];
         $this->sync($ownerId, $key, $this->clusterConditions($ownerId, $key, $sites));
     }
@@ -237,8 +250,11 @@ final class MarketResearchNoticeService
                 $add('industry_context_changed', 'warning', ['snapshot_ref' => $snapshot->ref, 'snapshot_revision' => (int) $snapshot->industry_core_revision_id, 'current_revision' => (int) $site['core_revision_id']], $snapshot->ref.'|'.$site['core_revision_id']);
             }
             $confirmed = $site['direction_confirmed_at'] ?? null;
-            if (is_string($confirmed) && $confirmed !== '' && Carbon::parse($confirmed)->lt($approved)) {
-                $add('direction_outdated', MarketResearchFeature::gateMode() === 'enforce' ? 'warning' : 'info', ['site_id' => (int) $sid, 'direction_confirmed_at' => $confirmed, 'snapshot_ref' => $snapshot->ref, 'snapshot_approved_at' => $approved->toIso8601String(), 'affects' => ['website_direction', 'master_strategy', 'keyword_foundation', 'planning']], $snapshot->ref.'|'.$sid);
+            if (is_string($confirmed) && $confirmed !== '') {
+                $review = app(\Omnichannel\Addons\ContentProjects\Services\Foundation\WebsiteDirectionVersions::class)->reviewState((int) $sid, (string) $snapshot->ref, (string) $snapshot->approved_at, $confirmed);
+                if ($review['state'] === 'review_suggested') {
+                    $add('direction_review_suggested', 'info', ['site_id' => (int) $sid, 'direction_confirmed_at' => $confirmed, 'direction_version' => $review['version'], 'reviewed_snapshot_ref' => $review['reviewed_snapshot_ref'], 'snapshot_ref' => $snapshot->ref, 'snapshot_approved_at' => $approved->toIso8601String(), 'impact_review' => ['website_direction'], 'invalidates' => []], $snapshot->ref.'|'.$sid);
+                }
             }
         }
 

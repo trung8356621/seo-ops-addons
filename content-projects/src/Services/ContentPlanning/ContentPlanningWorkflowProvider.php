@@ -102,7 +102,7 @@ final class ContentPlanningWorkflowProvider implements ExternalAgentManagerWorkf
             'industry.bind-site' => true, 'industry.confirm-site' => true, 'industry.confirm-setup' => true, 'industry.persist' => true,
             'industry.activate' => true, 'industry.compile-prompt' => true, 'industry.generate' => true,
             'industry.skill-catalog-save' => true, 'industry.skill-catalog-activate' => true,
-            'industry.summary' => false, 'industry.direction-context' => false, 'industry.direction-draft-save' => true, 'industry.direction-confirm' => true,
+            'industry.summary' => false, 'industry.direction-context' => false, 'industry.direction-draft-save' => true, 'industry.direction-confirm' => true, 'industry.direction-keep' => true, 'industry.direction-history' => false,
             'plan-v2.quick-fix-start' => true, 'plan-v2.quick-fix-status' => false, 'plan-v2.quick-fix-retry' => true, 'plan-v2.quick-fix-cancel' => true,
         ];
         if (! array_key_exists($key, $routes)) {
@@ -124,7 +124,7 @@ final class ContentPlanningWorkflowProvider implements ExternalAgentManagerWorkf
             'industry.skill-catalog-compile-prompt',
             'industry.group-proposal-save', 'industry.group-proposal-confirm', 'industry.persist', 'industry.activate', 'industry.compile-prompt', 'industry.generate',
             'industry.skill-catalog-save', 'industry.skill-catalog-activate', 'industry.confirm-setup',
-            'industry.direction-context', 'industry.direction-draft-save', 'industry.direction-confirm', 'industry.summary',
+            'industry.direction-context', 'industry.direction-draft-save', 'industry.direction-confirm', 'industry.direction-keep', 'industry.direction-history', 'industry.summary',
         ], true);
         if ($siteId !== null && ! in_array($siteId, $siteIds, true)) {
             return $this->error(403, 'external_agent_site_scope_denied', 'Requested site is outside this connection scope.');
@@ -501,6 +501,8 @@ final class ContentPlanningWorkflowProvider implements ExternalAgentManagerWorkf
                 'direction-context' => $this->ok($svc->directionContext((string) ($input['key'] ?? ''), (int) $ownerId, $scopeSites)),
                 'direction-draft-save' => $this->ok($svc->saveDirectionDrafts((string) ($input['key'] ?? ''), (array) ($input['items'] ?? []), $actor->userId, (int) $ownerId, $scopeSites)),
                 'direction-confirm' => $this->ok($svc->confirmDirections((string) ($input['key'] ?? ''), (array) ($input['items'] ?? []), $actor->userId, (int) $ownerId, $scopeSites)),
+                'direction-keep' => $this->ok($svc->keepDirections((string) ($input['key'] ?? ''), array_values(array_map('intval', (array) ($input['site_ids'] ?? []))), $actor->userId, (int) $ownerId, $scopeSites)),
+                'direction-history' => $this->ok(['versions' => $svc->directionHistory((string) ($input['key'] ?? ''), (int) ($input['site_id'] ?? 0), (int) $ownerId, $scopeSites)]),
                 default => $this->error(404, 'unknown_action', 'Unknown industry action.'),
             };
         } catch (\InvalidArgumentException $e) {

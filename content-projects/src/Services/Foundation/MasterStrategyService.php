@@ -293,7 +293,7 @@ final class MasterStrategyService
             'support_topics' => array_slice($b['support_topics'], 0, 20),
             'content_scope' => mb_substr((string) $b['content_scope'], 0, 800),
             'restrictions' => mb_substr((string) $b['restrictions'], 0, 800),
-            'directions' => array_map(static fn ($d) => ['id' => $d['id'], 'name' => $d['name'], 'goal' => $d['goal'], 'focus' => $d['focus']], $dirs),
+            'directions' => array_map(static fn ($d) => ['id' => $d['id'], 'name' => $d['name'], 'goal' => $d['goal'], 'focus' => $d['focus']] + (($d['depends_on_gaps'] ?? []) !== [] ? ['depends_on_gaps' => $d['depends_on_gaps']] : []), $dirs),
             'selected_direction' => $selected,
             'selected_direction_status' => $directionId === null ? 'none' : ($selected === null ? 'not_found' : $selected['status']),
             'new_article_ratio' => $s['new_article_ratio'],
@@ -486,6 +486,12 @@ final class MasterStrategyService
         ), static fn ($x) => $x !== '')));
         $sp = array_key_exists('supports_product', $d) ? $d['supports_product'] : ($prev['supports_product'] ?? null);
         $out['supports_product'] = is_bool($sp) ? $sp : null;
+        // Market Research evidence gaps (section/key) this topic directly relies on: flagged, never silently used.
+        $gaps = $d['depends_on_gaps'] ?? ($prev['depends_on_gaps'] ?? []);
+        $gaps = array_values(array_unique(array_filter(array_map(static fn ($x): string => trim((string) $x), is_array($gaps) ? array_slice($gaps, 0, 10) : []), static fn (string $x): bool => preg_match('/^[a-z0-9_]{1,40}\/[A-Za-z0-9_.-]{1,80}$/', $x) === 1)));
+        if ($gaps !== []) {
+            $out['depends_on_gaps'] = $gaps;
+        }
 
         return $out;
     }

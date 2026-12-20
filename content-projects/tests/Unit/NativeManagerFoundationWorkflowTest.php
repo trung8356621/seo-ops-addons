@@ -908,6 +908,8 @@ final class NativeManagerFoundationWorkflowTest extends TestCase
         (require dirname(__DIR__, 2).'/database/migrations/2026_12_14_120000_foundation_group_direction_criteria.php')->up();
         Schema::connection('omi_seo_ai')->dropIfExists('seo_industry_skill_catalogs');
         (require dirname(__DIR__, 2).'/database/migrations/2026_12_09_180000_industry_skill_catalog.php')->up();
+        Schema::connection('omi_seo_ai')->dropIfExists('seo_website_direction_versions');
+        (require dirname(__DIR__, 2).'/database/migrations/2026_12_20_090100_create_website_direction_versions.php')->up();
     }
 
     /** Step 0: bind + 4 branches + semantic Catalog active + Manager confirm before Strategy orientations. */
@@ -1204,6 +1206,106 @@ final class NativeManagerFoundationWorkflowTest extends TestCase
         self::assertTrue($bySite[self::SITE]['step0_ready']);
         self::assertSame('bags', $this->api($key)->getJson($this->url('industry', 'summary'))->assertOk()->json('key'), 'key defaults to the bound Industry');
         self::assertNull($bySite[self::SITE]['criteria'], 'legacy 1-sentence rows do not fabricate 5 criteria weights');
+    }
+
+    public function test_website_direction_versions_keep_history_and_never_recreate_approved_topics(): void
+    {
+        $key = $this->desktopKey($this->manager);
+        $this->confirmIndustry($key, self::SITE, 'bags');
+        $this->confirmIndustry($key, self::OTHER_SITE, 'bags');
+        $criteria = [
+            ['id' => 'core', 'direction' => 'Sản phẩm chủ lực balo may theo yêu cầu.', 'weight' => 35],
+            ['id' => 'geo', 'direction' => 'Chuyên môn sản xuất toàn ngành để AI trích dẫn.', 'weight' => 25],
+            ['id' => 'traffic', 'direction' => 'Mở rộng truy cập tự nhiên nhóm doanh nghiệp.', 'weight' => 15],
+            ['id' => 'engagement', 'direction' => 'Hướng dẫn chọn chất liệu và quy trình đặt may.', 'weight' => 15],
+            ['id' => 'expansion', 'direction' => 'Phát triển dòng balo thông minh và phụ kiện.', 'weight' => 10],
+        ];
+        $v1 = [
+            ['site_id' => self::SITE, 'direction' => 'Định hướng v1 cho website chính.', 'criteria' => $criteria, 'period_priorities' => ['Ưu tiên quý: balo doanh nghiệp', ' '], 'depends_on_gaps' => ['pricing/unknown']],
+            ['site_id' => self::OTHER_SITE, 'direction' => 'Định hướng v1 cho website phụ.', 'criteria' => $criteria],
+        ];
+        $confirm = $this->api($key)->postJson($this->url('industry', 'direction-confirm'), ['key' => 'bags', 'items' => $v1])->assertOk();
+        $bySite = collect($confirm->json('confirmed'))->keyBy('site_id');
+        self::assertSame(1, $bySite[self::SITE]['version']);
+        self::assertTrue($bySite[self::SITE]['version_created']);
+        self::assertSame(['Ưu tiên quý: balo doanh nghiệp'], $bySite[self::SITE]['period_priorities']);
+        self::assertSame([], $bySite[self::SITE]['depends_on_gaps'], 'gap ids are only accepted from the snapshot the direction is confirmed on');
+
+        // Approved topics on top of direction v1.
+        $dirs = [
+            ['name' => 'Balo doanh nghiệp', 'goal' => 'B2B', 'content_ideas' => ['1', '2', '3', '4', '5'], 'depends_on_gaps' => ['products_pricing/oem-price', 'not a gap id']],
+            ['name' => 'Balo học sinh', 'goal' => 'Retail', 'content_ideas' => ['1', '2', '3', '4', '5']],
+        ];
+        $this->api($key)->postJson($this->url('foundation', 'orientation-save'), ['site_id' => self::SITE, 'directions' => $dirs])->assertOk();
+        $this->api($key)->postJson($this->url('foundation', 'orientation-confirm'), ['site_id' => self::SITE, 'directions' => $dirs])->assertOk();
+        $before = $this->api($key)->getJson($this->url('foundation', 'strategy', ['site_id' => self::SITE]))->assertOk();
+        $topicIds = collect($before->json('active.body.directions'))->pluck('id')->all();
+        $strategyRows = DB::connection('omi_seo_ai')->table('seo_master_strategies')->count();
+
+        // Same content again: no new version.
+        $again = $this->api($key)->postJson($this->url('industry', 'direction-confirm'), ['key' => 'bags', 'items' => $v1])->assertOk();
+        self::assertFalse(collect($again->json('confirmed'))->keyBy('site_id')[self::SITE]['version_created']);
+        self::assertSame(1, DB::connection('omi_seo_ai')->table('seo_website_direction_versions')->where('site_id', self::SITE)->count());
+
+        // A changed direction: v2 in effect, v1 superseded and still readable.
+        $v2 = [['site_id' => self::SITE, 'direction' => 'Định hướng v2: tập trung gia công OEM.', 'criteria' => $criteria, 'change_note' => 'Owner đổi trọng tâm'], $v1[1]];
+        $this->api($key)->postJson($this->url('industry', 'direction-confirm'), ['key' => 'bags', 'items' => $v2])->assertOk();
+        $history = $this->api($key)->getJson($this->url('industry', 'direction-history', ['key' => 'bags', 'site_id' => self::SITE]))->assertOk()->json('versions');
+        self::assertSame([2, 1], array_column($history, 'version'));
+        self::assertSame(['active', 'superseded'], array_column($history, 'status'));
+        self::assertSame('Định hướng v1 cho website chính.', $history[1]['direction']);
+        self::assertSame(['Ưu tiên quý: balo doanh nghiệp'], $history[1]['period_priorities']);
+        self::assertSame('Owner đổi trọng tâm', $history[0]['change_note']);
+        self::assertSame('Định hướng v2: tập trung gia công OEM.', $this->api($key)->getJson($this->url('industry', 'payload', ['site_id' => self::SITE]))->json('confirmed_group_direction'));
+        $summary = collect($this->api($key)->getJson($this->url('industry', 'summary', ['key' => 'bags']))->assertOk()->json('sites'))->keyBy('site_id');
+        self::assertSame(2, $summary[self::SITE]['direction_lifecycle']['active']['version']);
+        self::assertSame('none', $summary[self::SITE]['direction_lifecycle']['review']['state'], 'no approved research: nothing to review');
+
+        // The direction change neither regenerates the strategy nor touches its approved topics.
+        self::assertSame($strategyRows, DB::connection('omi_seo_ai')->table('seo_master_strategies')->count());
+        $after = $this->api($key)->getJson($this->url('foundation', 'strategy', ['site_id' => self::SITE]))->assertOk();
+        self::assertSame($topicIds, collect($after->json('active.body.directions'))->pluck('id')->all());
+        self::assertSame($before->json('active.body.directions'), $after->json('active.body.directions'));
+
+        // A topic that relies on an evidence gap stays flagged (O1: decisions depending on missing evidence are visible).
+        self::assertSame(['products_pricing/oem-price'], $after->json('active.body.directions.0.depends_on_gaps'));
+        self::assertArrayNotHasKey('depends_on_gaps', $after->json('active.body.directions.1'));
+
+        // New research/direction proposes additions: existing topics are listed as already in the registry, never replaced.
+        $this->api($key)->postJson($this->url('foundation', 'orientation-save'), ['site_id' => self::SITE, 'directions' => [
+            ['name' => 'Balo học sinh', 'goal' => 'Retail mới', 'content_ideas' => ['1', '2', '3', '4', '5']],
+            ['name' => 'Balo du lịch', 'goal' => 'Travel', 'content_ideas' => ['1', '2', '3', '4', '5']],
+        ]])->assertOk();
+        $status = $this->api($key)->getJson($this->url('foundation', 'status', ['site_id' => self::SITE]))->assertOk();
+        self::assertSame(['Balo du lịch'], array_column($status->json('strategy_init.proposed_additions.new'), 'name'));
+        self::assertSame(['Balo học sinh'], array_column($status->json('strategy_init.proposed_additions.already_in_registry'), 'name'));
+        self::assertSame(['total' => 2, 'active' => 2, 'paused' => 0, 'proposed_pending' => 1], array_intersect_key($status->json('strategy.topics_summary'), array_flip(['total', 'active', 'paused', 'proposed_pending'])));
+        self::assertSame('confirmed', $status->json('strategy_init.state'), 'a proposal never reopens the confirmed registry');
+        $this->api($key)->postJson($this->url('foundation', 'orientation-confirm'), ['site_id' => self::SITE])->assertOk();
+        $added = $this->api($key)->getJson($this->url('foundation', 'strategy', ['site_id' => self::SITE]))->assertOk()->json('active.body.directions');
+        self::assertSame($topicIds, array_slice(array_column($added, 'id'), 0, 2), 'approved topic ids unchanged');
+        self::assertSame('Retail', $added[1]['goal'], 'approved topic content unchanged');
+        self::assertSame(['Balo doanh nghiệp', 'Balo học sinh', 'Balo du lịch'], array_column($added, 'name'));
+        self::assertSame(0, $this->api($key)->getJson($this->url('foundation', 'status', ['site_id' => self::SITE]))->json('strategy.topics_summary.proposed_pending'));
+
+        // Keep needs approved research to keep the direction on.
+        self::assertGreaterThanOrEqual(400, $this->api($key)->postJson($this->url('industry', 'direction-keep'), ['key' => 'bags', 'site_ids' => [self::SITE]])->status());
+        self::assertSame(2, DB::connection('omi_seo_ai')->table('seo_website_direction_versions')->where('site_id', self::SITE)->count());
+    }
+
+    public function test_existing_confirmed_directions_are_backfilled_as_version_one(): void
+    {
+        $db = DB::connection('omi_seo_ai');
+        Schema::connection('omi_seo_ai')->dropIfExists('seo_website_direction_versions');
+        $db->table('seo_site_foundations')->insert(['site_id' => self::SITE, 'state' => 'not_started', 'group_direction' => 'Định hướng cũ đã xác nhận.', 'group_direction_confirmed_at' => '2026-12-10 08:00:00', 'created_at' => now(), 'updated_at' => now()]);
+        $db->table('seo_site_foundations')->insert(['site_id' => self::OTHER_SITE, 'state' => 'not_started', 'group_direction_draft' => 'Chỉ là bản nháp.', 'created_at' => now(), 'updated_at' => now()]);
+        $m = require dirname(__DIR__, 2).'/database/migrations/2026_12_20_090100_create_website_direction_versions.php';
+        $m->up();
+        $m->up();
+        $rows = $db->table('seo_website_direction_versions')->get();
+        self::assertCount(1, $rows, 'drafts are not versions; the backfill is idempotent');
+        self::assertSame(['backfill', 'active', 1, 'Định hướng cũ đã xác nhận.', '2026-12-10 08:00:00'], [$rows[0]->origin, $rows[0]->status, (int) $rows[0]->version, $rows[0]->direction, (string) $rows[0]->confirmed_at]);
+        self::assertSame('Định hướng cũ đã xác nhận.', $db->table('seo_site_foundations')->where('site_id', self::SITE)->value('group_direction'), 'the cache row is untouched');
     }
 
     public function test_website_strategy_criteria_validation_persistence_and_legacy_compatibility(): void

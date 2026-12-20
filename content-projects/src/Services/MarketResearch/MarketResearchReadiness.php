@@ -23,8 +23,11 @@ final class MarketResearchReadiness implements PlanningMarketResearchReadiness
         'market_research_review_pending' => 'Market Research đã có kết quả, chờ Owner duyệt.',
         'market_research_site_not_covered' => 'Snapshot Market Research hiện hành chưa bao gồm website này (website mới vào cụm).',
         'market_research_stale_industry_context' => 'Industry Context đã đổi sau khi duyệt Market Research; cần refresh.',
-        'market_research_expired' => 'Snapshot Market Research đã quá hạn; cần refresh.',
+        'market_research_expired' => 'Snapshot Market Research đã quá hạn; nên refresh. Các quyết định hiện có vẫn giữ hiệu lực.',
     ];
+
+    /** Days before expiry when research is reported as "aging". */
+    public const AGING_DAYS = 30;
 
     public function __construct(
         private readonly MarketResearchService $research,
@@ -59,13 +62,23 @@ final class MarketResearchReadiness implements PlanningMarketResearchReadiness
         if ($snapshot->industry_core_revision_id !== null && $site['core_revision_id'] !== null && (int) $snapshot->industry_core_revision_id !== $site['core_revision_id']) {
             $reasons[] = 'market_research_stale_industry_context';
         }
+        // Expired research is an explicit warning, never an invalidation (Owner decision O3): the snapshot stays the
+        // research in effect and existing decisions built on it stay valid until the Owner refreshes.
+        $warnings = [];
         $maxAge = MarketResearchFeature::maxAgeDays();
-        if ($maxAge > 0 && \Illuminate\Support\Carbon::parse((string) $snapshot->approved_at)->addDays($maxAge)->isPast()) {
-            $reasons[] = 'market_research_expired';
+        $freshness = 'fresh';
+        if ($maxAge > 0) {
+            $expires = \Illuminate\Support\Carbon::parse((string) $snapshot->approved_at)->addDays($maxAge);
+            if ($expires->isPast()) {
+                $warnings[] = 'market_research_expired';
+                $freshness = 'expired';
+            } elseif ($expires->copy()->subDays(self::AGING_DAYS)->isPast()) {
+                $freshness = 'aging';
+            }
         }
-        $state = $reasons === [] ? 'approved' : (in_array('market_research_site_not_covered', $reasons, true) ? 'not_covered' : 'stale');
+        $state = $reasons === [] ? ($warnings === [] ? 'approved' : 'expired') : (in_array('market_research_site_not_covered', $reasons, true) ? 'not_covered' : 'stale');
 
-        return $this->row($reasons === [], $state, $reasons, (string) $snapshot->ref, (string) $snapshot->approved_at, $open?->ref, (int) $snapshot->version);
+        return ['warnings' => $warnings, 'freshness' => $freshness] + $this->row($reasons === [], $state, $reasons, (string) $snapshot->ref, (string) $snapshot->approved_at, $open?->ref, (int) $snapshot->version);
     }
 
     /**
@@ -89,6 +102,9 @@ final class MarketResearchReadiness implements PlanningMarketResearchReadiness
                 $row = ['ready' => false, 'reasons' => ['market_research_unavailable'], 'version' => null];
             }
             $out['snapshot_ref'] ??= $row['version'] ?? null;
+            if (($row['warnings'] ?? []) !== []) {
+                $out['warnings'][(int) $sid] = array_values(array_unique(array_merge($out['warnings'][(int) $sid] ?? [], (array) $row['warnings'])));
+            }
             if (($row['ready'] ?? false) !== true) {
                 $reasons = array_values((array) ($row['reasons'] ?? [])) ?: ['market_research_required'];
                 if ($mode === 'enforce') {
@@ -160,6 +176,8 @@ final class MarketResearchReadiness implements PlanningMarketResearchReadiness
             'confirmed_at' => $approvedAt,
             'snapshot_version' => $version,
             'open_session_ref' => $openRef,
+            'warnings' => [],
+            'freshness' => null,
             'expires_at' => $approvedAt !== null && MarketResearchFeature::maxAgeDays() > 0 ? \Illuminate\Support\Carbon::parse($approvedAt)->addDays(MarketResearchFeature::maxAgeDays())->toIso8601String() : null,
         ];
     }
