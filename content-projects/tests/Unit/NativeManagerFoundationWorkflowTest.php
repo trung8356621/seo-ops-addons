@@ -422,6 +422,9 @@ final class NativeManagerFoundationWorkflowTest extends TestCase
         self::assertSame('fnd_pinned_run', $db->table('seo_site_foundations')->where('site_id', self::SITE)->value('run_ref'), 'saving a proposal never detaches the Keyword Audit run');
         self::assertCount(2, $saved->json('strategy_init.draft.directions'), 'the confirmed orientation snapshot is not overwritten by a proposal');
 
+        // Expansion waits for Keyword Foundation Apply + Verify (Prepare V2 rule); the registry is untouched meanwhile.
+        $this->api($key)->postJson($this->url('foundation', 'orientation-confirm'), ['site_id' => self::SITE])->assertStatus(422)->assertJsonPath('error.code', 'strategy_expansion_locked');
+        $this->markVerified();
         $r = $this->api($key)->postJson($this->url('foundation', 'orientation-confirm'), ['site_id' => self::SITE])->assertOk();
         $r->assertJsonPath('strategy_init.state', 'confirmed')->assertJsonPath('topics.mode', 'additions');
         self::assertSame(['Case Study', 'Quy trình may'], array_column($r->json('topics.added'), 'name'));
@@ -1024,6 +1027,49 @@ final class NativeManagerFoundationWorkflowTest extends TestCase
     }
 
     /** Step 1 gate: confirm orientations (activates Master Strategy) before Keyword Audit start. */
+    /** Keyword Foundation applied and verified for the website (what the verify step writes). */
+    private function markVerified(int $siteId = self::SITE): void
+    {
+        DB::connection('omi_seo_ai')->table('seo_site_foundations')->where('site_id', $siteId)->update(['unlocked_at' => now(), 'verified_at' => now(), 'state' => 'ready']);
+    }
+
+    public function test_strategy_expansion_waits_for_keyword_foundation_apply_and_verify_on_every_path(): void
+    {
+        $key = $this->desktopKey($this->manager);
+        $this->confirmOrientations($key);
+        $db = DB::connection('omi_seo_ai');
+        $before = $this->api($key)->getJson($this->url('foundation', 'strategy', ['site_id' => self::SITE]))->assertOk()->json('active');
+        $ids = array_column($before['body']['directions'], 'id');
+        $versions = $db->table('seo_master_strategies')->where('site_id', self::SITE)->count();
+
+        // 1. + Thêm chủ đề (direction add)
+        $this->api($key)->postJson($this->url('foundation', 'direction'), ['site_id' => self::SITE, 'op' => 'add', 'direction' => ['name' => 'Chủ đề mới']])
+            ->assertStatus(422)->assertJsonPath('error.code', 'strategy_expansion_locked');
+        // 2. Đề xuất bổ sung → xác nhận (orientation-confirm on a confirmed registry)
+        $ideas = ['1', '2', '3', '4', '5'];
+        $this->api($key)->postJson($this->url('foundation', 'orientation-save'), ['site_id' => self::SITE, 'directions' => [['name' => 'Chủ đề bổ sung', 'goal' => 'GEO', 'content_ideas' => $ideas]]])->assertOk();
+        $this->api($key)->postJson($this->url('foundation', 'orientation-confirm'), ['site_id' => self::SITE])
+            ->assertStatus(422)->assertJsonPath('error.code', 'strategy_expansion_locked');
+        // 3. A saved draft revision that adds topics cannot be activated either.
+        $body = $before['body'];
+        $body['directions'][] = ['name' => 'Chủ đề qua bản nháp', 'goal' => 'Traffic'];
+        $draft = $this->api($key)->postJson($this->url('foundation', 'strategy-save'), ['site_id' => self::SITE, 'body' => $body])->assertOk()->json('draft');
+        $this->api($key)->postJson($this->url('foundation', 'strategy-activate'), ['site_id' => self::SITE, 'version' => $draft['version']])
+            ->assertStatus(422)->assertJsonPath('error.code', 'strategy_expansion_locked');
+        // Nothing changed in the registry; editing an existing topic is not an expansion.
+        $after = $this->api($key)->getJson($this->url('foundation', 'strategy', ['site_id' => self::SITE]))->json('active');
+        self::assertSame($ids, array_column($after['body']['directions'], 'id'));
+        self::assertSame($before['version'], $after['version']);
+        $this->api($key)->postJson($this->url('foundation', 'direction'), ['site_id' => self::SITE, 'op' => 'pause', 'direction' => ['id' => $ids[0]]])->assertOk();
+        self::assertSame($versions + 2, $db->table('seo_master_strategies')->where('site_id', self::SITE)->count(), 'one draft saved, one pause revision; no expansion');
+
+        // After Apply + Verify the same paths add topics only, keeping approved topic ids.
+        $this->markVerified();
+        $added = $this->api($key)->postJson($this->url('foundation', 'direction'), ['site_id' => self::SITE, 'op' => 'add', 'direction' => ['name' => 'Chủ đề mới']])->assertOk()->json('active');
+        self::assertSame($ids, array_slice(array_column($added['body']['directions'], 'id'), 0, count($ids)));
+        self::assertSame('Chủ đề mới', end($added['body']['directions'])['name']);
+    }
+
     private function confirmOrientations(string $key, int $siteId = self::SITE): void
     {
         $this->confirmIndustry($key, $siteId);
@@ -1281,6 +1327,7 @@ final class NativeManagerFoundationWorkflowTest extends TestCase
         self::assertSame(['Balo học sinh'], array_column($status->json('strategy_init.proposed_additions.already_in_registry'), 'name'));
         self::assertSame(['total' => 2, 'active' => 2, 'paused' => 0, 'proposed_pending' => 1], array_intersect_key($status->json('strategy.topics_summary'), array_flip(['total', 'active', 'paused', 'proposed_pending'])));
         self::assertSame('confirmed', $status->json('strategy_init.state'), 'a proposal never reopens the confirmed registry');
+        $this->markVerified();
         $this->api($key)->postJson($this->url('foundation', 'orientation-confirm'), ['site_id' => self::SITE])->assertOk();
         $added = $this->api($key)->getJson($this->url('foundation', 'strategy', ['site_id' => self::SITE]))->assertOk()->json('active.body.directions');
         self::assertSame($topicIds, array_slice(array_column($added, 'id'), 0, 2), 'approved topic ids unchanged');

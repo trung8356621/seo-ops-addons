@@ -2358,6 +2358,44 @@ final class SiteFoundationService
     }
 
     /** Step 1 already confirmed and its Master Strategy active: the topic registry only grows from here. */
+    /**
+     * Strategy expansion gate (Prepare V2, Owner rule 2026-12-21): once the initial topic registry is confirmed, new
+     * topics may only be added after this website's Keyword Foundation is applied and verified (unlocked). Updating,
+     * pausing or resuming existing topics is not an expansion. With the foundation gate off the website counts as
+     * unlocked, so advisory installations behave as before.
+     */
+    public function assertStrategyExpansionAllowed(int $siteId): void
+    {
+        $row = DB::connection(self::C)->table('seo_site_foundations')->where('site_id', $siteId)->first();
+        if ($this->strategyRegistryConfirmed($siteId, $row) && ! $this->isUnlocked($siteId)) {
+            throw new InvalidArgumentException('STRATEGY_EXPANSION_LOCKED: Chưa thể mở rộng chủ đề: Kho từ khóa chưa áp dụng và xác minh. Chủ đề đã duyệt giữ nguyên.');
+        }
+    }
+
+    /** True when a strategy revision would add topics that the active registry does not have. */
+    public function strategyAddsTopics(int $siteId, int $version): bool
+    {
+        $active = $this->strategies->active($siteId);
+        $target = DB::connection(self::C)->table('seo_master_strategies')->where('site_id', $siteId)->where('version', $version)->first();
+        if ($active === null || $target === null) {
+            return false;
+        }
+        $body = json_decode((string) ($target->body ?? ''), true);
+        $ids = [];
+        foreach ((array) ($active['body']['directions'] ?? []) as $d) {
+            if (is_array($d) && isset($d['id'])) {
+                $ids[(string) $d['id']] = true;
+            }
+        }
+        foreach ((array) (is_array($body) ? ($body['directions'] ?? []) : []) as $d) {
+            if (is_array($d) && ! isset($ids[(string) ($d['id'] ?? '')])) {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
     private function strategyRegistryConfirmed(int $siteId, ?object $row): bool
     {
         return $row !== null
@@ -2563,6 +2601,8 @@ final class SiteFoundationService
         // Gap references are re-checked at confirmation: research approved since the proposal may have closed a gap.
         [$dirs] = $this->validateGapRefs($siteId, $dirs);
         if ($registryConfirmed) {
+            $this->assertStrategyExpansionAllowed($siteId);
+
             return $this->confirmAdditions($siteId, $actorId, $row, $raw, $dirs);
         }
         // First confirmation. Topics already in an active (e.g. pre-two-stage) strategy are kept with their id and

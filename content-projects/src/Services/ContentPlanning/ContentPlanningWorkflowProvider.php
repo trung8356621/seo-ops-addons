@@ -351,8 +351,21 @@ final class ContentPlanningWorkflowProvider implements ExternalAgentManagerWorkf
                         ->payloadForSite($siteId, ($input['compact'] ?? false) === true),
                 ]),
                 'strategy-save' => $this->ok(['draft' => $st->saveDraft($siteId, $input, $uid)]),
-                'strategy-activate' => $this->ok(['active' => $st->activate($siteId, (int) ($input['version'] ?? 0), $uid), 'status' => $f->status($siteId)]),
-                'direction' => $this->ok(['active' => $st->changeDirection($siteId, (string) ($input['op'] ?? ''), (array) ($input['direction'] ?? []), $uid, isset($input['provenance']) && is_array($input['provenance']) ? $input['provenance'] : null)]),
+                'strategy-activate' => $this->ok((static function () use ($st, $f, $siteId, $input, $uid): array {
+                    $version = (int) ($input['version'] ?? 0);
+                    if ($f->strategyAddsTopics($siteId, $version)) {
+                        $f->assertStrategyExpansionAllowed($siteId);
+                    }
+
+                    return ['active' => $st->activate($siteId, $version, $uid), 'status' => $f->status($siteId)];
+                })()),
+                'direction' => $this->ok((static function () use ($st, $f, $siteId, $input, $uid): array {
+                    if ((string) ($input['op'] ?? '') === 'add') {
+                        $f->assertStrategyExpansionAllowed($siteId);
+                    }
+
+                    return ['active' => $st->changeDirection($siteId, (string) ($input['op'] ?? ''), (array) ($input['direction'] ?? []), $uid, isset($input['provenance']) && is_array($input['provenance']) ? $input['provenance'] : null)];
+                })()),
                 'ratio' => $this->ok(['active' => $st->setRatio($siteId, $input['new_article_ratio'] ?? null, $uid)]),
                 'link-preview' => $this->ok(app(\Omnichannel\Addons\ContentProjects\Services\Foundation\QuickFixLinkService::class)->preview($siteId, (int) ($input['link_id'] ?? 0), isset($input['run_ref']) && $input['run_ref'] !== '' ? (string) $input['run_ref'] : null)),
                 'link-apply' => app(\Omnichannel\Addons\ContentProjects\Services\Foundation\QuickFixLinkService::class)->apply($siteId, $input, $uid),
