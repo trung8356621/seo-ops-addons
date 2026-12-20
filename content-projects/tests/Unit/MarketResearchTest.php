@@ -984,6 +984,20 @@ class MarketResearchTest extends TestCase
         $this->assertNotNull($approved['snapshot']['snapshot_ref']);
     }
 
+    public function test_current_gap_ids_for_a_site_come_from_the_current_snapshot_of_its_cluster(): void
+    {
+        $svc = $this->svc();
+        $refs = $this->app->make(\Omnichannel\Addons\ContentProjects\Services\MarketResearch\MarketResearchGapRefs::class);
+        self::assertSame([], $refs->forSite(9101), 'no approved research yet');
+        $snapRef = $this->approveCycle($svc, [9101, 9102], $this->agentOutput('__', '__'));
+        $snap = DB::connection('omi_seo_ai')->table('seo_market_research_snapshots')->where('ref', $snapRef)->first();
+        $expected = $svc->snapshotGapIds($snap);
+        self::assertNotSame([], $expected);
+        self::assertSame($expected, $refs->forSite(9101));
+        self::assertSame($expected, $refs->forSite(9102), 'same cluster, same gaps');
+        self::assertSame([], $refs->forSite(9104), 'unbound website: nothing to reference');
+    }
+
     public function test_a_rejected_session_cannot_reopen_over_newer_approved_research(): void
     {
         $svc = $this->svc();

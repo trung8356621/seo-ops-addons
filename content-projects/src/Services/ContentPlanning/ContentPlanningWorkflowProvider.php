@@ -92,7 +92,7 @@ final class ContentPlanningWorkflowProvider implements ExternalAgentManagerWorkf
             'foundation.site-context' => false, 'foundation.topic-proposals' => false, 'foundation.synthesize' => true,
             // KF V5.2 Manager Review: Skill Map structure (read only) + manual Nghi vấn handling.
             'foundation.review-structure' => false, 'foundation.doubt-resolve' => true,
-            'foundation.orientation-save' => true, 'foundation.orientation-confirm' => true,
+            'foundation.orientation-save' => true, 'foundation.orientation-confirm' => true, 'foundation.orientation-dismiss-additions' => true,
             'industry.overview' => false, 'industry.site-summaries' => false, 'industry.workspace' => false,
             'industry.group-proposal' => false, 'industry.site-status' => false, 'industry.payload' => false,
             'industry.prepare-seed' => false,
@@ -292,6 +292,7 @@ final class ContentPlanningWorkflowProvider implements ExternalAgentManagerWorkf
                 'synthesize' => $this->ok($f->synthesize($siteId, $run)),
                 'orientation-save' => $this->ok($f->saveOrientationDraft($siteId, $input, $uid)),
                 'orientation-confirm' => $this->ok($f->confirmOrientations($siteId, $uid, isset($input['directions']) ? $input : null)),
+                'orientation-dismiss-additions' => $this->ok($f->dismissProposedAdditions($siteId, $uid, isset($input['note']) ? (string) $input['note'] : null)),
                 'propose' => $this->ok($f->propose($siteId, $run, array_values(array_filter((array) ($input['items'] ?? []), 'is_array')), (array) ($input['meta'] ?? []))),
                 'review' => $this->ok($f->review($siteId, $run, $input)),
                 'decide' => $this->ok($f->decide($siteId, $run, $input, $uid)),

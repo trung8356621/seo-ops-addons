@@ -1293,6 +1293,80 @@ final class NativeManagerFoundationWorkflowTest extends TestCase
         self::assertSame(2, DB::connection('omi_seo_ai')->table('seo_website_direction_versions')->where('site_id', self::SITE)->count());
     }
 
+    public function test_strategy_gap_refs_follow_current_research_and_proposed_additions_can_be_dismissed(): void
+    {
+        $key = $this->desktopKey($this->manager);
+        $this->confirmIndustry($key, self::SITE, 'bags');
+        $this->confirmIndustry($key, self::OTHER_SITE, 'bags');
+        $criteria = [
+            ['id' => 'core', 'direction' => 'Sản phẩm chủ lực balo may theo yêu cầu.', 'weight' => 35],
+            ['id' => 'geo', 'direction' => 'Chuyên môn sản xuất toàn ngành để AI trích dẫn.', 'weight' => 25],
+            ['id' => 'traffic', 'direction' => 'Mở rộng truy cập tự nhiên nhóm doanh nghiệp.', 'weight' => 15],
+            ['id' => 'engagement', 'direction' => 'Hướng dẫn chọn chất liệu và quy trình đặt may.', 'weight' => 15],
+            ['id' => 'expansion', 'direction' => 'Phát triển dòng balo thông minh và phụ kiện.', 'weight' => 10],
+        ];
+        $this->api($key)->postJson($this->url('industry', 'direction-confirm'), ['key' => 'bags', 'items' => [
+            ['site_id' => self::SITE, 'direction' => 'Định hướng cho website chính.', 'criteria' => $criteria],
+            ['site_id' => self::OTHER_SITE, 'direction' => 'Định hướng cho website phụ.', 'criteria' => $criteria],
+        ]])->assertOk();
+
+        // Current approved research of the cluster has exactly one evidence gap.
+        $gaps = ['products_pricing/oem-price'];
+        $this->app->instance(\Omnichannel\Addons\ContentProjects\Services\MarketResearch\MarketResearchGapRefs::class, new class($gaps) extends \Omnichannel\Addons\ContentProjects\Services\MarketResearch\MarketResearchGapRefs
+        {
+            /** @param list<string> $gaps */
+            public function __construct(public array &$gaps) {}
+
+            public function forSite(int $siteId): ?array
+            {
+                return $this->gaps;
+            }
+        });
+
+        $dirs = [
+            ['name' => 'Balo doanh nghiệp', 'goal' => 'B2B', 'content_ideas' => ['1', '2', '3', '4', '5'], 'depends_on_gaps' => ['products_pricing/oem-price', 'market_demand/closed-gap']],
+            ['name' => 'Balo học sinh', 'goal' => 'Retail', 'content_ideas' => ['1', '2', '3', '4', '5']],
+        ];
+        $saved = $this->api($key)->postJson($this->url('foundation', 'orientation-save'), ['site_id' => self::SITE, 'directions' => $dirs])->assertOk();
+        $this->api($key)->postJson($this->url('foundation', 'orientation-confirm'), ['site_id' => self::SITE])->assertOk();
+        $topics = $this->api($key)->getJson($this->url('foundation', 'strategy', ['site_id' => self::SITE]))->assertOk()->json('active.body.directions');
+        self::assertSame(['products_pricing/oem-price'], $topics[0]['depends_on_gaps'], 'only gaps of the current snapshot are kept');
+        $ids = array_column($topics, 'id');
+
+        // A proposal naming a gap the current research does not have: dropped and reported, never silently kept.
+        $this->api($key)->postJson($this->url('foundation', 'orientation-save'), ['site_id' => self::SITE, 'directions' => [
+            ['name' => 'Balo du lịch', 'goal' => 'Travel', 'content_ideas' => ['1', '2', '3', '4', '5'], 'depends_on_gaps' => ['market_demand/closed-gap']],
+        ]])->assertOk();
+        $status = $this->api($key)->getJson($this->url('foundation', 'status', ['site_id' => self::SITE]))->assertOk();
+        self::assertSame([['topic' => 'Balo du lịch', 'ref' => 'market_demand/closed-gap', 'reason' => 'not_a_gap_of_current_snapshot']], $status->json('strategy_init.proposed_additions.gap_refs_rejected'));
+        self::assertSame([], $status->json('strategy_init.proposed_additions.new.0.depends_on_gaps'));
+        self::assertSame(1, $status->json('strategy.topics_summary.proposed_pending'));
+
+        // Dismiss: the proposal goes, the registry (ids, content, count) stays; dismissing again is a no-op.
+        $before = $this->api($key)->getJson($this->url('foundation', 'strategy', ['site_id' => self::SITE]))->json('active');
+        $strategyRows = DB::connection('omi_seo_ai')->table('seo_master_strategies')->count();
+        $dismissed = $this->api($key)->postJson($this->url('foundation', 'orientation-dismiss-additions'), ['site_id' => self::SITE, 'note' => 'Chưa cần'])->assertOk();
+        self::assertNull($dismissed->json('strategy_init.proposed_additions'));
+        self::assertSame(0, $dismissed->json('strategy.topics_summary.proposed_pending'));
+        self::assertSame('confirmed', $dismissed->json('strategy_init.state'));
+        $this->api($key)->postJson($this->url('foundation', 'orientation-dismiss-additions'), ['site_id' => self::SITE])->assertOk();
+        self::assertSame($before, $this->api($key)->getJson($this->url('foundation', 'strategy', ['site_id' => self::SITE]))->json('active'));
+        self::assertSame($strategyRows, DB::connection('omi_seo_ai')->table('seo_master_strategies')->count());
+        $draft = json_decode((string) DB::connection('omi_seo_ai')->table('seo_site_foundations')->where('site_id', self::SITE)->value('orientation_draft'), true);
+        self::assertSame(['Balo du lịch'], $draft['dismissed_additions'][0]['topics']);
+        self::assertSame('Chưa cần', $draft['dismissed_additions'][0]['note']);
+        // Confirming with nothing pending adds nothing.
+        $this->api($key)->postJson($this->url('foundation', 'orientation-confirm'), ['site_id' => self::SITE]);
+        self::assertSame($ids, array_column($this->api($key)->getJson($this->url('foundation', 'strategy', ['site_id' => self::SITE]))->json('active.body.directions'), 'id'));
+
+        // No approved research: every gap reference is reported as such.
+        $gaps = [];
+        $this->api($key)->postJson($this->url('foundation', 'orientation-save'), ['site_id' => self::SITE, 'directions' => [
+            ['name' => 'Balo leo núi', 'goal' => 'Outdoor', 'content_ideas' => ['1', '2', '3', '4', '5'], 'depends_on_gaps' => ['products_pricing/oem-price']],
+        ]])->assertOk();
+        self::assertSame('no_approved_research', $this->api($key)->getJson($this->url('foundation', 'status', ['site_id' => self::SITE]))->json('strategy_init.proposed_additions.gap_refs_rejected.0.reason'));
+    }
+
     public function test_existing_confirmed_directions_are_backfilled_as_version_one(): void
     {
         $db = DB::connection('omi_seo_ai');

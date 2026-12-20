@@ -1427,6 +1427,31 @@ final class MarketResearchService
         return $out;
     }
 
+    /**
+     * Gap ids of the CURRENT approved snapshot of a website's cluster: what a Master Strategy topic may name in
+     * depends_on_gaps. Empty when the cluster has no approved research (a gap reference then means nothing);
+     * null when Market Research cannot be read (callers keep their input unvalidated rather than drop it blindly).
+     *
+     * @return list<string>|null
+     */
+    public function currentGapIdsForSite(int $siteId): ?array
+    {
+        try {
+            if (! self::ready()) {
+                return null;
+            }
+            $site = $this->clusters->site($siteId);
+            if ($site === null || $site['industry_context_key'] === null) {
+                return [];
+            }
+            $snap = $this->currentSnapshotRow((int) $site['owner_id'], (string) $site['industry_context_key']);
+
+            return $snap !== null ? $this->snapshotGapIds($snap) : [];
+        } catch (\Throwable) {
+            return null;
+        }
+    }
+
     /** Gap ids (section/key) of a snapshot: the only values a decision may name in depends_on_gaps. @return list<string> */
     public function snapshotGapIds(object $snapshot): array
     {

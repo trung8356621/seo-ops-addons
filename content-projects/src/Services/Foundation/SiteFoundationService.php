@@ -9,6 +9,7 @@ use Illuminate\Support\Facades\Schema;
 use Illuminate\Support\Str;
 use InvalidArgumentException;
 use Throwable;
+use Omnichannel\Addons\ContentProjects\Services\MarketResearch\MarketResearchGapRefs;
 use Omnichannel\Addons\ContentProjects\Models\SeoContentQuarantine;
 use Omnichannel\Addons\ContentProjects\Services\ContentPlanning\ContentQuarantineService;
 use Omnichannel\Addons\ContentProjects\Services\PlanV2\PlanV2ApplyService;
@@ -2250,8 +2251,10 @@ final class SiteFoundationService
             }
             $nodeIds = array_values(array_unique($nodeIds));
         }
+        [$dirs, $rejectedGaps] = $this->validateGapRefs($siteId, $dirs);
         $payload = [
             'directions' => $dirs,
+            'gap_refs_rejected' => $rejectedGaps,
             'skill_node_ids' => $nodeIds,
             'skill_node_reasons' => $this->normalizeNodeReasons($draft['skill_node_reasons'] ?? null),
             'updated_at' => now()->toIso8601String(),
@@ -2277,6 +2280,76 @@ final class SiteFoundationService
             $db->table('seo_site_foundations')->where('site_id', $siteId)->update([
                 'strategy_init_state' => 'awaiting_confirm',
                 'orientation_draft' => json_encode($payload, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES),
+                'updated_at' => now(),
+            ]);
+        });
+
+        return $this->status($siteId);
+    }
+
+    /**
+     * Keeps only depends_on_gaps that name a missing-evidence finding of the cluster's CURRENT approved Market
+     * Research snapshot; the others are dropped and reported (topic name + ref). When Market Research cannot be read,
+     * the references are left as they are (format-checked only) instead of being dropped blindly.
+     *
+     * @param  list<array<string, mixed>>  $dirs
+     * @return array{0: list<array<string, mixed>>, 1: list<array{topic: string, ref: string, reason: string}>}
+     */
+    private function validateGapRefs(int $siteId, array $dirs): array
+    {
+        if (! array_filter($dirs, static fn (array $d): bool => ($d['depends_on_gaps'] ?? []) !== [])) {
+            return [$dirs, []];
+        }
+        $valid = app(MarketResearchGapRefs::class)->forSite($siteId);
+        if ($valid === null) {
+            return [$dirs, []];
+        }
+        $rejected = [];
+        foreach ($dirs as $i => $d) {
+            $keep = [];
+            foreach ((array) ($d['depends_on_gaps'] ?? []) as $ref) {
+                if (in_array($ref, $valid, true)) {
+                    $keep[] = $ref;
+                } else {
+                    $rejected[] = ['topic' => (string) ($d['name'] ?? ''), 'ref' => (string) $ref, 'reason' => $valid === [] ? 'no_approved_research' : 'not_a_gap_of_current_snapshot'];
+                }
+            }
+            $dirs[$i]['depends_on_gaps'] = $keep;
+        }
+
+        return [$dirs, array_slice($rejected, 0, 50)];
+    }
+
+    /**
+     * Owner dismisses the pending proposed additions of a confirmed topic registry. Only the proposal is removed (a
+     * short dismissal record is kept); the registry, its topic ids, Keyword Foundation runs and Planning references
+     * are untouched. Nothing to dismiss is a no-op.
+     *
+     * @return array<string, mixed>
+     */
+    public function dismissProposedAdditions(int $siteId, int $actorId, ?string $note = null): array
+    {
+        $this->assertReady();
+        DB::connection(self::C)->transaction(function () use ($siteId, $actorId, $note): void {
+            $db = DB::connection(self::C);
+            $row = $db->table('seo_site_foundations')->where('site_id', $siteId)->lockForUpdate()->first();
+            $draft = $row && $row->orientation_draft ? (json_decode((string) $row->orientation_draft, true) ?: []) : [];
+            if (! is_array($draft['proposed_additions'] ?? null)) {
+                return;
+            }
+            $proposal = $draft['proposed_additions'];
+            unset($draft['proposed_additions']);
+            $log = array_values(array_filter((array) ($draft['dismissed_additions'] ?? []), 'is_array'));
+            $log[] = [
+                'dismissed_at' => now()->toIso8601String(),
+                'dismissed_by' => $actorId,
+                'note' => $note !== null ? mb_substr(trim($note), 0, 500) : null,
+                'proposed_at' => $proposal['updated_at'] ?? null,
+                'topics' => array_values(array_map(static fn ($d): string => (string) ($d['name'] ?? ''), array_filter((array) ($proposal['directions'] ?? []), 'is_array'))),
+            ];
+            $draft['dismissed_additions'] = array_slice($log, -10);
+            $db->table('seo_site_foundations')->where('site_id', $siteId)->update([
+                'orientation_draft' => json_encode($draft, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES),
                 'updated_at' => now(),
             ]);
         });
@@ -2339,6 +2412,7 @@ final class SiteFoundationService
         return [
             'new' => array_values($split['new']),
             'already_in_registry' => $split['existing'],
+            'gap_refs_rejected' => array_values((array) ($proposal['gap_refs_rejected'] ?? [])),
             'updated_at' => $proposal['updated_at'] ?? null,
             'provenance' => $proposal['provenance'] ?? null,
         ];
@@ -2486,6 +2560,8 @@ final class SiteFoundationService
         if ($dirs === []) {
             throw new InvalidArgumentException('ORIENTATION_EMPTY: Chọn ít nhất một Direction trước khi xác nhận.');
         }
+        // Gap references are re-checked at confirmation: research approved since the proposal may have closed a gap.
+        [$dirs] = $this->validateGapRefs($siteId, $dirs);
         if ($registryConfirmed) {
             return $this->confirmAdditions($siteId, $actorId, $row, $raw, $dirs);
         }
