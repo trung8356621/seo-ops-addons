@@ -3563,6 +3563,17 @@ final class NativeManagerFoundationWorkflowTest extends TestCase
         self::assertSame(['total' => 5, 'auto_approved' => 2, 'pending_owner' => 3, 'owner_approved' => 0, 'rejected' => 0, 'applied' => 0, 'failed' => 0, 'stale' => 0], $queue['queues']['topic']);
         self::assertSame(['total' => 3, 'auto_approved' => 1, 'pending_owner' => 2, 'owner_approved' => 0, 'rejected' => 0, 'applied' => 0, 'failed' => 0, 'stale' => 0], $queue['queues']['quarantine']);
 
+        // Overview aggregate (FlaUI P1-3): status.owner_pending is the queue size, auto-approved never counted, with
+        // the foundation gate on and off alike; one paged read of the queue gives the same number.
+        $ownerPending = fn (): mixed => $this->api($key)->getJson($this->url('foundation', 'status', ['site_id' => self::SITE]))->assertOk()->json('owner_pending');
+        self::assertSame($queue['total'], $ownerPending());
+        $page = $this->api($key)->getJson($this->url('foundation', 'review', ['site_id' => self::SITE, 'run_ref' => $run, 'category' => 'all', 'queue_only' => true, 'per_page' => 2, 'page' => 1]))->assertOk()->json();
+        self::assertSame(5, $page['total']);
+        self::assertCount(2, $page['items']);
+        config(['seo-ops.foundation_gate' => false]);
+        self::assertSame(5, $ownerPending(), 'gate off does not hide Owner work');
+        config(['seo-ops.foundation_gate' => true]);
+
         // Owner approves k49 individually; double-submit is idempotent and does not duplicate history.
         $k49Ledger = (int) $db->table('seo_foundation_ledger')->where('run_ref', $run)->where('keyword_id', $k49)->value('id');
         $this->api($key)->postJson($this->url('foundation', 'decide'), ['site_id' => self::SITE, 'run_ref' => $run, 'category' => 'topic', 'ledger_id' => $k49Ledger, 'approve' => true])->assertOk()->assertJsonPath('changed', 1);
@@ -3570,6 +3581,8 @@ final class NativeManagerFoundationWorkflowTest extends TestCase
         $k49Row = $db->table('seo_foundation_ledger')->where('id', $k49Ledger)->first();
         self::assertSame('owner', json_decode((string) $k49Row->proposal, true)['decision_source'] ?? null);
         self::assertCount(1, json_decode((string) $k49Row->result, true)['decision_history']);
+        self::assertSame(4, $ownerPending(), 'a decision leaves the queue and the aggregate at once');
+        self::assertSame(4, $this->api($key)->getJson($this->url('foundation', 'review', ['site_id' => self::SITE, 'run_ref' => $run, 'queue_only' => true]))->json('total'));
     }
 
     public function test_manager_review_case_study_auto_approves_all_confidences_and_owner_can_remove_tag(): void

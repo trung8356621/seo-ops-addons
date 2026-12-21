@@ -110,6 +110,9 @@ final class SiteFoundationService
         $row = DB::connection(self::C)->table('seo_site_foundations')->where('site_id', $siteId)->first();
         $methodology = $row !== null ? ($row->methodology_version ?? null) : null;
         $coverage = $withCoverage && $row && $row->run_ref ? $this->coverage($siteId, (string) $row->run_ref) : null;
+        // Owner queue size: open proposals of the run (FoundationReviewModel::isOpenProposal), the same set the review
+        // queue lists (queue_only) and Verify waits for. An aggregate count, so screens need not page the queue.
+        $ownerPending = $coverage !== null ? $this->actionableProposedCount((string) $row->run_ref) : null;
         $active = $this->strategies->active($siteId);
         $draft = $this->strategies->draft($siteId);
         $unlocked = self::gateEnabled() ? ($row && $row->unlocked_at !== null) : true;
@@ -162,7 +165,7 @@ final class SiteFoundationService
                 if ($coverage['pending'] > 0) {
                     $reasons[] = 'survey_incomplete';
                 }
-                if ($this->actionableProposedCount((string) $row->run_ref) > 0) {
+                if ($ownerPending > 0) {
                     $reasons[] = 'decisions_pending';
                 }
                 if ($coverage['by_state']['approved'] > 0 || $this->unappliedApprovedCaseStudyCount($siteId, (string) $row->run_ref) > 0) {
@@ -221,6 +224,9 @@ final class SiteFoundationService
             'strategy_expansion' => $this->strategyExpansionState($siteId, $row),
             'run_ref' => $currentRunRef,
             'coverage' => $currentCoverage,
+            // Cần Owner quyết định: int for the current run (0 = none), 0 without a current run, null = not computed
+            // (status without coverage). Independent of the gate; auto-approved proposals are never counted.
+            'owner_pending' => $legacyExecution || ! ($row && $row->run_ref) ? 0 : $ownerPending,
             'legacy_execution' => $legacyExecution,
             'legacy_run' => $legacyRun,
             'strategy' => [
