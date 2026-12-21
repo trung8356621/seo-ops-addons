@@ -91,6 +91,12 @@ final class PlanningWorkflow
             'session-adjust' => true,
             'session-reanalyze' => true,
             'session-deploy' => true,
+            'session-approve-plan' => true,
+            'session-work-plan' => false,
+            'session-work-plan-decide' => true,
+            // Desktop Agent tool planning_context (Native Agent Core): one recorded read per call.
+            'session-context-read' => true,
+            'session-work-plan-assess' => true,
             'schedule' => false,
             'schedule-deploy' => true,
             'standalone-deploy' => true,
@@ -205,11 +211,16 @@ final class PlanningWorkflow
                 'session-board' => $this->automation()->board($ownerId, $siteIds, isset($input['session_ref']) && $input['session_ref'] !== '' ? (string) $input['session_ref'] : null),
                 'session-advance' => $this->automation()->advance($ownerId, $siteIds, (string) ($input['session_ref'] ?? ''), $uid),
                 'session-retry' => $this->automation()->retryStep($ownerId, $siteIds, (string) ($input['session_ref'] ?? ''), $uid),
-                'session-agent-context' => $this->automation()->agentContext($ownerId, $siteIds, (string) ($input['session_ref'] ?? '')),
+                'session-agent-context' => $this->automation()->agentContext($ownerId, $siteIds, (string) ($input['session_ref'] ?? ''), isset($input['site_id']) && is_numeric($input['site_id']) ? (int) $input['site_id'] : null, isset($input['topic']) && is_string($input['topic']) ? $input['topic'] : null),
                 'session-agent-result' => $this->automation()->storeAgentResult($ownerId, $siteIds, (string) ($input['session_ref'] ?? ''), (array) ($input['proposal'] ?? []), $uid, (string) ($input['provider'] ?? ''), is_array($input['agent_run'] ?? null) ? $input['agent_run'] : []),
                 'session-adjust' => $this->automation()->adjust($ownerId, $siteIds, (string) ($input['session_ref'] ?? ''), $input, $uid),
                 'session-reanalyze' => $this->automation()->reanalyze($ownerId, $siteIds, (string) ($input['session_ref'] ?? ''), ($input['confirm'] ?? false) === true, $uid),
                 'session-deploy' => $this->automation()->deploy($ownerId, $siteIds, (string) ($input['session_ref'] ?? ''), $uid),
+                'session-approve-plan' => $this->automation()->approvePlan($ownerId, $siteIds, (string) ($input['session_ref'] ?? ''), $uid, (string) ($input['reason'] ?? '')),
+                'session-work-plan' => $this->automation()->workPlan($ownerId, $siteIds, (string) ($input['session_ref'] ?? ''), isset($input['month']) ? (string) $input['month'] : null),
+                'session-context-read' => $this->automation()->readContext($ownerId, $siteIds, (string) ($input['session_ref'] ?? ''), isset($input['site_id']) && is_numeric($input['site_id']) ? (int) $input['site_id'] : 0, isset($input['topic']) && is_string($input['topic']) ? $input['topic'] : null, (string) ($input['run_id'] ?? '')),
+                'session-work-plan-assess' => $this->automation()->assessDuplicates($ownerId, $siteIds, (string) ($input['session_ref'] ?? ''), isset($input['month']) ? (string) $input['month'] : null, (string) ($input['context_ref'] ?? ''), (string) ($input['run_id'] ?? ''), array_values(array_filter((array) ($input['assessments'] ?? []), 'is_array')), $uid),
+                'session-work-plan-decide' => $this->automation()->decideWorkPlan($ownerId, $siteIds, (string) ($input['session_ref'] ?? ''), isset($input['month']) ? (string) $input['month'] : null, (array) ($input['decisions'] ?? []), $uid),
                 'schedule' => $this->automation()->schedule($ownerId, $siteIds, $month),
                 'schedule-deploy' => $this->automation()->deployMonth($ownerId, $siteIds, (string) ($input['session_ref'] ?? ''), $month, $uid, true),
                 'standalone-deploy' => $this->automation()->deployStandalone($ownerId, $siteIds, (string) ($input['plan_ref'] ?? ''), $uid),
@@ -220,6 +231,10 @@ final class PlanningWorkflow
         } catch (PlanningPrepareBlockedException $e) {
             return ['status' => 423, 'body' => ['error' => ['code' => $e->errorCode(), 'message' => $e->getMessage()], 'prepare' => $e->readiness()]];
         } catch (\InvalidArgumentException $e) {
+            if (str_starts_with($e->getMessage(), 'WORK_PLAN_EXCEPTIONS_OPEN: ')) {
+                return $this->error(409, 'work_plan_exceptions_open', substr($e->getMessage(), strlen('WORK_PLAN_EXCEPTIONS_OPEN: ')));
+            }
+
             return $this->error(422, 'validation_failed', $e->getMessage());
         } catch (\RuntimeException $e) {
             $msg = $e->getMessage();

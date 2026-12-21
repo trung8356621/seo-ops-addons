@@ -208,6 +208,50 @@ final class ContentPlanCandidateService
     }
 
     /**
+     * One page of the FULL eligible keyword range (keyset by id), for Planning: same eligibility as newCandidates.
+     *
+     * @return array{items: list<array<string, mixed>>, next_after: ?int}
+     */
+    public function newCandidatePage(int $siteId, ?string $language, int $afterId, int $limit = 500): array
+    {
+        $limit = max(1, min(500, $limit));
+        $ids = $this->newQuery($siteId, $this->lang($language))
+            ->where('keywords.id', '>', max(0, $afterId))
+            ->reorder()->orderBy('keywords.id')->limit($limit)
+            ->pluck('keywords.id')->map(static fn ($v): int => (int) $v)->unique()->values()->all();
+        if ($ids === []) {
+            return ['items' => [], 'next_after' => null];
+        }
+
+        return ['items' => $this->newCandidates($siteId, $language, $limit, [], $ids), 'next_after' => count($ids) < $limit ? null : max($ids)];
+    }
+
+    /**
+     * One page of the FULL eligible article range (keyset by id), for Planning: same eligibility as rewriteCandidates.
+     *
+     * @return array{items: list<array<string, mixed>>, next_after: ?int}
+     */
+    public function rewriteCandidatePage(int $siteId, ?string $language, string $scope, int $afterId, int $limit = 500): array
+    {
+        $limit = max(1, min(500, $limit));
+        $ids = $this->rewriteQuery($siteId, $this->lang($language), $this->scope($scope))
+            ->where('a.id', '>', max(0, $afterId))
+            // Explicit select: the scope joins can leave an empty column list, and pluck() keeps it (MySQL: "select  from").
+            ->select('a.id')->reorder()->orderBy('a.id')->limit($limit)
+            ->pluck('id')->map(static fn ($v): int => (int) $v)->unique()->values()->all();
+        if ($ids === []) {
+            return ['items' => [], 'next_after' => null];
+        }
+        $items = $this->rewriteCandidates($siteId, $language, $scope, $limit, [], $ids);
+        $types = $this->articleMeta($ids, ['wp_post_type']);
+        foreach ($items as $i => $item) {
+            $items[$i]['wp_post_type'] = $types[(int) $item['object_id']]['wp_post_type'] ?? null;
+        }
+
+        return ['items' => $items, 'next_after' => count($ids) < $limit ? null : max($ids)];
+    }
+
+    /**
      * Re-check a single object right before reservation (prevents races with the UI counts).
      */
     public function isEligible(int $siteId, ?string $language, string $scope, string $objectType, int $objectId): bool

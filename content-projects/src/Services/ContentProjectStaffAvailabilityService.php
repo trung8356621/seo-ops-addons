@@ -36,6 +36,17 @@ final class ContentProjectStaffAvailabilityService
      */
     public function baseAssignableStaffQuery(): Builder
     {
+        return $this->assignableStaffQueryForOwner(SeoAccessControl::accountOwnerId() ?? (int) auth()->id());
+    }
+
+    /**
+     * The Project/Employee mapping for one Owner, without depending on the request's auth context
+     * (Planning runs for the Owner of an API key). Same rules as the Content Project writer dropdown.
+     *
+     * @return Builder<User>
+     */
+    public function assignableStaffQueryForOwner(int $ownerId): Builder
+    {
         $query = User::query()
             ->where('role', User::ROLE_STAFF)
             ->where('status', User::STATUS_NORMAL)
@@ -46,7 +57,6 @@ final class ContentProjectStaffAvailabilityService
         $query = app(\App\Core\Permissions\SeoRoleAssignment::class)
             ->constrainQueryToRoles($query, [User::SEO_ROLE_CONTENT_MANAGER]);
 
-        $ownerId = SeoAccessControl::accountOwnerId() ?? (int) auth()->id();
         $query->where('parent_id', $ownerId);
 
         return $query->orderBy('name');

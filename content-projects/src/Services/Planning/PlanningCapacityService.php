@@ -7,6 +7,7 @@ namespace Omnichannel\Addons\ContentProjects\Services\Planning;
 use App\Models\User;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Schema;
+use Omnichannel\Addons\ContentProjects\Services\ContentProjectStaffAvailabilityService;
 use Omnichannel\Addons\ContentProjects\Services\ContentProjectWriterCapacitySettingsService;
 use Omnichannel\Addons\ContentProjects\Services\ContentProjectWriterMonthlyCapacityService;
 use Omnichannel\Addons\ContentProjects\Support\ContentProject\ContentProjectExecutionLimits;
@@ -169,6 +170,7 @@ final class PlanningCapacityService
             'usage_error' => $usageError,
             'pack_limit' => ContentProjectExecutionLimits::MAX_EXECUTION_PROJECT_ITEMS,
             'source' => 'planning_capacity_v2',
+            'staff' => $writerIds === [] ? $this->staffReport($ownerId, $writers, $defaultArticles) : null,
         ];
     }
 
@@ -179,21 +181,95 @@ final class PlanningCapacityService
         }
     }
 
-    /** @return list<int> */
+    /**
+     * Staff Planning may assign: the existing Project/Employee mapping of Content Projects
+     * (role staff, status normal, not a system user, SEO role content_manager, parent = Owner).
+     *
+     * @return list<int>
+     */
     public function writerIdsForOwner(int $ownerId): array
     {
         if ($ownerId <= 0) {
             return [];
         }
 
-        return User::query()
-            ->where('parent_id', $ownerId)
-            ->where('role', User::ROLE_STAFF)
-            ->where('status', User::STATUS_NORMAL)
-            ->orderBy('id')
+        return app(ContentProjectStaffAvailabilityService::class)->assignableStaffQueryForOwner($ownerId)
+            ->reorder('id')
             ->pluck('id')
             ->map(static fn ($id): int => (int) $id)
             ->all();
+    }
+
+    /**
+     * Why each account of the Owner is or is not counted, and capacity against the Owner's staffing target.
+     * Read only. Never creates or changes staff.
+     *
+     * @param  list<array<string, mixed>>  $writers snapshot writers
+     * @return array<string, mixed>
+     */
+    public function staffReport(int $ownerId, array $writers, int $defaultArticles): array
+    {
+        $eligible = array_flip($this->writerIdsForOwner($ownerId));
+        $byId = [];
+        foreach ($writers as $w) {
+            $byId[(int) $w['id']] = $w;
+        }
+        $accounts = [];
+        try {
+            $roles = app(\App\Core\Permissions\SeoRoleAssignment::class);
+            $users = User::query()->where('parent_id', $ownerId)->orderBy('id')->get();
+            foreach ($users as $user) {
+                $id = (int) $user->id;
+                $reasons = [];
+                if ((string) $user->role !== User::ROLE_STAFF) {
+                    $reasons[] = 'role:'.(string) $user->role;
+                }
+                if ((string) $user->status !== User::STATUS_NORMAL) {
+                    $reasons[] = 'status:'.(string) $user->status;
+                }
+                if ((bool) ($user->is_system ?? false)) {
+                    $reasons[] = 'system_user';
+                }
+                if ((string) $user->role === User::ROLE_STAFF && ! $roles->userHasRole($user, User::SEO_ROLE_CONTENT_MANAGER)) {
+                    $reasons[] = 'missing_content_manager_role';
+                }
+                if (isset($eligible[$id]) && (int) ($byId[$id]['capacity'] ?? 0) <= 0) {
+                    $reasons[] = 'capacity_zero';
+                }
+                $accounts[] = [
+                    'id' => $id,
+                    'name' => (string) ($user->name ?? ('#'.$id)),
+                    'role' => (string) $user->role,
+                    'status' => (string) $user->status,
+                    'eligible' => isset($eligible[$id]),
+                    'counted' => isset($eligible[$id]) && (int) ($byId[$id]['capacity'] ?? 0) > 0,
+                    'reasons' => $reasons,
+                ];
+            }
+        } catch (\Throwable $e) {
+            return ['available' => false, 'error' => 'Không đọc được danh sách tài khoản: '.$e->getMessage()];
+        }
+        $counted = count(array_filter($accounts, static fn (array $a): bool => $a['counted']));
+        $capacity = array_sum(array_map(static fn (array $w): int => (int) ($w['capacity'] ?? 0), array_filter($writers, static fn (array $w): bool => (int) ($w['capacity'] ?? 0) > 0)));
+        $target = config('seo-content-ai.planning_v2.target_staff');
+        $targetStaff = is_numeric($target) && (int) $target > 0 ? (int) $target : null;
+        $targetArticles = $targetStaff !== null ? $targetStaff * $defaultArticles : null;
+
+        return [
+            'available' => true,
+            'source' => 'content_project_staff_mapping',
+            'accounts' => $accounts,
+            'eligible_staff' => count($eligible),
+            'counted_staff' => $counted,
+            'capacity_articles' => $capacity,
+            'target_staff' => $targetStaff,
+            'target_articles' => $targetArticles,
+            'shortfall_staff' => $targetStaff !== null ? max(0, $targetStaff - $counted) : null,
+            'shortfall_articles' => $targetArticles !== null ? max(0, $targetArticles - $capacity) : null,
+            'note' => $targetStaff !== null && $counted < $targetStaff
+                ? 'Chỉ '.$counted.'/'.$targetStaff.' nhân viên đủ điều kiện: năng lực '.$capacity.' bài, thiếu '.max(0, (int) $targetArticles - $capacity).' bài so với mục tiêu. Kế hoạch dùng năng lực thật, không tạo nhân viên.'
+                : null,
+        ];
     }
 
     /** @param list<int> $ids @return array<int, string> */

@@ -322,16 +322,20 @@ final class PlanningSessionService
             $capacity = $basis === 'remaining'
                 ? max(0, (int) ($monthSnapshots[$month]['team_remaining'] ?? 0))
                 : (int) ($monthSnapshots[$month]['team_capacity'] ?? 0);
-            $bySite = PlanningMath::allocate($capacity, $weights);
-            foreach ($bySite as $siteId => $siteTotal) {
-                $split = PlanningMath::allocate($siteTotal, ['new' => $newPercent, 'rewrite' => $rewritePercent]);
+            // Month first keeps the exact Settings mix for the month (e.g. 360 → 288/72), then each kind goes to websites by weight.
+            $split = PlanningMath::allocate($capacity, ['new' => $newPercent, 'rewrite' => $rewritePercent]);
+            $newBySite = PlanningMath::allocate((int) $split['new'], $weights);
+            $rewriteBySite = PlanningMath::allocate((int) $split['rewrite'], $weights);
+            foreach (array_keys($weights) as $siteId) {
+                $siteNew = (int) ($newBySite[$siteId] ?? 0);
+                $siteRewrite = (int) ($rewriteBySite[$siteId] ?? 0);
                 $rows[] = [
                     'site_id' => (int) $siteId,
                     'month' => $month,
                     'weight' => $weights[$siteId] ?? 0,
-                    'target' => $siteTotal,
-                    'new' => $split['new'],
-                    'rewrite' => $split['rewrite'],
+                    'target' => $siteNew + $siteRewrite,
+                    'new' => $siteNew,
+                    'rewrite' => $siteRewrite,
                     'horizon' => count($months) <= 1 ? 'short' : (count($months) <= 3 ? 'medium' : 'long'),
                 ];
             }

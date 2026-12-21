@@ -1,0 +1,205 @@
+<?php
+
+declare(strict_types=1);
+
+namespace Omnichannel\Addons\ContentProjects\Tests\Unit;
+
+use Omnichannel\Addons\ContentProjects\Services\Foundation\FoundationCaseStudyDetector;
+use Omnichannel\Addons\ContentProjects\Services\Planning\PlanningCandidatePoolService;
+use Omnichannel\Addons\ContentProjects\Services\Planning\PlanningWorkBreakdownService;
+use PHPUnit\Framework\TestCase;
+
+/**
+ * Pure checks: candidate ranking / filtering and evidence-based cross-site ownership. No database.
+ */
+final class PlanningCandidatePoolTest extends TestCase
+{
+    private function pool(): PlanningCandidatePoolService
+    {
+        return new PlanningCandidatePoolService(new FoundationCaseStudyDetector);
+    }
+
+    private function kw(int $id, string $phrase, ?int $volume = null): array
+    {
+        return ['ref' => 'keyword:'.$id, 'object_type' => 'keyword', 'object_id' => $id, 'phrase' => $phrase, 'type' => 'normal', 'search_volume' => $volume];
+    }
+
+    private function strategy(): array
+    {
+        return $this->pool()->strategyFrom(['version' => 3, 'body' => [
+            'core_topics' => ['balo laptop', 'x'],
+            'directions' => [
+                ['id' => 'dir_a', 'name' => 'Balo doanh nghiệp', 'audience' => 'Doanh nghiệp đặt quà tặng', 'keywords_hint' => ['balo quà tặng', 'balo in logo'], 'status' => 'active'],
+                ['id' => 'dir_p', 'name' => 'Tạm dừng', 'keywords_hint' => ['balo du lịch'], 'status' => 'paused'],
+            ],
+        ]]);
+    }
+
+    public function test_new_pool_ranks_by_foundation_strategy_and_gsc_without_requiring_volume(): void
+    {
+        $raw = [
+            $this->kw(1, 'balo du lịch nữ'),                   // no signal at all
+            $this->kw(2, 'balo in logo công ty'),              // Master Strategy hint
+            $this->kw(3, 'xưởng may balo laptop', 50),         // KF core + volume
+            $this->kw(4, 'balo học sinh tiểu học'),            // GSC impressions only
+            $this->kw(5, 'liên hệ xưởng may balo'),            // navigational
+            $this->kw(6, 'túi rác'),                           // KF junk
+            $this->kw(7, 'may hop phat'),                      // brand of the website
+            $this->kw(8, 'balo'),                              // one word
+            $this->kw(9, 'balo thể thao nam'),                 // KF outside the industry
+            $this->kw(10, 'balo giá rẻ hà nội'),               // classified navigational
+        ];
+        $res = $this->pool()->rank(1, 'new', $raw, [
+            'strategy' => $this->strategy(),
+            'brand' => $this->pool()->brandTokens('mayhopphat.com'),
+            'kf' => [
+                3 => ['relevance' => 'core'],
+                6 => ['relevance' => 'junk'],
+                9 => ['relevance' => 'support', 'skill_mapping' => ['industry_zone' => 'outside']],
+            ],
+            'cls' => [10 => ['seo_intent' => 'navigational', 'phrase_kind' => 'keyword_phrase']],
+            'gsc' => ['balo hoc sinh tieu hoc' => ['impressions' => 900, 'clicks' => 12, 'position' => 18.0]],
+        ]);
+
+        $this->assertSame(10, $res['scanned']);
+        $this->assertSame(4, $res['eligible']);
+        $this->assertSame(['junk_too_short' => 1, 'kf_junk' => 1, 'navigational' => 2, 'navigational_brand' => 1, 'off_direction' => 1], $res['excluded']);
+        $order = array_map(static fn (array $i): int => $i['object_id'], $res['items']);
+        $this->assertSame([3, 4, 2, 1], $order, 'KF core first, then GSC, then strategy hint; no-signal last');
+        $this->assertSame(1, $res['signals']['with_search_volume'], 'volume is a bonus, not a requirement');
+        $this->assertSame('dir_a', $res['items'][2]['signals']['strategy_match']['direction_id']);
+        $this->assertSame('Doanh nghiệp đặt quà tặng', $res['items'][2]['signals']['strategy_match']['audience']);
+        $this->assertNull($res['items'][3]['signals']['strategy_match'], 'paused direction never matches');
+        foreach ($res['excluded_samples'] as $sample) {
+            $this->assertNotSame('', $sample['evidence'], 'every exclusion carries its evidence');
+        }
+    }
+
+    public function test_generic_domain_is_not_treated_as_a_brand(): void
+    {
+        $res = $this->pool()->rank(2, 'new', [$this->kw(1, 'công ty balo')], ['brand' => $this->pool()->brandTokens('congtybalo.com')]);
+        $this->assertSame(1, $res['eligible']);
+    }
+
+    public function test_rewrite_pool_drops_case_studies_with_evidence(): void
+    {
+        $raw = [
+            ['ref' => 'article:1', 'object_type' => 'article', 'object_id' => 1, 'title' => 'May Balo Trẻ Em Mead Johnson', 'focus_keyword' => null, 'wp_post_type' => 'product', 'seo_score' => null, 'updated_at' => '2024-01-01 00:00:00'],
+            ['ref' => 'article:2', 'object_type' => 'article', 'object_id' => 2, 'title' => 'Cách chọn balo laptop bền', 'focus_keyword' => 'chọn balo laptop', 'wp_post_type' => 'post', 'seo_score' => 42.0, 'updated_at' => '2025-01-01 00:00:00'],
+            ['ref' => 'article:3', 'object_type' => 'article', 'object_id' => 3, 'title' => 'Tin tức 2019', 'focus_keyword' => 'tin tức', 'wp_post_type' => 'post', 'seo_score' => 80.0, 'updated_at' => '2026-11-01 00:00:00'],
+        ];
+        $res = $this->pool()->rank(1, 'rewrite', $raw, ['strategy' => $this->strategy(), 'kf' => [3 => ['system_tags' => ['OUTDATED']]]]);
+        $this->assertSame(['case_study' => 1, 'outdated' => 1], $res['excluded']);
+        $this->assertSame([2], array_map(static fn (array $i): int => $i['object_id'], $res['items']));
+        $this->assertStringContainsString('product', $res['excluded_samples'][0]['evidence']);
+    }
+
+    private function item(int $site, string $ref, string $kind, string $keyword, array $signals = [], ?int $volume = null, array $existing = []): array
+    {
+        return ['ref' => $ref, 'plan_ref' => 'cp', 'site_id' => $site, 'domain' => 's'.$site.'.test', 'kind' => $kind, 'keyword' => $keyword, 'title' => $keyword,
+            'search_volume' => $volume, 'seo_score' => null, 'topic' => null, 'signals' => $signals, 'score' => null, 'existing_sites' => $existing];
+    }
+
+    private function writers(): array
+    {
+        return [['id' => 1, 'name' => 'A', 'remaining' => 30, 'counted' => true], ['id' => 2, 'name' => 'B', 'remaining' => 30, 'counted' => true]];
+    }
+
+    public function test_same_keyword_different_intent_or_audience_is_not_a_duplicate(): void
+    {
+        $plan = (new PlanningWorkBreakdownService)->build([
+            $this->item(1, 'keyword:1', 'new', 'balo in logo', ['seo_intent' => 'transactional']),
+            $this->item(2, 'keyword:1', 'new', 'balo in logo', ['seo_intent' => 'informational']),
+            $this->item(1, 'keyword:2', 'new', 'túi vải quà tặng', ['strategy_match' => ['name' => 'B2B', 'audience' => 'Doanh nghiệp tổ chức sự kiện']]),
+            $this->item(3, 'keyword:2', 'new', 'túi vải quà tặng', ['strategy_match' => ['name' => 'Cá nhân', 'audience' => 'Học sinh sinh viên']]),
+        ], $this->writers(), ['month' => '2027-01', 'today' => '2026-12-21']);
+
+        $types = array_count_values(array_map(static fn (array $e): string => $e['type'], $plan['exceptions']));
+        $this->assertSame(2, $types['cross_site_same_keyword_different_intent'] ?? 0);
+        $this->assertArrayNotHasKey('cross_site_duplicate', $types);
+        $this->assertSame(0, $plan['totals']['held']);
+        $this->assertTrue($plan['owner_review']['ready_to_assign']);
+    }
+
+    public function test_duplicate_owner_comes_from_evidence_and_never_from_site_id(): void
+    {
+        $s = new PlanningWorkBreakdownService;
+        $items = [
+            // Same intent; site 2 has GSC impressions → responsible, even though site 1 has the lower id.
+            $this->item(1, 'keyword:10', 'new', 'balo chống nước', ['seo_intent' => 'commercial']),
+            $this->item(2, 'keyword:10', 'new', 'balo chống nước', ['seo_intent' => 'commercial', 'gsc_impressions' => 300]),
+            // No evidence on either side → no recommendation, Owner names the website.
+            $this->item(1, 'keyword:11', 'new', 'túi canvas trơn'),
+            $this->item(3, 'keyword:11', 'new', 'túi canvas trơn'),
+            // Existing focus article on site 3 beats a higher volume on site 1.
+            $this->item(1, 'keyword:12', 'new', 'hộp quà cao cấp', [], 5000, [3]),
+            $this->item(3, 'keyword:12', 'new', 'hộp quà cao cấp', [], 10, [3]),
+        ];
+        $plan = $s->build($items, $this->writers(), ['month' => '2027-01', 'today' => '2026-12-21']);
+        $dups = array_values(array_filter($plan['exceptions'], static fn (array $e): bool => $e['type'] === 'cross_site_duplicate'));
+        $this->assertCount(3, $dups);
+        $byLabel = [];
+        foreach ($dups as $d) {
+            $byLabel[$d['message']] = $d;
+        }
+        $gsc = $this->find($dups, 'balo');
+        $this->assertSame('2:keyword:10', $gsc['recommended_keep']);
+        $this->assertStringContainsString('GSC', $gsc['recommendation']);
+        $none = $this->find($dups, 'canvas');
+        $this->assertNull($none['recommended_keep']);
+        $this->assertNotContains('recommended', $none['options']);
+        $this->assertContains('keep_site:3', $none['options']);
+        $existing = $this->find($dups, 'quà');
+        $this->assertSame('3:keyword:12', $existing['recommended_keep']);
+        // GSC and existing content are a basis: resolved without the Owner. No evidence: the Owner decides.
+        $this->assertSame('evidence', $gsc['decision_source']);
+        $this->assertSame('evidence', $existing['decision_source']);
+        $this->assertTrue($none['decision_required']);
+        $this->assertNull($none['decision']);
+        $this->assertFalse($plan['owner_review']['ready_to_assign']);
+        $this->assertSame(1, $plan['owner_review']['decisions_open']);
+        $this->assertSame(2, $plan['totals']['held'], 'only the evidence-backed duplicates hold the other website');
+
+        // "recommended" without evidence is ignored; keep_site names the website explicitly.
+        $ignored = $s->build($items, $this->writers(), ['month' => '2027-01', 'today' => '2026-12-21', 'decisions' => [$none['key'] => 'recommended']]);
+        $this->assertSame(1, $ignored['owner_review']['decisions_open']);
+        $decided = $s->build($items, $this->writers(), ['month' => '2027-01', 'today' => '2026-12-21', 'decisions' => [
+            $none['key'] => 'keep_site:3',
+        ]]);
+        $this->assertTrue($decided['owner_review']['ready_to_assign']);
+        $this->assertSame(3, $decided['totals']['held']);
+        $held = array_map(static fn (array $i): string => $i['key'], array_values(array_filter($decided['items'], static fn (array $i): bool => $i['status'] === 'held')));
+        sort($held);
+        $this->assertSame(['1:keyword:10', '1:keyword:11', '1:keyword:12'], $held);
+        $this->assertFalse(PlanningWorkBreakdownService::validDecision('keep_site:0'));
+        $this->assertFalse(PlanningWorkBreakdownService::validDecision('drop'));
+    }
+
+    private function find(array $dups, string $needle): array
+    {
+        foreach ($dups as $d) {
+            if (str_contains($d['message'], $needle)) {
+                return $d;
+            }
+        }
+        $this->fail('No duplicate for '.$needle);
+    }
+
+    public function test_priority_uses_planning_score_when_present(): void
+    {
+        $rows = [];
+        foreach (range(1, 5) as $i) {
+            $rows[] = ['ref' => 'keyword:'.$i, 'plan_ref' => 'cp', 'site_id' => 1, 'domain' => 's1', 'kind' => 'new', 'keyword' => 'chu de so '.$i, 'title' => 'x',
+                'search_volume' => null, 'seo_score' => null, 'topic' => null, 'score' => (float) (10 * $i), 'signals' => ['why' => ['KF core']]];
+        }
+        $plan = (new PlanningWorkBreakdownService)->build($rows, $this->writers(), ['month' => '2027-01', 'today' => '2026-12-21']);
+        $byRef = [];
+        foreach ($plan['items'] as $it) {
+            $byRef[$it['ref']] = $it;
+        }
+        $this->assertSame('P1', $byRef['keyword:5']['priority']);
+        $this->assertSame('P3', $byRef['keyword:1']['priority']);
+        $this->assertStringContainsString('KF core', $byRef['keyword:5']['priority_reason']);
+        $this->assertNotContains('priority:no_signal', array_map(static fn (array $e): string => $e['key'], $plan['exceptions']));
+    }
+}

@@ -49,6 +49,12 @@ final class PlanningAutomationService
     /** @var (callable(int, string, ?string, int): list<array<string, mixed>>)|null */
     private $candidateProvider = null;
 
+    /** @var array<string, list<array<string, mixed>>> */
+    private array $poolCache = [];
+
+    /** @var array<string, array<string, mixed>> */
+    private array $poolSummary = [];
+
     public function __construct(
         private readonly PlanningSessionService $sessions,
         private readonly PlanningCapacityService $capacity,
@@ -90,9 +96,10 @@ final class PlanningAutomationService
             throw new \InvalidArgumentException('Thời hạn kế hoạch chỉ nhận 1, 3, 6 hoặc 12 tháng.');
         }
         $settings = $this->capacity->ownerSettings($ownerId);
-        $new = (int) ($input['new_percent'] ?? $settings['new_percent']);
-        if ($new < 0 || $new > 100) {
-            throw new \InvalidArgumentException('Tỷ lệ viết mới phải từ 0 đến 100.');
+        // The NEW/REWRITE mix always comes from Owner Settings; a different value is refused, never silently used.
+        $new = (int) $settings['new_percent'];
+        if (isset($input['new_percent']) && (int) $input['new_percent'] !== $new) {
+            throw new \InvalidArgumentException('Tỷ lệ viết mới / tối ưu lấy từ Settings ('.$new.'/'.(100 - $new).'). Đổi ở Settings trước khi lập kế hoạch.');
         }
         $rewrite = 100 - $new;
         $today = $this->today();
@@ -434,16 +441,29 @@ final class PlanningAutomationService
      * @param  list<int>  $siteIds
      * @return array<string, mixed>
      */
-    public function agentContext(int $ownerId, array $siteIds, string $sessionRef): array
+    public function agentContext(int $ownerId, array $siteIds, string $sessionRef, ?int $siteId = null, ?string $topic = null): array
     {
         // The Agent never runs on an incomplete Prepare: the Desktop reads this context right before running it.
         $session = $this->guardMutation($ownerId, $siteIds, $sessionRef, 'session-agent-context');
+        if ($siteId !== null) {
+            // Retrieval for one website / topic: details stay out of the cluster prompt.
+            if (! in_array($siteId, array_map('intval', $siteIds), true)) {
+                throw new \InvalidArgumentException('Website không thuộc phiên kế hoạch.');
+            }
+            $topic = $topic !== null ? mb_substr(trim($topic), 0, 120) : null;
+
+            return app(PlanningAgentContextService::class)->site($siteId, $topic !== '' ? $topic : null, $this->siteDomains([$siteId])[$siteId] ?? null)
+                + ['session_ref' => $sessionRef];
+        }
         $show = $this->sessions->show($ownerId, $sessionRef, $siteIds);
+        $foundation = app(PlanningAgentContextService::class)->cluster($ownerId, $siteIds);
         $workflow = $this->workflow($session);
         $totals = $this->kindTotals($show['allocations']);
 
         return [
             'session_ref' => $sessionRef,
+            'context_ref' => $foundation['context_ref'],
+            'foundation' => $foundation,
             'period' => ['start' => $show['period_start'], 'end' => $show['period_end'], 'start_date' => $workflow['start_date'] ?? null, 'duration_months' => $workflow['duration_months'] ?? null],
             'capacity' => ['total' => $totals['total'], 'new' => $totals['new'], 'rewrite' => $totals['rewrite'], 'per_month' => array_map(static fn ($s): array => ['month' => $s['month'] ?? null, 'remaining' => $s['team_remaining'] ?? null, 'capacity' => $s['team_capacity'] ?? null], array_values($show['capacity_snapshot']))],
             'mix' => ['new_percent' => $this->sessionMeta($session)['new_percent'] ?? null, 'rewrite_percent' => $this->sessionMeta($session)['rewrite_percent'] ?? null],
@@ -466,6 +486,9 @@ final class PlanningAutomationService
                 'no_plan_for_zero_kind' => true,
                 'no_auto_approve' => true,
                 'no_auto_assign' => true,
+                'mix_from_settings' => true,
+                'market_research_keep_classification' => true,
+                'child_plan_topics_from_master_strategy' => true,
             ],
             'output_template' => [
                 'summary' => '',
@@ -498,6 +521,12 @@ final class PlanningAutomationService
             throw new \InvalidArgumentException('Phiên không còn ở bước phân tích.');
         }
         $run = PlanningExportService::sanitizeAgentRun($agentRun, $proposal, $provider);
+        // The result must come from the context versions still in force (cluster plan and child plans share them).
+        $contextRef = app(PlanningAgentContextService::class)->cluster($ownerId, $siteIds)['context_ref'];
+        $echoed = is_string($proposal['context_ref'] ?? null) ? (string) $proposal['context_ref'] : null;
+        if ($echoed !== null && $echoed !== $contextRef) {
+            throw new \InvalidArgumentException('AGENT_CONTEXT_STALE: Agent phân tích trên phiên bản dữ liệu cũ ('.$echoed.'), hiện tại là '.$contextRef.'. Chạy lại phân tích.');
+        }
         try {
             $weights = $this->validateAgentWeights($proposal, $siteIds);
             $childPlans = $this->validateChildPlans((array) ($proposal['child_plans'] ?? []), $siteIds);
@@ -529,6 +558,8 @@ final class PlanningAutomationService
             'provider' => mb_substr($provider, 0, 64),
             'received_at' => now()->toIso8601String(),
             'based_on_revision' => (int) $show['current_revision'],
+            'context_ref' => $contextRef,
+            'context_ref_echoed' => $echoed !== null,
             'agent_run' => $run,
         ];
         $this->sessions->revise($ownerId, $sessionRef, $siteIds, [
@@ -580,8 +611,9 @@ final class PlanningAutomationService
         $proposal = (array) ($show['agent_proposal'] ?? []);
         if (isset($input['new_percent'])) {
             $new = (int) $input['new_percent'];
-            if ($new < 0 || $new > 100) {
-                throw new \InvalidArgumentException('Tỷ lệ viết mới phải từ 0 đến 100.');
+            $configured = (int) $this->capacity->ownerSettings($ownerId)['new_percent'];
+            if ($new !== $configured) {
+                throw new \InvalidArgumentException('Tỷ lệ viết mới / tối ưu lấy từ Settings ('.$configured.'/'.(100 - $configured).'). Đổi ở Settings trước khi điều chỉnh.');
             }
             $this->updateMeta((int) $session->id, function (array $meta) use ($new): array {
                 $meta['new_percent'] = $new;
@@ -699,13 +731,14 @@ final class PlanningAutomationService
                             'goal' => $spec['goal'],
                             'topics' => $spec['topics'],
                             'reason' => $spec['reason'],
+                            'context_ref' => $show['agent_proposal']['context_ref'] ?? null,
                             'period_start' => $show['period_start'],
                             'period_end' => $show['period_end'],
                         ],
                     ]);
                     $created++;
                 }
-                $filled = $this->fillPlan($ownerId, $siteIds, $plan, $kind, $spec['sites'], $actorId);
+                $filled = $this->fillPlan($ownerId, $siteIds, $plan, $kind, $spec['sites'], $actorId, $spec['topics']);
                 $items += $filled['items'];
                 $shortage += $filled['shortage'];
                 $summary[] = ['plan_ref' => $plan->plan_ref, 'kind' => $kind, 'target' => array_sum($spec['sites']), 'items' => $filled['items'], 'shortage' => $filled['shortage']];
@@ -726,7 +759,7 @@ final class PlanningAutomationService
      * @param  array<int, int>  $siteCounts
      * @return array{items: int, shortage: int}
      */
-    private function fillPlan(int $ownerId, array $siteIds, SeoContentPlan $plan, string $kind, array $siteCounts, int $actorId): array
+    private function fillPlan(int $ownerId, array $siteIds, SeoContentPlan $plan, string $kind, array $siteCounts, int $actorId, array $topics = []): array
     {
         $have = [];
         foreach ($plan->items()->get(['site_id']) as $item) {
@@ -737,7 +770,7 @@ final class PlanningAutomationService
         foreach ($siteCounts as $siteId => $count) {
             $need = max(0, (int) $count - (int) ($have[(int) $siteId] ?? 0));
             if ($need > 0) {
-                $rows = $this->candidatesFor((int) $siteId, $kind, $need * 3 + 10);
+                $rows = $this->topicFirst($this->candidatesFor((int) $siteId, $kind, $need * 3 + 10), $topics);
                 $offset = 0;
                 while ($need > 0 && $offset < count($rows)) {
                     $batch = array_slice($rows, $offset, $need);
@@ -760,23 +793,75 @@ final class PlanningAutomationService
         $plan->refresh();
         $meta = is_array($plan->meta) ? $plan->meta : [];
         $meta['candidate_shortage'] = $short;
+        $pools = [];
+        foreach (array_keys($siteCounts) as $siteId) {
+            if (isset($this->poolSummary[(int) $siteId.':'.$kind])) {
+                $pools[(string) $siteId] = $this->poolSummary[(int) $siteId.':'.$kind];
+            }
+        }
+        if ($pools !== []) {
+            $meta['candidate_pool'] = $pools;
+        }
         $plan->forceFill(['meta' => $meta])->save();
 
         return ['items' => (int) $plan->items()->count(), 'shortage' => $short];
     }
 
-    /** @return list<array<string, mixed>> */
+    /**
+     * Candidates whose phrase / title carries one of the Agent's topics for this child plan come first; rank kept.
+     *
+     * @param  list<array<string, mixed>>  $rows
+     * @param  list<string>  $topics
+     * @return list<array<string, mixed>>
+     */
+    private function topicFirst(array $rows, array $topics): array
+    {
+        $folded = array_values(array_filter(array_map(static fn ($t): string => PlanningCandidatePoolService::fold((string) $t), $topics), static fn (string $t): bool => count(explode(' ', $t)) >= 2));
+        if ($folded === [] || $rows === []) {
+            return $rows;
+        }
+        $hit = [];
+        $rest = [];
+        foreach ($rows as $row) {
+            $text = ' '.PlanningCandidatePoolService::fold((string) ($row['phrase'] ?? '').' '.(string) ($row['title'] ?? '').' '.(string) ($row['topic'] ?? '')).' ';
+            $match = false;
+            foreach ($folded as $t) {
+                if (str_contains($text, ' '.$t.' ')) {
+                    $match = true;
+                    break;
+                }
+            }
+            if ($match) {
+                $hit[] = $row;
+            } else {
+                $rest[] = $row;
+            }
+        }
+
+        return array_merge($hit, $rest);
+    }
+
+    /**
+     * The ranked, filtered candidate pool of one website (full range, see PlanningCandidatePoolService), cached for
+     * the request: several child plans read the same pool, reservations then skip what is already taken.
+     *
+     * @return list<array<string, mixed>>
+     */
     private function candidatesFor(int $siteId, string $kind, int $limit): array
     {
         if ($this->candidateProvider !== null) {
             return array_values(($this->candidateProvider)($siteId, $kind, null, $limit));
         }
         try {
-            $service = app(ContentPlanCandidateService::class);
+            $key = $siteId.':'.$kind;
+            if (! isset($this->poolCache[$key])) {
+                $pool = app(PlanningCandidatePoolService::class)->pool($siteId, $kind, $this->siteDomains([$siteId])[$siteId] ?? null);
+                $this->poolCache[$key] = $pool['items'];
+                unset($pool['items'], $pool['excluded_samples']);
+                $this->poolSummary[$key] = $pool;
+            }
 
-            return $kind === 'rewrite'
-                ? array_values($service->rewriteCandidates($siteId, null, SeoContentPlan::SCOPE_OUTSIDE, $limit))
-                : array_values($service->newCandidates($siteId, null, $limit));
+            return $this->poolCache[$key];
         } catch (\Throwable $e) {
             Log::warning('planning.automation.candidates_failed', ['site_id' => $siteId, 'kind' => $kind, 'error' => $e->getMessage()]);
 
@@ -965,6 +1050,8 @@ final class PlanningAutomationService
         if (! in_array($phase, ['review', 'deploying'], true)) {
             throw new \InvalidArgumentException('Phiên không ở trạng thái có thể triển khai.');
         }
+        // Exceptions first: never leave an approved session whose month cannot be assigned.
+        $this->assertWorkPlanReady($ownerId, $siteIds, $session, substr($this->today(), 0, 7));
         if ((string) $session->status !== 'approved') {
             $this->sessions->approve($ownerId, $sessionRef, $siteIds, $actorId, 'Owner duyệt kế hoạch và triển khai');
         }
@@ -994,27 +1081,58 @@ final class PlanningAutomationService
             return $meta['deployments'][$month] + ['replayed' => true];
         }
         $show = $this->sessions->show($ownerId, $sessionRef, $siteIds);
-        $need = [];
-        foreach ($show['allocations'] as $row) {
-            if ((string) $row['month'] === $month) {
-                $need[(int) $row['site_id']]['new'] = (int) $row['new'];
-                $need[(int) $row['site_id']]['rewrite'] = (int) $row['rewrite'];
-            }
-        }
-        $plans = $this->childPlans((int) $session->id, (int) $show['current_revision']);
-        $planIds = array_map(static fn (SeoContentPlan $p): int => (int) $p->id, $plans);
-        foreach ($this->assignedCounts($planIds, $month) as $siteId => $byKind) {
-            foreach ($byKind as $kind => $n) {
-                $need[$siteId][$kind] = max(0, (int) ($need[$siteId][$kind] ?? 0) - $n);
-            }
-        }
+        [$plans, $need] = $this->monthNeed($session, $show, $month);
         $snap = $this->capacity->snapshot($ownerId, $month);
         $this->capacity->assertUsageAvailable($snap);
         $writers = $this->writersByRemaining($snap);
         $created = [];
         $rejected = [];
         $projects = [];
+        // The Owner-reviewed draft decides who writes what; held items are never assigned.
+        $workPlan = $this->buildWorkPlan($ownerId, $siteIds, $session, $show, $month);
+        if (($workPlan['owner_review']['ready_to_assign'] ?? false) !== true) {
+            throw new \InvalidArgumentException('WORK_PLAN_EXCEPTIONS_OPEN: Còn '.(int) $workPlan['owner_review']['blocking_open'].' ngoại lệ chưa được Owner quyết định (trùng chủ đề giữa website hoặc thiếu nhân sự). Quyết định ở bảng phân công nháp trước khi giao bài.');
+        }
+        $draftWriter = [];
+        $held = 0;
+        foreach ((array) $workPlan['items'] as $row) {
+            if ($row['status'] === 'planned' && $row['writer_id'] !== null) {
+                $draftWriter[(string) $row['plan_ref']][(string) $row['ref']] = (int) $row['writer_id'];
+            } elseif ($row['status'] === 'held') {
+                $held++;
+            }
+        }
         foreach ($plans as $plan) {
+            $byWriter = [];
+            foreach ($draftWriter[(string) $plan->plan_ref] ?? [] as $ref => $writerId) {
+                $byWriter[$writerId][] = $ref;
+            }
+            ksort($byWriter);
+            foreach ($byWriter as $writerId => $refs) {
+                $toApprove = $plan->items()->get()->filter(static fn (SeoContentPlanItem $i): bool => in_array($i->ref(), $refs, true) && empty($i->approved_at))->map(static fn (SeoContentPlanItem $i): string => $i->ref())->values()->all();
+                if ($toApprove !== []) {
+                    $this->plans->approveBulk($ownerId, (string) $plan->plan_ref, $siteIds, $toApprove, $actorId);
+                }
+                $preview = $this->execution->preview($ownerId, (string) $plan->plan_ref, $siteIds, $month, [(int) $writerId], $refs);
+                $rejected = array_merge($rejected, $preview['rejected']);
+                if ($preview['assigned'] === []) {
+                    continue;
+                }
+                $confirm = $this->execution->confirm($ownerId, (string) $plan->plan_ref, $siteIds, $month, [(int) $writerId], (string) $preview['preview_hash'], $actorId, $refs);
+                $created = array_merge($created, (array) ($confirm['created'] ?? []));
+                $projects = array_merge($projects, (array) ($confirm['project_ids'] ?? []));
+                foreach ($plan->items()->whereNotNull('task_id')->get() as $item) {
+                    if (in_array($item->ref(), $refs, true)) {
+                        $need[(int) $item->site_id][(string) $item->kind] = max(0, (int) ($need[(int) $item->site_id][(string) $item->kind] ?? 0) - 1);
+                    }
+                }
+            }
+        }
+        // Legacy path for plans without a draft row (e.g. items added after the draft was read): round-robin as before.
+        foreach ($plans as $plan) {
+            if (isset($draftWriter[(string) $plan->plan_ref])) {
+                continue;
+            }
             $refs = [];
             foreach ($plan->items()->orderBy('id')->get() as $item) {
                 if ($item->task_id || ! in_array($item->state, [SeoContentPlanItem::STATE_CANDIDATE, SeoContentPlanItem::STATE_IDEA], true)) {
@@ -1055,6 +1173,8 @@ final class PlanningAutomationService
             'project_ids' => array_values(array_unique(array_map('intval', $projects))),
             'rejected' => count($rejected),
             'unfilled' => $unfilled,
+            'held' => $held,
+            'work_plan' => $workPlan['version'] ?? null,
             'creates_draft' => false,
             'publishes_wordpress' => false,
         ];
@@ -1070,6 +1190,588 @@ final class PlanningAutomationService
         });
 
         return $result;
+    }
+
+    // ---------------------------------------------------------------- draft work breakdown (no assignment)
+
+    /**
+     * Draft staff plan for one month: clusters, priority, writer, reviewer, deadlines and cross-site exceptions.
+     * Read only: creates no Content Project, task or reservation.
+     *
+     * @param  list<int>  $siteIds
+     * @return array<string, mixed>
+     */
+    public function workPlan(int $ownerId, array $siteIds, string $sessionRef, ?string $month = null): array
+    {
+        $session = $this->requireWorkflowSession($ownerId, $sessionRef);
+        $phase = $this->phase($session);
+        if (! in_array($phase, ['review', 'deploying', 'completed'], true)) {
+            throw new \InvalidArgumentException('Kế hoạch chưa phân tích xong; chưa có bảng phân công nháp.');
+        }
+        $show = $this->sessions->show($ownerId, $sessionRef, $siteIds);
+        $month = $this->workPlanMonth($show, $month);
+
+        return $this->buildWorkPlan($ownerId, $siteIds, $session, $show, $month) + [
+            'session_ref' => $sessionRef,
+            'session_status' => (string) $session->status,
+            'phase' => $phase,
+            'eligibility' => $this->eligibility($session),
+        ];
+    }
+
+    /**
+     * Owner decisions on cross-site duplicates for one month: recommended (keep one website, hold the others),
+     * keep_all or hold_all. Stored with the session; nothing is assigned.
+     *
+     * @param  list<int>  $siteIds
+     * @param  array<string, mixed>  $decisions
+     * @return array<string, mixed>
+     */
+    public function decideWorkPlan(int $ownerId, array $siteIds, string $sessionRef, ?string $month, array $decisions, int $actorId): array
+    {
+        $session = $this->guardMutation($ownerId, $siteIds, $sessionRef, 'session-work-plan-decide');
+        $show = $this->sessions->show($ownerId, $sessionRef, $siteIds);
+        $month = $this->workPlanMonth($show, $month);
+        $current = $this->buildWorkPlan($ownerId, $siteIds, $session, $show, $month);
+        $known = [];
+        foreach ((array) $current['exceptions'] as $e) {
+            if (($e['decision_required'] ?? false) === true || ($e['decidable'] ?? false) === true) {
+                $known[(string) $e['key']] = true;
+            }
+        }
+        $clean = [];
+        foreach ($decisions as $key => $value) {
+            $key = (string) $key;
+            if (! isset($known[$key])) {
+                throw new \InvalidArgumentException('Ngoại lệ '.$key.' không còn trong bảng phân công nháp. Tải lại trước khi quyết định.');
+            }
+            if ($value !== null && ! PlanningWorkBreakdownService::validDecision($value)) {
+                throw new \InvalidArgumentException('Quyết định không hợp lệ: '.(string) $value);
+            }
+            $clean[$key] = $value;
+        }
+        if ($clean === []) {
+            throw new \InvalidArgumentException('Chưa có quyết định nào.');
+        }
+        $this->updateMeta((int) $session->id, function (array $meta) use ($month, $clean, $actorId): array {
+            $saved = (array) ($meta['work_plan_decisions'][$month] ?? []);
+            foreach ($clean as $key => $value) {
+                if ($value === null) {
+                    unset($saved[$key]);
+                } else {
+                    $saved[$key] = $value;
+                }
+            }
+            $meta['work_plan_decisions'][$month] = $saved;
+            $meta['work_plan_decision_log'][] = ['month' => $month, 'decisions' => $clean, 'by' => $actorId, 'at' => now()->toIso8601String()];
+
+            return $meta;
+        });
+
+        return $this->workPlan($ownerId, $siteIds, $sessionRef, $month);
+    }
+
+    /**
+     * Desktop Agent tool `planning_context`: context of one website (and topic) for the Agent, through Native Agent
+     * Core. Same guards as the Agent context (owner, session eligibility, Prepare gate, website in the session).
+     * Every read is recorded with the refs it returned: a duplicate assessment may cite only those refs, so the
+     * backend can tell that the Agent really called the tool and used what it got.
+     *
+     * @param  list<int>  $siteIds
+     * @return array<string, mixed>
+     */
+    public function readContext(int $ownerId, array $siteIds, string $sessionRef, int $siteId, ?string $topic, string $runId): array
+    {
+        if (preg_match('/^[A-Za-z0-9_.:-]{4,80}$/', $runId) !== 1) {
+            throw new \InvalidArgumentException('Thiếu mã lượt chạy Agent hợp lệ.');
+        }
+        $session = $this->guardMutation($ownerId, $siteIds, $sessionRef, 'session-context-read');
+        if (! in_array($siteId, array_map('intval', $siteIds), true)) {
+            throw new \InvalidArgumentException('Website không thuộc phiên kế hoạch.');
+        }
+        $topic = $topic !== null ? mb_substr(trim($topic), 0, 120) : null;
+        $topic = $topic === '' ? null : $topic;
+        $service = app(PlanningAgentContextService::class);
+        $payload = $service->site($siteId, $topic, $this->siteDomains([$siteId])[$siteId] ?? null);
+        $contextRef = $service->cluster($ownerId, $siteIds)['context_ref'];
+        $readId = 'rd_'.Str::lower(Str::random(12));
+        $this->updateMeta((int) $session->id, function (array $meta) use ($readId, $runId, $siteId, $topic, $contextRef, $payload): array {
+            $reads = (array) ($meta['context_reads'] ?? []);
+            $reads[] = ['read_id' => $readId, 'run_id' => $runId, 'site_id' => $siteId, 'topic' => $topic, 'context_ref' => $contextRef,
+                'refs' => $payload['cite']['all'], 'prepare_complete' => $payload['prepare_complete'], 'at' => now()->toIso8601String()];
+            $meta['context_reads'] = array_slice($reads, -400);
+
+            return $meta;
+        });
+
+        return $payload + ['session_ref' => $sessionRef, 'context_ref' => $contextRef, 'read_id' => $readId, 'run_id' => $runId];
+    }
+
+    /**
+     * Agent assessment of the cross-site duplicates that have no evidence. Accepted per duplicate only when:
+     * the Agent worked on the current Prepare versions (context_ref), Prepare is complete for every website of the
+     * duplicate, the Agent read the context of every one of those websites in this run (recorded tool calls), and
+     * its basis cites only refs those reads returned, covering Website Direction, Master Strategy, Keyword Foundation
+     * and the inventory. `insufficient` is kept as the Agent's note; the Owner decides. Nothing is assigned.
+     *
+     * @param  list<int>  $siteIds
+     * @param  list<array<string, mixed>>  $assessments
+     * @return array<string, mixed>
+     */
+    public function assessDuplicates(int $ownerId, array $siteIds, string $sessionRef, ?string $month, string $contextRef, string $runId, array $assessments, int $actorId): array
+    {
+        $session = $this->guardMutation($ownerId, $siteIds, $sessionRef, 'session-work-plan-assess');
+        $show = $this->sessions->show($ownerId, $sessionRef, $siteIds);
+        $month = $this->workPlanMonth($show, $month);
+        $current = app(PlanningAgentContextService::class)->cluster($ownerId, $siteIds)['context_ref'];
+        if ($contextRef !== $current) {
+            throw new \InvalidArgumentException('AGENT_CONTEXT_STALE: Agent đánh giá trên phiên bản dữ liệu cũ ('.$contextRef.'), hiện tại là '.$current.'. Chạy lại đánh giá.');
+        }
+        $reads = array_values(array_filter((array) ($this->sessionMeta($session)['context_reads'] ?? []), static fn ($r): bool => is_array($r) && ($r['run_id'] ?? null) === $runId && ($r['context_ref'] ?? null) === $current));
+        $readRefs = [];
+        $readSites = [];
+        $completeSites = [];
+        foreach ($reads as $r) {
+            foreach ((array) ($r['refs'] ?? []) as $ref) {
+                $readRefs[(string) $ref] = true;
+            }
+            $readSites[(int) $r['site_id']] = true;
+            if (($r['prepare_complete'] ?? false) === true) {
+                $completeSites[(int) $r['site_id']] = true;
+            }
+        }
+        $plan = $this->buildWorkPlan($ownerId, $siteIds, $session, $show, $month);
+        $open = [];
+        foreach ((array) $plan['exceptions'] as $e) {
+            if (($e['type'] ?? null) === 'cross_site_duplicate' && ($e['basis'] ?? null) !== 'evidence') {
+                $open[(string) $e['key']] = $e;
+            }
+        }
+        $accepted = [];
+        $rejected = [];
+        foreach ($assessments as $a) {
+            $key = is_array($a) ? (string) ($a['key'] ?? '') : '';
+            $why = $this->assessmentProblem($a, $open[$key] ?? null, $readSites, $completeSites, $readRefs);
+            if ($why !== null) {
+                $rejected[] = ['key' => $key, 'reason' => $why];
+
+                continue;
+            }
+            $accepted[$key] = [
+                'decision' => (string) $a['decision'],
+                'reason' => mb_substr(trim((string) ($a['reason'] ?? '')), 0, 600),
+                'basis' => array_map(static fn (array $b): array => ['ref' => (string) $b['ref'], 'note' => mb_substr(trim((string) ($b['note'] ?? '')), 0, 300)], array_values((array) ($a['basis'] ?? []))),
+                'run_id' => $runId,
+                'assessed_at' => now()->toIso8601String(),
+            ];
+        }
+        $this->updateMeta((int) $session->id, function (array $meta) use ($month, $current, $runId, $accepted, $rejected, $actorId): array {
+            $saved = (array) ($meta['work_plan_assessments'][$month] ?? []);
+            $items = ($saved['context_ref'] ?? null) === $current ? (array) ($saved['items'] ?? []) : [];
+            $meta['work_plan_assessments'][$month] = ['context_ref' => $current, 'run_id' => $runId, 'items' => array_merge($items, $accepted)];
+            $meta['work_plan_assessment_log'][] = ['month' => $month, 'run_id' => $runId, 'context_ref' => $current, 'accepted' => array_keys($accepted), 'rejected' => $rejected, 'by' => $actorId, 'at' => now()->toIso8601String()];
+
+            return $meta;
+        });
+
+        return $this->workPlan($ownerId, $siteIds, $sessionRef, $month) + ['assessment' => [
+            'run_id' => $runId,
+            'context_ref' => $current,
+            'reads' => count($reads),
+            'sites_read' => array_keys($readSites),
+            'open_duplicates' => count($open),
+            'accepted' => count(array_filter($accepted, static fn (array $x): bool => $x['decision'] !== 'insufficient')),
+            'insufficient' => count(array_filter($accepted, static fn (array $x): bool => $x['decision'] === 'insufficient')),
+            'rejected' => $rejected,
+        ]];
+    }
+
+    /**
+     * Why one Agent assessment cannot be used, or null.
+     *
+     * @param  array<string, mixed>|null  $exception
+     * @param  array<int, true>  $readSites
+     * @param  array<int, true>  $completeSites
+     * @param  array<string, true>  $readRefs
+     */
+    private function assessmentProblem(mixed $a, ?array $exception, array $readSites, array $completeSites, array $readRefs): ?string
+    {
+        if (! is_array($a) || $exception === null) {
+            return 'not_open_duplicate';
+        }
+        $decision = (string) ($a['decision'] ?? '');
+        $sites = array_map('intval', (array) $exception['sites']);
+        if (! in_array($decision, ['keep_all', 'insufficient'], true) && ! (str_starts_with($decision, 'keep_site:') && in_array((int) substr($decision, 10), $sites, true))) {
+            return 'invalid_decision';
+        }
+        if (trim((string) ($a['reason'] ?? '')) === '') {
+            return 'missing_reason';
+        }
+        foreach ($sites as $siteId) {
+            if (! isset($readSites[$siteId])) {
+                return 'context_not_read:site_'.$siteId;
+            }
+        }
+        if ($decision === 'insufficient') {
+            return null; // The Agent's note; the Owner decides.
+        }
+        foreach ($sites as $siteId) {
+            if (! isset($completeSites[$siteId])) {
+                return 'prepare_incomplete:site_'.$siteId;
+            }
+        }
+        $basis = array_values(array_filter((array) ($a['basis'] ?? []), 'is_array'));
+        if ($basis === []) {
+            return 'missing_basis';
+        }
+        $sources = [];
+        $keptSiteBacked = ! str_starts_with($decision, 'keep_site:');
+        foreach ($basis as $b) {
+            $ref = (string) ($b['ref'] ?? '');
+            if (! isset($readRefs[$ref])) {
+                return 'basis_not_from_tool:'.mb_substr($ref, 0, 60);
+            }
+            $src = PlanningAgentContextService::citeSource($ref);
+            if ($src === null || ! in_array($src['site_id'], $sites, true)) {
+                return 'basis_outside_duplicate:'.mb_substr($ref, 0, 60);
+            }
+            $sources[$src['source']] = true;
+            if (str_starts_with($decision, 'keep_site:') && $src['site_id'] === (int) substr($decision, 10)) {
+                $keptSiteBacked = true;
+            }
+        }
+        $missing = array_values(array_diff(PlanningWorkBreakdownService::ASSESSMENT_SOURCES, array_keys($sources)));
+        if ($missing !== []) {
+            return 'basis_missing_source:'.implode(',', $missing);
+        }
+
+        return $keptSiteBacked ? null : 'kept_site_without_basis';
+    }
+
+    /**
+     * Owner approves the overall plan only. No Content Project, no staff assignment: month assignment stays the
+     * separate "Giao bài tháng" action (schedule-deploy), which follows the reviewed draft.
+     *
+     * @param  list<int>  $siteIds
+     * @return array<string, mixed>
+     */
+    public function approvePlan(int $ownerId, array $siteIds, string $sessionRef, int $actorId, string $reason = ''): array
+    {
+        $session = $this->guardMutation($ownerId, $siteIds, $sessionRef, 'session-approve-plan');
+        $phase = $this->phase($session);
+        if ($phase === 'analyzing') {
+            throw new \InvalidArgumentException('Kế hoạch chưa phân tích xong.');
+        }
+        if ((string) $session->status !== 'approved') {
+            if ($phase !== 'review') {
+                throw new \InvalidArgumentException('Phiên không ở trạng thái chờ duyệt.');
+            }
+            $this->assertMixMatchesSettings($ownerId, $session);
+            $this->sessions->approve($ownerId, $sessionRef, $siteIds, $actorId, $reason !== '' ? $reason : 'Owner duyệt kế hoạch tổng thể (chưa giao việc)');
+        }
+
+        return $this->board($ownerId, $siteIds, $sessionRef) + ['approved_only' => true, 'assigned' => 0];
+    }
+
+    private function assertMixMatchesSettings(int $ownerId, object $session): void
+    {
+        $settings = $this->capacity->ownerSettings($ownerId);
+        $sessionNew = (int) ($this->sessionMeta($session)['new_percent'] ?? $settings['new_percent']);
+        if ($sessionNew !== (int) $settings['new_percent']) {
+            throw new \InvalidArgumentException('Kế hoạch lập theo tỷ lệ '.$sessionNew.'/'.(100 - $sessionNew).' khác Settings ('.(int) $settings['new_percent'].'/'.(int) $settings['rewrite_percent'].'). Lập lại kế hoạch theo Settings.');
+        }
+    }
+
+    /** @param list<int> $siteIds */
+    private function assertWorkPlanReady(int $ownerId, array $siteIds, object $session, string $month): void
+    {
+        $show = $this->sessions->show($ownerId, (string) $session->session_ref, $siteIds);
+        $plan = $this->buildWorkPlan($ownerId, $siteIds, $session, $show, $month);
+        if (($plan['owner_review']['ready_to_assign'] ?? false) !== true) {
+            throw new \InvalidArgumentException('WORK_PLAN_EXCEPTIONS_OPEN: Còn '.(int) $plan['owner_review']['blocking_open'].' ngoại lệ chưa được Owner quyết định. Duyệt kế hoạch (không giao việc) rồi quyết định ngoại lệ trước khi giao bài.');
+        }
+        $analysed = $show['agent_proposal']['context_ref'] ?? null;
+        if ($analysed !== null) {
+            $current = app(PlanningAgentContextService::class)->cluster($ownerId, $siteIds)['context_ref'];
+            if ($current !== $analysed) {
+                throw new \InvalidArgumentException('WORK_PLAN_EXCEPTIONS_OPEN: Dữ liệu Prepare (Industry Context, Market Research, Website Direction, Master Strategy hoặc Keyword Foundation) đã đổi phiên bản sau khi phân tích ('.$analysed.' → '.$current.'). Phân tích lại trước khi giao bài.');
+            }
+        }
+    }
+
+    /**
+     * @param  list<int>  $siteIds
+     * @param  array<string, mixed>  $show
+     * @return array<string, mixed>
+     */
+    private function buildWorkPlan(int $ownerId, array $siteIds, object $session, array $show, string $month): array
+    {
+        $service = app(PlanningWorkBreakdownService::class);
+        [$plans, $need] = $this->monthNeed($session, $show, $month);
+        $domains = $this->siteDomains($siteIds);
+        $rows = [];
+        $keywordIds = [];
+        foreach ($plans as $plan) {
+            $items = [];
+            foreach ($plan->items()->orderBy('id')->get() as $item) {
+                $items[] = [
+                    'site_id' => (int) $item->site_id,
+                    'kind' => (string) $item->kind,
+                    'object_type' => (string) $item->object_type,
+                    'object_id' => (int) $item->object_id,
+                    'state' => (string) $item->state,
+                    'task_id' => $item->task_id,
+                    'original' => (array) ($item->original ?? []),
+                    'proposal' => (array) ($item->proposal ?? []),
+                    'urgency' => $item->urgency,
+                ];
+                if ($item->object_type === 'keyword') {
+                    $keywordIds[(int) $item->site_id][] = (int) $item->object_id;
+                }
+            }
+            $rows[] = ['plan_ref' => (string) $plan->plan_ref, 'items' => $items];
+        }
+        $topics = [];
+        foreach ($keywordIds as $siteId => $ids) {
+            $topics[$siteId] = $service->topicsForKeywords((int) $siteId, $ids);
+        }
+        $existing = $this->existingContentSites($siteIds, array_merge([], ...array_values($keywordIds)));
+        foreach ($rows as $p => $plan) {
+            foreach ($plan['items'] as $i => $item) {
+                if ($item['object_type'] === 'keyword') {
+                    $rows[$p]['items'][$i]['topic'] = $topics[$item['site_id']][$item['object_id']] ?? null;
+                    $rows[$p]['items'][$i]['existing_sites'] = $existing[$item['object_id']] ?? [];
+                }
+            }
+        }
+        $selected = $service->selectMonthItems($rows, $need, $domains);
+        $snap = $this->capacity->snapshot($ownerId, $month);
+        $decisions = (array) ($this->sessionMeta($session)['work_plan_decisions'][$month] ?? []);
+
+        // Verified Agent duplicate assessments count only for the Prepare versions they were made on.
+        $stored = (array) ($this->sessionMeta($session)['work_plan_assessments'][$month] ?? []);
+        $assessments = [];
+        $assessmentStale = false;
+        if ($stored !== []) {
+            $currentRef = app(PlanningAgentContextService::class)->cluster($ownerId, $siteIds)['context_ref'];
+            if (($stored['context_ref'] ?? null) === $currentRef) {
+                $assessments = (array) ($stored['items'] ?? []);
+            } else {
+                $assessmentStale = true;
+            }
+        }
+        $built = $service->build($selected, (array) $snap['writers'], [
+            'month' => $month,
+            'today' => $this->today(),
+            'decisions' => $decisions,
+            'assessments' => $assessments,
+        ]);
+        if ($assessmentStale) {
+            $built['exceptions'][] = [
+                'key' => 'assessment:stale', 'type' => 'agent_assessment_stale', 'severity' => 'warning', 'decision_required' => false, 'decision' => null, 'items' => [],
+                'message' => 'Dữ liệu Prepare đã đổi phiên bản sau lần Agent đánh giá chủ đề trùng: kết quả cũ không được dùng. Chạy lại đánh giá.',
+                'recommendation' => 'Chạy lại "Agent đánh giá chủ đề trùng".',
+            ];
+            $built['owner_review']['warnings']++;
+        }
+        $mix = $this->monthMix($ownerId, $session, $show, $month, $need, $built);
+        // Cluster plan and child plans must come from the same Agent context (same Prepare versions).
+        $sessionRef = $show['agent_proposal']['context_ref'] ?? null;
+        $childRefs = [];
+        foreach ($plans as $plan) {
+            $childRefs[(string) $plan->plan_ref] = is_array($plan->meta) ? ($plan->meta['context_ref'] ?? null) : null;
+        }
+        $mismatch = $sessionRef === null ? [] : array_keys(array_filter($childRefs, static fn ($r): bool => $r !== $sessionRef));
+        if ($mismatch !== []) {
+            $mix['exceptions'][] = [
+                'key' => 'context:child_plan_mismatch', 'type' => 'context_mismatch', 'blocking' => true, 'decision_required' => false,
+                'message' => count($mismatch).' kế hoạch con không cùng phiên bản ngữ cảnh với kế hoạch tổng ('.$sessionRef.'). Tạo lại kế hoạch con.',
+                'items' => $mismatch,
+            ];
+        }
+        foreach ($mix['exceptions'] as $exception) {
+            $built['exceptions'][] = $exception;
+            if ($exception['blocking']) {
+                $built['owner_review']['blocking_open']++;
+                $built['owner_review']['ready_to_assign'] = false;
+            } else {
+                $built['owner_review']['warnings']++;
+            }
+        }
+        unset($mix['exceptions']);
+
+        return $built + [
+            'capacity' => [
+                'usage_available' => $snap['usage_available'],
+                'usage_error' => $snap['usage_error'],
+                'team_remaining' => $snap['team_remaining'],
+                'team_capacity' => $snap['team_capacity'] ?? null,
+                'staff' => $snap['staff'] ?? null,
+            ],
+            'mix' => $mix,
+            'context' => ['context_ref' => $sessionRef, 'child_plans' => $childRefs, 'consistent' => $mismatch === []],
+            'need' => $need,
+        ];
+    }
+
+    /**
+     * Websites of this Owner that already have the focus article of a keyword (site-scoped main article meta).
+     * Evidence for the responsible website of a duplicated topic.
+     *
+     * @param  list<int>  $siteIds
+     * @param  list<int>  $keywordIds
+     * @return array<int, list<int>>
+     */
+    private function existingContentSites(array $siteIds, array $keywordIds): array
+    {
+        $keywordIds = array_values(array_unique(array_filter(array_map('intval', $keywordIds))));
+        if ($keywordIds === [] || $siteIds === []) {
+            return [];
+        }
+        $keys = [];
+        foreach ($siteIds as $siteId) {
+            $keys[\Omnichannel\Addons\SearchFoundation\Enums\KeywordMetaKey::siteMainArticleId((int) $siteId)] = (int) $siteId;
+        }
+        $out = [];
+        try {
+            foreach (array_chunk($keywordIds, 1000) as $chunk) {
+                foreach (DB::connection('omi_seo_ai')->table('keyword_meta')->whereIn('keyword_id', $chunk)->whereIn('meta_key', array_keys($keys))
+                    ->whereNotNull('meta_value')->where('meta_value', '!=', '')->where('meta_value', '!=', '0')
+                    ->get(['keyword_id', 'meta_key']) as $row) {
+                    $out[(int) $row->keyword_id][] = $keys[(string) $row->meta_key];
+                }
+            }
+        } catch (\Throwable $e) {
+            Log::warning('planning.work_plan.existing_content_failed', ['error' => $e->getMessage()]);
+        }
+
+        return $out;
+    }
+
+    /**
+     * NEW / REWRITE mix of one month against Owner Settings. A NEW shortage is reported, never filled with REWRITE:
+     * REWRITE is capped at its own target. A session whose mix no longer matches Settings blocks assignment.
+     *
+     * @param  array<string, mixed>  $show
+     * @param  array<int, array<string, int>>  $need
+     * @param  array<string, mixed>  $built
+     * @return array<string, mixed>
+     */
+    private function monthMix(int $ownerId, object $session, array $show, string $month, array $need, array $built): array
+    {
+        $settings = $this->capacity->ownerSettings($ownerId);
+        $meta = $this->sessionMeta($session);
+        $sessionNew = (int) ($meta['new_percent'] ?? $settings['new_percent']);
+        $target = ['new' => 0, 'rewrite' => 0];
+        foreach ((array) $show['allocations'] as $row) {
+            if ((string) $row['month'] === $month) {
+                $target['new'] += (int) $row['new'];
+                $target['rewrite'] += (int) $row['rewrite'];
+            }
+        }
+        $remaining = ['new' => 0, 'rewrite' => 0];
+        foreach ($need as $byKind) {
+            $remaining['new'] += (int) ($byKind['new'] ?? 0);
+            $remaining['rewrite'] += (int) ($byKind['rewrite'] ?? 0);
+        }
+        $assigned = ['new' => $target['new'] - $remaining['new'], 'rewrite' => $target['rewrite'] - $remaining['rewrite']];
+        $planned = ['new' => (int) ($built['totals']['new'] ?? 0), 'rewrite' => (int) ($built['totals']['rewrite'] ?? 0)];
+        $reach = ['new' => $assigned['new'] + $planned['new'], 'rewrite' => $assigned['rewrite'] + $planned['rewrite']];
+        $total = $reach['new'] + $reach['rewrite'];
+        $exceptions = [];
+        if ($sessionNew !== (int) $settings['new_percent']) {
+            $exceptions[] = [
+                'key' => 'mix:settings_changed', 'type' => 'mix_settings_changed', 'blocking' => true, 'decision_required' => false,
+                'message' => 'Kế hoạch lập theo tỷ lệ '.$sessionNew.'/'.(100 - $sessionNew).' nhưng Settings hiện là '.(int) $settings['new_percent'].'/'.(int) $settings['rewrite_percent'].'. Lập lại kế hoạch theo Settings trước khi giao bài.',
+            ];
+        }
+        $newShort = max(0, $target['new'] - $reach['new']);
+        if ($newShort > 0) {
+            $exceptions[] = [
+                'key' => 'mix:new_shortage', 'type' => 'new_candidate_shortage', 'blocking' => false, 'decision_required' => false,
+                'count' => $newShort,
+                'message' => 'Thiếu '.$newShort.' bài viết mới so với mục tiêu '.$target['new'].' (tỷ lệ '.$sessionNew.'/'.(100 - $sessionNew).'). Không bù bằng bài tối ưu: cần bổ sung từ khóa trong Keyword Foundation.',
+            ];
+        }
+        $rewriteShort = max(0, $target['rewrite'] - $reach['rewrite']);
+        if ($rewriteShort > 0) {
+            $exceptions[] = [
+                'key' => 'mix:rewrite_shortage', 'type' => 'rewrite_candidate_shortage', 'blocking' => false, 'decision_required' => false,
+                'count' => $rewriteShort,
+                'message' => 'Thiếu '.$rewriteShort.' bài tối ưu so với mục tiêu '.$target['rewrite'].'.',
+            ];
+        }
+
+        return [
+            'settings' => ['new_percent' => (int) $settings['new_percent'], 'rewrite_percent' => (int) $settings['rewrite_percent']],
+            'session_new_percent' => $sessionNew,
+            'target' => $target,
+            'assigned' => $assigned,
+            'planned' => $planned,
+            'reach' => $reach,
+            'shortage' => ['new' => $newShort, 'rewrite' => $rewriteShort],
+            'actual_new_percent' => $total > 0 ? round($reach['new'] * 100 / $total, 1) : null,
+            'matches_settings' => $sessionNew === (int) $settings['new_percent'],
+            'exceptions' => $exceptions,
+        ];
+    }
+
+    /**
+     * Child plans of the current revision and what the month still needs per website and kind.
+     *
+     * @param  array<string, mixed>  $show
+     * @return array{0: list<SeoContentPlan>, 1: array<int, array<string, int>>}
+     */
+    private function monthNeed(object $session, array $show, string $month): array
+    {
+        $need = [];
+        foreach ($show['allocations'] as $row) {
+            if ((string) $row['month'] === $month) {
+                $need[(int) $row['site_id']]['new'] = (int) $row['new'];
+                $need[(int) $row['site_id']]['rewrite'] = (int) $row['rewrite'];
+            }
+        }
+        $plans = $this->childPlans((int) $session->id, (int) $show['current_revision']);
+        $planIds = array_map(static fn (SeoContentPlan $p): int => (int) $p->id, $plans);
+        foreach ($this->assignedCounts($planIds, $month) as $siteId => $byKind) {
+            foreach ($byKind as $kind => $n) {
+                $need[$siteId][$kind] = max(0, (int) ($need[$siteId][$kind] ?? 0) - $n);
+            }
+        }
+
+        return [$plans, $need];
+    }
+
+    /** @param array<string, mixed> $show */
+    private function workPlanMonth(array $show, ?string $month): string
+    {
+        $months = array_values(array_unique(array_map(static fn (array $r): string => (string) $r['month'], (array) $show['allocations'])));
+        sort($months);
+        if ($month !== null && $month !== '') {
+            if (! preg_match('/^\d{4}-\d{2}$/', $month) || ! in_array($month, $months, true)) {
+                throw new \InvalidArgumentException('Tháng '.$month.' không thuộc kỳ kế hoạch.');
+            }
+
+            return $month;
+        }
+        $current = substr($this->today(), 0, 7);
+
+        return in_array($current, $months, true) ? $current : ($months[0] ?? $current);
+    }
+
+    /**
+     * @param  list<int>  $siteIds
+     * @return array<int, string>
+     */
+    private function siteDomains(array $siteIds): array
+    {
+        try {
+            return \App\Models\Site::query()->whereIn('id', $siteIds)->pluck('domain', 'id')->map(static fn ($d): string => (string) $d)->all();
+        } catch (\Throwable $e) {
+            Log::warning('planning.work_breakdown.domains_failed', ['error' => $e->getMessage()]);
+
+            return [];
+        }
     }
 
     /**
@@ -1704,15 +2406,20 @@ final class PlanningAutomationService
         $rows = [];
         foreach ($months as $month) {
             $capacity = $this->monthCapacity((array) ($show['capacity_snapshot'][$month] ?? []));
-            foreach (PlanningMath::allocate($capacity, $weights) as $siteId => $siteTotal) {
-                $split = PlanningMath::allocate((int) $siteTotal, ['new' => $new, 'rewrite' => $rewrite]);
+            // Month first: the month keeps the exact Settings mix; then each kind is split over websites by weight.
+            $split = PlanningMath::allocate($capacity, ['new' => $new, 'rewrite' => $rewrite]);
+            $newBySite = PlanningMath::allocate((int) $split['new'], $weights);
+            $rewriteBySite = PlanningMath::allocate((int) $split['rewrite'], $weights);
+            foreach (array_keys($weights) as $siteId) {
+                $siteNew = (int) ($newBySite[$siteId] ?? 0);
+                $siteRewrite = (int) ($rewriteBySite[$siteId] ?? 0);
                 $rows[] = [
                     'site_id' => (int) $siteId,
                     'month' => $month,
                     'weight' => (float) ($weights[$siteId] ?? 0),
-                    'target' => (int) $siteTotal,
-                    'new' => (int) $split['new'],
-                    'rewrite' => (int) $split['rewrite'],
+                    'target' => $siteNew + $siteRewrite,
+                    'new' => $siteNew,
+                    'rewrite' => $siteRewrite,
                     'horizon' => $horizon,
                     'direction' => $directions[(int) $siteId] ?? null,
                 ];
