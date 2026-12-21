@@ -26,6 +26,9 @@ final class MarketResearchReadiness implements PlanningMarketResearchReadiness
         'market_research_expired' => 'Snapshot Market Research đã quá hạn; nên refresh. Các quyết định hiện có vẫn giữ hiệu lực.',
     ];
 
+    /** Readiness reasons meaning "no research report approved by the Owner" (Website Direction cannot be confirmed). */
+    public const UNAPPROVED = ['market_research_required', 'market_research_in_progress', 'market_research_review_pending'];
+
     /** Days before expiry when research is reported as "aging". */
     public const AGING_DAYS = 30;
 
@@ -83,7 +86,8 @@ final class MarketResearchReadiness implements PlanningMarketResearchReadiness
 
     /**
      * Website Direction confirmation gate. enforce: every website needs a ready snapshot (else blocked, drafts stay
-     * editable); advisory: allowed with warnings; off: allowed. Unreadable state blocks only in enforce mode.
+     * editable); advisory: blocked while no report is approved (UNAPPROVED), other gaps are warnings; off: allowed.
+     * Unreadable state blocks only in enforce mode.
      *
      * @param  list<int>  $siteIds
      * @return array{mode: string, allowed: bool, blocked: array<int, list<string>>, warnings: array<int, list<string>>, snapshot_ref: ?string}
@@ -107,7 +111,11 @@ final class MarketResearchReadiness implements PlanningMarketResearchReadiness
             }
             if (($row['ready'] ?? false) !== true) {
                 $reasons = array_values((array) ($row['reasons'] ?? [])) ?: ['market_research_required'];
-                if ($mode === 'enforce') {
+                // Owner rule (Prepare V2 FlaUI P1, 2026-12-21): a new Direction is never confirmed on research the
+                // Owner has not approved, in advisory mode too. Other readiness gaps (stale Industry Context, a site
+                // outside the snapshot, unreadable state) keep the mode's behaviour. Red findings of an approved
+                // report never block: the snapshot exists and its eligible findings flow down.
+                if ($mode === 'enforce' || array_intersect($reasons, self::UNAPPROVED) !== []) {
                     $out['blocked'][(int) $sid] = $reasons;
                 } else {
                     $out['warnings'][(int) $sid] = $reasons;

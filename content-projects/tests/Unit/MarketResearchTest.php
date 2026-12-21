@@ -728,25 +728,41 @@ class MarketResearchTest extends TestCase
         $this->assertSame(2, DB::connection('omi_seo_ai')->table('seo_market_research_sessions')->whereNotNull('open_lock')->count());
     }
 
-    public function test_direction_gate_blocks_confirmation_only_in_enforce_mode(): void
+    public function test_direction_gate_needs_an_approved_report_in_enforce_and_advisory(): void
     {
         $readiness = $this->app->make(MarketResearchReadiness::class);
         config(['seo-content-ai.market_research.gate' => 'enforce']);
         $gate = $readiness->directionGate(self::OWNER, [9101, 9102]);
         $this->assertFalse($gate['allowed']);
         $this->assertSame(['market_research_required'], $gate['blocked'][9101]);
+        // Owner rule (FlaUI P1): no approved report ⇒ no new Direction, in advisory mode too.
         config(['seo-content-ai.market_research.gate' => 'advisory']);
         $gate = $readiness->directionGate(self::OWNER, [9101, 9102]);
-        $this->assertTrue($gate['allowed']);
-        $this->assertSame(['market_research_required'], $gate['warnings'][9102]);
+        $this->assertFalse($gate['allowed'], 'advisory: research not approved blocks the confirmation');
+        $this->assertSame(['market_research_required'], $gate['blocked'][9102]);
+        // A session waiting for the Owner's approval is still not approved research.
+        $svc = $this->svc();
+        $ref = $svc->start(self::OWNER, self::OWNER, [9101, 9102], 9101, null)['session']['session_ref'];
+        $template = $this->agentOutput('__', '__');
+        $template['session_ref'] = $ref;
+        $template['lease_token'] = $this->claimProbed($svc, $ref, [9101, 9102]);
+        $review = $svc->submit($ref, self::OWNER, [9101, 9102], $template, self::OWNER);
+        $gate = $readiness->directionGate(self::OWNER, [9101, 9102]);
+        $this->assertFalse($gate['allowed']);
+        $this->assertSame(['market_research_review_pending'], $gate['blocked'][9101]);
         config(['seo-content-ai.market_research.gate' => 'off']);
-        $this->assertTrue($readiness->directionGate(self::OWNER, [9101])['allowed']);
+        $this->assertTrue($readiness->directionGate(self::OWNER, [9101])['allowed'], 'off: research is not used');
 
-        config(['seo-content-ai.market_research.gate' => 'enforce']);
-        $snap = $this->approveCycle($this->svc(), [9101, 9102], $this->agentOutput('__', '__'));
+        // Approved once, with findings still missing evidence: the confirmation is allowed (no per-finding work).
+        config(['seo-content-ai.market_research.gate' => 'advisory']);
+        $snap = $svc->approve($ref, self::OWNER, [9101, 9102], self::OWNER, $review['actions']['approve_requires_ack'])['snapshot']['snapshot_ref'];
+        $row = DB::connection('omi_seo_ai')->table('seo_market_research_snapshots')->where('ref', $snap)->first();
+        $this->assertNotSame([], $svc->snapshotGapIds($row), 'fixture: the approved report keeps findings without evidence');
         $gate = $readiness->directionGate(self::OWNER, [9101, 9102]);
         $this->assertTrue($gate['allowed']);
         $this->assertSame($snap, $gate['snapshot_ref']);
+        config(['seo-content-ai.market_research.gate' => 'enforce']);
+        $this->assertTrue($readiness->directionGate(self::OWNER, [9101, 9102])['allowed']);
 
         $source = (string) file_get_contents(dirname(__DIR__, 2).'/src/Services/Foundation/IndustryContextNativeService.php');
         $this->assertMatchesRegularExpression('/\$saved = \$this->saveDirectionDrafts\(\$key.*?marketResearchDirectionGate.*?MARKET_RESEARCH_REQUIRED/s', $source, 'drafts are saved before the confirmation gate');

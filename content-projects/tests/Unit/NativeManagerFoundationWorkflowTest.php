@@ -1070,6 +1070,38 @@ final class NativeManagerFoundationWorkflowTest extends TestCase
         self::assertSame('Chủ đề mới', end($added['body']['directions'])['name']);
     }
 
+    /** FlaUI P1 (2026-12-21): the expansion condition is a business rule, not the advisory/enforce Growth gate. */
+    public function test_strategy_expansion_needs_verify_even_with_foundation_gate_off(): void
+    {
+        $key = $this->desktopKey($this->manager);
+        $this->confirmOrientations($key);
+        config(['seo-ops.foundation_gate' => false]);
+        $status = $this->api($key)->getJson($this->url('foundation', 'status', ['site_id' => self::SITE]))->assertOk();
+        // Gate permission and business completion are reported apart.
+        $status->assertJsonPath('gate', false)->assertJsonPath('unlocked', true)
+            ->assertJsonPath('keyword_foundation_verified', false)
+            ->assertJsonPath('strategy_expansion.allowed', false)
+            ->assertJsonPath('strategy_expansion.registry_confirmed', true)
+            ->assertJsonPath('strategy_expansion.reasons', ['keyword_foundation_not_verified']);
+        $this->api($key)->postJson($this->url('foundation', 'direction'), ['site_id' => self::SITE, 'op' => 'add', 'direction' => ['name' => 'Chủ đề mới']])
+            ->assertStatus(422)->assertJsonPath('error.code', 'strategy_expansion_locked');
+        $this->api($key)->postJson($this->url('foundation', 'orientation-save'), ['site_id' => self::SITE, 'directions' => [['name' => 'Chủ đề bổ sung', 'goal' => 'GEO', 'content_ideas' => ['1', '2', '3', '4', '5']]]])->assertOk();
+        $this->api($key)->postJson($this->url('foundation', 'orientation-confirm'), ['site_id' => self::SITE])
+            ->assertStatus(422)->assertJsonPath('error.code', 'strategy_expansion_locked');
+        // A leftover unlocked_at without a Verify marker is not a verification either.
+        DB::connection('omi_seo_ai')->table('seo_site_foundations')->where('site_id', self::SITE)->update(['unlocked_at' => now(), 'verified_at' => null]);
+        config(['seo-ops.foundation_gate' => true]);
+        $this->api($key)->postJson($this->url('foundation', 'direction'), ['site_id' => self::SITE, 'op' => 'add', 'direction' => ['name' => 'Chủ đề mới']])
+            ->assertStatus(422)->assertJsonPath('error.code', 'strategy_expansion_locked');
+
+        // Verified: allowed with the gate on and off.
+        $this->markVerified();
+        config(['seo-ops.foundation_gate' => false]);
+        $this->api($key)->getJson($this->url('foundation', 'status', ['site_id' => self::SITE]))->assertOk()
+            ->assertJsonPath('keyword_foundation_verified', true)->assertJsonPath('strategy_expansion.allowed', true);
+        $this->api($key)->postJson($this->url('foundation', 'direction'), ['site_id' => self::SITE, 'op' => 'add', 'direction' => ['name' => 'Chủ đề mới']])->assertOk();
+    }
+
     private function confirmOrientations(string $key, int $siteId = self::SITE): void
     {
         $this->confirmIndustry($key, $siteId);

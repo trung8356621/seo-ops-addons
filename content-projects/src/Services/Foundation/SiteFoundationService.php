@@ -211,10 +211,14 @@ final class SiteFoundationService
             // Surface historical DB state, but lifecycle / current_* isolate legacy execution.
             'state' => $row ? (string) $row->state : 'not_started',
             'lifecycle' => $this->lifecyclePhase($row, $unlocked, $orientationConfirmed, $currentCoverage, $active, $industryReadyForStrategy, $legacyExecution),
+            // Growth permission (depends on SEO_OPS_FOUNDATION_GATE) — not a statement that the work was verified.
             'unlocked' => $unlocked,
             'gate' => self::gateEnabled(),
             'unlocked_at' => $row->unlocked_at ?? null,
             'verified_at' => $row->verified_at ?? null,
+            // Business completion and the Master Strategy expansion condition, independent of the gate.
+            'keyword_foundation_verified' => $this->keywordFoundationVerified($row),
+            'strategy_expansion' => $this->strategyExpansionState($siteId, $row),
             'run_ref' => $currentRunRef,
             'coverage' => $currentCoverage,
             'legacy_execution' => $legacyExecution,
@@ -2359,17 +2363,45 @@ final class SiteFoundationService
 
     /** Step 1 already confirmed and its Master Strategy active: the topic registry only grows from here. */
     /**
-     * Strategy expansion gate (Prepare V2, Owner rule 2026-12-21): once the initial topic registry is confirmed, new
-     * topics may only be added after this website's Keyword Foundation is applied and verified (unlocked). Updating,
-     * pausing or resuming existing topics is not an expansion. With the foundation gate off the website counts as
-     * unlocked, so advisory installations behave as before.
+     * Strategy expansion gate (Prepare V2, Owner rule 2026-12-21, confirmed after the FlaUI audit): once the initial
+     * topic registry is confirmed, new topics may only be added after this website's Keyword Foundation is applied
+     * and verified. This is a business condition, independent of SEO_OPS_FOUNDATION_GATE: the gate only decides the
+     * Growth permission (`isUnlocked()` is true whenever it is off), while `verified_at` is written by a successful
+     * verify() only and cleared by reopen. Updating, pausing or resuming existing topics is not an expansion.
      */
     public function assertStrategyExpansionAllowed(int $siteId): void
     {
         $row = DB::connection(self::C)->table('seo_site_foundations')->where('site_id', $siteId)->first();
-        if ($this->strategyRegistryConfirmed($siteId, $row) && ! $this->isUnlocked($siteId)) {
+        if ($this->strategyRegistryConfirmed($siteId, $row) && ! $this->keywordFoundationVerified($row)) {
             throw new InvalidArgumentException('STRATEGY_EXPANSION_LOCKED: Chưa thể mở rộng chủ đề: Kho từ khóa chưa áp dụng và xác minh. Chủ đề đã duyệt giữ nguyên.');
         }
+    }
+
+    /** Keyword Foundation applied and verified (business completion), whatever the gate setting. */
+    private function keywordFoundationVerified(?object $row): bool
+    {
+        return $row !== null && ($row->verified_at ?? null) !== null;
+    }
+
+    /**
+     * The three states the Owner reads apart: Growth permission (gate), business completion (verified) and the
+     * strategy expansion condition (initial strategy confirmed AND verified).
+     *
+     * @return array{allowed: bool, registry_confirmed: bool, keyword_foundation_verified: bool, reasons: list<string>}
+     */
+    private function strategyExpansionState(int $siteId, ?object $row): array
+    {
+        $confirmed = $this->strategyRegistryConfirmed($siteId, $row);
+        $verified = $this->keywordFoundationVerified($row);
+        $reasons = [];
+        if (! $confirmed) {
+            $reasons[] = 'initial_strategy_not_confirmed';
+        }
+        if (! $verified) {
+            $reasons[] = 'keyword_foundation_not_verified';
+        }
+
+        return ['allowed' => $confirmed && $verified, 'registry_confirmed' => $confirmed, 'keyword_foundation_verified' => $verified, 'reasons' => $reasons];
     }
 
     /** True when a strategy revision would add topics that the active registry does not have. */
