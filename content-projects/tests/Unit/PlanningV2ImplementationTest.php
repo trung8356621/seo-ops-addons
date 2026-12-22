@@ -1924,25 +1924,131 @@ final class PlanningV2ImplementationTest extends TestCase
         $this->assertNotEmpty($children['snapshot']['plans']);
     }
 
-    public function test_standalone_plans_ignore_the_prepare_gate(): void
+    /** @return array<string, int> rows a refused Planning write must not change */
+    private function planningRowCounts(): array
+    {
+        $db = DB::connection('omi_seo_ai');
+        $out = [];
+        foreach (['seo_planning_sessions', 'seo_content_plans', 'seo_content_plan_items', 'seo_planning_idea_runs', 'seo_project_tasks'] as $table) {
+            $out[$table] = (int) $db->table($table)->count();
+        }
+
+        return $out;
+    }
+
+    private function assertPrepareRefused(array $res, string $label): void
+    {
+        $this->assertSame(423, $res['status'], $label);
+        $this->assertSame('planning_prepare_required', $res['body']['error']['code'], $label);
+        $this->assertFalse($res['body']['prepare']['ready'], $label);
+    }
+
+    public function test_plans_cannot_be_created_while_prepare_is_incomplete(): void
     {
         [$ownerId] = $this->automationFixture();
-        $this->blockAll(['unlocked' => false, 'unlocked_at' => null]);
+        // One website of the scope is behind; the plan itself targets another website that is ready.
+        $this->prepare[$this->sites[5]] = ['unlocked' => false, 'unlocked_at' => null];
         $actor = new ExternalAgentManagerActor($ownerId, 1, $this->sites, 'owner', $ownerId);
         $wf = app(PlanningWorkflow::class);
-        $res = $wf->handle('plan-create', 'POST', ['standalone' => true, 'plan_group' => 'new', 'title' => 'Lẻ', 'site_ids' => [$this->sites[0]]], $actor);
-        $this->assertSame(200, $res['status']);
-        $res = $wf->handle('plan-add-items', 'POST', ['plan_ref' => $res['body']['plan_ref'], 'items' => [['site_id' => $this->sites[0], 'kind' => 'new', 'object_type' => 'keyword', 'object_id' => 991, 'proposal' => ['title' => 'x']]]], $actor);
-        $this->assertSame(200, $res['status']);
-        $res = $wf->handle('session-start', 'POST', ['duration_months' => 1, 'new_percent' => 80], $actor);
-        $this->assertSame(423, $res['status']);
-        $this->assertSame('planning_prepare_required', $res['body']['error']['code']);
-        $this->assertFalse($res['body']['prepare']['ready']);
-        $res = $wf->handle('session-create', 'POST', ['period_start' => now()->format('Y-m'), 'period_end' => now()->format('Y-m'), 'new_percent' => 80, 'rewrite_percent' => 20], $actor);
-        $this->assertSame(423, $res['status']);
+        $before = $this->planningRowCounts();
+        foreach (['new', 'rewrite'] as $group) {
+            $this->assertPrepareRefused($wf->handle('plan-create', 'POST', ['standalone' => true, 'plan_group' => $group, 'title' => 'Lẻ', 'site_ids' => [$this->sites[0]]], $actor), 'standalone '.$group);
+            $this->assertPrepareRefused($wf->handle('plan-create', 'POST', ['plan_group' => $group, 'title' => 'Con', 'session_id' => 999], $actor), 'session_id '.$group);
+        }
+        // The service refuses on its own: no caller can skip the route guard.
+        try {
+            app(PlanningContentService::class)->create($ownerId, $this->sites, ['standalone' => true, 'plan_group' => 'rewrite', 'title' => 'Lẻ', 'site_ids' => [$this->sites[0]]], $ownerId);
+            $this->fail('createStandalone must assert the Prepare gate.');
+        } catch (PlanningPrepareBlockedException $e) {
+            $this->assertSame('planning_prepare_required', $e->errorCode());
+        }
+        $this->assertPrepareRefused($wf->handle('session-start', 'POST', ['duration_months' => 1, 'new_percent' => 80], $actor), 'session-start');
+        $this->assertPrepareRefused($wf->handle('session-create', 'POST', ['period_start' => now()->format('Y-m'), 'period_end' => now()->format('Y-m'), 'new_percent' => 80, 'rewrite_percent' => 20], $actor), 'session-create');
         $life = app(PlanningAutomationService::class)->lifecycle($ownerId, $this->sites);
         $this->assertSame('Hoàn tất Prepare', $life['cta']['label']);
-        $this->assertSame(0, DB::connection('omi_seo_ai')->table('seo_planning_sessions')->count());
+        $this->assertSame($before, $this->planningRowCounts());
+
+        $this->prepare = [];
+        foreach (['new', 'rewrite'] as $group) {
+            $res = $wf->handle('plan-create', 'POST', ['standalone' => true, 'plan_group' => $group, 'title' => 'Lẻ '.$group, 'site_ids' => [$this->sites[0]]], $actor);
+            $this->assertSame(200, $res['status'], $group);
+            $this->assertSame('standalone', $res['body']['plan_kind']);
+        }
+    }
+
+    public function test_existing_standalone_plan_is_read_only_while_prepare_is_incomplete(): void
+    {
+        [$ownerId] = $this->automationFixture();
+        $actor = new ExternalAgentManagerActor($ownerId, 1, $this->sites, 'owner', $ownerId);
+        $wf = app(PlanningWorkflow::class);
+        $ref = $wf->handle('plan-create', 'POST', ['standalone' => true, 'plan_group' => 'new', 'title' => 'Lẻ', 'site_ids' => [$this->sites[0]]], $actor)['body']['plan_ref'];
+        $item = static fn (int $id, int $site): array => ['site_id' => $site, 'kind' => 'new', 'object_type' => 'keyword', 'object_id' => $id, 'proposal' => ['title' => 'x'.$id]];
+        $this->assertSame(200, $wf->handle('plan-add-items', 'POST', ['plan_ref' => $ref, 'items' => [$item(991, $this->sites[0]), $item(992, $this->sites[0])]], $actor)['status']);
+        $itemRef = $wf->handle('plan-show', 'GET', ['plan_ref' => $ref], $actor)['body']['items'][0]['ref'];
+        $idea = [['seed_text' => 'balo laptop', 'keyword_id' => 993]];
+        $target = ['site_id' => $this->sites[0], 'target_site_id' => $this->sites[0]];
+
+        $this->blockAll(['unlocked' => false, 'unlocked_at' => null]);
+        $before = $this->planningRowCounts();
+        $items = DB::connection('omi_seo_ai')->table('seo_content_plan_items')->orderBy('id')->get()->toJson();
+        $month = now()->format('Y-m');
+        foreach ([
+            'plan-add-items' => ['items' => [$item(994, $this->sites[0])]],
+            'plan-approve-item' => ['item_ref' => $itemRef],
+            'plan-approve-bulk' => ['item_refs' => [$itemRef]],
+            'plan-save-proposal' => ['item_ref' => $itemRef, 'proposal' => ['title' => 'đổi']],
+            'execution-preview' => ['month' => $month, 'writer_ids' => [1]],
+            'execution-confirm' => ['month' => $month, 'writer_ids' => [1], 'preview_hash' => 'x'],
+            'standalone-deploy' => [],
+            'ideas-generate' => $target + ['ideas' => $idea, 'write' => true],
+            'ideas-propose' => $target + ['ideas' => $idea],
+        ] as $action => $input) {
+            $this->assertPrepareRefused($wf->handle($action, 'POST', ['plan_ref' => $ref] + $input, $actor), $action);
+        }
+        // `write` defaults to true: leaving it out is a plan write too.
+        $this->assertPrepareRefused($wf->handle('ideas-generate', 'POST', ['plan_ref' => $ref, 'ideas' => $idea] + $target, $actor), 'ideas-generate default');
+        $this->assertSame($before, $this->planningRowCounts());
+        $this->assertSame($items, DB::connection('omi_seo_ai')->table('seo_content_plan_items')->orderBy('id')->get()->toJson());
+
+        // History stays readable, and ideas can still be drafted without touching a plan.
+        $this->assertSame(200, $wf->handle('plans', 'GET', ['scope' => 'standalone'], $actor)['status']);
+        $this->assertCount(2, $wf->handle('plan-show', 'GET', ['plan_ref' => $ref], $actor)['body']['items']);
+        $this->assertSame(200, $wf->handle('history-sessions', 'GET', [], $actor)['status']);
+        $this->assertSame(200, $wf->handle('ideas-history', 'GET', [], $actor)['status']);
+        foreach ([['ideas' => $idea] + $target, ['ideas' => $idea, 'plan_ref' => $ref, 'write' => false] + $target] as $input) {
+            $res = $wf->handle('ideas-generate', 'POST', $input, $actor);
+            $this->assertSame(200, $res['status'], json_encode($res['body'], JSON_UNESCAPED_UNICODE));
+            $this->assertFalse($res['body']['written']);
+        }
+        $this->assertSame($before['seo_content_plan_items'], $this->planningRowCounts()['seo_content_plan_items']);
+        $dump = ['blocked' => $this->gateResponses($wf, $actor, $ref)];
+
+        // Prepare finished: the same write goes through.
+        $this->prepare = [];
+        $dump['ready'] = ['prepare-readiness' => $wf->handle('prepare-readiness', 'GET', [], $actor)];
+        $this->assertTrue($dump['ready']['prepare-readiness']['body']['ready']);
+        // Optional: the real responses (synthetic data) for desktop-agent test/e2e/electron-planning-prepare-gate-e2e.js.
+        if (is_string($file = getenv('PLANNING_GATE_E2E_FIXTURE')) && $file !== '') {
+            file_put_contents($file, json_encode($dump, JSON_UNESCAPED_UNICODE | JSON_INVALID_UTF8_SUBSTITUTE)."\n");
+        }
+        $res = $wf->handle('ideas-generate', 'POST', ['plan_ref' => $ref, 'ideas' => $idea, 'write' => true] + $target, $actor);
+        $this->assertSame(200, $res['status'], json_encode($res['body'], JSON_UNESCAPED_UNICODE));
+        $this->assertTrue($res['body']['written']);
+        $this->assertSame(200, $wf->handle('plan-approve-item', 'POST', ['plan_ref' => $ref, 'item_ref' => $itemRef], $actor)['status']);
+    }
+
+    /** @return array<string, array{status: int, body: mixed}> what the standalone plans screen reads */
+    private function gateResponses(PlanningWorkflow $wf, ExternalAgentManagerActor $actor, string $planRef): array
+    {
+        $out = [];
+        foreach (['bootstrap' => [], 'overview' => [], 'settings' => [], 'catalog' => [], 'prepare-readiness' => [], 'history-sessions' => [], 'session-board' => [],
+            'plans' => ['scope' => 'standalone'], 'plan-show' => ['plan_ref' => $planRef], 'ideas' => []] as $action => $input) {
+            $res = $wf->handle($action, 'GET', $input, $actor);
+            $this->assertSame(200, $res['status'], $action);
+            $out[$action] = $res;
+        }
+
+        return $out;
     }
 
     private function bootGscConnectionSchema(): void

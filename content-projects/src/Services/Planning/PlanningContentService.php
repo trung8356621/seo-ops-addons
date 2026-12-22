@@ -126,6 +126,7 @@ final class PlanningContentService
 
     /**
      * Kế hoạch lẻ: independent of any Planning Session; shares Owner capacity at execution time.
+     * Not independent of Prepare: every website in the Owner scope must have finished it, whoever calls this service.
      *
      * @param  list<int>  $allowedSiteIds
      * @param  array<string, mixed>  $input
@@ -133,6 +134,7 @@ final class PlanningContentService
      */
     private function createStandalone(int $ownerId, array $allowedSiteIds, array $input, int $actorId): array
     {
+        app(PlanningPrepareGate::class)->assertReady($ownerId, $allowedSiteIds, 'plan-create');
         $group = (string) ($input['plan_group'] ?? 'new');
         if (! in_array($group, ['new', 'rewrite'], true)) {
             throw new \InvalidArgumentException('Loại kế hoạch phải là Viết mới hoặc Viết lại.');

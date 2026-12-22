@@ -150,7 +150,7 @@ final class PlanningWorkflow
         }
 
         try {
-            // Owner-wide planning mutations never bypass the Prepare gate, whatever endpoint is used.
+            // Planning mutations never bypass the Prepare gate, whatever endpoint is used.
             $this->guardLegacyRoutes($action, $ownerId, $siteIds, $input);
             $body = match ($action) {
                 'bootstrap' => $this->overview->bootstrap($ownerId, $siteIds, $filter) + ['legacy' => PlanningLegacyModules::describe()],
@@ -253,9 +253,13 @@ final class PlanningWorkflow
         return ['status' => 200, 'body' => $body];
     }
 
+    /** Planning writes that grow, approve or execute an existing content plan, standalone or from a session. */
+    private const PLAN_WRITES = ['plan-add-items', 'plan-approve-item', 'plan-approve-bulk', 'plan-save-proposal', 'execution-preview', 'execution-confirm', 'standalone-deploy'];
+
     /**
-     * Older Planning V2 endpoints that can create, change, approve or execute Owner-wide session plans.
-     * Standalone plans (no session) are never affected.
+     * Prepare gate of every endpoint that creates, grows, approves or executes a plan outside the automation service.
+     * Session plans and standalone plans (viết mới, viết lại) follow the same rule: the whole scope must have finished
+     * Prepare. Reads, the Idea warehouse, removing an item and cancelling stay open.
      *
      * @param  list<int>  $siteIds
      * @param  array<string, mixed>  $input
@@ -272,16 +276,29 @@ final class PlanningWorkflow
 
             return;
         }
-        if ($action === 'plan-create' && $sessionRef !== '') {
+        if ($action === 'plan-create') {
+            if (($input['standalone'] ?? false) === true) {
+                return; // PlanningContentService::createStandalone asserts the gate itself
+            }
+            $sessionId = (int) ($input['session_id'] ?? 0);
+            if ($sessionId > 0) {
+                // Same precedence as PlanningContentService::create(): the id wins over the ref.
+                $sessionRef = (string) \Illuminate\Support\Facades\DB::connection('omi_seo_ai')->table('seo_planning_sessions')->where('owner_user_id', $ownerId)->where('id', $sessionId)->value('session_ref');
+            }
             $this->assertSessionEligible($ownerId, $sessionRef);
             $gate->assertReady($ownerId, $siteIds, $action);
 
             return;
         }
-        if (in_array($action, ['plan-add-items', 'plan-approve-item', 'plan-approve-bulk', 'execution-preview', 'execution-confirm'], true)) {
+        if (in_array($action, self::PLAN_WRITES, true) || $this->writesIdeasToPlan($action, $input)) {
             $plan = \Omnichannel\Addons\ContentProjects\Models\SeoContentPlan::query()->where('plan_ref', (string) ($input['plan_ref'] ?? ''))->first();
-            if ($plan === null || ! $plan->planning_session_id) {
-                return; // standalone / legacy plan: not part of an Owner-wide session
+            if ($plan === null) {
+                return; // requirePlan() refuses it later
+            }
+            if (! $plan->planning_session_id) {
+                $gate->assertReady($ownerId, $siteIds, $action);
+
+                return;
             }
             $session = \Illuminate\Support\Facades\DB::connection('omi_seo_ai')->table('seo_planning_sessions')->where('id', $plan->planning_session_id)->where('owner_user_id', $ownerId)->first();
             if ($session === null) {
@@ -294,6 +311,20 @@ final class PlanningWorkflow
                 throw new \RuntimeException('WORK_PLAN_ONLY: Kế hoạch con của phiên tổng chỉ giao qua bảng phân công đã được Owner duyệt (Giao bài tháng). Không giao trực tiếp.');
             }
         }
+    }
+
+    /**
+     * Ideas become plan items only when a plan is named; without one, both endpoints return proposals.
+     *
+     * @param  array<string, mixed>  $input
+     */
+    private function writesIdeasToPlan(string $action, array $input): bool
+    {
+        if ((string) ($input['plan_ref'] ?? '') === '') {
+            return false;
+        }
+
+        return $action === 'ideas-propose' || ($action === 'ideas-generate' && ($input['write'] ?? true) === true);
     }
 
     /**
@@ -349,7 +380,7 @@ final class PlanningWorkflow
             $planId = (int) $this->plans->requirePlan($ownerId, $planRef, $siteIds)->id;
         }
         $generated = $this->ideas->generatePlanProposals($ownerId, $target, array_values((array) ($input['ideas'] ?? [])), $planId, $uid);
-        if ($planRef === '' || ($input['write'] ?? true) !== true) {
+        if (! $this->writesIdeasToPlan('ideas-generate', $input)) {
             return $generated + ['written' => false];
         }
         $written = $this->plans->addItems($ownerId, $planRef, $siteIds, $generated['proposals'], $uid);
