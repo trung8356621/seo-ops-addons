@@ -55,6 +55,43 @@ final class IndustryTaxonomyRelationsTest extends TestCase
         $this->assertSame([], IndustryTaxonomyRelations::check(null, null, null)['review'], 'a missing branch is not an error');
     }
 
+    /** The four errors found in the active Match (2026-12-22) and what a regenerated draft makes of them. */
+    public function test_separate_gives_each_concept_its_own_entry_and_loses_no_name(): void
+    {
+        $e = static fn (string $c, array $a): array => ['canonical' => $c, 'aliases' => $a, 'match_mode' => 'phrase'];
+        $match = ['taxonomy' => [
+            'products' => [$e('balo chống thấm', ['ba lô chống thấm', 'balo trượt nước', 'balo chống nước']), $e('túi vải tái chế', ['túi vải rPET', 'túi vải tái sử dụng'])],
+            'materials' => [$e('vải dù trượt nước', ['vải dù', 'vải dù chống thấm'])],
+            'features' => [$e('chống thấm nước và trượt nước', ['chống thấm nước', 'trượt nước', 'hạn chế thấm nước']), $e('chống sốc', [])],
+        ], 'aliases' => [], 'topic_rules' => ['generic_cores' => [$e('túi vải', ['túi tái sử dụng'])]]];
+        $names = static function (array $m): array {
+            $all = [];
+            foreach ($m['taxonomy'] as $rows) {
+                foreach ($rows as $r) {
+                    $all = array_merge($all, [$r['canonical']], $r['aliases']);
+                }
+            }
+            sort($all);
+
+            return $all;
+        };
+        ['match' => $out, 'changes' => $changes] = IndustryTaxonomyRelations::separate($match);
+        $this->assertCount(4, IndustryTaxonomyRelations::check($match, null, null)['review']);
+        $this->assertSame([], IndustryTaxonomyRelations::check($out, null, null)['review']);
+        $this->assertCount(4, $changes);
+        $this->assertSame(['balo chống thấm', 'túi vải tái chế', 'balo trượt nước', 'túi vải tái sử dụng'], array_column($out['taxonomy']['products'], 'canonical'));
+        $this->assertSame(['chống sốc', 'chống thấm nước', 'trượt nước', 'hạn chế thấm nước'], array_column($out['taxonomy']['features'], 'canonical'));
+        // Only the name that said both concepts at once is gone.
+        $this->assertSame(['chống thấm nước và trượt nước'], array_values(array_diff($names($match), $names($out))));
+        $this->assertSame($match['topic_rules'], $out['topic_rules']);
+        $this->assertSame('phrase', $out['taxonomy']['products'][2]['match_mode']);
+        $this->assertSame($out, IndustryTaxonomyRelations::separate($out)['match'], 'a clean Match stays as it is');
+
+        $notes = IndustryTaxonomyRelations::generationNotes($match);
+        $this->assertStringContainsString('"vải dù trượt nước" ≠ "vải dù chống thấm"', $notes);
+        $this->assertSame('', IndustryTaxonomyRelations::generationNotes($out));
+    }
+
     public function test_skill_catalog_prompt_covers_overlaps_once_and_separates_capability(): void
     {
         $item = ['items' => [['id' => 'x', 'topic' => 'Thói quen đi chợ không túi nilon']]];

@@ -3834,6 +3834,34 @@ final class NativeManagerFoundationWorkflowTest extends TestCase
         self::assertSame('rejected', $removedP['case_study']['review_state'] ?? null);
     }
 
+    public function test_a_new_match_draft_separates_distinct_concepts_and_the_active_match_waits_for_the_owner(): void
+    {
+        $key = $this->desktopKey($this->manager);
+        $this->confirmIndustry($key, self::SITE, 'bags');
+        $e = static fn (string $c, array $a): array => ['canonical' => $c, 'aliases' => $a, 'match_mode' => 'phrase'];
+        $match = \App\IndustryContext\IndustryAuxiliarySchema::template('match');
+        $match['taxonomy']['products'] = [$e('túi vải tái chế', ['túi vải rPET', 'túi vải tái sử dụng'])];
+        // The stored active Match still has the error (written before this rule).
+        $active = \App\Models\IndustryContextProfile::query()->where('key', 'bags')->where('type', 'match')->where('is_active', true)->firstOrFail();
+        DB::connection($active->getConnectionName())->table($active->getTable())->where('id', $active->getKey())->update(['context_json' => json_encode($match, JSON_UNESCAPED_UNICODE)]);
+
+        // The real generator with a plain prompt; no provider is ever called.
+        $this->app->instance(\Omnichannel\Addons\AiPrompt\Services\PromptOwnership\IndustryContextGenerationService::class, new \Omnichannel\Addons\AiPrompt\Services\PromptOwnership\IndustryContextGenerationService(
+            $this->createMock(\Omnichannel\Addons\AiPrompt\PromptHooks\Runtime\PromptHookBindingRunner::class), null,
+            static fn () => new \Omnichannel\Addons\AiPrompt\Models\SeoPrompt(['markdown_content' => 'Create Match for {{context_name}}'])));
+        $prompt = $this->api($key)->postJson($this->url('industry', 'compile-prompt'), ['type' => 'match', 'key' => 'bags', 'name' => 'Bags', 'notes' => 'Ghi chú của Owner'])->assertOk()->json('prompt');
+        self::assertStringContainsString('"túi vải tái chế" ≠ "túi vải tái sử dụng"', $prompt);
+        self::assertStringContainsString('Ghi chú của Owner', $prompt);
+
+        // Even when the Agent repeats the error the draft is separated; nothing is activated or changed in the active one.
+        $saved = $this->api($key)->postJson($this->url('industry', 'persist'), ['type' => 'match', 'key' => 'bags', 'name' => 'Bags', 'context' => $match, 'activate' => false])
+            ->assertOk()->assertJsonPath('is_active', false)->assertJsonPath('taxonomy_changes.0.separated', ['túi vải tái sử dụng']);
+        $draft = \App\Models\IndustryContextProfile::query()->findOrFail($saved->json('revision_id'));
+        self::assertSame(['túi vải tái chế', 'túi vải tái sử dụng'], array_column($draft->context_json['taxonomy']['products'], 'canonical'));
+        self::assertTrue((bool) $active->refresh()->is_active);
+        self::assertSame($match['taxonomy']['products'], $active->context_json['taxonomy']['products']);
+    }
+
     // ---------------------------------------------------------------- Auto Allow policy (2026-12-22)
 
     /** @return array{0: string, 1: string} Desktop key and a surveyed run */

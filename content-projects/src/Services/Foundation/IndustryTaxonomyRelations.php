@@ -7,7 +7,7 @@ namespace Omnichannel\Addons\ContentProjects\Services\Foundation;
 /**
  * What an alias really is to its canonical name, and which topics Discovery and Expansion both cover.
  *
- * Read-only and pure: it never merges, renames or asks. The result tells the next Agent run (Match regeneration,
+ * Pure: check() only reports, separate() returns a new Match and never touches the stored one. The result tells the next Agent run (Match regeneration,
  * Skill Catalog) what to correct or cover once, and lets the Owner look when curious. A concept of another nature
  * (recycled vs reusable, waterproof vs water-repellent, OEM vs ODM) is reported as distinct, never as a synonym.
  */
@@ -80,6 +80,102 @@ final class IndustryTaxonomyRelations
 
         return ['version' => self::VERSION, 'counts' => $counts, 'review' => $review,
             'topic_links' => self::topicLinks((array) ($discovery['items'] ?? []), (array) ($breakout['items'] ?? []))];
+    }
+
+    /**
+     * The same Match with concepts of another nature in entries of their own. Used on a newly generated Match draft, so
+     * an error reported by check() cannot come back; no name is lost and nothing else is changed.
+     *
+     * @param  array<string, mixed>  $match
+     * @return array{match: array<string, mixed>, changes: list<array{axis: string, canonical: string, separated: list<string>}>}
+     */
+    public static function separate(array $match): array
+    {
+        $changes = [];
+        foreach ((array) ($match['taxonomy'] ?? []) as $axis => $rows) {
+            $match['taxonomy'][$axis] = self::separateAxis((string) $axis, array_values((array) $rows), $changes);
+        }
+        if (isset($match['aliases'])) {
+            $match['aliases'] = self::separateAxis('aliases', array_values((array) $match['aliases']), $changes);
+        }
+
+        return ['match' => $match, 'changes' => $changes];
+    }
+
+    /**
+     * @param  list<mixed>  $rows
+     * @param  list<array<string, mixed>>  $changes
+     * @return list<mixed>
+     */
+    private static function separateAxis(string $axis, array $rows, array &$changes): array
+    {
+        $kept = [];
+        $moved = [];
+        foreach ($rows as $row) {
+            if (! is_array($row) || trim((string) ($row['canonical'] ?? '')) === '') {
+                $kept[] = $row;
+
+                continue;
+            }
+            $canonical = (string) $row['canonical'];
+            $aliases = array_values(array_map('strval', (array) ($row['aliases'] ?? [])));
+            $both = array_values(array_filter(self::CONTRASTS, static fn (array $c): bool => self::has(self::norm($canonical), $c[0]) && self::has(self::norm($canonical), $c[1])));
+            if ($both !== []) {
+                // One entry named after two concepts: each gets its own; a name that says neither stays on its own too.
+                [$x, $y] = $both[0];
+                $side = ['x' => [], 'y' => [], 'none' => []];
+                foreach ($aliases as $a) {
+                    $n = self::norm($a);
+                    $side[self::has($n, $x) === self::has($n, $y) ? 'none' : (self::has($n, $x) ? 'x' : 'y')][] = $a;
+                }
+                $groups = [$side['x'] ?: [$x], $side['y'] ?: [$y], ...array_map(static fn (string $a): array => [$a], array_filter($side['none'], static fn (string $a): bool => self::norm($a) !== self::norm($canonical)))];
+                foreach ($groups as $names) {
+                    $moved[] = ['canonical' => $names[0], 'aliases' => array_slice($names, 1)] + $row;
+                }
+                $changes[] = ['axis' => $axis, 'canonical' => $canonical, 'separated' => array_merge(...$groups)];
+
+                continue;
+            }
+            $distinct = array_values(array_filter($aliases, static fn (string $a): bool => self::relation($canonical, $a) === 'distinct'));
+            if ($distinct !== []) {
+                foreach ($distinct as $a) {
+                    $moved[] = ['canonical' => $a, 'aliases' => []] + $row;
+                }
+                $changes[] = ['axis' => $axis, 'canonical' => $canonical, 'separated' => $distinct];
+                $row['aliases'] = array_values(array_diff($aliases, $distinct));
+            }
+            $kept[] = $row;
+        }
+        foreach ($moved as $new) {
+            $known = [];
+            foreach ($kept as $row) {
+                foreach (is_array($row) ? [$row['canonical'] ?? '', ...(array) ($row['aliases'] ?? [])] : [] as $name) {
+                    $known[self::norm((string) $name)] = true;
+                }
+            }
+            if (! isset($known[self::norm($new['canonical'])])) {
+                $new['aliases'] = array_values(array_filter($new['aliases'], static fn (string $a): bool => ! isset($known[self::norm($a)])));
+                $kept[] = $new;
+            }
+        }
+
+        return $kept;
+    }
+
+    /** Instructions for the next Match generation: what the active Match lists together although it is not the same. */
+    public static function generationNotes(?array $match): string
+    {
+        $lines = [];
+        foreach (self::check($match, null, null)['review'] as $r) {
+            if ($r['relation'] === 'distinct') {
+                $lines[] = '- '.$r['axis'].': "'.$r['canonical'].'" ≠ "'.$r['alias'].'"';
+            }
+        }
+
+        return $lines === [] ? '' : implode("\n", array_merge(
+            ['Corrections to the active Match (keep every other entry and wording as it is). These names are related but NOT the same concept: give each its own canonical entry in the same axis, never as an alias of the other, and never one canonical that names both:'],
+            $lines,
+        ));
     }
 
     /**

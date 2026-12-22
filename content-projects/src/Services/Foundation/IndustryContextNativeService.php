@@ -1362,6 +1362,11 @@ final class IndustryContextNativeService
             } else {
                 // Server-side schema + Core dependency (createAuxiliaryRevision) — JSON parse alone is not enough.
                 IndustryAuxiliarySchema::validatedOutput($type, $context);
+                if ($type === IndustryContextProfile::TYPE_MATCH) {
+                    // A new draft never carries two different concepts as one name; the active Match is not touched.
+                    ['match' => $context, 'changes' => $taxonomyChanges] = IndustryTaxonomyRelations::separate($context);
+                    IndustryAuxiliarySchema::validatedOutput($type, $context);
+                }
                 $profile = $this->manager->createAuxiliaryRevision($key, $type, $context, $expiresAt, $accountOwnerId);
             }
         } catch (\UnexpectedValueException $e) {
@@ -1380,7 +1385,16 @@ final class IndustryContextNativeService
             'is_active' => (bool) $profile->is_active,
             'account_owner_id' => (int) $profile->account_owner_id,
             'source_core_id' => $profile->source_core_id !== null ? (int) $profile->source_core_id : null,
-        ];
+        ] + (($taxonomyChanges ?? []) !== [] ? ['taxonomy_changes' => $taxonomyChanges] : []);
+    }
+
+    /** Known errors of the active Match, added to the notes of its next generation (same flow, same Owner activation). */
+    private function notesForGeneration(string $type, string $key, ?int $accountOwnerId, ?string $notes): ?string
+    {
+        $active = $type === IndustryContextProfile::TYPE_MATCH ? $this->manager->active($key, $type, $accountOwnerId)?->context_json : null;
+        $corrections = is_array($active) ? IndustryTaxonomyRelations::generationNotes($active) : '';
+
+        return $corrections === '' ? $notes : trim(trim((string) $notes)."\n\n".$corrections);
     }
 
     public function activateRevision(int $revisionId, ?int $accountOwnerId = null): array
@@ -1427,6 +1441,7 @@ final class IndustryContextNativeService
             }
             $core = (array) $active->context_json;
             $contextName = (string) ($active->name ?: $contextName);
+            $notes = $this->notesForGeneration($type, $lookup, $accountOwnerId, $notes);
         }
         $prompt = $service->compilePromptForType($type, $contextName, $language, $market, $core, $notes);
 
@@ -1462,6 +1477,7 @@ final class IndustryContextNativeService
             $core = (array) $active->context_json;
             $name = (string) $active->name;
             $key = $lookup;
+            $notes = $this->notesForGeneration($type, $lookup, $accountOwnerId, $notes);
         }
         $context = $service->generateForType($type, $name, $language, $market, $core, $notes);
         $out = ['type' => $type, 'context' => $context, 'persisted' => false];
