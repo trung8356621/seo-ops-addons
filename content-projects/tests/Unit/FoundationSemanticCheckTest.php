@@ -28,7 +28,7 @@ final class FoundationSemanticCheckTest extends TestCase
     ];
 
     private const TOPICS = [
-        'bags' => [1 => 'Balo Laptop', 2 => 'Balo Học Sinh', 3 => 'Túi Vải', 4 => 'Vải Dù', 5 => 'Balo Quà Tặng', 6 => 'Balo Laptop Chống Nước'],
+        'bags' => [1 => 'Balo Laptop', 2 => 'Balo Học Sinh', 3 => 'Túi Vải', 4 => 'Vải Dù', 5 => 'Balo Quà Tặng', 6 => 'Balo Laptop Chống Nước', 7 => 'Gia Công Balo', 8 => 'Xưởng May Balo Giá Rẻ'],
         'coffee' => [1 => 'Cà Phê Hạt', 2 => 'Máy Pha Cà Phê', 3 => 'Hạt Robusta', 4 => 'Máy Xay Cà Phê'],
     ];
 
@@ -87,6 +87,9 @@ final class FoundationSemanticCheckTest extends TestCase
             'one bare product word' => ['bags', 'balo', ['topic_ref' => 'topic:1'], [], 'too_broad'],
             'a ranking page would move' => ['bags', 'balo laptop', ['topic_ref' => 'topic:1'], ['live_target' => true, 'topic_id' => 5, 'title' => 'Mẫu mới 2026'], 'page_already_in_topic'],
             'another industry, another product' => ['coffee', 'máy xay cà phê', ['topic_ref' => 'topic:2'], [], 'other_topic_fits_better'],
+            'Agent and Tag say the same, the text does not' => ['bags', 'balo kéo dù nhẹ', ['topic_ref' => 'topic:5', 'range_tag_ids' => [9]], [], 'agent_and_tag_only'],
+            'the Topic promises a price nobody mentioned' => ['bags', 'xưởng may balo TPHCM', ['topic_ref' => 'topic:8'], [], 'topic_adds_claim'],
+            'a feature look-up in a service Topic' => ['bags', 'balo có cổng USB', ['topic_ref' => 'topic:7'], ['live_target' => true, 'title' => 'Balo có cổng USB'], 'intent_not_shown'],
             'unknown Topic' => ['coffee', 'cà phê hạt', ['topic_ref' => 'topic:99'], [], 'topic_not_supported'],
         ];
     }
@@ -95,7 +98,7 @@ final class FoundationSemanticCheckTest extends TestCase
     public function test_an_unsupported_topic_goes_to_the_agent_never_to_auto_allow_or_the_owner(string $industry, string $phrase, array $p, array $row, string $code): void
     {
         $p += ['confidence' => 0.99];
-        $check = self::checker($industry, [4 => [9 => 'Vải dù']])->check($phrase, 'keep', $p, $row);
+        $check = self::checker($industry, [4 => [9 => 'Vải dù'], 5 => [9 => 'Vải dù']])->check($phrase, 'keep', $p, $row);
         self::assertSame('agent', $check['verdict']);
         self::assertContains($code, $check['codes']);
         self::assertArrayHasKey($code, FoundationSemanticCheck::LABELS);
@@ -114,7 +117,9 @@ final class FoundationSemanticCheckTest extends TestCase
         $current = $bags->check('balo laptopTANIPHARCO', 'quarantine', $p, ['topic_id' => 1]);
         self::assertSame('corrected', $current['verdict']);
         self::assertArrayNotHasKey('topic_ref', $current['correction'], 'the Topic it already has stays');
-        $unclear = $bags->check('sản xuấtbalo xanh', 'quarantine', $p);
+        $parent = $bags->check('sản xuấtbalo xanh', 'quarantine', $p);
+        self::assertSame(['corrected', 'topic:7'], [$parent['verdict'], $parent['correction']['topic_ref']], 'no Topic of its own: the general one for the same product and intent');
+        $unclear = $bags->check('sản xuấttúi xanh', 'quarantine', $p);
         self::assertSame(['agent', ['text_error_not_junk']], [$unclear['verdict'], $unclear['codes']]);
         // Even on a live page: the Agent reads it first; it is only a conflict when the Agent still wants it out.
         self::assertSame('agent', Policy::outcome('quarantine', $p, ['semantic' => $unclear, 'live_target' => true, 'semantic_flags' => ['MALFORMED_TEXT']])['outcome']);
@@ -122,6 +127,33 @@ final class FoundationSemanticCheckTest extends TestCase
 
         self::assertSame('verified', $bags->check('xem thêm tại đây', 'quarantine', $p)['verdict'], 'real junk still leaves without anyone');
         self::assertSame(['quarantine_has_industry_term'], $bags->check('balo học sinh lớp 1', 'quarantine', $p)['codes']);
+    }
+
+    public function test_a_parent_service_topic_covers_product_and_intent(): void
+    {
+        $bags = self::checker('bags');
+        self::assertSame('verified', $bags->check('đặt may balo có cổng USB', 'keep', ['topic_ref' => 'topic:7'])['verdict']);
+        self::assertSame('verified', $bags->check('balo có cổng USB', 'keep', ['topic_ref' => 'topic:7'], ['title' => 'Nhận gia công balo có cổng USB'])['verdict'], 'the page shows the intent');
+        self::assertContains('different_product', $bags->check('gia công túi trống', 'keep', ['topic_ref' => 'topic:7'])['codes'], 'a parent of another product is no parent');
+        // The Agent repeating a choice the text contradicts does not settle it, however sure it is.
+        foreach (['balo có cổng USB' => 7, 'xưởng may balo TPHCM' => 8, 'gia công túi trống' => 7] as $phrase => $topic) {
+            $p = ['topic_ref' => 'topic:'.$topic, 'confidence' => 0.95, 'semantic_review' => ['basis' => 'x']];
+            self::assertSame(['outcome' => 'parked', 'code' => 'not_supported'], Policy::outcome('keep', $p, ['semantic' => $bags->check($phrase, 'keep', $p)]), $phrase);
+        }
+    }
+
+    public function test_certainty_alone_never_quarantines_a_commercial_keyword(): void
+    {
+        $bags = self::checker('bags');
+        $p = ['confidence' => 0.99];
+        $check = $bags->check('đồng phục công ty', 'quarantine', $p);
+        self::assertSame(['agent', ['commercial_not_junk']], [$check['verdict'], $check['codes']]);
+        self::assertSame('agent', Policy::outcome('quarantine', $p, ['semantic' => $check])['outcome']);
+        $again = $p + ['semantic_review' => ['basis' => 'Ngoài ngành']];
+        self::assertSame(['outcome' => 'parked', 'code' => 'not_supported'], Policy::outcome('quarantine', $again, ['semantic' => $check]), 'kept out of use, not quarantined and not the Owner\'s work');
+        $flagged = $bags->check('đồng phục công ty', 'quarantine', $p, ['flags' => ['OUT_OF_SCOPE']]);
+        self::assertSame('verified', $flagged['verdict'], 'an independent finding still counts');
+        self::assertSame('auto', Policy::outcome('quarantine', $again, ['semantic' => $bags->check('màu be phối với màu gì', 'quarantine', $p)])['outcome']);
     }
 
     public function test_missing_sources_are_not_an_error(): void
@@ -141,8 +173,14 @@ final class FoundationSemanticCheckTest extends TestCase
         self::assertSame('auto', Policy::outcome('keep', $reviewed, ['semantic' => $wrong])['outcome']);
         self::assertSame(['outcome' => 'owner', 'code' => 'page_topic_conflict'], Policy::outcome('keep', $reviewed, ['semantic' => $moves]));
         self::assertSame(['outcome' => 'agent', 'code' => 'low_confidence'], Policy::outcome('keep', ['confidence' => 0.2] + $p, ['semantic' => ['verdict' => 'verified', 'codes' => []]]));
-        self::assertSame(['outcome' => 'owner', 'code' => 'low_confidence'], Policy::outcome('keep', ['confidence' => 0.2] + $reviewed, ['semantic' => $wrong]));
-        foreach (['doubt' => ['doubt' => ['reason' => 'x']], 'reopened' => [], 'locked_topic' => []] as $code => $extra) {
+        self::assertSame(['outcome' => 'parked', 'code' => 'low_confidence'], Policy::outcome('keep', ['confidence' => 0.2] + $reviewed, ['semantic' => $wrong]));
+        foreach (['unclear_meaning', 'semantic_unresolved'] as $reason) {
+            $doubt = ['doubt' => ['reason' => $reason]];
+            self::assertSame(['outcome' => 'agent', 'code' => 'unclear_meaning'], Policy::outcome('keep', $doubt));
+            self::assertSame(['outcome' => 'parked', 'code' => 'semantic_unresolved'], Policy::outcome('keep', $doubt + ['semantic_review' => ['basis' => 'x']]));
+            self::assertSame(['outcome' => 'owner', 'code' => 'reopened'], Policy::outcome('keep', $doubt, ['reopened' => true]));
+        }
+        foreach (['doubt' => ['doubt' => ['reason' => 'multiple_nodes']], 'reopened' => [], 'locked_topic' => []] as $code => $extra) {
             self::assertSame(['outcome' => 'owner', 'code' => $code], Policy::outcome('keep', $p + $extra, ['semantic' => $wrong, 'reopened' => $code === 'reopened', 'locked_topic' => $code === 'locked_topic']), 'a real conflict never waits for the Agent');
         }
     }

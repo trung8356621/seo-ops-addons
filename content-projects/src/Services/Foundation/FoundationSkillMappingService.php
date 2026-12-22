@@ -57,7 +57,7 @@ final class FoundationSkillMappingService
                 continue; // legacy rows without any Skill Mapping write nothing; a Manager-resolved Nghi vấn always counts
             }
             $eff = FoundationReviewModel::effective($p, $r->decision !== null ? (string) $r->decision : null);
-            if ($eff['doubt_open'] || $eff['quarantine']) {
+            if ($eff['doubt_open'] || $eff['parked'] || $eff['quarantine']) {
                 continue;
             }
             $sm = is_array($p['skill_mapping'] ?? null) ? $p['skill_mapping'] : [];
@@ -190,7 +190,7 @@ final class FoundationSkillMappingService
                 ->whereIn('state', self::DECIDED_STATES)->where('decision', 'keep')->whereNotNull('proposal')->get(['keyword_id', 'proposal', 'decision']) as $r) {
                 $p = json_decode((string) $r->proposal, true) ?: [];
                 $eff = FoundationReviewModel::effective($p, (string) $r->decision);
-                if ($eff['doubt_open'] || $eff['quarantine']) {
+                if ($eff['doubt_open'] || $eff['parked'] || $eff['quarantine']) {
                     continue;
                 }
                 foreach ($eff['tags'] as $tid) {

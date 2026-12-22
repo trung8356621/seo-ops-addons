@@ -14,7 +14,7 @@ namespace Omnichannel\Addons\ContentProjects\Services\Foundation;
  */
 final class FoundationSemanticCheck
 {
-    public const VERSION = 'kf.semantic_check.v1';
+    public const VERSION = 'kf.semantic_check.v2';
 
     public const LABELS = [
         'topic_from_tag_only' => 'Topic được suy từ một Tag, chưa có căn cứ trong Keyword hoặc trang',
@@ -29,7 +29,24 @@ final class FoundationSemanticCheck
         'text_error_not_junk' => 'Lỗi chữ, không phải từ rác',
         'quarantine_has_industry_term' => 'Đề xuất Cách ly nhưng Keyword thuộc ngành',
         'low_confidence' => 'Agent tự báo độ tin cậy thấp',
+        'agent_and_tag_only' => 'Agent và Tag cùng chọn Topic, nhưng Keyword và trang chưa cho thấy đủ',
+        'topic_adds_claim' => 'Topic nói về giá hoặc phân khúc mà Keyword và trang không nhắc tới',
+        'intent_not_shown' => 'Topic về dịch vụ đặt may, nhưng Keyword và trang chưa cho thấy ý định đó',
+        'commercial_not_junk' => 'Đề xuất Cách ly nhưng Keyword có dấu hiệu thương mại',
+        'unclear_meaning' => 'Lượt khảo sát chưa hiểu rõ Keyword',
     ];
+
+    /** Codes that still stand when the Agent repeats the same choice: its confidence does not answer them. */
+    public const NOT_ANSWERED_BY_REVIEW = ['different_product', 'topic_adds_claim', 'intent_not_shown', 'quarantine_has_industry_term', 'commercial_not_junk', 'text_error_not_junk'];
+
+    /** Price or segment a Topic may promise. Language level: a phrase only belongs there when it says so itself. */
+    private const CLAIMS = [['giá rẻ', 'rẻ', 'giá tốt', 'giá thấp', 'tiết kiệm'], ['cao cấp', 'hạng sang', 'sang trọng', 'luxury', 'premium']];
+
+    /** Someone wants to buy, order, make or supply something. */
+    private const TRADE = ['xưởng', 'nhà máy', 'cơ sở', 'công ty', 'doanh nghiệp', 'may', 'sản xuất', 'gia công', 'đặt hàng', 'đặt', 'in', 'thêu', 'mua', 'bán', 'báo giá', 'giá', 'sỉ', 'cung cấp', 'nhà cung cấp', 'đại lý', 'dịch vụ', 'theo yêu cầu', 'số lượng'];
+
+    /** The part of TRADE that asks for making to order; a Topic named with one of these is a service Topic. */
+    private const SERVICE = ['xưởng', 'nhà máy', 'cơ sở', 'công ty', 'may', 'sản xuất', 'gia công', 'đặt hàng', 'đặt', 'cung cấp', 'nhà cung cấp', 'dịch vụ', 'theo yêu cầu', 'số lượng', 'sỉ', 'báo giá'];
 
     /**
      * Words of trade and of asking: they never tell which product or Topic a phrase is about. Language level, the same
@@ -49,7 +66,7 @@ final class FoundationSemanticCheck
         ['mầm non', 'mẫu giáo'],
     ];
 
-    /** @var array<int, array{name: string, core: list<string>, forms: list<list<string>>}> */
+    /** @var array<int, array{name: string, tokens: list<string>, core: list<string>, forms: list<list<string>>}> */
     private array $topics = [];
 
     /** @var array<string, true> words that name a product (balo, túi …) */
@@ -87,7 +104,7 @@ final class FoundationSemanticCheck
                     $forms[] = $tagCore; // a Tag may add detail to a Topic, never widen it
                 }
             }
-            $this->topics[$id] = ['name' => $name, 'core' => $core, 'forms' => $forms];
+            $this->topics[$id] = ['name' => $name, 'tokens' => KeywordTextRepair::tokens($name), 'core' => $core, 'forms' => $forms];
         }
     }
 
@@ -156,20 +173,25 @@ final class FoundationSemanticCheck
         if ($this->startsElsewhere($tokens, $topic)) {
             $out['codes'][] = 'other_subject';
         }
+        $said = [...$tokens, ' ', ...($page ?? [])];
+        foreach (self::CLAIMS as $words) {
+            if (self::hasAny($topic['tokens'], $words) && ! self::hasAny($said, $words)) {
+                $out['codes'][] = 'topic_adds_claim';
+                break;
+            }
+        }
+        // A general service Topic ("Gia công balo") covers every product of that kind, so only the intent sets it apart:
+        // a phrase that brings its own detail and never asks for making has to show that intent, or its page has to.
+        if ($own !== [] && array_diff($topic['core'], array_keys($this->products)) === [] && self::hasAny($topic['tokens'], self::SERVICE) && ! self::hasAny($said, self::SERVICE)) {
+            $out['codes'][] = 'intent_not_shown';
+        }
         $current = (int) ($row['topic_id'] ?? 0);
         if ($current > 0 && $current !== $id && ($row['live_target'] ?? false) && ! ($inPage && ! isset($pageFits[$current]))) {
             $out['codes'][] = 'page_already_in_topic'; // moving a ranking page needs the page itself to say so
         }
         if ($out['codes'] === [] && ! $inText && ! $inPage) {
-            // The Agent named this Topic itself and tagged the Keyword for it: enough when at least half of what sets the
-            // Topic apart (not the product or material word it shares with others) is in the Keyword too.
-            $rare = array_diff($topic['core'], array_keys($this->heads)) ?: $topic['core'];
-            $partial = count(array_intersect($rare, $this->widen($tokens))) * 2 >= count($rare);
-            if ($derived || ! $partial || ! $this->taggedFor($id, $p)) {
-                $out['codes'][] = $derived ? 'topic_from_tag_only' : 'topic_not_supported';
-            } else {
-                $out['evidence'][] = 'agent_and_tag';
-            }
+            // The Agent naming a Topic and tagging the Keyword for it is one opinion told twice, not evidence.
+            $out['codes'][] = $derived ? 'topic_from_tag_only' : ($this->taggedFor($id, $p) ? 'agent_and_tag_only' : 'topic_not_supported');
         }
         if ($current === 0) {
             $out['evidence'][] = 'no_previous_topic';
@@ -192,6 +214,9 @@ final class FoundationSemanticCheck
             if ($means && $flags === [] && $this->core($tokens) !== []) {
                 return $this->agent($out, 'quarantine_has_industry_term');
             }
+            if ($flags === [] && self::hasAny($tokens, self::TRADE)) {
+                return $this->agent($out, 'commercial_not_junk'); // a buyer's phrase near the industry; certainty alone does not make it junk
+            }
             $out['evidence'][] = $means ? 'semantic_engine' : 'no_industry_term';
 
             return $out;
@@ -201,6 +226,10 @@ final class FoundationSemanticCheck
         $target = $current > 0 && isset($this->topics[$current]) && $this->covers($tokens, $this->topics[$current]) ? $current : (int) ($twin['topic_id'] ?? 0);
         if ($target === 0 && $means && $fix['unresolved'] === []) {
             $target = $this->onlyBest($tokens);
+            $blank = ['verdict' => 'verified', 'codes' => [], 'evidence' => []];
+            if ($target > 0 && $this->topic($blank + $out, $fix, null, ['topic_ref' => 'topic:'.$target], [])['codes'] !== []) {
+                $target = 0; // the repaired text has to earn the Topic like any other Keyword
+            }
         }
         if ($target === 0) {
             return $this->agent($out, 'text_error_not_junk');
@@ -289,6 +318,19 @@ final class FoundationSemanticCheck
     private function taggedFor(int $topicId, array $p): bool
     {
         return array_intersect(array_map('intval', array_keys($this->topicTags[$topicId] ?? [])), array_map('intval', (array) ($p['range_tag_ids'] ?? []))) !== [];
+    }
+
+    /** @param list<string> $tokens @param list<string> $phrases */
+    private static function hasAny(array $tokens, array $phrases): bool
+    {
+        $text = ' '.implode(' ', $tokens).' ';
+        foreach ($phrases as $p) {
+            if (str_contains($text, ' '.$p.' ')) {
+                return true;
+            }
+        }
+
+        return false;
     }
 
     private function hasTrade(array $tokens): bool

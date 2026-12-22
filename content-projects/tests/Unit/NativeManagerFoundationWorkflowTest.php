@@ -3575,7 +3575,19 @@ final class NativeManagerFoundationWorkflowTest extends TestCase
         $low = array_values(array_filter($items, static fn (array $i): bool => in_array($i['ref'], ['keyword:'.$k49, 'keyword:'.$k0, 'keyword:'.$kInvalid], true)));
         $second = $this->api($key)->postJson($this->url('foundation', 'propose'), ['site_id' => self::SITE, 'run_ref' => $run,
             'items' => array_map(static fn (array $i): array => $i + ['semantic_review' => ['basis' => 'Đã đối chiếu lại, vẫn chưa chắc chắn.']], $low)])->assertOk()->json();
-        self::assertSame(0, $second['counts']['auto_approved'], 'a second look without certainty is the Owner\'s');
+        self::assertSame([0, 3], [$second['counts']['auto_approved'], $second['counts']['parked']], 'a second look without certainty is parked, not the Owner\'s work');
+        self::assertSame([0, 0], array_values(array_intersect_key($this->api($key)->getJson($this->url('foundation', 'status', ['site_id' => self::SITE]))->assertOk()->json(), ['owner_pending' => 0, 'agent_pending' => 0])));
+        $third = $this->api($key)->postJson($this->url('foundation', 'auto-allow'), ['site_id' => self::SITE, 'run_ref' => $run])->assertOk()->json();
+        self::assertSame([0, []], [$third['total'], $third['agent_items']], 'not asked again');
+        // Reviewed under the policy before this one: stored as a proposal waiting for the Owner. The Owner can still decide it.
+        foreach ([$k49, $k0, $kInvalid] as $i => $id) {
+            $r = $this->ledgerRow($run, $id);
+            $old = $r->p['parked']['proposed'];
+            unset($r->p['parked']);
+            $db->table('seo_foundation_ledger')->where('id', $r->id)->update(['state' => 'proposed', 'decision' => $old['decision'], 'proposal' => json_encode($old + $r->p),
+                'result' => null]);
+        }
+        app(FoundationReviewModel::class)->forget();
 
         // Review Queue (queue_only=true) shows only the 3 Owner-review items (a Topic assignment without a number is ordinary).
         $queue = $this->api($key)->getJson($this->url('foundation', 'review', ['site_id' => self::SITE, 'run_ref' => $run, 'queue_only' => true]))->assertOk()->json();
@@ -3797,7 +3809,7 @@ final class NativeManagerFoundationWorkflowTest extends TestCase
 
         $review = $this->api($key)->getJson($this->url('foundation', 'review', ['site_id' => self::SITE, 'run_ref' => $run, 'category' => 'all']))->assertOk()->json();
         self::assertSame(2, $review['queues']['doubt']['total']);
-        self::assertSame(2, $review['queues']['doubt']['pending_owner']);
+        self::assertSame([1, 1], [$review['queues']['doubt']['pending_owner'], $review['queues']['doubt']['pending_agent']], 'an unclear meaning goes back to the Agent first');
         self::assertSame(2, $review['queues']['case_study']['total']);
         self::assertSame(2, $review['queues']['case_study']['auto_approved']);
 
@@ -3996,7 +4008,7 @@ final class NativeManagerFoundationWorkflowTest extends TestCase
         $this->api($key)->postJson($this->url('foundation', 'propose'), ['site_id' => self::SITE, 'run_ref' => $run, 'items' => [
             ['ref' => 'keyword:'.$plain, 'decision' => 'keep', 'topic_ref' => 'topic:'.$topicA, 'confidence' => 0.8],
             ['ref' => 'keyword:'.$low, 'decision' => 'keep', 'topic_ref' => 'topic:'.$topicA, 'confidence' => 0.2],
-            ['ref' => 'keyword:'.$doubt, 'decision' => 'keep', 'doubt' => true, 'doubt_reason' => 'unclear_meaning'],
+            ['ref' => 'keyword:'.$doubt, 'decision' => 'keep', 'doubt' => true, 'doubt_reason' => 'multiple_nodes'],
             ['ref' => 'keyword:'.$reopened, 'decision' => 'keep', 'topic_ref' => 'topic:'.$topicA, 'confidence' => 0.8],
             ['ref' => 'keyword:'.$decided, 'decision' => 'keep', 'topic_ref' => 'topic:'.$topicA, 'confidence' => 0.8],
         ]])->assertOk();
@@ -4073,15 +4085,66 @@ final class NativeManagerFoundationWorkflowTest extends TestCase
         self::assertSame(['approved', 'auto', 'topic:'.$travel, ['topic_not_supported']], [(string) $moved->state, $moved->p['decision_source'], $moved->p['topic_ref'], $moved->p['semantic_review']['codes']]);
         self::assertSame('evaluated', (string) $this->ledgerRow($run, $plain)->state);
 
-        // The Agent read it and still cannot tell: now, and only now, it is a question for the Owner. It is not asked twice.
+        // The Agent read it and still cannot tell: parked with the reason. Not the Owner's work, and not asked twice.
         $propose([['ref' => 'keyword:'.$unsure, 'decision' => 'keep', 'doubt' => true, 'doubt_reason' => 'semantic_unresolved'] + $because('Không rõ người tìm muốn sản phẩm nào.')]);
         $end = $preview();
-        self::assertSame([1, 1, ['doubt' => 1], 1], [$end['agent_review'], $end['exceptions'], $end['by_reason'], $queue()]);
+        self::assertSame([1, 0, [], 0], [$end['agent_review'], $end['exceptions'], $end['by_reason'], $queue()]);
         $propose([$keep($unsure) + $because('Agent trả lời lại lần nữa, không được tính.')]);
-        self::assertSame(['evaluated', 'semantic_unresolved'], [(string) $this->ledgerRow($run, $unsure)->state, $this->ledgerRow($run, $unsure)->p['doubt']['reason'] ?? null], 'the Agent cannot answer in place of the Owner');
+        $parked = $this->ledgerRow($run, $unsure);
+        self::assertSame(['evaluated', 'keep', 'semantic_unresolved'], [(string) $parked->state, (string) $parked->decision, $parked->p['parked']['code'] ?? null], 'one answer per Keyword and run');
+        self::assertStringContainsString('Không rõ người tìm', $parked->p['reason']);
+        self::assertSame([], array_intersect_key($parked->p, array_flip(['topic_ref', 'range_tag_ids', 'doubt'])));
         // The Owner may also decide an item the Agent has not reached yet; reopened later it comes back to the Owner.
         $this->api($key)->postJson($this->url('foundation', 'decide'), ['site_id' => self::SITE, 'run_ref' => $run, 'category' => 'topic', 'ledger_id' => (int) $this->ledgerRow($run, $later)->id, 'approve' => true])->assertOk()->assertJsonPath('changed', 1);
         self::assertSame(0, $preview()['agent_review']);
+    }
+
+    public function test_parked_keywords_never_block_apply_or_verify_and_are_asked_again_only_when_something_changed(): void
+    {
+        $db = DB::connection('omi_seo_ai');
+        $laptop = $this->topic('Balo Laptop', []);
+        [$sure, $entity, $locked] = array_map(fn (string $p): int => $this->keyword($p), ['balo laptop nam', 'Công ty May HP', 'balo dây kéo']);
+        $db->table('seo_topic_keywords')->insert(['site_id' => self::SITE, 'topic_id' => $laptop, 'keyword_id' => $locked, 'source' => 'manual', 'is_locked' => true, 'created_at' => now(), 'updated_at' => now()]);
+        $other = $this->topic('Balo Du Lịch', []);
+        [$key, $run] = $this->auditRun();
+        $propose = fn (string $r, array $items): array => $this->api($key)->postJson($this->url('foundation', 'propose'), ['site_id' => self::SITE, 'run_ref' => $r, 'items' => $items])->assertOk()->json('counts');
+        $survey = [['ref' => 'keyword:'.$sure, 'decision' => 'keep', 'topic_ref' => 'topic:'.$laptop, 'confidence' => 0.9],
+            ['ref' => 'keyword:'.$entity, 'decision' => 'keep', 'doubt' => true, 'doubt_reason' => 'unclear_meaning'],
+            ['ref' => 'keyword:'.$locked, 'decision' => 'keep', 'topic_ref' => 'topic:'.$other, 'confidence' => 0.9]];
+        self::assertSame([1, 1], [($c = $propose($run, $survey))['auto_approved'], $c['agent_review']]);
+        self::assertSame('locked_topic', ($pre = $this->api($key)->getJson($this->url('foundation', 'auto-allow-preview', ['site_id' => self::SITE, 'run_ref' => $run]))->assertOk()->json())['exception_items'][0]['reason'], 'a hand-made Topic stays a real conflict');
+        self::assertSame([['keyword:'.$entity], ['unclear_meaning']], [array_column($pre['agent_items'], 'ref'), array_keys($pre['agent_by_reason'])]);
+        $status = fn (): array => $this->api($key)->getJson($this->url('foundation', 'status', ['site_id' => self::SITE]))->assertOk()->json();
+        self::assertSame([1, 1], [$status()['owner_pending'], $status()['agent_pending']]);
+
+        $propose($run, [['ref' => 'keyword:'.$entity, 'decision' => 'keep', 'doubt' => true, 'doubt_reason' => 'semantic_unresolved', 'semantic_review' => ['basis' => 'Tên riêng, không có trang nào nói rõ.']]]);
+        self::assertSame([1, 0], [$status()['owner_pending'], $status()['agent_pending']]);
+        self::assertSame(1, $this->api($key)->getJson($this->url('foundation', 'review', ['site_id' => self::SITE, 'run_ref' => $run]))->assertOk()->json('queues.parked.total'));
+        $this->api($key)->postJson($this->url('foundation', 'decide'), ['site_id' => self::SITE, 'run_ref' => $run, 'category' => 'topic', 'ledger_id' => (int) $this->ledgerRow($run, $locked)->id, 'approve' => false])->assertOk();
+        $this->api($key)->postJson($this->url('foundation', 'apply'), ['site_id' => self::SITE, 'run_ref' => $run])->assertOk();
+        $checks = $this->api($key)->postJson($this->url('foundation', 'verify'), ['site_id' => self::SITE, 'run_ref' => $run])->assertOk()->json('checks');
+        self::assertSame([true, true, true, true, true], [$checks['survey_complete'], $checks['decisions_made'], $checks['agent_review_complete'], $checks['apply_complete'], $checks['skill_mapping_recorded']]);
+        self::assertFalse($db->table('seo_topic_keywords')->where('keyword_id', $entity)->exists(), 'no Topic was written for it');
+        self::assertFalse($db->table('seo_content_quarantines')->where('object_id', $entity)->exists());
+
+        // A later run asks the same question: the parked answer is reused. A new Topic makes it a new question.
+        $again = function () use ($db, $run, $entity): string {
+            $ref = 'fnd_again_'.uniqid();
+            $row = (array) $db->table('seo_foundation_ledger')->where('run_ref', $run)->where('keyword_id', $entity)->first();
+            unset($row['id']);
+            $db->table('seo_foundation_ledger')->insert(['run_ref' => $ref, 'state' => 'retrieved', 'decision' => null, 'proposal' => null, 'result' => null] + $row);
+            $db->table('seo_site_foundations')->where('site_id', self::SITE)->update(['run_ref' => $ref]);
+
+            return $ref;
+        };
+        $second = $propose($two = $again(), [$survey[1]]);
+        self::assertSame([0, 1], [$second['agent_review'], $second['parked']]);
+        $third = $propose($again(), [$survey[1]]);
+        self::assertSame([0, 1], [$third['agent_review'], $third['parked']], 'and in every run after that');
+        self::assertSame('Tên riêng, không có trang nào nói rõ.', $this->ledgerRow($two, $entity)->p['parked']['basis']);
+        $this->topic('Công ty may', []);
+        $new = $propose($again(), [$survey[1]]);
+        self::assertSame([1, 0], [$new['agent_review'], $new['parked']]);
     }
 
     public function test_regenerated_tags_are_auto_allowed_and_a_merge_decision_is_never_asked_again(): void

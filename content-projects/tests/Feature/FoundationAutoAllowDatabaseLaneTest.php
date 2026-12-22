@@ -90,6 +90,34 @@ final class FoundationAutoAllowDatabaseLaneTest extends TestCase
         $this->assertSame(['rejected', 'approved'], $db->table('seo_foundation_ledger')->where('run_ref', 'fnd_lane_1')->orderBy('keyword_id')->pluck('state')->all());
     }
 
+    public function test_a_parked_answer_is_stored_and_reused_by_the_next_run(): void
+    {
+        $db = DB::connection(self::SEO);
+        $db->table('seo_site_foundations')->insert(['site_id' => self::SITE, 'run_ref' => 'fnd_lane_1', 'state' => 'review', 'created_at' => now(), 'updated_at' => now()]);
+        $db->table('seo_topics')->insert(['id' => 990001, 'site_id' => self::SITE, 'name' => 'Balo quà tặng', 'created_at' => now(), 'updated_at' => now()]);
+        $db->table('keywords')->insert(['id' => 990006, 'phrase' => 'Công ty May ABC', 'created_at' => now(), 'updated_at' => now()]);
+        $row = static fn (string $run): bool => $db->table('seo_foundation_ledger')->insert(['run_ref' => $run, 'site_id' => self::SITE, 'keyword_id' => 990006, 'phrase_hash' => hash('sha256', 'k'), 'state' => 'retrieved', 'created_at' => now(), 'updated_at' => now()]);
+        $svc = app(SiteFoundationService::class);
+        if ($db->getDriverName() === 'mysql') {
+            // propose() ends with coverage(), whose inventory query casts AS INTEGER (not MySQL): only the new reads are checked here.
+            $row('fnd_lane_1');
+            $db->table('seo_foundation_ledger')->where('run_ref', 'fnd_lane_1')->update(['state' => 'evaluated', 'decision' => 'keep', 'proposal' => json_encode(['parked' => ['code' => 'semantic_unresolved', 'question' => 'q1'], 'semantic_review' => ['basis' => 'Tên riêng']])]);
+            $this->assertSame([990006 => ['question' => 'q1', 'code' => 'semantic_unresolved', 'review' => ['basis' => 'Tên riêng']]], (new \ReflectionMethod($svc, 'priorParked'))->invoke($svc, self::SITE, 'fnd_lane_2', [990006]));
+            $this->assertSame(64, strlen((new \ReflectionMethod($svc, 'topicsKey'))->invoke($svc, self::SITE)));
+
+            return;
+        }
+        $unsure = ['ref' => 'keyword:990006', 'decision' => 'keep', 'doubt' => true, 'doubt_reason' => 'unclear_meaning'];
+        $row('fnd_lane_1');
+        $this->assertSame(1, $svc->propose(self::SITE, 'fnd_lane_1', [$unsure])['counts']['agent_review']);
+        $this->assertSame(1, $svc->propose(self::SITE, 'fnd_lane_1', [$unsure + ['semantic_review' => ['basis' => 'Tên riêng, chưa có trang nào nói rõ.']]])['counts']['parked']);
+        $row('fnd_lane_2');
+        $db->table('seo_site_foundations')->where('site_id', self::SITE)->update(['run_ref' => 'fnd_lane_2']);
+        $counts = $svc->propose(self::SITE, 'fnd_lane_2', [$unsure])['counts'];
+        $this->assertSame([0, 1], [$counts['agent_review'], $counts['parked']]);
+        $this->assertSame(0, $svc->autoAllow(self::SITE, 'fnd_lane_2', false)['total']);
+    }
+
     public function test_regenerated_tags_inherit_merges(): void
     {
         config(['semantic.enabled' => false]);

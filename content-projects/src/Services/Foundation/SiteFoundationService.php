@@ -568,7 +568,9 @@ final class SiteFoundationService
         $priorDecisions = $this->priorOwnerDecisions($siteId, $runRef, $itemKids);
         $semanticRows = $this->semanticRows($siteId, $itemKids, $focusForCaseStudy, $semanticErrorFlags);
         $checker = null;
-        $semanticCounts = ['agent' => 0, 'corrected' => 0];
+        $semanticCounts = ['agent' => 0, 'corrected' => 0, 'parked' => 0];
+        $priorParked = $this->priorParked($siteId, $runRef, $itemKids);
+        $topicsKey = null;
         $inherited = 0;
         if ($autoRetrieve) {
             $need = [];
@@ -758,17 +760,23 @@ final class SiteFoundationService
             $semanticAgreedQuarantine = $decision === 'quarantine' && ! $hasDoubt && $semanticFlagsForKw !== [];
             $rowHistory = (json_decode((string) $row->result, true) ?: [])['decision_history'] ?? [];
             $check = null;
-            if ($hasNormalProposal && ! $hasDoubt) {
+            $agentDoubt = $hasDoubt && in_array($proposal['doubt']['reason'], FoundationAutoAllowPolicy::AGENT_DOUBTS, true);
+            if (($hasNormalProposal && ! $hasDoubt) || $agentDoubt) {
                 $checker ??= app(FoundationSemanticEvidence::class)->forRun($siteId, $runRef);
                 $check = $checker->check($semanticRows[$kid]['phrase'] ?? '', $decision, $proposal, $semanticRows[$kid] ?? []);
             }
-            $outcome = $hasNormalProposal ? FoundationAutoAllowPolicy::outcome($decision, $proposal, [
+            ['outcome' => $outcome, 'code' => $why] = $hasNormalProposal || $agentDoubt ? FoundationAutoAllowPolicy::outcome($decision, $proposal, [
                 'semantic_flags' => $semanticFlagsForKw,
                 'live_target' => $semanticRows[$kid]['live_target'] ?? false,
                 'locked_topic' => isset($lockedTopics[$kid]),
                 'reopened' => self::wasReopened($rowHistory),
                 'semantic' => $check,
-            ])['outcome'] : null;
+            ]) : ['outcome' => null, 'code' => null];
+            // The same question about the same Keyword, page and Topics was parked before: asking again brings nothing new.
+            if ($outcome === 'agent' && ($known = $priorParked[$kid] ?? null) !== null && $known['question'] === self::question($row->phrase_hash, $proposal, $semanticRows[$kid] ?? [], $check, $topicsKey ??= $this->topicsKey($siteId))) {
+                [$outcome, $why] = ['parked', $known['code']];
+                $proposal['semantic_review'] = $known['review'];
+            }
             $autoApprove = $outcome === 'auto';
             $inheritedState = $hasNormalProposal && ! $hasDoubt && ! self::wasReopened($rowHistory) ? FoundationAutoAllowPolicy::inheritedState($decision, $proposal, $prior) : null;
             $decidedAt = null;
@@ -791,14 +799,25 @@ final class SiteFoundationService
                 [$decision, $proposal, $state] = self::applyCorrection($decision, $proposal, $check);
                 $decidedAt = $state === 'approved' ? now() : null;
                 $semanticCounts['corrected']++;
+            } elseif ($outcome === 'parked') {
+                // What the Agent was asked is on the row it answers; for a repeated question it is this proposal itself.
+                [$decision, $proposal] = self::park($decision, $proposal, (string) $why, $review !== null ? ($oldProposal['question'] ?? null) : $known['question']);
+                $state = 'evaluated';
+                $semanticCounts['parked']++;
             } elseif ($hasNormalProposal || $isLegacyNewTopicOnly) {
                 $semanticCounts['agent'] += $outcome === 'agent' ? 1 : 0;
-                $state = 'proposed';
+                $state = $agentDoubt ? 'evaluated' : 'proposed';
+            } elseif ($agentDoubt) {
+                $semanticCounts['agent'] += $outcome === 'agent' ? 1 : 0;
+                $state = 'evaluated';
             } else {
                 $state = 'evaluated';
             }
             if ($check !== null) {
-                $proposal['semantic_check'] = self::semanticRecord($check, (string) $outcome, $outcome === 'agent' && $check['verdict'] !== 'agent' ? 'low_confidence' : null);
+                $proposal['semantic_check'] = self::semanticRecord($check, (string) $outcome, $outcome === 'agent' && ($agentDoubt || $check['verdict'] !== 'agent') ? $why : null);
+                if ($outcome === 'agent') {
+                    $proposal['question'] = self::question($row->phrase_hash, $proposal, $semanticRows[$kid] ?? [], $check, $topicsKey ??= $this->topicsKey($siteId));
+                }
             }
             $db->table('seo_foundation_ledger')->where('id', $row->id)->update([
                 'state' => $state, 'decision' => $decision,
@@ -809,14 +828,14 @@ final class SiteFoundationService
                 'ref' => $ref,
                 'state' => $state,
                 'decision_source' => $inheritedState !== null ? 'inherited' : ($autoApprove ? 'auto' : null),
-                'semantic' => $inheritedState === null && in_array($outcome, ['agent', 'corrected'], true) ? $outcome : null,
+                'semantic' => $inheritedState === null && in_array($outcome, ['agent', 'corrected', 'parked'], true) ? $outcome : null,
                 'note' => $blocked,
             ]);
         }
         $db->table('seo_site_foundations')->where('site_id', $siteId)->where('state', 'surveying')
             ->update(['state' => $this->coverage($siteId, $runRef)['pending'] === 0 ? 'review' : 'surveying', 'updated_at' => now()]);
 
-        return ['run_ref' => $runRef, 'results' => $results, 'counts' => array_count_values(array_column($results, 'state')) + ['topic_from_tags' => $topicFromTags, 'catalog_topic_rejected' => $catalogTopicRejected, 'auto_approved' => $autoApproved, 'agent_review' => $semanticCounts['agent'], 'corrected' => $semanticCounts['corrected'], 'inherited' => $inherited, 'case_study_auto_approved' => $caseStudyAutoApproved], 'coverage' => $this->coverage($siteId, $runRef)];
+        return ['run_ref' => $runRef, 'results' => $results, 'counts' => array_count_values(array_column($results, 'state')) + ['topic_from_tags' => $topicFromTags, 'catalog_topic_rejected' => $catalogTopicRejected, 'auto_approved' => $autoApproved, 'agent_review' => $semanticCounts['agent'], 'corrected' => $semanticCounts['corrected'], 'parked' => $semanticCounts['parked'], 'inherited' => $inherited, 'case_study_auto_approved' => $caseStudyAutoApproved], 'coverage' => $this->coverage($siteId, $runRef)];
     }
 
     /**
@@ -869,7 +888,7 @@ final class SiteFoundationService
      */
     private static function semanticRecord(array $check, string $outcome, ?string $code = null): array
     {
-        return array_filter(['version' => $check['version'], 'verdict' => $outcome === 'agent' ? 'agent' : $check['verdict'], 'codes' => array_values(array_unique([...$check['codes'], ...($code !== null ? [$code] : [])])),
+        return array_filter(['version' => $check['version'], 'verdict' => in_array($outcome, ['agent', 'owner', 'parked'], true) ? $outcome : $check['verdict'], 'codes' => array_values(array_unique([...$check['codes'], ...($code !== null ? [$code] : [])])),
             'analysis_text' => $check['repairs'] !== [] ? $check['text'] : null, 'repairs' => $check['repairs'] ?: null, 'evidence' => $check['evidence']], static fn ($v): bool => $v !== null);
     }
 
@@ -890,6 +909,62 @@ final class SiteFoundationService
         $p += array_filter(['topic_ref' => $c['topic_ref'] ?? null, 'canonical_ref' => $c['canonical_ref'] ?? null], static fn ($v): bool => $v !== null);
 
         return [$c['decision'], $p, isset($p['topic_ref']) ? 'approved' : 'evaluated'];
+    }
+
+    /**
+     * Nothing changes for the Keyword: the Topic it has stays, no Tag or Skill Mapping is written from this reading, and
+     * it is not offered again in this run. What was proposed stays readable.
+     *
+     * @param  array<string, mixed>  $p
+     * @return array{0: string, 1: array<string, mixed>} decision, proposal
+     */
+    private static function park(string $decision, array $p, string $code, ?string $question): array
+    {
+        $p['parked'] = array_filter(['code' => $code, 'basis' => $p['semantic_review']['basis'] ?? null, 'question' => $question, 'at' => now()->toIso8601String(),
+            'proposed' => array_filter(['decision' => $decision, 'topic_ref' => $p['topic_ref'] ?? null, 'confidence' => $p['confidence'] ?? null], static fn ($v): bool => $v !== null)], static fn ($v): bool => $v !== null);
+        $p['decision'] = 'keep';
+        $p['reason'] = mb_substr('Tạm chưa sử dụng: '.FoundationAutoAllowPolicy::PARKED[$code].(isset($p['semantic_review']['basis']) ? ' '.$p['semantic_review']['basis'] : ''), 0, 600);
+        unset($p['topic_ref'], $p['topic_from'], $p['topic_source'], $p['topic_tag_ids'], $p['range_tag_ids'], $p['semantic_tags'], $p['doubt'], $p['question']);
+
+        return ['keep', $p];
+    }
+
+    /** Identity of a question to the Agent: another phrase, page, Topic list or finding makes it a new one. */
+    private static function question(string $phraseHash, array $p, array $fact, array $check, string $topicsKey): string
+    {
+        return substr(hash('sha256', json_encode([$phraseHash, $fact['title'] ?? null, $fact['url'] ?? null, $fact['topic_id'] ?? null, $topicsKey, $check['version']])), 0, 24);
+    }
+
+    private function topicsKey(int $siteId): string
+    {
+        return hash('sha256', json_encode(DB::connection(self::C)->table('seo_topics')->where('site_id', $siteId)->orderBy('id')->pluck('name', 'id')->all()));
+    }
+
+    /**
+     * Keywords parked by the latest earlier run that decided them.
+     *
+     * @param  list<int>  $ids
+     * @return array<int, array{question: string, code: string, review: array<string, mixed>}>
+     */
+    private function priorParked(int $siteId, string $runRef, array $ids): array
+    {
+        $out = $seen = [];
+        foreach (array_chunk($ids, 500) as $chunk) {
+            foreach (DB::connection(self::C)->table('seo_foundation_ledger')->where('site_id', $siteId)->where('run_ref', '!=', $runRef)->whereIn('keyword_id', $chunk)
+                ->whereIn('state', ['evaluated', 'approved', 'rejected', 'applied'])->orderByDesc('id')->get(['keyword_id', 'state', 'proposal']) as $r) {
+                $kid = (int) $r->keyword_id;
+                if (isset($seen[$kid])) {
+                    continue;
+                }
+                $seen[$kid] = true;
+                $p = json_decode((string) $r->proposal, true) ?: [];
+                if (FoundationReviewModel::isParked((string) $r->state, $p) && is_string($p['parked']['question'] ?? null) && is_array($p['semantic_review'] ?? null)) {
+                    $out[$kid] = ['question' => $p['parked']['question'], 'code' => (string) $p['parked']['code'], 'review' => $p['semantic_review']];
+                }
+            }
+        }
+
+        return $out;
     }
 
     /** @param  list<array<string, mixed>>  $history  the last entry is a reopen (nothing was decided since) */
@@ -979,9 +1054,10 @@ final class SiteFoundationService
             $locked = $this->lockedTopicKeywords($siteId, $ids);
             $prior = $this->priorOwnerDecisions($siteId, $runRef, $ids);
             $facts = $this->semanticRows($siteId, $ids, $focus, $flags);
+            $topicsKey = null;
             $checker = $ids === [] ? null : app(FoundationSemanticEvidence::class)->forRun($siteId, $runRef);
             $out = ['total' => $rows->count(), 'auto_allowed' => 0, 'corrected' => 0, 'inherited_approved' => 0, 'inherited_rejected' => 0, 'agent_review' => 0, 'exceptions' => 0,
-                'by_reason' => [], 'agent_by_reason' => [], 'exception_items' => [], 'agent_items' => [], 'corrected_items' => []];
+                'by_reason' => [], 'agent_by_reason' => [], 'parked' => 0, 'parked_by_reason' => [], 'exception_items' => [], 'agent_items' => [], 'corrected_items' => []];
             // Topic assignments first: a damaged copy of a sound Keyword then follows the Topic that Keyword gets.
             $rows = $rows->sortBy(static fn (array $x): int => $x['row']->decision === 'quarantine' ? 1 : 0)->values();
             $now = now();
@@ -1004,16 +1080,34 @@ final class SiteFoundationService
                     $out['exceptions']++;
                     $out['by_reason'][$why] = ($out['by_reason'][$why] ?? 0) + 1;
                     $out['exception_items'][] = ['ledger_id' => (int) $r->id, 'ref' => 'keyword:'.$kid, 'reason' => $why];
+                    if ($apply && FoundationReviewModel::isAwaitingAgent((string) $r->state, $p)) { // became a conflict while it waited
+                        $db->table('seo_foundation_ledger')->where('id', $r->id)->update(['proposal' => json_encode(['semantic_check' => self::semanticRecord($check, 'owner')] + $p, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES), 'updated_at' => $now]);
+                    }
 
                     continue;
                 }
-                $record = self::semanticRecord($check, $outcome, $check['verdict'] !== 'agent' ? $why : null);
+                $record = self::semanticRecord($check, $outcome, $outcome === 'agent' && ($check['verdict'] !== 'agent' || $why === 'unclear_meaning') ? $why : null);
+                if ($state === null && $outcome === 'parked') {
+                    // Reviewed under an earlier policy and left to the Owner only because the Agent was not sure.
+                    $out['parked']++;
+                    $out['parked_by_reason'][$why] = ($out['parked_by_reason'][$why] ?? 0) + 1;
+                    if ($apply) {
+                        $p['semantic_check'] = $record;
+                        $result['decision_history'] = [...$history, ['action' => 'park', 'from_state' => (string) $r->state, 'to_state' => 'evaluated', 'decision_source' => 'auto', 'policy' => FoundationAutoAllowPolicy::VERSION, 'requested_by' => $actorId, 'at' => $now->toIso8601String()]];
+                        [$decision, $p] = self::park($decision, $p, (string) $why, $p['question'] ?? null);
+                        $db->table('seo_foundation_ledger')->where('id', $r->id)->update(['state' => 'evaluated', 'decision' => $decision, 'updated_at' => $now,
+                            'proposal' => json_encode($p, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES), 'result' => json_encode($result, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES)]);
+                    }
+
+                    continue;
+                }
                 if ($state === null && $outcome === 'agent') {
                     $out['agent_review']++;
                     $out['agent_by_reason'][$why] = ($out['agent_by_reason'][$why] ?? 0) + 1;
-                    $out['agent_items'][] = $this->agentPacket($r, $p, $decision, $fact, $check, $record);
+                    $out['agent_items'][] = $this->agentPacket($r, $p, $decision, $fact, $check, $record) + array_filter(['topic_locked' => isset($locked[$kid]) ? true : null, 'owner_history' => self::ownerHistory($old)], static fn ($v): bool => $v !== null);
                     if ($apply && ($p['semantic_check'] ?? null) !== $record) {
-                        $db->table('seo_foundation_ledger')->where('id', $r->id)->update(['proposal' => json_encode(['semantic_check' => $record] + $p, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES), 'updated_at' => $now]);
+                        $question = self::question((string) $r->phrase_hash, $p, $fact, $check, $topicsKey ??= $this->topicsKey($siteId));
+                        $db->table('seo_foundation_ledger')->where('id', $r->id)->update(['proposal' => json_encode(['semantic_check' => $record, 'question' => $question] + $p, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES), 'updated_at' => $now]);
                     }
 
                     continue;
@@ -1055,7 +1149,7 @@ final class SiteFoundationService
             $out['topics'] = $db->table('seo_topics')->where('site_id', $siteId)->orderBy('id')->get(['id', 'name'])
                 ->map(static fn (object $t): array => ['ref' => 'topic:'.(int) $t->id, 'name' => (string) $t->name])->all();
         }
-        $labels = array_intersect_key(FoundationAutoAllowPolicy::EXCEPTIONS, $out['by_reason']) + array_intersect_key(FoundationSemanticCheck::LABELS, $out['agent_by_reason']);
+        $labels = array_intersect_key(FoundationAutoAllowPolicy::EXCEPTIONS, $out['by_reason']) + array_intersect_key(FoundationSemanticCheck::LABELS, $out['agent_by_reason']) + array_intersect_key(FoundationAutoAllowPolicy::PARKED, $out['parked_by_reason']);
 
         return ['run_ref' => $runRef, 'policy' => FoundationAutoAllowPolicy::VERSION, 'applied' => $apply] + $out + ['reason_labels' => $labels];
     }
@@ -1089,6 +1183,13 @@ final class SiteFoundationService
             'candidate_topic_refs' => array_map(static fn (int $id): string => 'topic:'.$id, $check['candidates']),
             'skill_node_id' => $p['skill_mapping']['skill_node_id'] ?? null,
         ], static fn ($v): bool => $v !== null);
+    }
+
+    /** What the Owner decided about this Keyword before, in one line for the Agent. */
+    private static function ownerHistory(?array $prior): ?array
+    {
+        return $prior === null ? null : array_filter(['state' => $prior['state'], 'decision' => $prior['decision'], 'topic_ref' => $prior['proposal']['topic_ref'] ?? null,
+            'reason' => $prior['proposal']['reason'] ?? null], static fn ($v): bool => $v !== null);
     }
 
     private function normalizeProposalConfidence(mixed $raw): ?float

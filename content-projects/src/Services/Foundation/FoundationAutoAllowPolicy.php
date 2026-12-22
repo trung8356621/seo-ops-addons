@@ -9,22 +9,32 @@ namespace Omnichannel\Addons\ContentProjects\Services\Foundation;
  * (SiteFoundationService::propose) and when proposals stored before the rule existed are evaluated (autoAllow).
  *
  * Ordinary proposals are allowed by the system once the semantic check supports them. What the evidence does not
- * settle goes back to the Agent, not to the Owner. Only special cases and real conflicts go to the Owner. Pure: the
- * caller reads the facts, this class never touches the database.
+ * settle goes back to the Agent once; what the Agent cannot settle either is parked (kept as it is, not used, with the
+ * reason), not handed to the Owner. Only special cases and real conflicts go to the Owner. Pure: the caller reads the
+ * facts, this class never touches the database.
  */
 final class FoundationAutoAllowPolicy
 {
-    public const VERSION = 'kf.auto_allow.v3';
+    public const VERSION = 'kf.auto_allow.v4';
 
     public const MIN_CONFIDENCE = 0.5;
 
+    /** Doubts that only say "I could not tell": the Agent compares again with the data at hand before anything else. */
+    public const AGENT_DOUBTS = ['unclear_meaning', 'semantic_unresolved'];
+
+    /** Why a Keyword is parked: no change, not used for growth, nobody has to act. */
+    public const PARKED = [
+        'semantic_unresolved' => 'Agent đã đối chiếu dữ liệu hiện có nhưng chưa xác định được nghĩa.',
+        'low_confidence' => 'Agent đã xem lại nhưng vẫn báo độ tin cậy dưới 50%, hoặc Cách ly mà không báo độ tin cậy.',
+        'not_supported' => 'Agent đã xem lại nhưng lựa chọn vẫn trái với Keyword hoặc trang.',
+    ];
+
     /** Why a proposal needs the Owner. */
     public const EXCEPTIONS = [
-        'doubt' => 'Nghi vấn: Agent không xác định được nghĩa hoặc phạm vi của Keyword.',
+        'doubt' => 'Nghi vấn: Keyword hợp với nhiều nhóm hoặc phạm vi kinh doanh khác nhau.',
         'reopened' => 'Owner đã mở lại để tự xem.',
         'live_seo_target' => 'Xung đột: đề xuất Cách ly Keyword đang là SEO target của một bài.',
         'locked_topic' => 'Xung đột: Keyword đang khóa hoặc gắn tay ở Topic khác (Apply từ chối chuyển khi còn khóa).',
-        'low_confidence' => 'Agent đã xem lại nhưng vẫn báo độ tin cậy dưới 50%, hoặc Cách ly mà không báo độ tin cậy.',
         'page_topic_conflict' => 'Xung đột: trang đang SEO thuộc Topic khác, Agent đã xem lại và vẫn đề nghị chuyển.',
         'legacy_new_topic' => 'Đề xuất Topic mới của phiên bản cũ.',
     ];
@@ -32,13 +42,20 @@ final class FoundationAutoAllowPolicy
     /**
      * @param  array<string, mixed>  $p  stored proposal
      * @param  array{semantic_flags?: list<string>, live_target?: bool, locked_topic?: bool, reopened?: bool, semantic?: ?array<string, mixed>}  $facts
-     * @return array{outcome: string, code: ?string}  auto | corrected | agent | owner
+     * @return array{outcome: string, code: ?string}  auto | corrected | agent | parked | owner
      */
     public static function outcome(string $decision, array $p, array $facts = []): array
     {
         $code = self::exception($decision, $p, $facts);
         $check = $facts['semantic'] ?? null;
         $reviewed = is_array($p['semantic_review'] ?? null);
+        if ($code === 'doubt' && in_array($p['doubt']['reason'] ?? null, self::AGENT_DOUBTS, true)) {
+            if (($facts['reopened'] ?? false) === true) {
+                return ['outcome' => 'owner', 'code' => 'reopened'];
+            }
+
+            return $reviewed ? ['outcome' => 'parked', 'code' => 'semantic_unresolved'] : ['outcome' => 'agent', 'code' => 'unclear_meaning'];
+        }
         // A conflict stays the Owner's, except when the Quarantine only rests on a damaged text: that is not a conflict yet.
         if ($code !== null && $code !== 'low_confidence' && ! ($code === 'live_seo_target' && ! $reviewed && ($check['codes'] ?? []) === ['text_error_not_junk'])) {
             return ['outcome' => 'owner', 'code' => $code];
@@ -47,7 +64,12 @@ final class FoundationAutoAllowPolicy
             return ['outcome' => 'owner', 'code' => 'page_topic_conflict'];
         }
         if ($reviewed) {
-            return $code === null ? ['outcome' => 'auto', 'code' => null] : ['outcome' => 'owner', 'code' => $code];
+            if ($code !== null) {
+                return ['outcome' => 'parked', 'code' => $code];
+            }
+
+            return array_intersect($check['codes'] ?? [], FoundationSemanticCheck::NOT_ANSWERED_BY_REVIEW) !== []
+                ? ['outcome' => 'parked', 'code' => 'not_supported'] : ['outcome' => 'auto', 'code' => null];
         }
         if (($check['verdict'] ?? null) === 'corrected') {
             return ['outcome' => 'corrected', 'code' => null];

@@ -120,8 +120,19 @@ final class FoundationReviewModel
     /** The semantic check sent this proposal back to the Agent: open, but nothing for the Owner to decide yet. */
     public static function isAwaitingAgent(string $state, array $p): bool
     {
-        return $state === 'proposed' && ($p['semantic_check']['verdict'] ?? null) === 'agent' && ! is_array($p['semantic_review'] ?? null)
-            && ! (is_array($p['doubt'] ?? null) && ! is_array($p['doubt']['resolution'] ?? null));
+        if (($p['semantic_check']['verdict'] ?? null) !== 'agent' || is_array($p['semantic_review'] ?? null)) {
+            return false;
+        }
+        $doubt = is_array($p['doubt'] ?? null) && ! is_array($p['doubt']['resolution'] ?? null) ? (string) ($p['doubt']['reason'] ?? '') : null;
+
+        return $doubt === null ? $state === 'proposed'
+            : in_array($state, ['evaluated', 'proposed'], true) && in_array($doubt, FoundationAutoAllowPolicy::AGENT_DOUBTS, true);
+    }
+
+    /** Read twice and still not settled: kept as it is, not used, nobody has to act. */
+    public static function isParked(string $state, array $p): bool
+    {
+        return $state === 'evaluated' && is_array($p['parked'] ?? null);
     }
 
     /** An open proposal the Owner is asked about. */
@@ -139,7 +150,7 @@ final class FoundationReviewModel
      * Effective Skill mapping of a row: the Agent output, or the Manager's resolution of a Nghi vấn.
      *
      * @param  array<string, mixed>  $p
-     * @return array{node: ?string, catalog_topic: ?string, tags: list<int>, classification: string, doubt_open: bool, quarantine: bool}
+     * @return array{node: ?string, catalog_topic: ?string, tags: list<int>, classification: string, doubt_open: bool, parked: bool, quarantine: bool}
      */
     public static function effective(array $p, ?string $decision): array
     {
@@ -166,6 +177,7 @@ final class FoundationReviewModel
             'tags' => $tags,
             'classification' => $classification,
             'doubt_open' => $doubt !== null && $res === null,
+            'parked' => is_array($p['parked'] ?? null),
             'quarantine' => $decision === 'quarantine',
         ];
     }
@@ -224,7 +236,9 @@ final class FoundationReviewModel
      * Independent Manager Review queues (no double-counting across statuses or decision types):
      * topic, quarantine, doubt, and case_study (auto-approved, removable by Owner).
      *
-     * @return array<string, array{total: int, auto_approved: int, inherited: int, pending_owner: int, pending_agent: int, owner_approved: int, rejected: int, applied: int, failed: int, stale: int}>
+     * `parked` counts what the Agent read twice and could not settle: no queue, nobody has to act.
+     *
+     * @return array<string, array<string, int>>
      */
     public function queues(int $siteId, string $runRef): array
     {
@@ -245,6 +259,7 @@ final class FoundationReviewModel
             'quarantine' => $blank(),
             'doubt' => $blank(),
             'case_study' => $blank(),
+            'parked' => ['total' => 0],
         ];
 
         foreach ($this->rows($siteId, $runRef) as $r) {
@@ -252,8 +267,10 @@ final class FoundationReviewModel
             $p = $r['p'];
             $res = $r['res'];
 
-            // 1. Primary decision queue (mutually exclusive: doubt > quarantine > topic).
-            if (is_array($p['doubt'] ?? null)) {
+            // 1. Primary decision queue (mutually exclusive: parked > doubt > quarantine > topic).
+            if (self::isParked($state, $p)) {
+                $queues['parked']['total']++;
+            } elseif (is_array($p['doubt'] ?? null)) {
                 $queues['doubt']['total']++;
                 if ($state === 'failed') {
                     $queues['doubt']['failed']++;
@@ -263,6 +280,8 @@ final class FoundationReviewModel
                     $queues['doubt']['applied']++;
                 } elseif (is_array($p['doubt']['resolution'] ?? null)) {
                     $queues['doubt']['owner_approved']++;
+                } elseif (self::isAwaitingAgent($state, $p)) {
+                    $queues['doubt']['pending_agent']++;
                 } else {
                     $queues['doubt']['pending_owner']++;
                 }
