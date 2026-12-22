@@ -1525,6 +1525,16 @@ final class IndustryContextNativeService
         return $payload;
     }
 
+    /** Active Industry Match of the website's Industry, without composing the whole Industry Context. */
+    public function activeMatchForSite(int $siteId): ?array
+    {
+        $key = $this->bindingKey($siteId);
+        $ownerId = $key === '' ? 0 : $this->accountOwnerIdForSite($siteId);
+        $context = $ownerId > 0 ? $this->manager->active($key, IndustryContextProfile::TYPE_MATCH, $ownerId)?->context_json : null;
+
+        return is_array($context) ? $context : null;
+    }
+
     /** @return list<int> */
     private function clusterSiteIds(string $key, int $ownerId, ?int $fallbackSiteId = null): array
     {

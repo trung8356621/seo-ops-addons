@@ -62,6 +62,10 @@ final class FoundationAutoAllowDatabaseLaneTest extends TestCase
         $row = static fn (string $run, int $kid, string $state, array $p, string $decision = 'keep'): bool => $db->table('seo_foundation_ledger')->insert([
             'run_ref' => $run, 'site_id' => self::SITE, 'keyword_id' => $kid, 'phrase_hash' => hash('sha256', 'k'.$kid), 'state' => $state, 'decision' => $decision,
             'proposal' => json_encode($p + ['decision' => $decision]), 'created_at' => now(), 'updated_at' => now()]);
+        $db->table('seo_topics')->insert(['id' => 990001, 'site_id' => self::SITE, 'name' => 'Balo quà tặng', 'created_at' => now(), 'updated_at' => now()]);
+        foreach ([990001 => 'balo quà tặng cũ', 990002 => 'may baloquà tặng doanh nghiệp', 990003 => 'balo quà tặng học sinh', 990004 => 'bảng màu xyz', 990005 => 'dây kéo kim loại'] as $kid => $phrase) {
+            $db->table('keywords')->insert(['id' => $kid, 'phrase' => $phrase, 'created_at' => now(), 'updated_at' => now()]);
+        }
         $topic = ['topic_ref' => 'topic:990001', 'confidence' => 0.9];
         $row('fnd_lane_1', 990001, 'rejected', $topic + ['decision_source' => 'owner']);
         $row('fnd_lane_1', 990002, 'approved', $topic + ['decision_source' => 'auto']);
@@ -69,17 +73,19 @@ final class FoundationAutoAllowDatabaseLaneTest extends TestCase
             $row('fnd_lane_2', $kid, 'proposed', $topic);
         }
         $row('fnd_lane_2', 990004, 'proposed', ['confidence' => 0.2], 'quarantine');
+        $row('fnd_lane_2', 990005, 'proposed', $topic);
         $db->table('seo_topic_keywords')->insert(['site_id' => self::SITE, 'topic_id' => 990002, 'keyword_id' => 990003, 'source' => 'recluster', 'is_locked' => true, 'created_at' => now(), 'updated_at' => now()]);
 
         $svc = app(SiteFoundationService::class);
-        $counts = ['total' => 4, 'auto_allowed' => 1, 'inherited_approved' => 0, 'inherited_rejected' => 1, 'exceptions' => 2];
+        $counts = ['total' => 5, 'auto_allowed' => 1, 'corrected' => 0, 'inherited_approved' => 0, 'inherited_rejected' => 1, 'agent_review' => 2, 'exceptions' => 1];
         $preview = $svc->autoAllow(self::SITE, 'fnd_lane_2', false);
         $this->assertSame($counts, array_intersect_key($preview, $counts));
-        $this->assertEqualsCanonicalizing(['locked_topic' => 1, 'low_confidence' => 1], $preview['by_reason']);
-        $this->assertSame(4, $db->table('seo_foundation_ledger')->where('run_ref', 'fnd_lane_2')->where('state', 'proposed')->count());
+        $this->assertEqualsCanonicalizing(['locked_topic' => 1], $preview['by_reason']);
+        $this->assertSame(2, array_sum($preview['agent_by_reason']), 'a wrong Topic and a doubtful quarantine go back to the Agent');
+        $this->assertSame(5, $db->table('seo_foundation_ledger')->where('run_ref', 'fnd_lane_2')->where('state', 'proposed')->count());
 
         $this->assertSame($counts, array_intersect_key($svc->autoAllow(self::SITE, 'fnd_lane_2', true, 1), $counts));
-        $this->assertSame([990001 => 'rejected', 990002 => 'approved', 990003 => 'proposed', 990004 => 'proposed'],
+        $this->assertSame([990001 => 'rejected', 990002 => 'approved', 990003 => 'proposed', 990004 => 'proposed', 990005 => 'proposed'],
             $db->table('seo_foundation_ledger')->where('run_ref', 'fnd_lane_2')->orderBy('keyword_id')->pluck('state', 'keyword_id')->all());
         $this->assertSame(['rejected', 'approved'], $db->table('seo_foundation_ledger')->where('run_ref', 'fnd_lane_1')->orderBy('keyword_id')->pluck('state')->all());
     }

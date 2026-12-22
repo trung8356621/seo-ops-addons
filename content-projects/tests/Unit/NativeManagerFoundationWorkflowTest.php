@@ -2628,13 +2628,22 @@ final class NativeManagerFoundationWorkflowTest extends TestCase
             if ($ref === null) {
                 return null;
             }
-            $topicMap[$ref] ??= $this->topic('Website Topic '.substr($ref, 6), []);
+            $topicMap[$ref] ??= $this->topic('Balo chủ đề '.substr($ref, 6), []);
 
             return 'topic:'.$topicMap[$ref];
         };
         $back = [];
+        // The fixture has no texts. A Keyword gets the name of the Topic the Agent proposed (itself or through one Tag), so
+        // that the semantic check has the same evidence a real supported proposal has.
+        $tagTopics = array_column($fx['tags'], 'website_topics', 'id');
+        $named = [];
+        foreach ($fx['items'] as $it) {
+            $via = array_values(array_unique(array_merge([], ...array_map(static fn ($id): array => $tagTopics[$id] ?? [], (array) ($it['tag_ids'] ?? $it['range_tag_ids'] ?? [])))));
+            $ref = $it['topic_ref'] ?? (count($via) === 1 ? $via[0] : null);
+            $named[$it['ref']] = $ref !== null && ($it['decision'] ?? 'keep') === 'keep' ? 'balo chủ đề '.substr($ref, 6).' ' : '';
+        }
         foreach ($fx['inventory'] as $row) {
-            $kid = $this->keyword('kw '.substr($row['ref'], 8));
+            $kid = $this->keyword(($named[$row['ref']] ?? '').'kw '.substr($row['ref'], 8));
             $back['keyword:'.$kid] = $row['ref'];
             if (($t = $topicOf($row['topic_ref'])) !== null) {
                 $db->table('seo_topic_keywords')->insert(['site_id' => self::SITE, 'topic_id' => (int) substr($t, 6), 'keyword_id' => $kid, 'source' => 'manual', 'is_locked' => false, 'created_at' => now(), 'updated_at' => now()]);
@@ -3403,8 +3412,9 @@ final class NativeManagerFoundationWorkflowTest extends TestCase
         $v1 = $this->api($key)->postJson($this->url('foundation', 'verify'), ['site_id' => self::SITE, 'run_ref' => $run])->assertOk()->json();
         self::assertFalse($v1['ok']);
         self::assertTrue($v1['checks']['survey_complete']);
-        self::assertFalse($v1['checks']['decisions_made']);
-        $this->api($key)->getJson($this->url('foundation', 'status', ['site_id' => self::SITE]))->assertJsonPath('unlocked', false)->assertJsonPath('state', 'review');
+        self::assertTrue($v1['checks']['decisions_made'], 'a Quarantine without certainty on an industry Keyword is Agent work, not Owner work');
+        self::assertFalse($v1['checks']['agent_review_complete'], 'unfinished Agent work still blocks completion');
+        $this->api($key)->getJson($this->url('foundation', 'status', ['site_id' => self::SITE]))->assertJsonPath('unlocked', false)->assertJsonPath('state', 'review')->assertJsonPath('owner_pending', 0)->assertJsonPath('agent_pending', 1);
 
         $a1 = $this->api($key)->postJson($this->url('foundation', 'apply'), ['site_id' => self::SITE, 'run_ref' => $run])->assertOk()->json();
         self::assertFalse($a1['verification']['ok']);
@@ -3512,13 +3522,13 @@ final class NativeManagerFoundationWorkflowTest extends TestCase
     {
         $topicId = $this->topic('Balo Doanh Nghiệp', []);
         $k85 = $this->keyword('balo 85');
-        $k70 = $this->keyword('balo 70');
+        $k70 = $this->keyword('thời tiết 70');
         $k50 = $this->keyword('balo 50');
         $k49 = $this->keyword('balo 49');
-        $k0 = $this->keyword('balo 0');
+        $k0 = $this->keyword('thời tiết 0');
         $kNull = $this->keyword('balo null');
         $kLabel = $this->keyword('balo high label');
-        $kInvalid = $this->keyword('balo invalid conf');
+        $kInvalid = $this->keyword('thời tiết invalid conf');
 
         $key = $this->desktopKey($this->manager);
         $this->confirmOrientations($key);
@@ -3557,11 +3567,21 @@ final class NativeManagerFoundationWorkflowTest extends TestCase
         }
         self::assertNull(json_decode((string) $rows[$kLabel]->proposal, true)['confidence'] ?? null, 'string label high must not be converted to numeric probability');
 
+        // Low certainty goes back to the Agent first: nothing for the Owner yet, and completion still waits for it.
+        $status = $this->api($key)->getJson($this->url('foundation', 'status', ['site_id' => self::SITE]))->assertOk()->json();
+        self::assertSame([0, 3], [$status['owner_pending'], $status['agent_pending']]);
+        $open = $this->api($key)->getJson($this->url('foundation', 'review', ['site_id' => self::SITE, 'run_ref' => $run, 'queue_only' => true]))->assertOk()->json();
+        self::assertSame([0, 1, 2], [$open['total'], $open['queues']['topic']['pending_agent'], $open['queues']['quarantine']['pending_agent']]);
+        $low = array_values(array_filter($items, static fn (array $i): bool => in_array($i['ref'], ['keyword:'.$k49, 'keyword:'.$k0, 'keyword:'.$kInvalid], true)));
+        $second = $this->api($key)->postJson($this->url('foundation', 'propose'), ['site_id' => self::SITE, 'run_ref' => $run,
+            'items' => array_map(static fn (array $i): array => $i + ['semantic_review' => ['basis' => 'Đã đối chiếu lại, vẫn chưa chắc chắn.']], $low)])->assertOk()->json();
+        self::assertSame(0, $second['counts']['auto_approved'], 'a second look without certainty is the Owner\'s');
+
         // Review Queue (queue_only=true) shows only the 3 Owner-review items (a Topic assignment without a number is ordinary).
         $queue = $this->api($key)->getJson($this->url('foundation', 'review', ['site_id' => self::SITE, 'run_ref' => $run, 'queue_only' => true]))->assertOk()->json();
         self::assertSame(3, $queue['total']);
-        self::assertSame(['total' => 5, 'auto_approved' => 4, 'inherited' => 0, 'pending_owner' => 1, 'owner_approved' => 0, 'rejected' => 0, 'applied' => 0, 'failed' => 0, 'stale' => 0], $queue['queues']['topic']);
-        self::assertSame(['total' => 3, 'auto_approved' => 1, 'inherited' => 0, 'pending_owner' => 2, 'owner_approved' => 0, 'rejected' => 0, 'applied' => 0, 'failed' => 0, 'stale' => 0], $queue['queues']['quarantine']);
+        self::assertSame(['total' => 5, 'auto_approved' => 4, 'inherited' => 0, 'pending_owner' => 1, 'pending_agent' => 0, 'owner_approved' => 0, 'rejected' => 0, 'applied' => 0, 'failed' => 0, 'stale' => 0], $queue['queues']['topic']);
+        self::assertSame(['total' => 3, 'auto_approved' => 1, 'inherited' => 0, 'pending_owner' => 2, 'pending_agent' => 0, 'owner_approved' => 0, 'rejected' => 0, 'applied' => 0, 'failed' => 0, 'stale' => 0], $queue['queues']['quarantine']);
 
         // Overview aggregate (FlaUI P1-3): status.owner_pending is the queue size, auto-approved never counted, with
         // the foundation gate on and off alike; one paged read of the queue gives the same number.
@@ -3614,7 +3634,7 @@ final class NativeManagerFoundationWorkflowTest extends TestCase
         // None appear in Owner Review Queue, and verify() before apply() is blocked on apply_complete only.
         $queue = $this->api($key)->getJson($this->url('foundation', 'review', ['site_id' => self::SITE, 'run_ref' => $run, 'queue_only' => true]))->assertOk()->json();
         self::assertSame(0, $queue['total']);
-        self::assertSame(['total' => 3, 'auto_approved' => 3, 'inherited' => 0, 'pending_owner' => 0, 'owner_approved' => 0, 'rejected' => 0, 'applied' => 0, 'failed' => 0, 'stale' => 0], $queue['queues']['case_study']);
+        self::assertSame(['total' => 3, 'auto_approved' => 3, 'inherited' => 0, 'pending_owner' => 0, 'pending_agent' => 0, 'owner_approved' => 0, 'rejected' => 0, 'applied' => 0, 'failed' => 0, 'stale' => 0], $queue['queues']['case_study']);
 
         $vBefore = $this->api($key)->postJson($this->url('foundation', 'verify'), ['site_id' => self::SITE, 'run_ref' => $run])->assertOk()->json();
         self::assertFalse($vBefore['ok']);
@@ -3680,7 +3700,8 @@ final class NativeManagerFoundationWorkflowTest extends TestCase
 
     public function test_manager_review_quarantine_with_semantic_quality_error_flag_auto_approves_below_50_confidence(): void
     {
-        $malformedKw = $this->keyword('balo ### lỗi');
+        $malformedKw = $this->keyword('### lỗi');
+        $damagedCommercial = $this->keyword('balo ### lỗi');
         $genericAnchorKw = $this->keyword('xem thêm');
         $infoFlagKw = $this->keyword('balo văn phòng');
         $doubtFlagKw = $this->keyword('túi abc ???');
@@ -3703,6 +3724,7 @@ final class NativeManagerFoundationWorkflowTest extends TestCase
         }
         $db->table('keyword_meta')->insert([
             ['keyword_id' => $genericAnchorKw, 'meta_key' => 'quality_flags', 'meta_value' => json_encode(['GENERIC_ANCHOR'])],
+            ['keyword_id' => $damagedCommercial, 'meta_key' => 'quality_flags', 'meta_value' => json_encode(['MALFORMED_TEXT'])],
             ['keyword_id' => $infoFlagKw, 'meta_key' => 'quality_flags', 'meta_value' => json_encode(['informational_note'])],
             ['keyword_id' => $doubtFlagKw, 'meta_key' => 'quality_flags', 'meta_value' => json_encode(['SENTENCE_LIKE'])],
         ]);
@@ -3717,6 +3739,7 @@ final class NativeManagerFoundationWorkflowTest extends TestCase
             'run_ref' => $run,
             'items' => [
                 ['ref' => 'keyword:'.$malformedKw, 'decision' => 'quarantine', 'confidence' => 0.35, 'reason' => 'Ký tự lỗi'],
+                ['ref' => 'keyword:'.$damagedCommercial, 'decision' => 'quarantine', 'confidence' => 0.95, 'reason' => 'Ký tự lỗi'],
                 ['ref' => 'keyword:'.$genericAnchorKw, 'decision' => 'quarantine', 'confidence' => 0.20, 'reason' => 'Anchor chung'],
                 ['ref' => 'keyword:'.$infoFlagKw, 'decision' => 'quarantine', 'confidence' => 0.30, 'reason' => 'Độ tin cậy thấp'],
                 ['ref' => 'keyword:'.$doubtFlagKw, 'decision' => 'quarantine', 'confidence' => 0.25, 'doubt' => true, 'doubt_reason' => 'unclear_intent'],
@@ -3733,6 +3756,9 @@ final class NativeManagerFoundationWorkflowTest extends TestCase
         self::assertSame('approved', $malformedRow->state);
         self::assertSame('auto', (json_decode((string) $malformedRow->proposal, true) ?: [])['decision_source'] ?? null);
         self::assertStringContainsString('Semantic Engine (MALFORMED_TEXT) và Keyword Audit đồng thuận', (string) ((json_decode((string) $malformedRow->proposal, true) ?: [])['reason'] ?? ''));
+
+        // A damaged text is not a reason to remove a Keyword that names a product of the industry.
+        self::assertTrue(FoundationReviewModel::isAwaitingAgent((string) $this->ledgerRow($run, $damagedCommercial)->state, $this->ledgerRow($run, $damagedCommercial)->p));
 
         self::assertSame('approved', $genericRow->state);
         self::assertSame('auto', (json_decode((string) $genericRow->proposal, true) ?: [])['decision_source'] ?? null);
@@ -3836,11 +3862,11 @@ final class NativeManagerFoundationWorkflowTest extends TestCase
 
     public function test_auto_allow_sends_only_real_conflicts_to_the_owner(): void
     {
-        $topicA = $this->topic('Balo A', []);
-        $topicB = $this->topic('Balo B', []);
+        $topicA = $this->topic('Balo Laptop', []);
+        $topicB = $this->topic('Balo Du Lịch', []);
         $locked = $this->keyword('balo khóa topic');
         DB::connection('omi_seo_ai')->table('seo_topic_keywords')->insert(['site_id' => self::SITE, 'topic_id' => $topicA, 'keyword_id' => $locked, 'source' => 'manual', 'is_locked' => true, 'created_at' => now(), 'updated_at' => now()]);
-        $clustered = $this->keyword('balo tự gom');
+        $clustered = $this->keyword('balo du lịch tự gom');
         DB::connection('omi_seo_ai')->table('seo_topic_keywords')->insert(['site_id' => self::SITE, 'topic_id' => $topicA, 'keyword_id' => $clustered, 'source' => 'recluster', 'is_locked' => false, 'created_at' => now(), 'updated_at' => now()]);
         $target = $this->keyword('balo có bài đích');
         $this->keywordMeta($target, 'site.'.self::SITE.'.main_article_id', (string) $this->article('Bài đích'));
@@ -3862,9 +3888,9 @@ final class NativeManagerFoundationWorkflowTest extends TestCase
 
     public function test_owner_decisions_are_inherited_by_the_next_run_and_only_for_the_same_proposal(): void
     {
-        $topicA = $this->topic('Balo A', []);
-        $topicB = $this->topic('Balo B', []);
-        [$rejected, $moved, $quarantineNo, $doubt, $edited] = array_map(fn (string $p): int => $this->keyword($p), ['balo một', 'balo hai', 'balo ba', 'balo bốn', 'balo năm']);
+        $topicA = $this->topic('Balo Laptop', []);
+        $topicB = $this->topic('Balo Du Lịch', []);
+        [$rejected, $moved, $quarantineNo, $doubt, $edited] = array_map(fn (string $p): int => $this->keyword($p), ['balo laptop một', 'balo laptop du lịch', 'balo ba', 'balo bốn', 'balo laptop năm']);
         $items = fn (int $secondTopic): array => [
             ['ref' => 'keyword:'.$rejected, 'decision' => 'keep', 'topic_ref' => 'topic:'.$topicA, 'confidence' => 0.9],
             ['ref' => 'keyword:'.$moved, 'decision' => 'keep', 'topic_ref' => 'topic:'.$secondTopic, 'confidence' => 0.9],
@@ -3878,7 +3904,7 @@ final class NativeManagerFoundationWorkflowTest extends TestCase
             $this->api($key)->postJson($this->url('foundation', 'decide'), ['site_id' => self::SITE, 'run_ref' => $run, 'category' => $category, 'ledger_id' => (int) $this->ledgerRow($run, $kid)->id, 'approve' => false])->assertOk()->assertJsonPath('changed', 1);
         }
         $this->api($key)->postJson($this->url('foundation', 'doubt-resolve'), ['site_id' => self::SITE, 'run_ref' => $run, 'ledger_ids' => [(int) $this->ledgerRow($run, $doubt)->id], 'action' => 'keep'])->assertOk()->assertJsonPath('changed', 1);
-        DB::connection('omi_seo_ai')->table('keywords')->where('id', $edited)->update(['phrase' => 'balo năm ngăn']);
+        DB::connection('omi_seo_ai')->table('keywords')->where('id', $edited)->update(['phrase' => 'balo laptop năm ngăn']);
         $firstRun = DB::connection('omi_seo_ai')->table('seo_foundation_ledger')->where('run_ref', $run)->orderBy('id')->get()->toArray();
 
         // Run 2 and run 3: the decision survives every new run, not only the next one.
@@ -3903,8 +3929,8 @@ final class NativeManagerFoundationWorkflowTest extends TestCase
 
     public function test_auto_allow_evaluates_the_stored_backlog_only_on_request_and_keeps_history(): void
     {
-        $topicA = $this->topic('Balo A', []);
-        [$plain, $low, $doubt, $reopened, $decided] = array_map(fn (string $p): int => $this->keyword($p), ['balo tồn một', 'balo tồn hai', 'balo tồn ba', 'balo tồn bốn', 'balo tồn năm']);
+        $topicA = $this->topic('Balo Laptop', []);
+        [$plain, $low, $doubt, $reopened, $decided] = array_map(fn (string $p): int => $this->keyword($p), ['balo laptop một', 'balo laptop hai', 'balo laptop ba', 'balo laptop bốn', 'balo laptop năm']);
         [$key, $run] = $this->auditRun();
         $this->api($key)->postJson($this->url('foundation', 'propose'), ['site_id' => self::SITE, 'run_ref' => $run, 'items' => [
             ['ref' => 'keyword:'.$plain, 'decision' => 'keep', 'topic_ref' => 'topic:'.$topicA, 'confidence' => 0.8],
@@ -3926,7 +3952,7 @@ final class NativeManagerFoundationWorkflowTest extends TestCase
         $snapshot = fn (): array => $db->table('seo_foundation_ledger')->where('run_ref', $run)->orderBy('id')->get()->toArray();
         $before = $snapshot();
 
-        $expected = ['total' => 4, 'auto_allowed' => 1, 'inherited_approved' => 0, 'inherited_rejected' => 0, 'exceptions' => 3];
+        $expected = ['total' => 4, 'auto_allowed' => 1, 'inherited_approved' => 0, 'inherited_rejected' => 0, 'agent_review' => 1, 'exceptions' => 2];
         $preview = $this->api($key)->getJson($this->url('foundation', 'auto-allow-preview', ['site_id' => self::SITE, 'run_ref' => $run]))->assertOk()->json();
         self::assertSame($expected, array_intersect_key($preview, $expected));
         self::assertEquals($before, $snapshot(), 'preview writes nothing');
@@ -3934,7 +3960,8 @@ final class NativeManagerFoundationWorkflowTest extends TestCase
 
         $applied = $this->api($key)->postJson($this->url('foundation', 'auto-allow'), ['site_id' => self::SITE, 'run_ref' => $run])->assertOk()->json();
         self::assertSame($expected, array_intersect_key($applied, $expected), 'apply does what the preview said');
-        self::assertEqualsCanonicalizing(['low_confidence' => 1, 'doubt' => 1, 'reopened' => 1], $applied['by_reason']);
+        self::assertEqualsCanonicalizing(['doubt' => 1, 'reopened' => 1], $applied['by_reason']);
+        self::assertSame(['low_confidence' => 1], $applied['agent_by_reason']);
         $row = $this->ledgerRow($run, $plain);
         self::assertSame(['approved', 'auto', null], [(string) $row->state, $row->p['decision_source'], $row->decided_by]);
         self::assertSame(['auto_allow', 'proposed', 'approved'], [$row->r['decision_history'][0]['action'], $row->r['decision_history'][0]['from_state'], $row->r['decision_history'][0]['to_state']]);
@@ -3942,9 +3969,58 @@ final class NativeManagerFoundationWorkflowTest extends TestCase
         self::assertSame(0, $db->table('seo_topic_keywords')->where('site_id', self::SITE)->count(), 'approval is not Apply');
 
         $again = $this->api($key)->postJson($this->url('foundation', 'auto-allow'), ['site_id' => self::SITE, 'run_ref' => $run])->assertOk()->json();
-        self::assertSame([3, 0, 3], [$again['total'], $again['auto_allowed'], $again['exceptions']]);
+        self::assertSame([3, 0, 1, 2], [$again['total'], $again['auto_allowed'], $again['agent_review'], $again['exceptions']]);
         // An automatic approval can still be refused by the Owner.
         $this->api($key)->postJson($this->url('foundation', 'decide'), ['site_id' => self::SITE, 'run_ref' => $run, 'category' => 'topic', 'ledger_id' => (int) $row->id, 'approve' => false])->assertOk()->assertJsonPath('changed', 1);
+    }
+
+    public function test_agent_settles_what_the_semantic_check_sent_back_in_parts_and_only_real_doubt_reaches_the_owner(): void
+    {
+        $laptop = $this->topic('Balo Laptop', []);
+        $travel = $this->topic('Balo Du Lịch', []);
+        $gift = $this->topic('Balo Quà Tặng', []);
+        [$right, $wrong, $plain, $unsure, $later, $joined, $twin] = array_map(fn (string $p): int => $this->keyword($p),
+            ['balo laptop nam', 'balo kéo', 'balo vải bố', 'balo bí ẩn', 'balo mềm', 'balo quàtặng', 'balo quà tặng']);
+        $db = DB::connection('omi_seo_ai');
+        $db->table('seo_topic_keywords')->insert(['site_id' => self::SITE, 'topic_id' => $gift, 'keyword_id' => $twin, 'source' => 'recluster', 'is_locked' => false, 'created_at' => now(), 'updated_at' => now()]);
+        [$key, $run] = $this->auditRun();
+        $keep = fn (int $id): array => ['ref' => 'keyword:'.$id, 'decision' => 'keep', 'topic_ref' => 'topic:'.$laptop, 'confidence' => 0.9, 'directions' => []];
+        $propose = fn (array $items): array => $this->api($key)->postJson($this->url('foundation', 'propose'), ['site_id' => self::SITE, 'run_ref' => $run, 'items' => $items])->assertOk()->json('counts');
+        $counts = $propose([$keep($right), $keep($wrong), $keep($plain), $keep($unsure), $keep($later), ['ref' => 'keyword:'.$joined, 'decision' => 'quarantine', 'confidence' => 0.95, 'reason' => 'Lỗi chữ']]);
+        self::assertSame([1, 4, 1], [$counts['auto_approved'], $counts['agent_review'], $counts['corrected']]);
+
+        // The damaged copy keeps its own text and follows the sound Keyword; what was proposed first stays readable.
+        $fixed = $this->ledgerRow($run, $joined);
+        self::assertSame(['approved', 'keep', 'topic:'.$gift, 'keyword:'.$twin, 'quarantine'], [(string) $fixed->state, (string) $fixed->decision, $fixed->p['topic_ref'], $fixed->p['canonical_ref'], $fixed->p['corrected_from']['decision']]);
+        self::assertSame('balo quàtặng', $db->table('keywords')->where('id', $joined)->value('phrase'));
+
+        $preview = fn (): array => $this->api($key)->getJson($this->url('foundation', 'auto-allow-preview', ['site_id' => self::SITE, 'run_ref' => $run]))->assertOk()->json();
+        $queue = fn (): int => (int) $this->api($key)->getJson($this->url('foundation', 'review', ['site_id' => self::SITE, 'run_ref' => $run, 'queue_only' => true]))->assertOk()->json('total');
+        $first = $preview();
+        self::assertSame([4, 0, 0, 0], [$first['agent_review'], $first['auto_allowed'], $first['exceptions'], $queue()]);
+        $packet = array_column($first['agent_items'], null, 'ref')['keyword:'.$wrong];
+        self::assertSame(['balo kéo', 'topic:'.$laptop, ['topic_not_supported']], [$packet['phrase'], $packet['topic_ref'], $packet['codes']]);
+        self::assertArrayHasKey('topic_not_supported', $first['reason_labels']);
+
+        // An answer without a reason is no answer. The rest is saved as it comes, so an interrupted run goes on from here.
+        $because = static fn (string $t): array => ['semantic_review' => ['basis' => $t]];
+        $propose([$keep($later) + $because('ok')]);
+        $propose([['ref' => 'keyword:'.$wrong, 'decision' => 'keep', 'topic_ref' => 'topic:'.$travel, 'confidence' => 0.8] + $because('Balo kéo dùng khi đi du lịch.'),
+            ['ref' => 'keyword:'.$plain, 'decision' => 'keep'] + $because('Nói về chất liệu, không thuộc Topic nào.')]);
+        self::assertSame([['keyword:'.$unsure, 'keyword:'.$later], 0], [array_column($preview()['agent_items'], 'ref'), $queue()]);
+        $moved = $this->ledgerRow($run, $wrong);
+        self::assertSame(['approved', 'auto', 'topic:'.$travel, ['topic_not_supported']], [(string) $moved->state, $moved->p['decision_source'], $moved->p['topic_ref'], $moved->p['semantic_review']['codes']]);
+        self::assertSame('evaluated', (string) $this->ledgerRow($run, $plain)->state);
+
+        // The Agent read it and still cannot tell: now, and only now, it is a question for the Owner. It is not asked twice.
+        $propose([['ref' => 'keyword:'.$unsure, 'decision' => 'keep', 'doubt' => true, 'doubt_reason' => 'semantic_unresolved'] + $because('Không rõ người tìm muốn sản phẩm nào.')]);
+        $end = $preview();
+        self::assertSame([1, 1, ['doubt' => 1], 1], [$end['agent_review'], $end['exceptions'], $end['by_reason'], $queue()]);
+        $propose([$keep($unsure) + $because('Agent trả lời lại lần nữa, không được tính.')]);
+        self::assertSame(['evaluated', 'semantic_unresolved'], [(string) $this->ledgerRow($run, $unsure)->state, $this->ledgerRow($run, $unsure)->p['doubt']['reason'] ?? null], 'the Agent cannot answer in place of the Owner');
+        // The Owner may also decide an item the Agent has not reached yet; reopened later it comes back to the Owner.
+        $this->api($key)->postJson($this->url('foundation', 'decide'), ['site_id' => self::SITE, 'run_ref' => $run, 'category' => 'topic', 'ledger_id' => (int) $this->ledgerRow($run, $later)->id, 'approve' => true])->assertOk()->assertJsonPath('changed', 1);
+        self::assertSame(0, $preview()['agent_review']);
     }
 
     public function test_regenerated_tags_are_auto_allowed_and_a_merge_decision_is_never_asked_again(): void

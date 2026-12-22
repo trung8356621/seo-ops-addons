@@ -117,6 +117,19 @@ final class FoundationReviewModel
         return $state === 'proposed' && array_intersect(self::categories($state, $decision, $p), ['quarantine', 'topic']) !== [];
     }
 
+    /** The semantic check sent this proposal back to the Agent: open, but nothing for the Owner to decide yet. */
+    public static function isAwaitingAgent(string $state, array $p): bool
+    {
+        return $state === 'proposed' && ($p['semantic_check']['verdict'] ?? null) === 'agent' && ! is_array($p['semantic_review'] ?? null)
+            && ! (is_array($p['doubt'] ?? null) && ! is_array($p['doubt']['resolution'] ?? null));
+    }
+
+    /** An open proposal the Owner is asked about. */
+    public static function isOwnerPending(string $state, ?string $decision, array $p): bool
+    {
+        return self::isOpenProposal($state, $decision, $p) && ! self::isAwaitingAgent($state, $p);
+    }
+
     public static function isTopicRef(mixed $v): bool
     {
         return is_string($v) && preg_match('/^topic:[1-9]\d*$/', $v) === 1;
@@ -211,7 +224,7 @@ final class FoundationReviewModel
      * Independent Manager Review queues (no double-counting across statuses or decision types):
      * topic, quarantine, doubt, and case_study (auto-approved, removable by Owner).
      *
-     * @return array<string, array{total: int, auto_approved: int, inherited: int, pending_owner: int, owner_approved: int, rejected: int, applied: int, failed: int, stale: int}>
+     * @return array<string, array{total: int, auto_approved: int, inherited: int, pending_owner: int, pending_agent: int, owner_approved: int, rejected: int, applied: int, failed: int, stale: int}>
      */
     public function queues(int $siteId, string $runRef): array
     {
@@ -220,6 +233,7 @@ final class FoundationReviewModel
             'auto_approved' => 0,
             'inherited' => 0,
             'pending_owner' => 0,
+            'pending_agent' => 0,
             'owner_approved' => 0,
             'rejected' => 0,
             'applied' => 0,
@@ -254,11 +268,11 @@ final class FoundationReviewModel
                 }
             } elseif ($r['decision'] === 'quarantine') {
                 $queues['quarantine']['total']++;
-                $bucket = self::queueStateBucket($state, (string) ($p['decision_source'] ?? ''));
+                $bucket = self::isAwaitingAgent($state, $p) ? 'pending_agent' : self::queueStateBucket($state, (string) ($p['decision_source'] ?? ''));
                 $queues['quarantine'][$bucket]++;
             } elseif (self::isTopicRef($p['topic_ref'] ?? null)) {
                 $queues['topic']['total']++;
-                $bucket = self::queueStateBucket($state, (string) ($p['decision_source'] ?? ''));
+                $bucket = self::isAwaitingAgent($state, $p) ? 'pending_agent' : self::queueStateBucket($state, (string) ($p['decision_source'] ?? ''));
                 $queues['topic'][$bucket]++;
             }
 
@@ -406,7 +420,7 @@ final class FoundationReviewModel
             if ($cat !== '' && ! in_array($cat, $r['cats'], true)) {
                 continue;
             }
-            if ($queueOnly && ! self::isOpenProposal($r['state'], $r['decision'], $r['p'])) {
+            if ($queueOnly && ! self::isOwnerPending($r['state'], $r['decision'], $r['p'])) {
                 continue;
             }
             if ($decisionSource !== '') {

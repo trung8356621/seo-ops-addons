@@ -8,12 +8,13 @@ namespace Omnichannel\Addons\ContentProjects\Services\Foundation;
  * Auto Allow of Keyword Foundation proposals (Chuyển Topic, Cách ly): the single rule used when the Agent proposes
  * (SiteFoundationService::propose) and when proposals stored before the rule existed are evaluated (autoAllow).
  *
- * Ordinary proposals are allowed by the system. Only special cases and real conflicts go to the Owner. Pure: the
+ * Ordinary proposals are allowed by the system once the semantic check supports them. What the evidence does not
+ * settle goes back to the Agent, not to the Owner. Only special cases and real conflicts go to the Owner. Pure: the
  * caller reads the facts, this class never touches the database.
  */
 final class FoundationAutoAllowPolicy
 {
-    public const VERSION = 'kf.auto_allow.v2';
+    public const VERSION = 'kf.auto_allow.v3';
 
     public const MIN_CONFIDENCE = 0.5;
 
@@ -23,14 +24,45 @@ final class FoundationAutoAllowPolicy
         'reopened' => 'Owner đã mở lại để tự xem.',
         'live_seo_target' => 'Xung đột: đề xuất Cách ly Keyword đang là SEO target của một bài.',
         'locked_topic' => 'Xung đột: Keyword đang khóa hoặc gắn tay ở Topic khác (Apply từ chối chuyển khi còn khóa).',
-        'low_confidence' => 'Agent tự báo độ tin cậy dưới 50%, hoặc đề xuất Cách ly mà không báo độ tin cậy.',
+        'low_confidence' => 'Agent đã xem lại nhưng vẫn báo độ tin cậy dưới 50%, hoặc Cách ly mà không báo độ tin cậy.',
+        'page_topic_conflict' => 'Xung đột: trang đang SEO thuộc Topic khác, Agent đã xem lại và vẫn đề nghị chuyển.',
         'legacy_new_topic' => 'Đề xuất Topic mới của phiên bản cũ.',
     ];
 
     /**
      * @param  array<string, mixed>  $p  stored proposal
+     * @param  array{semantic_flags?: list<string>, live_target?: bool, locked_topic?: bool, reopened?: bool, semantic?: ?array<string, mixed>}  $facts
+     * @return array{outcome: string, code: ?string}  auto | corrected | agent | owner
+     */
+    public static function outcome(string $decision, array $p, array $facts = []): array
+    {
+        $code = self::exception($decision, $p, $facts);
+        $check = $facts['semantic'] ?? null;
+        $reviewed = is_array($p['semantic_review'] ?? null);
+        // A conflict stays the Owner's, except when the Quarantine only rests on a damaged text: that is not a conflict yet.
+        if ($code !== null && $code !== 'low_confidence' && ! ($code === 'live_seo_target' && ! $reviewed && ($check['codes'] ?? []) === ['text_error_not_junk'])) {
+            return ['outcome' => 'owner', 'code' => $code];
+        }
+        if ($reviewed && in_array('page_already_in_topic', $check['codes'] ?? [], true)) {
+            return ['outcome' => 'owner', 'code' => 'page_topic_conflict'];
+        }
+        if ($reviewed) {
+            return $code === null ? ['outcome' => 'auto', 'code' => null] : ['outcome' => 'owner', 'code' => $code];
+        }
+        if (($check['verdict'] ?? null) === 'corrected') {
+            return ['outcome' => 'corrected', 'code' => null];
+        }
+        if (($check['verdict'] ?? null) === 'agent') {
+            return ['outcome' => 'agent', 'code' => $check['codes'][0] ?? null];
+        }
+
+        return $code === null ? ['outcome' => 'auto', 'code' => null] : ['outcome' => 'agent', 'code' => $code];
+    }
+
+    /**
+     * @param  array<string, mixed>  $p  stored proposal
      * @param  array{semantic_flags?: list<string>, live_target?: bool, locked_topic?: bool, reopened?: bool}  $facts
-     * @return string|null  exception code, or null when the proposal is allowed automatically
+     * @return string|null  exception code, or null when nothing speaks against the proposal
      */
     public static function exception(string $decision, array $p, array $facts = []): ?string
     {
