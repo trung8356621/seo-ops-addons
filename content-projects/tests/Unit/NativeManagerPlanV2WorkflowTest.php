@@ -108,6 +108,7 @@ final class NativeManagerPlanV2WorkflowTest extends TestCase
             ['id' => self::OTHER_SITE, 'user_id' => $this->owner->id, 'domain' => 'blog.test', 'status' => 'active', 'ssl' => 1],
             ['id' => self::FOREIGN_SITE, 'user_id' => $foreignOwner->id, 'domain' => 'foreign.test', 'status' => 'active', 'ssl' => 1],
         ]);
+        $this->clusterPrepare();
     }
 
     // ---------------------------------------------------------------- WP3 bindings + ledger
@@ -337,6 +338,22 @@ final class NativeManagerPlanV2WorkflowTest extends TestCase
             ->assertOk()->assertJsonPath('results.0.state', 'applied');
         self::assertSame(self::SITE, $calls[0][0]);
         self::assertGreaterThanOrEqual(1, $calls[0][3], 'move runs inside a transaction with the membership row locked');
+    }
+
+    /** Prepare of the whole cluster (PlanningPrepareGate): every website complete, except the overrides. */
+    private function clusterPrepare(array $blocked = []): void
+    {
+        $gate = new \Omnichannel\Addons\ContentProjects\Services\Planning\PlanningPrepareGate;
+        $gate->setStatusProvider(static fn (int $siteId): array => array_replace_recursive([
+            'state' => 'applied', 'unlocked' => true, 'gate' => true, 'unlocked_at' => '2026-12-15 09:00:00', 'verified_at' => '2026-12-15 09:00:00',
+            'run_ref' => 'fr_1', 'legacy_execution' => false, 'requires_reinit' => false, 'methodology_version' => 'm2', 'current_methodology' => 'm2', 'reasons' => [],
+            'strategy' => ['active_version' => 2, 'draft_version' => null, 'draft_legacy' => false, 'active_legacy' => false],
+            'industry_init' => ['state' => 'confirmed', 'step0_ready' => true, 'website_direction_confirmed' => true, 'cluster_direction_ready' => true,
+                'cluster_direction_total_sites' => 2, 'cluster_direction_confirmed_count' => 2, 'direction_confirmed_at' => '2026-12-10 10:00:00',
+                'industry_context_key' => 'balo', 'core_revision_id' => 5, 'confirmed_at' => '2026-12-01 10:00:00', 'reasons' => []],
+            'strategy_init' => ['state' => 'confirmed', 'confirmed_version' => 2, 'confirmed_at' => '2026-12-12 10:00:00', 'audit_strategy_version' => 2],
+        ], $blocked[$siteId] ?? []));
+        $this->app->instance(\Omnichannel\Addons\ContentProjects\Services\Planning\PlanningPrepareGate::class, $gate);
     }
 
     // ---------------------------------------------------------------- WP6 explicit Content Plan

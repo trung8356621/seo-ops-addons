@@ -30,6 +30,9 @@ final class ContentPlanningWorkflowProvider implements ExternalAgentManagerWorkf
         private readonly SeoAuditDesktopService $seoAudit,
     ) {}
 
+    /** Legacy content-plan writes that create, fill or publish a plan (removing, quarantining and cancelling stay open). */
+    private const PLAN_WRITES = ['content-plans.create', 'content-plans.ideas', 'content-plans.edit', 'content-plans.include', 'content-plans.publish'];
+
     public function workflows(): array
     {
         return ['content-plans', 'quarantine', 'link-pool', 'seo-audit', 'plan-v2', 'topic-groups', 'generation', 'foundation', 'industry', 'planning', 'market-research', 'api-evidence'];
@@ -154,6 +157,16 @@ final class ContentPlanningWorkflowProvider implements ExternalAgentManagerWorkf
         if (in_array($key, ['content-plans.create', 'plan-v2.context', 'plan-v2.apply'], true) && $siteId !== null
             && ! app(\Omnichannel\Addons\ContentProjects\Services\Foundation\SiteFoundationService::class)->isUnlocked($siteId)) {
             return $this->error(423, 'foundation_required', 'Website chưa hoàn thành Keyword Initialization: Growth Agent đang khóa. Bắt đầu Initialization trong Keyword Foundation.');
+        }
+
+        // Same rule as Planning V2: a content plan is created, filled or published only when the whole cluster finished
+        // Prepare, not just this website. Reads, removing items and cancelling stay open.
+        if (in_array($key, self::PLAN_WRITES, true)) {
+            try {
+                app(\Omnichannel\Addons\ContentProjects\Services\Planning\PlanningPrepareGate::class)->assertReady((int) ($actor->accountOwnerId ?? 0), array_values(array_map('intval', $siteIds)), $key);
+            } catch (\Omnichannel\Addons\ContentProjects\Services\Planning\PlanningPrepareBlockedException $e) {
+                return ['status' => 423, 'body' => ['error' => ['code' => $e->errorCode(), 'message' => $e->getMessage()], 'prepare' => $e->readiness()]];
+            }
         }
 
         if (str_starts_with($key, 'generation.')) {

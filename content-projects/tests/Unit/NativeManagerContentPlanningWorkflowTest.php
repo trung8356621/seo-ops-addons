@@ -106,6 +106,7 @@ final class NativeManagerContentPlanningWorkflowTest extends TestCase
             ['id' => self::OTHER_SITE, 'user_id' => $this->owner->id, 'domain' => 'blog.test', 'status' => 'active', 'ssl' => 1],
             ['id' => self::FOREIGN_SITE, 'user_id' => $foreignOwner->id, 'domain' => 'foreign.test', 'status' => 'active', 'ssl' => 1],
         ]);
+        $this->clusterPrepare();
     }
 
     // ---------------------------------------------------------------- Manager API boundary
@@ -243,6 +244,47 @@ final class NativeManagerContentPlanningWorkflowTest extends TestCase
 
         $this->api($key)->postJson($this->url('content-plans', 'create'), ['site_id' => self::SITE, 'count' => 2, 'rewrite_percent' => 100])
             ->assertStatus(409)->assertJsonPath('allocation.rewrite_available', 0);
+    }
+
+    public function test_plan_writes_need_prepare_of_the_whole_cluster_not_only_this_website(): void
+    {
+        $a = $this->article('Bai mot');
+        $this->article('Bai hai');
+        $key = $this->desktopKey($this->manager);
+        $create = ['site_id' => self::SITE, 'count' => 1, 'rewrite_percent' => 100];
+        $ref = $this->api($key)->postJson($this->url('content-plans', 'create'), $create)->assertStatus(201)->json('plan.plan_ref');
+        $before = [SeoContentPlan::query()->get()->toArray(), \Omnichannel\Addons\ContentProjects\Models\SeoContentPlanItem::query()->get()->toArray()];
+
+        // This website is ready, another website of the cluster is not.
+        $this->clusterPrepare([self::OTHER_SITE => ['unlocked' => false, 'unlocked_at' => null, 'state' => 'review', 'reasons' => ['foundation_locked']]]);
+        foreach ([
+            ['create', $create], ['create', ['site_id' => self::SITE, 'candidates' => [['ref' => 'article:'.$a, 'treatment' => 'rewrite']]]],
+            ['ideas', ['plan_ref' => $ref, 'ideas' => [['ref' => 'article:'.$a, 'title' => 'x']]]], ['edit', ['plan_ref' => $ref, 'ref' => 'article:'.$a, 'fields' => ['title' => 'x']]],
+            ['include', ['plan_ref' => $ref, 'refs' => ['article:'.$a]]], ['publish', ['plan_ref' => $ref, 'month' => '2027-01', 'writer_ids' => [1]]],
+        ] as [$action, $input]) {
+            $this->api($key)->postJson($this->url('content-plans', $action), $input)->assertStatus(423)
+                ->assertJsonPath('error.code', 'planning_prepare_required')->assertJsonPath('prepare.ready', false);
+        }
+        self::assertSame($before, [SeoContentPlan::query()->get()->toArray(), \Omnichannel\Addons\ContentProjects\Models\SeoContentPlanItem::query()->get()->toArray()], 'nothing written while blocked');
+        // History stays readable and an old plan can still be closed.
+        $this->api($key)->getJson($this->url('content-plans', 'list', ['site_id' => self::SITE]))->assertOk();
+        $this->api($key)->postJson($this->url('content-plans', 'cancel'), ['plan_ref' => $ref])->assertOk();
+    }
+
+    /** Prepare of the whole cluster (PlanningPrepareGate): every website complete, except the overrides. */
+    private function clusterPrepare(array $blocked = []): void
+    {
+        $gate = new \Omnichannel\Addons\ContentProjects\Services\Planning\PlanningPrepareGate;
+        $gate->setStatusProvider(static fn (int $siteId): array => array_replace_recursive([
+            'state' => 'applied', 'unlocked' => true, 'gate' => true, 'unlocked_at' => '2026-12-15 09:00:00', 'verified_at' => '2026-12-15 09:00:00',
+            'run_ref' => 'fr_1', 'legacy_execution' => false, 'requires_reinit' => false, 'methodology_version' => 'm2', 'current_methodology' => 'm2', 'reasons' => [],
+            'strategy' => ['active_version' => 2, 'draft_version' => null, 'draft_legacy' => false, 'active_legacy' => false],
+            'industry_init' => ['state' => 'confirmed', 'step0_ready' => true, 'website_direction_confirmed' => true, 'cluster_direction_ready' => true,
+                'cluster_direction_total_sites' => 2, 'cluster_direction_confirmed_count' => 2, 'direction_confirmed_at' => '2026-12-10 10:00:00',
+                'industry_context_key' => 'balo', 'core_revision_id' => 5, 'confirmed_at' => '2026-12-01 10:00:00', 'reasons' => []],
+            'strategy_init' => ['state' => 'confirmed', 'confirmed_version' => 2, 'confirmed_at' => '2026-12-12 10:00:00', 'audit_strategy_version' => 2],
+        ], $blocked[$siteId] ?? []));
+        $this->app->instance(\Omnichannel\Addons\ContentProjects\Services\Planning\PlanningPrepareGate::class, $gate);
     }
 
     // ---------------------------------------------------------------- Step 2
