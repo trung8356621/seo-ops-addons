@@ -3862,6 +3862,39 @@ final class NativeManagerFoundationWorkflowTest extends TestCase
         self::assertSame($match['taxonomy']['products'], $active->context_json['taxonomy']['products']);
     }
 
+    /** Real Prepare status of both websites (no stubbed gate): one finished website does not open the legacy plan route. */
+    public function test_legacy_content_plan_create_and_publish_need_prepare_of_every_website_in_the_cluster(): void
+    {
+        $this->article('Bai mot');
+        $key = $this->desktopKey($this->manager);
+        $this->confirmIndustry($key, self::OTHER_SITE, 'bags');
+        foreach ([self::SITE, self::OTHER_SITE] as $site) {
+            $this->confirmOrientations($key, $site);
+            $this->api($key)->postJson($this->url('foundation', 'start'), ['site_id' => $site])->assertOk();
+        }
+        $db = DB::connection('omi_seo_ai');
+        $plans = static fn (): array => [$db->table('seo_content_plans')->get()->toArray(), $db->table('seo_content_plan_items')->get()->toArray()];
+        $create = ['site_id' => self::SITE, 'count' => 1, 'rewrite_percent' => 100];
+
+        $this->markVerified(self::SITE);
+        self::assertTrue(app(\Omnichannel\Addons\ContentProjects\Services\Foundation\SiteFoundationService::class)->isUnlocked(self::SITE), 'this website alone is ready');
+        $blocked = $this->api($key)->postJson($this->url('content-plans', 'create'), $create)->assertStatus(423)
+            ->assertJsonPath('error.code', 'planning_prepare_required')->assertJsonPath('prepare.ready', false);
+        self::assertSame([self::OTHER_SITE], $blocked->json('prepare.affected_site_ids'));
+        self::assertEquals([[], []], $plans(), 'nothing written');
+
+        $this->markVerified(self::OTHER_SITE);
+        $ref = $this->api($key)->postJson($this->url('content-plans', 'create'), $create)->assertStatus(201)->json('plan.plan_ref');
+        $before = $plans();
+
+        // The other website falls back (reopened review): an existing plan can no longer be published.
+        $db->table('seo_site_foundations')->where('site_id', self::OTHER_SITE)->update(['unlocked_at' => null, 'verified_at' => null, 'state' => 'review']);
+        foreach (['publish' => ['plan_ref' => $ref, 'month' => '2027-01', 'writer_ids' => [(int) $this->planner->id]], 'create' => $create] as $action => $input) {
+            $this->api($key)->postJson($this->url('content-plans', $action), $input)->assertStatus(423)->assertJsonPath('error.code', 'planning_prepare_required')->assertJsonPath('prepare.affected_site_ids', [self::OTHER_SITE]);
+        }
+        self::assertEquals($before, $plans(), 'the plan is unchanged');
+    }
+
     // ---------------------------------------------------------------- Auto Allow policy (2026-12-22)
 
     /** @return array{0: string, 1: string} Desktop key and a surveyed run */
