@@ -306,6 +306,7 @@ final class MarketResearchContract
             'Use the gsc-queries action for targeted query retrieval instead of asking for complete query exports.',
             'Never include credentials, tokens or personal data in statements, excerpts or data.',
             'Write statements in the research language of the input.',
+            ...MarketResearchClaimDiscipline::principles(),
         ];
     }
 
@@ -326,6 +327,7 @@ final class MarketResearchContract
             'Withdrawn or disproven findings are not part of the research; never reintroduce them.',
             'Findings with site_ids apply to those websites only; findings without site_ids describe the market.',
             'Internal GSC numbers describe the Owner websites, not market size.',
+            'An opportunity is a content topic worth covering, not a verified business capability: never turn it into a claim about certificates, capacity, price, MOQ or lead time. Use every reasonable opportunity; do not ask the Owner to confirm each one.',
             'If research is stale or not approved (available=false), say so and do not use unapproved research.',
         ];
     }

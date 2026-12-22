@@ -319,6 +319,13 @@ final class MarketResearchOutputValidator
             }
         }
 
+        // Claim discipline: signals for the Agent's own re-read. Always warnings, never a reason to refuse the report.
+        foreach (MarketResearchClaimDiscipline::check($sections, $sources) as $finding => $codes) {
+            foreach ($codes as $code) {
+                $add($warnings, 'sections.'.str_replace('/', '.', $finding), 'claim_'.$code, MarketResearchClaimDiscipline::label($code));
+            }
+        }
+
         $normalized = $issues === [] ? [
             'research_date' => $researchDate,
             'language' => isset($output['language']) ? mb_substr((string) $output['language'], 0, 16) : null,

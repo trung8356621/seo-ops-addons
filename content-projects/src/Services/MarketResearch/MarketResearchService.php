@@ -1055,6 +1055,8 @@ final class MarketResearchService
             'reasoning' => $clip($input['reasoning'] ?? null, 4000),
             'provider' => $clip($input['provider'] ?? null, 64),
             'model' => $clip($input['model'] ?? null, 120),
+            // Who decided: auto = the Agent narrowed its own claim (Auto Allow), owner = the Owner applied it.
+            'decision_source' => in_array($input['decision_source'] ?? null, ['auto', 'owner'], true) ? $input['decision_source'] : null,
             'audited_at' => $clip($input['audited_at'] ?? null, 40),
             'untraced_numbers' => array_slice(array_values(array_map('strval', array_filter((array) ($input['untraced_numbers'] ?? []), 'is_scalar'))), 0, 30) ?: null,
             'evidence' => array_slice(array_values(array_map(static fn ($e): array => array_filter([
