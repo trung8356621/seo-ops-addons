@@ -563,6 +563,8 @@ final class IndustryContextNativeService
             'direction_rules' => [
                 'A confirmed direction is the website\'s durable positioning. Propose a change only when the research gives a clear reason; otherwise keep it and say so.',
                 'period_priorities: 1-5 short priorities for the current research period, drawn only from analytical findings.',
+                'Keep four things apart. Opportunity: any reasonable SEO topic of the industry, usable without asking the Owner. Verified capability: only what official_site_context states. Business direction: what the Owner confirmed. Site scope: which part of the opportunities this website covers.',
+                'Never write a certificate, capacity, price, MOQ or lead time that official_site_context does not state. An unverified capability does not remove the topic: write about the topic, not about the business offering it.',
                 'depends_on_gaps: ids from market_research.evidence_gaps.items the direction directly relies on (normally none).',
             ],
             'market_research_gate' => \Omnichannel\Addons\ContentProjects\Services\MarketResearch\MarketResearchFeature::gateMode()];
@@ -1178,6 +1180,15 @@ final class IndustryContextNativeService
             ];
         }
 
+        $activeContext = static function (string $type) use ($branches): ?array {
+            foreach ($branches[$type]['revisions'] as $rev) {
+                if ($rev['is_active']) {
+                    return is_array($rev['context']) ? $rev['context'] : null;
+                }
+            }
+
+            return null;
+        };
         $completeness = $this->industryCompleteness($key, $accountOwnerId);
         $matchPresentation = $this->matchResearchPresentation($key, $accountOwnerId, $branches[IndustryContextProfile::TYPE_MATCH] ?? []);
         $boundSiteIds = [];
@@ -1213,6 +1224,8 @@ final class IndustryContextNativeService
                 $accountOwnerId,
             ),
             'branches' => $branches,
+            // Read-only facts about names and overlapping topics; nothing to approve.
+            'taxonomy_check' => IndustryTaxonomyRelations::check($activeContext(IndustryContextProfile::TYPE_MATCH), $activeContext(IndustryContextProfile::TYPE_DISCOVERY), $activeContext(IndustryContextProfile::TYPE_BREAKOUT)),
         ];
     }
 

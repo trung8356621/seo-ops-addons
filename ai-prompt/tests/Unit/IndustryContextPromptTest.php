@@ -107,6 +107,15 @@ final class IndustryContextPromptTest extends TestCase
         self::assertStringNotContainsString('"tier_rules"', $compiled);
     }
 
+    public function test_every_branch_gets_relation_and_claim_guidance(): void
+    {
+        foreach (['core', 'discovery', 'breakout', 'match'] as $type) {
+            $compiled = IndustryContextPromptCompiler::compileForType('Prompt.', $type);
+            self::assertSame(1, substr_count($compiled, IndustryContextAuxiliaryPromptGuidance::RELATION_HEADING));
+            self::assertStringContainsString('An opportunity is not a business capability', $compiled);
+        }
+    }
+
     public function test_compile_prompt_requires_name_and_never_calls_runner(): void
     {
         $runner = new class implements PromptHookBindingRunner

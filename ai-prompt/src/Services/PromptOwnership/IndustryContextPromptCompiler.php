@@ -34,6 +34,8 @@ final class IndustryContextPromptCompiler
             $prompt .= "\n\n".IndustryContextAuxiliaryPromptGuidance::guidance();
         }
 
+        $prompt .= "\n\n".IndustryContextAuxiliaryPromptGuidance::relationGuidance();
+
         [$heading, $schema] = match ($normalizedType) {
             'core' => ['Canonical Industry Context JSON Schema (the single source of truth):', IndustryContextSchema::json()],
             'discovery' => ['Canonical Industry Discovery & Attention JSON Schema (the single source of truth):', IndustryAuxiliarySchema::json(IndustryAuxiliarySchema::DISCOVERY)],
