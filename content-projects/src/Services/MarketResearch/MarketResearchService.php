@@ -270,6 +270,7 @@ final class MarketResearchService
                 $stored['sections'][$s] = ['label' => $d['label'], 'summary' => $d['summary']];
             }
             unset($stored['sources']);
+            $stored['summary_basis'] = $this->summaryBasis($this->findingRows((int) $row->id));
             $this->db()->table('seo_market_research_sessions')->where('id', $row->id)->update([
                 'status' => MarketResearchContract::STATUS_REVIEW,
                 'attempt' => $attempt,
@@ -498,6 +499,7 @@ final class MarketResearchService
                 'acknowledged_gaps' => $gapIds,
                 'unresolved_gaps' => $unresolved,
                 'summary' => $content['summary'],
+                'summary_state' => $content['summary_state'],
                 'sections' => $content['sections'],
                 'sources' => $content['sources'],
                 'claim_counts' => $content['claim_counts'],
@@ -786,6 +788,173 @@ final class MarketResearchService
     }
 
     /**
+     * Stores summaries rewritten from the CURRENT findings of a draft (after a re-audit changed some of them). Only
+     * stale ones are taken; the replaced texts stay in the decision log. The caller names the draft version it read
+     * (draft_hash), and every number must be stated by a current finding, so a summary never carries an old figure.
+     *
+     * @param  array<string, mixed>  $input  {draft_hash, summary, sections: {section: string|null}, provider?, model?}
+     * @param  list<int>  $scope
+     * @return array<string, mixed>
+     */
+    public function syncSummary(string $ref, int $ownerId, array $scope, int $actorId, array $input): array
+    {
+        $this->assertReady();
+        $id = DB::connection(self::C)->transaction(function () use ($ref, $ownerId, $scope, $actorId, $input): int {
+            $row = $this->sessionForUpdate($ref, $ownerId, $scope);
+            $this->assertFullScope($row, $scope);
+            if ($row->status !== MarketResearchContract::STATUS_REVIEW) {
+                throw new MarketResearchException('market_research_not_reviewable', 'Chỉ cập nhật tóm tắt của bản nháp đang chờ duyệt (hiện tại: '.$row->status.').', 409);
+            }
+            $hash = $this->draftHash($row);
+            if (! hash_equals($hash, (string) ($input['draft_hash'] ?? ''))) {
+                throw new MarketResearchException('market_research_draft_changed', 'Bản nháp đã thay đổi sau khi đọc. Đọc lại các phát hiện rồi viết tóm tắt.', 409, ['draft_hash' => $hash]);
+            }
+            $content = $this->sessionContent($row);
+            $state = $content['summary_state'];
+            if ($state['stale'] === [] && $state['overall'] !== 'stale') {
+                throw new MarketResearchException('market_research_summary_current', 'Tóm tắt đang khớp với các phát hiện hiện tại.', 409);
+            }
+            $clean = static fn (mixed $v): ?string => is_string($v) && trim($v) !== '' ? mb_substr(trim($v), 0, MarketResearchContract::LIMITS['summary_chars']) : null;
+            $usable = static fn (array $findings): string => implode("\n", array_map(static fn (array $f): string => (string) $f['statement'], array_filter($findings, static fn (array $f): bool => $f['claim_type'] !== 'missing_evidence')));
+            $summary = $clean($input['summary'] ?? null);
+            if ($summary === null) {
+                throw new MarketResearchException('market_research_summary_invalid', 'Thiếu tóm tắt chung.', 422);
+            }
+            $given = is_array($input['sections'] ?? null) ? $input['sections'] : [];
+            $sections = $statements = [];
+            foreach ($content['sections'] as $k => $data) {
+                $statements[$k] = $usable($data['findings']);
+                $sections[$k] = in_array($k, $state['stale'], true) ? $clean($given[$k] ?? null) : $data['summary'];
+            }
+            $checks = ['summary' => [$summary, implode("\n", $statements)]];
+            foreach ($state['stale'] as $k) {
+                $checks[$k] = [(string) $sections[$k], $statements[$k]];
+            }
+            foreach ($checks as $where => [$text, $source]) {
+                $unknown = self::numbersNotIn($text, $source);
+                if ($unknown !== []) {
+                    throw new MarketResearchException('market_research_summary_invalid', 'Tóm tắt có số không nằm trong phát hiện hiện tại.', 422, ['where' => $where, 'numbers' => $unknown]);
+                }
+                foreach (MarketResearchOutputValidator::SECRET_PATTERNS as $pattern) {
+                    if (preg_match($pattern, $text) === 1) {
+                        throw new MarketResearchException('market_research_secret_detected', 'Tóm tắt chứa thứ giống thông tin đăng nhập.', 422);
+                    }
+                }
+            }
+            $draft = (int) ($row->draft_revision ?? 0) + 1;
+            $this->decision((int) $row->id, null, 'summary_revised', $actorId, null, null, [
+                'attempt' => (int) $row->attempt, 'draft_revision' => $draft, 'summary' => $summary, 'sections' => $sections,
+                'summary_basis' => $this->summaryBasis($this->findingRows((int) $row->id)), 'rewritten' => $state['stale'],
+                'replaced' => $this->summarySet($row), 'provider' => mb_substr((string) ($input['provider'] ?? ''), 0, 64), 'model' => mb_substr((string) ($input['model'] ?? ''), 0, 120),
+            ]);
+            $this->db()->table('seo_market_research_sessions')->where('id', $row->id)->update(['draft_revision' => $draft, 'updated_at' => now()]);
+
+            return (int) $row->id;
+        });
+
+        return $this->present($this->sessionById($id), $scope);
+    }
+
+    /** @return list<string> numbers of a text that the source text does not state literally */
+    private static function numbersNotIn(string $text, string $source): array
+    {
+        preg_match_all('/\d+(?:[.,]\d+)*/u', $text, $m);
+
+        return array_values(array_unique(array_filter($m[0], static fn (string $n): bool => preg_match('/(?<![\d.,])'.preg_quote($n, '/').'(?!\d|[.,]\d)/u', $source) !== 1)));
+    }
+
+    private function findingRows(int $sessionId): \Illuminate\Support\Collection
+    {
+        return $this->db()->table('seo_market_research_findings')->where('session_id', $sessionId)->orderBy('position')->orderBy('id')->get();
+    }
+
+    /**
+     * Which finding versions a summary was written from: section => fingerprint.
+     *
+     * @param  iterable<object>  $findings
+     * @return array<string, string>
+     */
+    private function summaryBasis(iterable $findings): array
+    {
+        $parts = array_fill_keys(array_keys(MarketResearchContract::SECTIONS), []);
+        foreach ($findings as $f) {
+            $parts[$f->section][] = $f->finding_key.':'.(int) ($f->revision ?? 1).':'.($f->status ?? 'active');
+        }
+
+        return array_map(static function (array $p): string {
+            sort($p);
+
+            return substr(hash('sha256', implode(',', $p)), 0, 16);
+        }, $parts);
+    }
+
+    /**
+     * Latest stored summaries of the current attempt: the last sync, else what the agent submitted.
+     *
+     * @return array{summary: ?string, sections: array<string, ?string>, basis: ?array<string, string>}
+     */
+    private function summarySet(object $row): array
+    {
+        $last = $this->db()->table('seo_market_research_decisions')->where('session_id', $row->id)->where('decision', 'summary_revised')->orderByDesc('id')->first();
+        $sync = $last !== null ? ($this->decode($last->context) ?: []) : [];
+        if ((int) ($sync['attempt'] ?? 0) === (int) $row->attempt) {
+            return ['summary' => $sync['summary'] ?? null, 'sections' => (array) ($sync['sections'] ?? []), 'basis' => (array) ($sync['summary_basis'] ?? [])];
+        }
+        $out = $this->decode($row->agent_output) ?: [];
+
+        return ['summary' => $out['summary'] ?? null, 'sections' => array_map(static fn ($d): ?string => $d['summary'] ?? null, (array) ($out['sections'] ?? [])), 'basis' => isset($out['summary_basis']) ? (array) $out['summary_basis'] : null];
+    }
+
+    /**
+     * Summaries that still describe the current findings. A stale one is left out (its text stays in the history):
+     * no reader, report or later step gets a conclusion the findings no longer carry.
+     *
+     * @param  iterable<object>  $findings
+     * @return array{summary: ?string, sections: array<string, ?string>, state: array{overall: string, stale: list<string>}}
+     */
+    private function currentSummaries(object $row, iterable $findings): array
+    {
+        $set = $this->summarySet($row);
+        $now = $this->summaryBasis($findings);
+        $stale = [];
+        if ($set['basis'] !== null) {
+            $stale = array_keys(array_filter($now, static fn (string $h, string $k): bool => ($set['basis'][$k] ?? null) !== $h, ARRAY_FILTER_USE_BOTH));
+        } else {
+            // Submitted before the basis was recorded: any accepted re-audit since then outdates the text.
+            foreach ($findings as $f) {
+                if (str_starts_with((string) ($f->last_event ?? ''), 'reaudit_') && ! in_array($f->section, $stale, true)) {
+                    $stale[] = $f->section;
+                }
+            }
+        }
+
+        return [
+            'summary' => $stale === [] ? $set['summary'] : null,
+            'sections' => array_map(static fn (string $k): ?string => in_array($k, $stale, true) ? null : ($set['sections'][$k] ?? null), array_combine(array_keys($now), array_keys($now))),
+            'state' => ['overall' => $stale === [] ? 'current' : 'stale', 'stale' => array_values($stale)],
+        ];
+    }
+
+    /**
+     * Sections of an approved document whose summary may not describe its findings. Documents written since the
+     * summaries follow the findings say so themselves; an older one is judged by its finding revisions.
+     *
+     * @param  array<string, mixed>  $doc
+     * @return array{overall: string, stale: list<string>}
+     */
+    private static function documentSummaryState(array $doc): array
+    {
+        if (isset($doc['summary_state'])) {
+            return $doc['summary_state'];
+        }
+        $stale = ($doc['provenance']['derived_from_snapshot_ref'] ?? null) !== null
+            ? array_keys((array) ($doc['sections'] ?? []))
+            : array_values(array_unique(array_map(static fn (array $r): string => (string) $r['section'], array_filter((array) ($doc['finding_revisions'] ?? []), static fn ($r): bool => is_array($r) && isset($r['section']) && str_starts_with((string) ($r['last_event'] ?? ''), 'reaudit_')))));
+
+        return ['overall' => $stale === [] ? 'current' : 'stale', 'stale' => $stale];
+    }
+
+    /**
      * Revision history of one draft finding (oldest first). Read-only; shown collapsed in Desktop.
      *
      * @param  list<int>  $scope
@@ -910,6 +1079,16 @@ final class MarketResearchService
                         $this->appendRevision($this->db()->table('seo_market_research_findings')->where('id', $fid)->first(), 'derived', true, 0, $actorId, null);
                     }
                 }
+                // The draft starts from the approved text, its summaries included; one that was already outdated is dropped.
+                $output = $this->decode($source->agent_output) ?: [];
+                $state = self::documentSummaryState($doc);
+                $output['summary'] = $state['overall'] === 'stale' ? null : ($doc['summary'] ?? null);
+                foreach ((array) ($doc['sections'] ?? []) as $section => $data) {
+                    $output['sections'][$section] = ['label' => $data['label'] ?? null, 'summary' => in_array($section, $state['stale'], true) ? null : ($data['summary'] ?? null)];
+                }
+                $basis = $this->summaryBasis($this->findingRows($id));
+                $output['summary_basis'] = array_diff_key($basis, array_flip($state['stale']));
+                $this->db()->table('seo_market_research_sessions')->where('id', $id)->update(['agent_output' => $this->json($output)]);
                 $this->decision($id, null, 'revision_opened', $actorId, $note, null, ['from_snapshot' => $snap->ref, 'version' => (int) $snap->version]);
 
                 return $id;
@@ -1350,6 +1529,7 @@ final class MarketResearchService
     public function compactContent(object $snapshot, string $consumer = 'analysis'): array
     {
         $doc = $this->decode($snapshot->content) ?: [];
+        $outdated = self::documentSummaryState($doc);
         $analysis = $consumer !== 'research';
         $order = array_keys(MarketResearchContract::CLAIM_TYPES);
         $sections = [];
@@ -1369,7 +1549,7 @@ final class MarketResearchService
             usort($findings, static fn (array $a, array $b): int => array_search($a['claim_type'] ?? '', $order, true) <=> array_search($b['claim_type'] ?? '', $order, true));
             $sections[$section] = [
                 'label' => $data['label'] ?? (MarketResearchContract::SECTIONS[$section] ?? $section),
-                'summary' => $data['summary'] ?? null,
+                'summary' => in_array($section, $outdated['stale'], true) ? null : ($data['summary'] ?? null),
                 'findings' => array_map(static fn (array $f): array => array_filter([
                     'key' => $f['key'] ?? null,
                     'statement' => $f['statement'] ?? null,
@@ -1398,7 +1578,7 @@ final class MarketResearchService
             'approved_at' => $doc['approved_at'] ?? null,
             'content_hash' => $snapshot->content_hash,
             'superseded' => $snapshot->superseded_at !== null,
-            'summary' => $doc['summary'] ?? null,
+            'summary' => $outdated['overall'] === 'stale' ? null : ($doc['summary'] ?? null),
             'claim_counts' => $counts,
             'acknowledged_gaps' => $doc['acknowledged_gaps'] ?? [],
             'sections' => $sections,
@@ -1515,6 +1695,7 @@ final class MarketResearchService
             'result' => $content !== null ? [
                 'research_date' => $content['research_date'],
                 'summary' => $content['summary'],
+                'summary_state' => $content['summary_state'],
                 'claim_counts' => $content['claim_counts'],
                 'sections' => $content['sections'],
                 'withdrawn' => $content['withdrawn'],
@@ -1591,11 +1772,12 @@ final class MarketResearchService
     public function sessionContent(object $row): array
     {
         $out = $this->decode($row->agent_output) ?: [];
-        $findings = $this->db()->table('seo_market_research_findings')->where('session_id', $row->id)->orderBy('position')->orderBy('id')->get();
+        $findings = $this->findingRows((int) $row->id);
+        $summaries = $this->currentSummaries($row, $findings);
         $sections = [];
         $counts = array_fill_keys(array_keys(MarketResearchContract::CLAIM_TYPES), 0);
         foreach (MarketResearchContract::SECTIONS as $section => $label) {
-            $sections[$section] = ['label' => $label, 'summary' => $out['sections'][$section]['summary'] ?? null, 'findings' => []];
+            $sections[$section] = ['label' => $label, 'summary' => $summaries['sections'][$section] ?? null, 'findings' => []];
         }
         $revisions = [];
         $withdrawn = [];
@@ -1630,7 +1812,8 @@ final class MarketResearchService
         return [
             'research_date' => $out['research_date'] ?? null,
             'language' => $out['language'] ?? $row->research_language,
-            'summary' => $out['summary'] ?? null,
+            'summary' => $summaries['summary'],
+            'summary_state' => $summaries['state'],
             'sections' => $sections,
             'sources' => $sources,
             'claim_counts' => $counts,

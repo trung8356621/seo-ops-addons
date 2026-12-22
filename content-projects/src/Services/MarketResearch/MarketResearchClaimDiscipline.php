@@ -101,19 +101,29 @@ final class MarketResearchClaimDiscipline
                 || (($r['evidence'] ?? null) === 'search_page_only' && ! $searchOnly)) {
                 continue;
             }
-            $patterns = $r['all'] ?? [];
-            foreach ($patterns as $p) {
-                if (! self::match($p, $text)) {
-                    continue 2;
+            // With scope "sentence" a limit counts only in the sentence that makes the claim.
+            $parts = ($r['scope'] ?? null) === 'sentence' ? (preg_split('/(?<=[.;!?])\s+/u', $text) ?: [$text]) : [$text];
+            foreach ($parts as $part) {
+                if (self::says($r, $part, count($parts) === 1 ? $limited : self::match((string) self::data()['limiter'], $part))) {
+                    $out[] = $r['code'];
+                    break;
                 }
             }
-            if ($patterns !== [] && ($limited || (isset($r['unless']) && self::match($r['unless'], $text)))) {
-                continue;
-            }
-            $out[] = $r['code'];
         }
 
         return $out;
+    }
+
+    private static function says(array $rule, string $text, bool $limited): bool
+    {
+        $patterns = $rule['all'] ?? [];
+        foreach ($patterns as $p) {
+            if (! self::match($p, $text)) {
+                return false;
+            }
+        }
+
+        return $patterns === [] || ! ($limited || (isset($rule['unless']) && self::match($rule['unless'], $text)));
     }
 
     private static function walk(array $refs, array $sources, array $findings, array &$seen, array &$external, int &$internal): void

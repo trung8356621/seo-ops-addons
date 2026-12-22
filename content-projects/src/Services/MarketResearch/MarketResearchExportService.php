@@ -200,7 +200,7 @@ final class MarketResearchExportService
         $lines[] = '';
         $lines[] = '## Tóm tắt';
         $lines[] = '';
-        $lines[] = (string) ($doc['summary'] ?? '');
+        $lines[] = (string) ($doc['summary'] ?? '') ?: (($doc['summary_state']['overall'] ?? null) === 'stale' ? '_Các phát hiện đã được sửa sau khi viết tóm tắt; đọc trực tiếp các phát hiện bên dưới._' : '');
         $lines[] = '';
         $tag = ['verified_fact' => '[Dữ kiện]', 'inference' => '[Suy luận]', 'assumption' => '[Giả định]', 'missing_evidence' => '[Thiếu bằng chứng]'];
         foreach (MarketResearchContract::SECTIONS as $section => $label) {

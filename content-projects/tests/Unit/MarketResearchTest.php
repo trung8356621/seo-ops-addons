@@ -1173,6 +1173,76 @@ class MarketResearchTest extends TestCase
         $this->assertSame(409, $provider->handle('market-research', 'revise', 'POST', ['snapshot_ref' => $snapRow->ref], $actor)['status'], 'only the current snapshot can be revised');
     }
 
+    public function test_a_changed_finding_outdates_its_summary_until_it_is_rewritten_from_the_current_findings(): void
+    {
+        $svc = $this->svc();
+        $scope = [9101, 9102];
+        $ref = $svc->start(self::OWNER, self::OWNER, $scope, 9101, null)['session']['session_ref'];
+        $review = $svc->submit($ref, self::OWNER, $scope, $this->agentOutput($ref, $this->claimProbed($svc, $ref, $scope)), self::OWNER);
+        $this->assertSame(['overall' => 'current', 'stale' => []], $review['result']['summary_state']);
+        $first = $review['result']['summary'];
+        $this->assertNotEmpty($first);
+
+        $trend = $review['result']['sections']['market_trends']['findings'][0];
+        $edited = $svc->applyAudit($ref, self::OWNER, $scope, self::OWNER, ['finding_id' => $trend['id'], 'expected_revision' => 1, 'verdict' => 'revised', 'revised' => ['statement' => 'Trong mẫu đã đọc có 37 mẫu balo nhẹ.', 'claim_type' => 'inference', 'confidence' => 'low', 'evidence_refs' => $trend['evidence_refs']]]);
+        $this->assertSame(['overall' => 'stale', 'stale' => ['market_trends']], $edited['result']['summary_state']);
+        $this->assertNull($edited['result']['summary'], 'an outdated summary is not shown as the current one');
+        $this->assertNull($edited['result']['sections']['market_trends']['summary']);
+        $this->assertSame($review['result']['sections']['competitors']['summary'], $edited['result']['sections']['competitors']['summary'], 'other sections keep theirs');
+
+        $hash = $edited['actions']['draft_hash'];
+        $refused = function (array $input, string $code) use ($svc, $ref, $scope): void {
+            try {
+                $svc->syncSummary($ref, self::OWNER, $scope, self::OWNER, $input);
+                $this->fail($code);
+            } catch (MarketResearchException $e) {
+                $this->assertSame($code, $e->errorCode());
+            }
+        };
+        $refused(['draft_hash' => $review['actions']['draft_hash'], 'summary' => 'x'], 'market_research_draft_changed');
+        $refused(['draft_hash' => $hash, 'summary' => 'Có 38 mẫu balo nhẹ.'], 'market_research_summary_invalid');
+        $refused(['draft_hash' => $hash, 'summary' => 'Có mẫu balo nhẹ.', 'sections' => ['market_trends' => 'Có 3 mẫu.']], 'market_research_summary_invalid');
+
+        $synced = $svc->syncSummary($ref, self::OWNER, $scope, self::OWNER, ['draft_hash' => $hash, 'summary' => 'Mẫu đã đọc có 37 mẫu balo nhẹ.', 'sections' => ['market_trends' => 'Có 37 mẫu balo nhẹ trong mẫu đã đọc.', 'competitors' => 'Không được nhận: mục này không cũ.']]);
+        $this->assertSame('Mẫu đã đọc có 37 mẫu balo nhẹ.', $synced['result']['summary']);
+        $this->assertSame('Có 37 mẫu balo nhẹ trong mẫu đã đọc.', $synced['result']['sections']['market_trends']['summary']);
+        $this->assertSame($review['result']['sections']['competitors']['summary'], $synced['result']['sections']['competitors']['summary']);
+        $this->assertSame('current', $synced['result']['summary_state']['overall']);
+        $this->assertNotSame($hash, $synced['actions']['draft_hash'], 'the Owner approves the version with this summary');
+        $refused(['draft_hash' => $synced['actions']['draft_hash'], 'summary' => 'x'], 'market_research_summary_current');
+        $db = DB::connection('omi_seo_ai');
+        $this->assertSame($first, json_decode($db->table('seo_market_research_decisions')->where('decision', 'summary_revised')->value('context'), true)['replaced']['summary'], 'the replaced text stays in the history');
+
+        // The approved document, what later steps read, and a new draft all carry the rewritten text.
+        $approved = $svc->approve($ref, self::OWNER, $scope, self::OWNER, [], null, $synced['actions']['draft_hash']);
+        $snap = $db->table('seo_market_research_snapshots')->where('ref', $approved['snapshot']['snapshot_ref'])->first();
+        $this->assertSame('Mẫu đã đọc có 37 mẫu balo nhẹ.', $svc->compactContent($snap)['summary']);
+        $draft = $svc->openRevision($snap->ref, self::OWNER, $scope, self::OWNER);
+        $this->assertSame(['Mẫu đã đọc có 37 mẫu balo nhẹ.', 'current'], [$draft['result']['summary'], $draft['result']['summary_state']['overall']]);
+
+        // Approved without a rewrite: later steps get the findings and no outdated summary.
+        $f = $draft['result']['sections']['market_trends']['findings'][0];
+        $v2 = $svc->applyAudit($draft['session']['session_ref'], self::OWNER, $scope, self::OWNER, ['finding_id' => $f['id'], 'expected_revision' => 1, 'verdict' => 'withdrawn']);
+        $a2 = $svc->approve($draft['session']['session_ref'], self::OWNER, $scope, self::OWNER, [], null, $v2['actions']['draft_hash']);
+        $snap2 = $db->table('seo_market_research_snapshots')->where('ref', $a2['snapshot']['snapshot_ref'])->first();
+        $compact = $svc->compactContent($snap2);
+        $this->assertNull($compact['summary']);
+        $this->assertNull($compact['sections']['market_trends']['summary']);
+        $this->assertSame($synced['result']['sections']['competitors']['summary'], $compact['sections']['competitors']['summary']);
+
+        // A document approved before summaries were tracked is judged by its finding history; it is never edited.
+        $doc = json_decode($snap2->content, true);
+        unset($doc['summary_state']);
+        $doc['summary'] = 'Kết luận cũ.';
+        $doc['provenance']['derived_from_snapshot_ref'] = null;
+        $old = clone $snap2;
+        $old->content = json_encode($doc);
+        $this->assertNull($svc->compactContent($old)['summary']);
+        $doc['finding_revisions'] = array_map(static fn (array $r): array => ['last_event' => 'created'] + $r, $doc['finding_revisions']);
+        $old->content = json_encode($doc);
+        $this->assertSame('Kết luận cũ.', $svc->compactContent($old)['summary']);
+    }
+
     public function test_resubmission_keeps_finding_ids_and_withdraws_dropped_keys(): void
     {
         $svc = $this->svc();

@@ -46,6 +46,8 @@ final class MarketResearchWorkflow
         // Draft finding revisions: an accepted re-audit updates the finding in place; history is read-only.
         'apply-audit' => true,
         'finding-history' => false,
+        // Summaries rewritten from the current findings after a re-audit changed them.
+        'sync-summary' => true,
         // A new draft from the current approved snapshot (the snapshot itself is never edited).
         'revise' => true,
         'approve' => true,
@@ -146,6 +148,7 @@ final class MarketResearchWorkflow
                 'import' => $this->research->import($ref, $ownerId, $scope, $input, $uid),
                 'approve' => $this->research->approve($ref, $ownerId, $scope, $uid, array_values(array_map('strval', (array) ($input['acknowledge_gaps'] ?? []))), isset($input['note']) ? (string) $input['note'] : null, isset($input['draft_hash']) ? (string) $input['draft_hash'] : null),
                 'apply-audit' => $this->research->applyAudit($ref, $ownerId, $scope, $uid, $input),
+                'sync-summary' => $this->research->syncSummary($ref, $ownerId, $scope, $uid, $input),
                 'finding-history' => $this->research->findingHistory($ref, $ownerId, $scope, (int) ($input['finding_id'] ?? 0)),
                 'revise' => $this->research->openRevision((string) ($input['snapshot_ref'] ?? ''), $ownerId, $scope, $uid, isset($input['note']) ? (string) $input['note'] : null),
                 'request-changes' => $this->research->requestChanges($ref, $ownerId, $scope, $uid, (string) ($input['note'] ?? '')),
