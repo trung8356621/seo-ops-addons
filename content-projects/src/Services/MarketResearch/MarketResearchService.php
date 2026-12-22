@@ -791,8 +791,10 @@ final class MarketResearchService
      * Stores summaries rewritten from the CURRENT findings of a draft (after a re-audit changed some of them). Only
      * stale ones are taken; the replaced texts stay in the decision log. The caller names the draft version it read
      * (draft_hash), and every number must be stated by a current finding, so a summary never carries an old figure.
+     * `without` = active findings the Agent withdrew and the Owner has not ruled on: the text leaves them out, so their
+     * numbers do not count as stated. `rewrite` = sections to replace although no finding version changed.
      *
-     * @param  array<string, mixed>  $input  {draft_hash, summary, sections: {section: string|null}, provider?, model?}
+     * @param  array<string, mixed>  $input  {draft_hash, summary, sections: {section: string|null}, rewrite?: list<string>, without?: list<string>, provider?, model?}
      * @param  list<int>  $scope
      * @return array<string, mixed>
      */
@@ -811,7 +813,20 @@ final class MarketResearchService
             }
             $content = $this->sessionContent($row);
             $state = $content['summary_state'];
-            if ($state['stale'] === [] && $state['overall'] !== 'stale') {
+            $names = static fn (mixed $v): array => is_array($v) ? array_values(array_unique(array_filter($v, 'is_string'))) : [];
+            $active = [];
+            foreach ($content['sections'] as $k => $data) {
+                foreach ($data['findings'] as $f) {
+                    $active[] = $k.'/'.$f['key'];
+                }
+            }
+            $without = $names($input['without'] ?? null);
+            if (array_diff($without, $active) !== [] || array_diff($names($input['rewrite'] ?? null), array_keys($content['sections'])) !== []) {
+                throw new MarketResearchException('market_research_summary_invalid', 'Phát hiện hoặc mục không thuộc bản nháp hiện tại.', 422);
+            }
+            sort($without);
+            $rewrite = array_values(array_unique([...$state['stale'], ...$names($input['rewrite'] ?? null)]));
+            if ($rewrite === [] && $state['overall'] !== 'stale') {
                 throw new MarketResearchException('market_research_summary_current', 'Tóm tắt đang khớp với các phát hiện hiện tại.', 409);
             }
             $clean = static fn (mixed $v): ?string => is_string($v) && trim($v) !== '' ? mb_substr(trim($v), 0, MarketResearchContract::LIMITS['summary_chars']) : null;
@@ -823,11 +838,11 @@ final class MarketResearchService
             $given = is_array($input['sections'] ?? null) ? $input['sections'] : [];
             $sections = $statements = [];
             foreach ($content['sections'] as $k => $data) {
-                $statements[$k] = $usable($data['findings']);
-                $sections[$k] = in_array($k, $state['stale'], true) ? $clean($given[$k] ?? null) : $data['summary'];
+                $statements[$k] = $usable(array_filter($data['findings'], static fn (array $f): bool => ! in_array($k.'/'.$f['key'], $without, true)));
+                $sections[$k] = in_array($k, $rewrite, true) ? $clean($given[$k] ?? null) : $data['summary'];
             }
             $checks = ['summary' => [$summary, implode("\n", $statements)]];
-            foreach ($state['stale'] as $k) {
+            foreach ($rewrite as $k) {
                 $checks[$k] = [(string) $sections[$k], $statements[$k]];
             }
             foreach ($checks as $where => [$text, $source]) {
@@ -844,7 +859,7 @@ final class MarketResearchService
             $draft = (int) ($row->draft_revision ?? 0) + 1;
             $this->decision((int) $row->id, null, 'summary_revised', $actorId, null, null, [
                 'attempt' => (int) $row->attempt, 'draft_revision' => $draft, 'summary' => $summary, 'sections' => $sections,
-                'summary_basis' => $this->summaryBasis($this->findingRows((int) $row->id)), 'rewritten' => $state['stale'],
+                'summary_basis' => $this->summaryBasis($this->findingRows((int) $row->id)), 'rewritten' => $rewrite, 'without' => $without,
                 'replaced' => $this->summarySet($row), 'provider' => mb_substr((string) ($input['provider'] ?? ''), 0, 64), 'model' => mb_substr((string) ($input['model'] ?? ''), 0, 120),
             ]);
             $this->db()->table('seo_market_research_sessions')->where('id', $row->id)->update(['draft_revision' => $draft, 'updated_at' => now()]);
@@ -891,14 +906,14 @@ final class MarketResearchService
     /**
      * Latest stored summaries of the current attempt: the last sync, else what the agent submitted.
      *
-     * @return array{summary: ?string, sections: array<string, ?string>, basis: ?array<string, string>}
+     * @return array{summary: ?string, sections: array<string, ?string>, basis: ?array<string, string>, without?: list<string>}
      */
     private function summarySet(object $row): array
     {
         $last = $this->db()->table('seo_market_research_decisions')->where('session_id', $row->id)->where('decision', 'summary_revised')->orderByDesc('id')->first();
         $sync = $last !== null ? ($this->decode($last->context) ?: []) : [];
         if ((int) ($sync['attempt'] ?? 0) === (int) $row->attempt) {
-            return ['summary' => $sync['summary'] ?? null, 'sections' => (array) ($sync['sections'] ?? []), 'basis' => (array) ($sync['summary_basis'] ?? [])];
+            return ['summary' => $sync['summary'] ?? null, 'sections' => (array) ($sync['sections'] ?? []), 'basis' => (array) ($sync['summary_basis'] ?? []), 'without' => (array) ($sync['without'] ?? [])];
         }
         $out = $this->decode($row->agent_output) ?: [];
 
@@ -910,7 +925,7 @@ final class MarketResearchService
      * no reader, report or later step gets a conclusion the findings no longer carry.
      *
      * @param  iterable<object>  $findings
-     * @return array{summary: ?string, sections: array<string, ?string>, state: array{overall: string, stale: list<string>}}
+     * @return array{summary: ?string, sections: array<string, ?string>, state: array{overall: string, stale: list<string>, without: list<string>}}
      */
     private function currentSummaries(object $row, iterable $findings): array
     {
@@ -931,7 +946,7 @@ final class MarketResearchService
         return [
             'summary' => $stale === [] ? $set['summary'] : null,
             'sections' => array_map(static fn (string $k): ?string => in_array($k, $stale, true) ? null : ($set['sections'][$k] ?? null), array_combine(array_keys($now), array_keys($now))),
-            'state' => ['overall' => $stale === [] ? 'current' : 'stale', 'stale' => array_values($stale)],
+            'state' => ['overall' => $stale === [] ? 'current' : 'stale', 'stale' => array_values($stale), 'without' => array_values($set['without'] ?? [])],
         ];
     }
 

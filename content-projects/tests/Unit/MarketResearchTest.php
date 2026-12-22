@@ -1173,19 +1173,55 @@ class MarketResearchTest extends TestCase
         $this->assertSame(409, $provider->handle('market-research', 'revise', 'POST', ['snapshot_ref' => $snapRow->ref], $actor)['status'], 'only the current snapshot can be revised');
     }
 
+    public function test_a_summary_leaves_out_a_finding_the_agent_withdrew_before_the_owner_rules_on_it(): void
+    {
+        $svc = $this->svc();
+        $scope = [9101, 9102];
+        $ref = $svc->start(self::OWNER, self::OWNER, $scope, 9101, null)['session']['session_ref'];
+        $review = $svc->submit($ref, self::OWNER, $scope, $this->agentOutput($ref, $this->claimProbed($svc, $ref, $scope)), self::OWNER);
+        $trend = $review['result']['sections']['market_trends']['findings'][0];
+        $v = $svc->applyAudit($ref, self::OWNER, $scope, self::OWNER, ['finding_id' => $trend['id'], 'expected_revision' => 1, 'verdict' => 'revised', 'revised' => ['statement' => 'Trong mẫu đã đọc có 37 mẫu balo nhẹ.', 'claim_type' => 'inference', 'confidence' => 'low', 'evidence_refs' => $trend['evidence_refs']]]);
+        $key = 'market_trends/'.$trend['key'];
+        $sync = fn (array $view, array $input): array => $svc->syncSummary($ref, self::OWNER, $scope, self::OWNER, ['draft_hash' => $view['actions']['draft_hash']] + $input);
+        $refused = function (array $view, array $input, string $code) use ($sync): void {
+            try {
+                $sync($view, $input);
+                $this->fail($code);
+            } catch (MarketResearchException $e) {
+                $this->assertSame($code, $e->errorCode());
+            }
+        };
+        $with = ['summary' => 'Có 37 mẫu balo nhẹ.', 'sections' => ['market_trends' => 'Có 37 mẫu balo nhẹ.']];
+        $refused($v, ['without' => [$key]] + $with, 'market_research_summary_invalid'); // its figure is no longer stated
+        $refused($v, ['without' => ['market_trends/khong-co']] + $with, 'market_research_summary_invalid');
+        $v = $sync($v, $with);
+        $this->assertSame(['overall' => 'current', 'stale' => [], 'without' => []], $v['result']['summary_state']);
+        $refused($v, $with, 'market_research_summary_current');
+
+        // Withdrawn by the Agent, not yet ruled on: the finding stays in the draft, the texts no longer tell it.
+        $v = $sync($v, ['rewrite' => ['market_trends'], 'without' => [$key], 'summary' => 'Chưa đủ căn cứ về xu hướng.', 'sections' => ['market_trends' => null]]);
+        $this->assertSame(['overall' => 'current', 'stale' => [], 'without' => [$key]], $v['result']['summary_state']);
+        $this->assertSame([$key, null, 'Chưa đủ căn cứ về xu hướng.'], ['market_trends/'.$v['result']['sections']['market_trends']['findings'][0]['key'], $v['result']['sections']['market_trends']['summary'], $v['result']['summary']]);
+        $this->assertSame($review['result']['sections']['competitors']['summary'], $v['result']['sections']['competitors']['summary']);
+
+        // The Owner keeps it: the section is written again with it.
+        $v = $sync($v, ['rewrite' => ['market_trends'], 'without' => []] + $with);
+        $this->assertSame([[], 'Có 37 mẫu balo nhẹ.'], [$v['result']['summary_state']['without'], $v['result']['sections']['market_trends']['summary']]);
+    }
+
     public function test_a_changed_finding_outdates_its_summary_until_it_is_rewritten_from_the_current_findings(): void
     {
         $svc = $this->svc();
         $scope = [9101, 9102];
         $ref = $svc->start(self::OWNER, self::OWNER, $scope, 9101, null)['session']['session_ref'];
         $review = $svc->submit($ref, self::OWNER, $scope, $this->agentOutput($ref, $this->claimProbed($svc, $ref, $scope)), self::OWNER);
-        $this->assertSame(['overall' => 'current', 'stale' => []], $review['result']['summary_state']);
+        $this->assertSame(['overall' => 'current', 'stale' => [], 'without' => []], $review['result']['summary_state']);
         $first = $review['result']['summary'];
         $this->assertNotEmpty($first);
 
         $trend = $review['result']['sections']['market_trends']['findings'][0];
         $edited = $svc->applyAudit($ref, self::OWNER, $scope, self::OWNER, ['finding_id' => $trend['id'], 'expected_revision' => 1, 'verdict' => 'revised', 'revised' => ['statement' => 'Trong mẫu đã đọc có 37 mẫu balo nhẹ.', 'claim_type' => 'inference', 'confidence' => 'low', 'evidence_refs' => $trend['evidence_refs']]]);
-        $this->assertSame(['overall' => 'stale', 'stale' => ['market_trends']], $edited['result']['summary_state']);
+        $this->assertSame(['overall' => 'stale', 'stale' => ['market_trends'], 'without' => []], $edited['result']['summary_state']);
         $this->assertNull($edited['result']['summary'], 'an outdated summary is not shown as the current one');
         $this->assertNull($edited['result']['sections']['market_trends']['summary']);
         $this->assertSame($review['result']['sections']['competitors']['summary'], $edited['result']['sections']['competitors']['summary'], 'other sections keep theirs');
