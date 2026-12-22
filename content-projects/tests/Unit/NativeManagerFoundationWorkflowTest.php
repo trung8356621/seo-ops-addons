@@ -4086,7 +4086,8 @@ final class NativeManagerFoundationWorkflowTest extends TestCase
         self::assertSame('evaluated', (string) $this->ledgerRow($run, $plain)->state);
 
         // The Agent read it and still cannot tell: parked with the reason. Not the Owner's work, and not asked twice.
-        $propose([['ref' => 'keyword:'.$unsure, 'decision' => 'keep', 'doubt' => true, 'doubt_reason' => 'semantic_unresolved'] + $because('Không rõ người tìm muốn sản phẩm nào.')]);
+        $answer = $this->api($key)->postJson($this->url('foundation', 'propose'), ['site_id' => self::SITE, 'run_ref' => $run, 'items' => [['ref' => 'keyword:'.$unsure, 'decision' => 'keep', 'doubt' => true, 'doubt_reason' => 'semantic_unresolved'] + $because('Không rõ người tìm muốn sản phẩm nào.')]])->assertOk();
+        self::assertSame(['evaluated', 'parked'], [$answer->json('results.0.state'), $answer->json('results.0.semantic')], 'Desktop counts it as parked, not as Owner work, by this field');
         $end = $preview();
         self::assertSame([1, 0, [], 0], [$end['agent_review'], $end['exceptions'], $end['by_reason'], $queue()]);
         $propose([$keep($unsure) + $because('Agent trả lời lại lần nữa, không được tính.')]);
