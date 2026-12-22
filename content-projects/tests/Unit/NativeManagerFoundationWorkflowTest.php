@@ -315,7 +315,7 @@ final class NativeManagerFoundationWorkflowTest extends TestCase
             ['ref' => 'keyword:'.$restored, 'decision' => 'quarantine', 'reason' => 'CTA', 'quality_tags' => ['CTA_ANCHOR']],
             ['ref' => 'keyword:'.$stillQuarantined, 'decision' => 'quarantine', 'reason' => 'Tên người'],
             ['ref' => 'keyword:'.$rejected, 'decision' => 'keep', 'semantic_tags' => ['balo'], 'topic_ref' => 'topic:'.$this->topic('Balo', []), 'reason' => 'Topic'],
-        ]])->assertJsonPath('counts.proposed', 3);
+        ]])->assertJsonPath('counts.proposed', 2)->assertJsonPath('counts.auto_approved', 1); // the Topic proposal is ordinary; the Manager refuses it below
         self::assertSame(2, $this->reviewQuarantineIndividually($key, $run));
         $this->api($key)->postJson($this->url('foundation', 'decide'), ['site_id' => self::SITE, 'run_ref' => $run, 'refs' => ['keyword:'.$rejected], 'approve' => false])->assertJsonPath('changed', 1);
         $this->api($key)->postJson($this->url('foundation', 'apply'), ['site_id' => self::SITE, 'run_ref' => $run])->assertJsonPath('counts.applied', 2)->assertJsonPath('status.unlocked', true);
@@ -2480,7 +2480,7 @@ final class NativeManagerFoundationWorkflowTest extends TestCase
         $this->api($key)->postJson($this->url('foundation', 'propose'), ['site_id' => self::SITE, 'run_ref' => $run, 'items' => [
             ['ref' => 'keyword:'.$inTopic, 'decision' => 'keep', 'tag_ids' => [1]],
             ['ref' => 'keyword:'.$o1, 'decision' => 'keep', 'tag_ids' => [1], 'industry_zone' => 'outside'],
-            ['ref' => 'keyword:'.$o2, 'decision' => 'keep', 'tag_ids' => [2]],
+            ['ref' => 'keyword:'.$o2, 'decision' => 'keep', 'tag_ids' => [2], 'confidence' => 0.3], // stays in Manager Review
             ['ref' => 'keyword:'.$o3, 'decision' => 'keep'],
             ['ref' => 'keyword:'.$o4, 'decision' => 'keep', 'industry_zone' => 'core', 'skill_node_id' => 'node_1'],
             ['ref' => 'keyword:'.$qk, 'decision' => 'quarantine', 'reason' => 'CTA'],
@@ -2562,14 +2562,14 @@ final class NativeManagerFoundationWorkflowTest extends TestCase
         $this->api($key)->postJson($this->url('foundation', 'batch'), ['site_id' => self::SITE, 'run_ref' => $run])->assertOk();
         $res = $this->api($key)->postJson($this->url('foundation', 'propose'), ['site_id' => self::SITE, 'run_ref' => $run, 'items' => [
             ['ref' => 'keyword:'.$has, 'decision' => 'keep', 'tag_ids' => [$a]],
-            ['ref' => 'keyword:'.$k['unique'], 'decision' => 'keep', 'tag_ids' => [$a]],
+            ['ref' => 'keyword:'.$k['unique'], 'decision' => 'keep', 'tag_ids' => [$a], 'confidence' => 0.3],
             ['ref' => 'keyword:'.$k['ambiguous'], 'decision' => 'keep', 'tag_ids' => [$b]],
             ['ref' => 'keyword:'.$k['catalog_only'], 'decision' => 'keep', 'tag_ids' => [$c]],
-            ['ref' => 'keyword:'.$k['with_catalog'], 'decision' => 'keep', 'tag_ids' => [$a, $c]],
+            ['ref' => 'keyword:'.$k['with_catalog'], 'decision' => 'keep', 'tag_ids' => [$a, $c], 'confidence' => 0.3],
             ['ref' => 'keyword:'.$k['doubt'], 'decision' => 'keep', 'tag_ids' => [$a], 'doubt' => true],
-            ['ref' => 'keyword:'.$k['agent_topic'], 'decision' => 'keep', 'tag_ids' => [$a], 'topic_ref' => 'topic:'.$t2, 'reason' => 'agent'],
-            ['ref' => 'keyword:'.$k['given_meanwhile'], 'decision' => 'keep', 'tag_ids' => [$a]],
-            ['ref' => 'keyword:'.$k['bad_agent_ref'], 'decision' => 'keep', 'tag_ids' => [$a], 'topic_ref' => 'catalog:t_mat'],
+            ['ref' => 'keyword:'.$k['agent_topic'], 'decision' => 'keep', 'tag_ids' => [$a], 'topic_ref' => 'topic:'.$t2, 'reason' => 'agent', 'confidence' => 0.3],
+            ['ref' => 'keyword:'.$k['given_meanwhile'], 'decision' => 'keep', 'tag_ids' => [$a], 'confidence' => 0.3],
+            ['ref' => 'keyword:'.$k['bad_agent_ref'], 'decision' => 'keep', 'tag_ids' => [$a], 'topic_ref' => 'catalog:t_mat', 'confidence' => 0.3],
         ]])->assertOk();
         self::assertSame(4, $res->json('counts.topic_from_tags'));
         $prop = fn (int $kid): array => json_decode((string) $db->table('seo_foundation_ledger')->where('run_ref', $run)->where('keyword_id', $kid)->value('proposal'), true) ?: [];
@@ -3537,7 +3537,7 @@ final class NativeManagerFoundationWorkflowTest extends TestCase
         ];
 
         $res1 = $this->api($key)->postJson($this->url('foundation', 'propose'), ['site_id' => self::SITE, 'run_ref' => $run, 'items' => $items])->assertOk()->json();
-        self::assertSame(3, $res1['counts']['auto_approved']);
+        self::assertSame(5, $res1['counts']['auto_approved']);
 
         // Retry propose() with same items must not overwrite or duplicate decisions.
         $res2 = $this->api($key)->postJson($this->url('foundation', 'propose'), ['site_id' => self::SITE, 'run_ref' => $run, 'items' => $items])->assertOk()->json();
@@ -3545,33 +3545,33 @@ final class NativeManagerFoundationWorkflowTest extends TestCase
 
         $db = DB::connection('omi_seo_ai');
         $rows = $db->table('seo_foundation_ledger')->where('run_ref', $run)->get(['keyword_id', 'state', 'proposal'])->keyBy('keyword_id');
-        foreach ([$k85, $k70, $k50] as $autoId) {
+        foreach ([$k85, $k70, $k50, $kNull, $kLabel] as $autoId) {
             $p = json_decode((string) $rows[$autoId]->proposal, true);
             self::assertSame('approved', (string) $rows[$autoId]->state);
             self::assertSame('auto', $p['decision_source'] ?? null);
         }
-        foreach ([$k49, $k0, $kNull, $kLabel, $kInvalid] as $ownerId) {
+        foreach ([$k49, $k0, $kInvalid] as $ownerId) {
             $p = json_decode((string) $rows[$ownerId]->proposal, true);
             self::assertSame('proposed', (string) $rows[$ownerId]->state);
             self::assertArrayNotHasKey('decision_source', $p);
         }
         self::assertNull(json_decode((string) $rows[$kLabel]->proposal, true)['confidence'] ?? null, 'string label high must not be converted to numeric probability');
 
-        // Review Queue (queue_only=true) shows only the 5 Owner-review items.
+        // Review Queue (queue_only=true) shows only the 3 Owner-review items (a Topic assignment without a number is ordinary).
         $queue = $this->api($key)->getJson($this->url('foundation', 'review', ['site_id' => self::SITE, 'run_ref' => $run, 'queue_only' => true]))->assertOk()->json();
-        self::assertSame(5, $queue['total']);
-        self::assertSame(['total' => 5, 'auto_approved' => 2, 'pending_owner' => 3, 'owner_approved' => 0, 'rejected' => 0, 'applied' => 0, 'failed' => 0, 'stale' => 0], $queue['queues']['topic']);
-        self::assertSame(['total' => 3, 'auto_approved' => 1, 'pending_owner' => 2, 'owner_approved' => 0, 'rejected' => 0, 'applied' => 0, 'failed' => 0, 'stale' => 0], $queue['queues']['quarantine']);
+        self::assertSame(3, $queue['total']);
+        self::assertSame(['total' => 5, 'auto_approved' => 4, 'inherited' => 0, 'pending_owner' => 1, 'owner_approved' => 0, 'rejected' => 0, 'applied' => 0, 'failed' => 0, 'stale' => 0], $queue['queues']['topic']);
+        self::assertSame(['total' => 3, 'auto_approved' => 1, 'inherited' => 0, 'pending_owner' => 2, 'owner_approved' => 0, 'rejected' => 0, 'applied' => 0, 'failed' => 0, 'stale' => 0], $queue['queues']['quarantine']);
 
         // Overview aggregate (FlaUI P1-3): status.owner_pending is the queue size, auto-approved never counted, with
         // the foundation gate on and off alike; one paged read of the queue gives the same number.
         $ownerPending = fn (): mixed => $this->api($key)->getJson($this->url('foundation', 'status', ['site_id' => self::SITE]))->assertOk()->json('owner_pending');
         self::assertSame($queue['total'], $ownerPending());
         $page = $this->api($key)->getJson($this->url('foundation', 'review', ['site_id' => self::SITE, 'run_ref' => $run, 'category' => 'all', 'queue_only' => true, 'per_page' => 2, 'page' => 1]))->assertOk()->json();
-        self::assertSame(5, $page['total']);
+        self::assertSame(3, $page['total']);
         self::assertCount(2, $page['items']);
         config(['seo-ops.foundation_gate' => false]);
-        self::assertSame(5, $ownerPending(), 'gate off does not hide Owner work');
+        self::assertSame(3, $ownerPending(), 'gate off does not hide Owner work');
         config(['seo-ops.foundation_gate' => true]);
 
         // Owner approves k49 individually; double-submit is idempotent and does not duplicate history.
@@ -3581,8 +3581,8 @@ final class NativeManagerFoundationWorkflowTest extends TestCase
         $k49Row = $db->table('seo_foundation_ledger')->where('id', $k49Ledger)->first();
         self::assertSame('owner', json_decode((string) $k49Row->proposal, true)['decision_source'] ?? null);
         self::assertCount(1, json_decode((string) $k49Row->result, true)['decision_history']);
-        self::assertSame(4, $ownerPending(), 'a decision leaves the queue and the aggregate at once');
-        self::assertSame(4, $this->api($key)->getJson($this->url('foundation', 'review', ['site_id' => self::SITE, 'run_ref' => $run, 'queue_only' => true]))->json('total'));
+        self::assertSame(2, $ownerPending(), 'a decision leaves the queue and the aggregate at once');
+        self::assertSame(2, $this->api($key)->getJson($this->url('foundation', 'review', ['site_id' => self::SITE, 'run_ref' => $run, 'queue_only' => true]))->json('total'));
     }
 
     public function test_manager_review_case_study_auto_approves_all_confidences_and_owner_can_remove_tag(): void
@@ -3614,7 +3614,7 @@ final class NativeManagerFoundationWorkflowTest extends TestCase
         // None appear in Owner Review Queue, and verify() before apply() is blocked on apply_complete only.
         $queue = $this->api($key)->getJson($this->url('foundation', 'review', ['site_id' => self::SITE, 'run_ref' => $run, 'queue_only' => true]))->assertOk()->json();
         self::assertSame(0, $queue['total']);
-        self::assertSame(['total' => 3, 'auto_approved' => 3, 'pending_owner' => 0, 'owner_approved' => 0, 'rejected' => 0, 'applied' => 0, 'failed' => 0, 'stale' => 0], $queue['queues']['case_study']);
+        self::assertSame(['total' => 3, 'auto_approved' => 3, 'inherited' => 0, 'pending_owner' => 0, 'owner_approved' => 0, 'rejected' => 0, 'applied' => 0, 'failed' => 0, 'stale' => 0], $queue['queues']['case_study']);
 
         $vBefore = $this->api($key)->postJson($this->url('foundation', 'verify'), ['site_id' => self::SITE, 'run_ref' => $run])->assertOk()->json();
         self::assertFalse($vBefore['ok']);
@@ -3806,5 +3806,200 @@ final class NativeManagerFoundationWorkflowTest extends TestCase
         ])->assertOk()->assertJsonPath('changed', 1);
         $removedP = json_decode((string) $db->table('seo_foundation_ledger')->where('id', $unclearLedger)->value('proposal'), true) ?: [];
         self::assertSame('rejected', $removedP['case_study']['review_state'] ?? null);
+    }
+
+    // ---------------------------------------------------------------- Auto Allow policy (2026-12-22)
+
+    /** @return array{0: string, 1: string} Desktop key and a surveyed run */
+    private function auditRun(?string $key = null): array
+    {
+        $restart = $key !== null;
+        if ($key === null) {
+            $key = $this->desktopKey($this->manager);
+            $this->confirmOrientations($key);
+        }
+        $run = (string) $this->api($key)->postJson($this->url('foundation', 'start'), ['site_id' => self::SITE] + ($restart ? ['restart' => true] : []))->assertOk()->json('run_ref');
+        $this->api($key)->postJson($this->url('foundation', 'batch'), ['site_id' => self::SITE, 'run_ref' => $run])->assertOk();
+
+        return [$key, $run];
+    }
+
+    /** @return object ledger row with decoded proposal (p) and result (r) */
+    private function ledgerRow(string $run, int $keywordId): object
+    {
+        $row = DB::connection('omi_seo_ai')->table('seo_foundation_ledger')->where('run_ref', $run)->where('keyword_id', $keywordId)->first();
+        $row->p = json_decode((string) $row->proposal, true) ?: [];
+        $row->r = json_decode((string) $row->result, true) ?: [];
+
+        return $row;
+    }
+
+    public function test_auto_allow_sends_only_real_conflicts_to_the_owner(): void
+    {
+        $topicA = $this->topic('Balo A', []);
+        $topicB = $this->topic('Balo B', []);
+        $locked = $this->keyword('balo khóa topic');
+        DB::connection('omi_seo_ai')->table('seo_topic_keywords')->insert(['site_id' => self::SITE, 'topic_id' => $topicA, 'keyword_id' => $locked, 'source' => 'manual', 'is_locked' => true, 'created_at' => now(), 'updated_at' => now()]);
+        $clustered = $this->keyword('balo tự gom');
+        DB::connection('omi_seo_ai')->table('seo_topic_keywords')->insert(['site_id' => self::SITE, 'topic_id' => $topicA, 'keyword_id' => $clustered, 'source' => 'recluster', 'is_locked' => false, 'created_at' => now(), 'updated_at' => now()]);
+        $target = $this->keyword('balo có bài đích');
+        $this->keywordMeta($target, 'site.'.self::SITE.'.main_article_id', (string) $this->article('Bài đích'));
+        $anchor = $this->keyword('xem thêm tại đây');
+        [$key, $run] = $this->auditRun();
+        $this->api($key)->postJson($this->url('foundation', 'propose'), ['site_id' => self::SITE, 'run_ref' => $run, 'items' => [
+            ['ref' => 'keyword:'.$locked, 'decision' => 'keep', 'topic_ref' => 'topic:'.$topicB, 'confidence' => 0.95],
+            ['ref' => 'keyword:'.$clustered, 'decision' => 'keep', 'topic_ref' => 'topic:'.$topicB, 'confidence' => 0.95],
+            ['ref' => 'keyword:'.$target, 'decision' => 'quarantine', 'confidence' => 0.95, 'reason' => 'test'],
+            ['ref' => 'keyword:'.$anchor, 'decision' => 'quarantine', 'confidence' => 0.95, 'reason' => 'anchor'],
+        ]])->assertOk()->assertJsonPath('counts.auto_approved', 2);
+        self::assertSame(['proposed', 'approved', 'proposed', 'approved'], array_map(fn (int $k): string => (string) $this->ledgerRow($run, $k)->state, [$locked, $clustered, $target, $anchor]));
+
+        $preview = $this->api($key)->getJson($this->url('foundation', 'auto-allow-preview', ['site_id' => self::SITE, 'run_ref' => $run]))->assertOk()->json();
+        self::assertSame([2, 0, 2, false], [$preview['total'], $preview['auto_allowed'], $preview['exceptions'], $preview['applied']]);
+        self::assertEqualsCanonicalizing(['locked_topic' => 1, 'live_seo_target' => 1], $preview['by_reason']);
+        self::assertArrayHasKey('live_seo_target', $preview['reason_labels']);
+    }
+
+    public function test_owner_decisions_are_inherited_by_the_next_run_and_only_for_the_same_proposal(): void
+    {
+        $topicA = $this->topic('Balo A', []);
+        $topicB = $this->topic('Balo B', []);
+        [$rejected, $moved, $quarantineNo, $doubt, $edited] = array_map(fn (string $p): int => $this->keyword($p), ['balo một', 'balo hai', 'balo ba', 'balo bốn', 'balo năm']);
+        $items = fn (int $secondTopic): array => [
+            ['ref' => 'keyword:'.$rejected, 'decision' => 'keep', 'topic_ref' => 'topic:'.$topicA, 'confidence' => 0.9],
+            ['ref' => 'keyword:'.$moved, 'decision' => 'keep', 'topic_ref' => 'topic:'.$secondTopic, 'confidence' => 0.9],
+            ['ref' => 'keyword:'.$quarantineNo, 'decision' => 'quarantine', 'confidence' => 0.9, 'reason' => 'x'],
+            ['ref' => 'keyword:'.$doubt, 'decision' => 'keep', 'doubt' => true, 'doubt_reason' => 'unclear_intent', 'confidence' => 0.3],
+            ['ref' => 'keyword:'.$edited, 'decision' => 'keep', 'topic_ref' => 'topic:'.$topicA, 'confidence' => 0.9],
+        ];
+        [$key, $run] = $this->auditRun();
+        $this->api($key)->postJson($this->url('foundation', 'propose'), ['site_id' => self::SITE, 'run_ref' => $run, 'items' => $items($topicA)])->assertOk();
+        foreach ([[$rejected, 'topic'], [$moved, 'topic'], [$quarantineNo, 'quarantine'], [$edited, 'topic']] as [$kid, $category]) {
+            $this->api($key)->postJson($this->url('foundation', 'decide'), ['site_id' => self::SITE, 'run_ref' => $run, 'category' => $category, 'ledger_id' => (int) $this->ledgerRow($run, $kid)->id, 'approve' => false])->assertOk()->assertJsonPath('changed', 1);
+        }
+        $this->api($key)->postJson($this->url('foundation', 'doubt-resolve'), ['site_id' => self::SITE, 'run_ref' => $run, 'ledger_ids' => [(int) $this->ledgerRow($run, $doubt)->id], 'action' => 'keep'])->assertOk()->assertJsonPath('changed', 1);
+        DB::connection('omi_seo_ai')->table('keywords')->where('id', $edited)->update(['phrase' => 'balo năm ngăn']);
+        $firstRun = DB::connection('omi_seo_ai')->table('seo_foundation_ledger')->where('run_ref', $run)->orderBy('id')->get()->toArray();
+
+        // Run 2 and run 3: the decision survives every new run, not only the next one.
+        $current = $run;
+        foreach ([2, 3] as $n) {
+            [, $current] = $this->auditRun($key);
+            self::assertNotSame($run, $current);
+            $res = $this->api($key)->postJson($this->url('foundation', 'propose'), ['site_id' => self::SITE, 'run_ref' => $current, 'items' => $items($topicB)])->assertOk()->json('counts');
+            self::assertSame(2, $res['inherited'], 'run '.$n);
+            foreach ([$rejected, $quarantineNo] as $kid) {
+                $row = $this->ledgerRow($current, $kid);
+                self::assertSame(['rejected', 'inherited', $run], [(string) $row->state, $row->p['decision_source'], $row->p['inherited_from']['run_ref']]);
+            }
+            self::assertSame(['approved', 'auto'], [(string) $this->ledgerRow($current, $moved)->state, $this->ledgerRow($current, $moved)->p['decision_source']], 'another Topic is another proposal');
+            self::assertSame(['approved', 'auto'], [(string) $this->ledgerRow($current, $edited)->state, $this->ledgerRow($current, $edited)->p['decision_source']], 'the phrase changed: the old refusal was about another text');
+            $settled = $this->ledgerRow($current, $doubt);
+            self::assertSame(['evaluated', 'keep'], [(string) $settled->state, $settled->p['doubt']['resolution']['action']]);
+            self::assertSame(0, $this->api($key)->getJson($this->url('foundation', 'review', ['site_id' => self::SITE, 'run_ref' => $current, 'queue_only' => true]))->assertOk()->json('total'), 'nothing already decided is asked again');
+        }
+        self::assertEquals($firstRun, DB::connection('omi_seo_ai')->table('seo_foundation_ledger')->where('run_ref', $run)->orderBy('id')->get()->toArray(), 'the earlier run is never changed');
+    }
+
+    public function test_auto_allow_evaluates_the_stored_backlog_only_on_request_and_keeps_history(): void
+    {
+        $topicA = $this->topic('Balo A', []);
+        [$plain, $low, $doubt, $reopened, $decided] = array_map(fn (string $p): int => $this->keyword($p), ['balo tồn một', 'balo tồn hai', 'balo tồn ba', 'balo tồn bốn', 'balo tồn năm']);
+        [$key, $run] = $this->auditRun();
+        $this->api($key)->postJson($this->url('foundation', 'propose'), ['site_id' => self::SITE, 'run_ref' => $run, 'items' => [
+            ['ref' => 'keyword:'.$plain, 'decision' => 'keep', 'topic_ref' => 'topic:'.$topicA, 'confidence' => 0.8],
+            ['ref' => 'keyword:'.$low, 'decision' => 'keep', 'topic_ref' => 'topic:'.$topicA, 'confidence' => 0.2],
+            ['ref' => 'keyword:'.$doubt, 'decision' => 'keep', 'doubt' => true, 'doubt_reason' => 'unclear_meaning'],
+            ['ref' => 'keyword:'.$reopened, 'decision' => 'keep', 'topic_ref' => 'topic:'.$topicA, 'confidence' => 0.8],
+            ['ref' => 'keyword:'.$decided, 'decision' => 'keep', 'topic_ref' => 'topic:'.$topicA, 'confidence' => 0.8],
+        ]])->assertOk();
+        $db = DB::connection('omi_seo_ai');
+        // Backlog as stored before the policy existed: proposed, no decision_source.
+        foreach ([$plain, $reopened] as $kid) {
+            $row = $this->ledgerRow($run, $kid);
+            unset($row->p['decision_source']);
+            $db->table('seo_foundation_ledger')->where('id', $row->id)->update(['state' => 'proposed', 'decided_at' => null, 'proposal' => json_encode($row->p),
+                'result' => $kid === $reopened ? json_encode(['decision_history' => [['state' => 'approved', 'reopened_at' => '2026-12-01T00:00:00Z']]]) : null]);
+        }
+        $this->api($key)->postJson($this->url('foundation', 'decide'), ['site_id' => self::SITE, 'run_ref' => $run, 'category' => 'topic', 'ledger_id' => (int) $this->ledgerRow($run, $decided)->id, 'approve' => false])->assertOk();
+        app(FoundationReviewModel::class)->forget();
+        $snapshot = fn (): array => $db->table('seo_foundation_ledger')->where('run_ref', $run)->orderBy('id')->get()->toArray();
+        $before = $snapshot();
+
+        $expected = ['total' => 4, 'auto_allowed' => 1, 'inherited_approved' => 0, 'inherited_rejected' => 0, 'exceptions' => 3];
+        $preview = $this->api($key)->getJson($this->url('foundation', 'auto-allow-preview', ['site_id' => self::SITE, 'run_ref' => $run]))->assertOk()->json();
+        self::assertSame($expected, array_intersect_key($preview, $expected));
+        self::assertEquals($before, $snapshot(), 'preview writes nothing');
+        $this->api($key)->getJson($this->url('foundation', 'auto-allow', ['site_id' => self::SITE, 'run_ref' => $run]))->assertStatus(405);
+
+        $applied = $this->api($key)->postJson($this->url('foundation', 'auto-allow'), ['site_id' => self::SITE, 'run_ref' => $run])->assertOk()->json();
+        self::assertSame($expected, array_intersect_key($applied, $expected), 'apply does what the preview said');
+        self::assertEqualsCanonicalizing(['low_confidence' => 1, 'doubt' => 1, 'reopened' => 1], $applied['by_reason']);
+        $row = $this->ledgerRow($run, $plain);
+        self::assertSame(['approved', 'auto', null], [(string) $row->state, $row->p['decision_source'], $row->decided_by]);
+        self::assertSame(['auto_allow', 'proposed', 'approved'], [$row->r['decision_history'][0]['action'], $row->r['decision_history'][0]['from_state'], $row->r['decision_history'][0]['to_state']]);
+        self::assertSame('rejected', (string) $this->ledgerRow($run, $decided)->state, 'an Owner refusal is untouched');
+        self::assertSame(0, $db->table('seo_topic_keywords')->where('site_id', self::SITE)->count(), 'approval is not Apply');
+
+        $again = $this->api($key)->postJson($this->url('foundation', 'auto-allow'), ['site_id' => self::SITE, 'run_ref' => $run])->assertOk()->json();
+        self::assertSame([3, 0, 3], [$again['total'], $again['auto_allowed'], $again['exceptions']]);
+        // An automatic approval can still be refused by the Owner.
+        $this->api($key)->postJson($this->url('foundation', 'decide'), ['site_id' => self::SITE, 'run_ref' => $run, 'category' => 'topic', 'ledger_id' => (int) $row->id, 'approve' => false])->assertOk()->assertJsonPath('changed', 1);
+    }
+
+    public function test_regenerated_tags_are_auto_allowed_and_a_merge_decision_is_never_asked_again(): void
+    {
+        $tags = $this->bootRangeTags();
+        $db = DB::connection('omi_seo_ai');
+        $key = $this->desktopKey($this->manager);
+        $this->confirmOrientations($key);
+        $this->activateCatalog('bags', (int) $this->owner->id, 1, ['t_mat' => 'Chất liệu', 't_use' => 'Công năng']);
+        $save = fn (array $lines, string $mode = 'missing'): array => $this->api($key)->postJson($this->url('foundation', 'tags-save'), ['site_id' => self::SITE, 'mode' => $mode, 'lines' => $lines])->assertOk()->json();
+        $tagId = static fn (string $label): int => (int) $db->table('seo_range_tags')->where('label', $label)->value('id');
+        $semantic = function (?string $near) use ($tagId): void {
+            config(['semantic.enabled' => $near !== null, 'semantic.url' => 'http://semantic.test']);
+            \Illuminate\Support\Facades\Http::fake(['semantic.test/v1/concept-matches/analyses' => fn ($req) => \Illuminate\Support\Facades\Http::response(['entities' => array_map(
+                static fn (array $e): array => ['ref' => $e['ref'], 'concepts' => $e['text'] === $near ? [['key' => 'tag:'.$tagId('Vải chống nước'), 'positive_max' => 0.93]] : []], $req['entities'])])]);
+        };
+        $save([['label' => 'Vải chống nước', 'topics' => ['catalog:t_mat']], ['label' => 'Ngăn laptop', 'topics' => ['catalog:t_use']]]);
+
+        // Regenerate: an ordinary new Tag is active at once; only the near-duplicate waits.
+        $semantic('Vải chống thấm nước');
+        $lines = [['label' => 'Vải chống thấm nước', 'topics' => ['catalog:t_mat']], ['label' => 'Vải dù', 'topics' => ['catalog:t_mat']], ['label' => 'Ngăn laptop', 'topics' => ['catalog:t_use']]];
+        $first = $save($lines, 'regenerate_review');
+        self::assertSame([2, 1, 1, 1, 'done'], [$first['created'], $first['auto_allowed'], $first['review'], $first['reused_exact'], $first['near_duplicate_check']]);
+        self::assertSame(['active', 'review'], [$db->table('seo_range_tags')->where('id', $tagId('Vải dù'))->value('state'), $db->table('seo_range_tags')->where('id', $tagId('Vải chống thấm nước'))->value('state')]);
+
+        // The Owner refuses it as a separate Tag. Regenerating the same label again asks nothing and creates nothing.
+        $tags->resolveReview(self::SITE, $tagId('Vải chống thấm nước'), 'merge', $tagId('Vải chống nước'), $this->manager->id);
+        $again = $save($lines, 'regenerate_review');
+        self::assertSame([0, 1, 0, 2, true], [$again['created'], $again['inherited_merges'], $again['review'], $again['reused_exact'], $again['status']['ready']]);
+        self::assertSame(3, $db->table('seo_range_tags')->count());
+
+        // A Tag queued by an earlier regenerate without any conflict is allowed when it comes back; a real conflict stays.
+        $db->table('seo_range_tags')->where('id', $tagId('Vải dù'))->update(['state' => 'review', 'review_note' => json_encode(['regenerated' => true])]);
+        $db->table('seo_range_tags')->where('id', $tagId('Ngăn laptop'))->update(['state' => 'review', 'review_note' => json_encode(['regenerated' => true, 'near_duplicates' => [['tag_id' => 1, 'label' => 'x', 'score' => 0.9]]])]);
+        $save($lines, 'regenerate_review');
+        self::assertSame(['active', 'review'], [$db->table('seo_range_tags')->where('id', $tagId('Vải dù'))->value('state'), $db->table('seo_range_tags')->where('id', $tagId('Ngăn laptop'))->value('state')]);
+
+        $semantic(null);
+        self::assertSame('unavailable', $save([['label' => 'Vải canvas', 'topics' => ['catalog:t_mat']]], 'regenerate_review')['near_duplicate_check'], 'a check that did not run is reported');
+    }
+
+    public function test_auto_allow_policy_table(): void
+    {
+        $policy = \Omnichannel\Addons\ContentProjects\Services\Foundation\FoundationAutoAllowPolicy::class;
+        $topic = ['topic_ref' => 'topic:1', 'confidence' => 0.9];
+        self::assertNull($policy::exception('keep', $topic));
+        self::assertNull($policy::exception('keep', ['topic_ref' => 'topic:1']));
+        self::assertNull($policy::exception('quarantine', ['confidence' => 0.1], ['semantic_flags' => ['malformed']]));
+        self::assertSame('low_confidence', $policy::exception('quarantine', []));
+        self::assertSame('live_seo_target', $policy::exception('quarantine', ['confidence' => 0.99], ['live_target' => true, 'semantic_flags' => ['malformed']]), 'a live target wins over agreement');
+        self::assertSame('doubt', $policy::exception('keep', $topic + ['doubt' => ['reason' => 'x']]));
+        self::assertSame('legacy_new_topic', $policy::exception('keep', ['new_topic' => 'Mới', 'confidence' => 0.9]));
+        $owner = ['state' => 'rejected', 'decision' => 'keep', 'proposal' => ['decision_source' => 'owner', 'topic_ref' => 'topic:1']];
+        self::assertSame('rejected', $policy::inheritedState('keep', $topic, $owner));
+        self::assertNull($policy::inheritedState('quarantine', [], $owner), 'refusing a Topic is not refusing a quarantine');
+        self::assertNull($policy::inheritedState('keep', $topic, ['proposal' => ['decision_source' => 'auto', 'topic_ref' => 'topic:1']] + $owner), 'only Owner decisions are inherited');
     }
 }

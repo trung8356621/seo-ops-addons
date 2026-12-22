@@ -561,6 +561,9 @@ final class SiteFoundationService
         $protected = $this->acceptance()->protectedIds($siteId, $itemKids);
         $focusForCaseStudy = $this->focusTargets($siteId, $itemKids);
         $semanticErrorFlags = $this->semanticErrorQualityFlags($siteId, $itemKids);
+        $lockedTopics = $this->lockedTopicKeywords($siteId, $itemKids);
+        $priorDecisions = $this->priorOwnerDecisions($siteId, $runRef, $itemKids);
+        $inherited = 0;
         if ($autoRetrieve) {
             $need = [];
             foreach (array_slice($items, 0, self::MAX_BATCH) as $it) {
@@ -637,10 +640,27 @@ final class SiteFoundationService
                 $doubtPayload = $rawDoubtReason !== null ? ['reason' => $rawDoubtReason] : null;
             }
             $confidence = $this->normalizeProposalConfidence(is_array($it) ? ($it['confidence'] ?? null) : null);
+            $prior = $priorDecisions[$kid] ?? null;
+            if ($prior !== null && ($prior['phrase_hash'] !== (string) $row->phrase_hash)) {
+                $prior = null; // the phrase changed since: the earlier decision was about another text
+            }
             $oldProposal = json_decode((string) $row->proposal, true) ?: [];
             $oldCaseStudy = is_array($oldProposal['case_study'] ?? null) ? $oldProposal['case_study'] : null;
+            // A Case Study the Owner confirmed or removed in an earlier run stays decided in the new run.
+            if ($oldCaseStudy === null && ($prior['proposal']['case_study']['decision_source'] ?? null) === 'owner') {
+                $oldCaseStudy = $prior['proposal']['case_study'];
+                if ($doubtPayload !== null && in_array('doubt.case_study', array_column($prior['history'], 'action'), true)) {
+                    $doubtPayload = null; // this very doubt was settled as a Case Study
+                }
+            }
             $preserveExistingCaseStudy = $oldCaseStudy !== null
                 && (($oldCaseStudy['review_state'] ?? null) === 'rejected' || ($oldCaseStudy['decision_source'] ?? null) === 'owner');
+            // A doubt the Owner already settled (keep / assign) for the same reason is not asked again.
+            $settled = $doubtPayload !== null && $decision === 'keep' && ($prior['proposal']['doubt']['reason'] ?? null) === $doubtPayload['reason']
+                && in_array($prior['proposal']['doubt']['resolution']['action'] ?? null, ['keep', 'assign'], true) ? $prior['proposal']['doubt']['resolution'] : null;
+            if ($settled !== null) {
+                $doubtPayload += ['original' => ['state' => 'evaluated', 'decision' => 'keep', 'range_tag_ids' => null], 'resolution' => $settled + ['inherited_from' => $prior['source']]];
+            }
             $caseStudyPayload = null;
             if ($decision === 'keep') {
                 if ($preserveExistingCaseStudy) {
@@ -705,14 +725,34 @@ final class SiteFoundationService
                     $topicFromTags++;
                 }
             }
-            $hasDoubt = isset($proposal['doubt']);
+            if ($settled !== null) {
+                $proposal['decision_source'] = 'inherited';
+                if (($settled['action'] ?? null) === 'assign' && ($settled['tag_ids'] ?? []) !== []) {
+                    $proposal['range_tag_ids'] = $settled['tag_ids']; // checked again against the website scope at Apply
+                }
+            }
+            $hasDoubt = isset($proposal['doubt']) && $settled === null;
             $hasNormalProposal = $decision === 'quarantine' || isset($proposal['topic_ref']);
             $isLegacyNewTopicOnly = ! $hasNormalProposal && isset($proposal['new_topic']);
             $semanticFlagsForKw = $semanticErrorFlags[$kid] ?? [];
             $semanticAgreedQuarantine = $decision === 'quarantine' && ! $hasDoubt && $semanticFlagsForKw !== [];
-            $autoApprove = $hasNormalProposal && ! $hasDoubt && (($confidence !== null && $confidence >= 0.5) || $semanticAgreedQuarantine);
+            $rowHistory = (json_decode((string) $row->result, true) ?: [])['decision_history'] ?? [];
+            $autoApprove = $hasNormalProposal && FoundationAutoAllowPolicy::exception($decision, $proposal, [
+                'semantic_flags' => $semanticFlagsForKw,
+                'live_target' => ($focusForCaseStudy[$kid] ?? []) !== [],
+                'locked_topic' => isset($lockedTopics[$kid]),
+                'reopened' => self::wasReopened($rowHistory),
+            ]) === null;
+            $inheritedState = $hasNormalProposal && ! $hasDoubt && ! self::wasReopened($rowHistory) ? FoundationAutoAllowPolicy::inheritedState($decision, $proposal, $prior) : null;
             $decidedAt = null;
-            if ($autoApprove) {
+            if ($inheritedState !== null) {
+                $autoApprove = false;
+                $state = $inheritedState;
+                $proposal['decision_source'] = 'inherited';
+                $proposal['inherited_from'] = $prior['source'];
+                $decidedAt = now();
+                $inherited++;
+            } elseif ($autoApprove) {
                 $state = 'approved';
                 $proposal['decision_source'] = 'auto';
                 if ($semanticAgreedQuarantine) {
@@ -733,14 +773,149 @@ final class SiteFoundationService
             $results[] = array_filter([
                 'ref' => $ref,
                 'state' => $state,
-                'decision_source' => $autoApprove ? 'auto' : null,
+                'decision_source' => $inheritedState !== null ? 'inherited' : ($autoApprove ? 'auto' : null),
                 'note' => $blocked,
             ]);
         }
         $db->table('seo_site_foundations')->where('site_id', $siteId)->where('state', 'surveying')
             ->update(['state' => $this->coverage($siteId, $runRef)['pending'] === 0 ? 'review' : 'surveying', 'updated_at' => now()]);
 
-        return ['run_ref' => $runRef, 'results' => $results, 'counts' => array_count_values(array_column($results, 'state')) + ['topic_from_tags' => $topicFromTags, 'catalog_topic_rejected' => $catalogTopicRejected, 'auto_approved' => $autoApproved, 'case_study_auto_approved' => $caseStudyAutoApproved], 'coverage' => $this->coverage($siteId, $runRef)];
+        return ['run_ref' => $runRef, 'results' => $results, 'counts' => array_count_values(array_column($results, 'state')) + ['topic_from_tags' => $topicFromTags, 'catalog_topic_rejected' => $catalogTopicRejected, 'auto_approved' => $autoApproved, 'inherited' => $inherited, 'case_study_auto_approved' => $caseStudyAutoApproved], 'coverage' => $this->coverage($siteId, $runRef)];
+    }
+
+    /** @param  list<array<string, mixed>>  $history  the last entry is a reopen (nothing was decided since) */
+    private static function wasReopened(array $history): bool
+    {
+        $last = $history === [] ? null : end($history);
+
+        return is_array($last) && (isset($last['reopened_at']) || ($last['action'] ?? null) === 'doubt.reopen');
+    }
+
+    /**
+     * Keywords whose current Website Topic was locked or set by hand (Owner decision, not a recluster result).
+     *
+     * @param  list<int>  $ids
+     * @return array<int, true>
+     */
+    private function lockedTopicKeywords(int $siteId, array $ids): array
+    {
+        $out = [];
+        foreach (array_chunk($ids, 1000) as $chunk) {
+            foreach (DB::connection(self::C)->table('seo_topic_keywords')->where('site_id', $siteId)->whereIn('keyword_id', $chunk)
+                ->where(static fn ($q) => $q->where('is_locked', true)->orWhere('source', 'manual'))->pluck('keyword_id') as $id) {
+                $out[(int) $id] = true;
+            }
+        }
+
+        return $out;
+    }
+
+    /**
+     * Latest decision the Owner made per Keyword in earlier runs of this website (the ledger keeps every run).
+     *
+     * @param  list<int>  $ids
+     * @return array<int, array{state: string, decision: ?string, phrase_hash: string, proposal: array<string, mixed>, history: list<array<string, mixed>>, source: array<string, mixed>}>
+     */
+    private function priorOwnerDecisions(int $siteId, string $runRef, array $ids): array
+    {
+        $out = [];
+        foreach (array_chunk($ids, 500) as $chunk) {
+            foreach (DB::connection(self::C)->table('seo_foundation_ledger')->where('site_id', $siteId)->where('run_ref', '!=', $runRef)
+                ->whereIn('keyword_id', $chunk)->whereIn('state', ['evaluated', 'approved', 'rejected', 'applied'])->orderByDesc('id')
+                ->get(['id', 'run_ref', 'keyword_id', 'phrase_hash', 'state', 'decision', 'proposal', 'result', 'decided_by', 'decided_at']) as $r) {
+                $kid = (int) $r->keyword_id;
+                if (isset($out[$kid])) {
+                    continue;
+                }
+                $p = json_decode((string) $r->proposal, true) ?: [];
+                if (! in_array($p['decision_source'] ?? null, ['owner', 'inherited'], true) && ($p['case_study']['decision_source'] ?? null) !== 'owner'
+                    && ! is_array($p['doubt']['resolution'] ?? null)) {
+                    continue;
+                }
+                $out[$kid] = [
+                    'state' => (string) $r->state, 'decision' => $r->decision !== null ? (string) $r->decision : null, 'phrase_hash' => (string) $r->phrase_hash,
+                    'proposal' => $p, 'history' => array_values(array_filter((array) ((json_decode((string) $r->result, true) ?: [])['decision_history'] ?? []), 'is_array')),
+                    'source' => $p['inherited_from'] ?? ['run_ref' => (string) $r->run_ref, 'ledger_id' => (int) $r->id,
+                        'decided_by' => $r->decided_by !== null ? (int) $r->decided_by : null, 'decided_at' => $r->decided_at ? (string) $r->decided_at : null],
+                ];
+            }
+        }
+
+        return $out;
+    }
+
+    /**
+     * Evaluates proposals still waiting for the Owner with the current Auto Allow policy. Proposals stored before the
+     * policy existed are otherwise never evaluated again. Preview by default; with $apply the allowed rows become
+     * approved (decision_source auto / inherited, history kept). Never applies anything to Keywords or Topics: that
+     * stays the Owner's Apply, and each automatic approval can still be rejected in Manager Review.
+     *
+     * @return array<string, mixed>
+     */
+    public function autoAllow(int $siteId, string $runRef, bool $apply, ?int $actorId = null): array
+    {
+        $this->assertRun($siteId, $runRef);
+        $db = DB::connection(self::C);
+        $run = function () use ($db, $siteId, $runRef, $apply, $actorId): array {
+            $q = $db->table('seo_foundation_ledger')->where('site_id', $siteId)->where('run_ref', $runRef)->whereIn('state', ['evaluated', 'proposed'])->orderBy('id');
+            $rows = ($apply ? $q->lockForUpdate() : $q)->get(['id', 'keyword_id', 'phrase_hash', 'state', 'decision', 'proposal', 'result'])
+                ->map(static fn ($r) => ['row' => $r, 'p' => json_decode((string) $r->proposal, true) ?: []])
+                ->filter(static fn (array $x): bool => FoundationReviewModel::isOpenProposal((string) $x['row']->state, $x['row']->decision, $x['p']))->values();
+            $ids = $rows->map(static fn (array $x): int => (int) $x['row']->keyword_id)->all();
+            $flags = $focus = [];
+            foreach (array_chunk($ids, 500) as $chunk) {
+                $flags += $this->semanticErrorQualityFlags($siteId, $chunk);
+                $focus += $this->focusTargets($siteId, $chunk);
+            }
+            $locked = $this->lockedTopicKeywords($siteId, $ids);
+            $prior = $this->priorOwnerDecisions($siteId, $runRef, $ids);
+            $out = ['total' => $rows->count(), 'auto_allowed' => 0, 'inherited_approved' => 0, 'inherited_rejected' => 0, 'exceptions' => 0, 'by_reason' => [], 'exception_items' => []];
+            $now = now();
+            foreach ($rows as $x) {
+                $r = $x['row'];
+                $p = $x['p'];
+                $kid = (int) $r->keyword_id;
+                $decision = (string) ($r->decision ?? 'keep');
+                $result = json_decode((string) $r->result, true) ?: [];
+                $history = array_values(array_filter((array) ($result['decision_history'] ?? []), 'is_array'));
+                $reopened = self::wasReopened($history);
+                $why = FoundationAutoAllowPolicy::exception($decision, $p, ['semantic_flags' => $flags[$kid] ?? [], 'live_target' => ($focus[$kid] ?? []) !== [],
+                    'locked_topic' => isset($locked[$kid]), 'reopened' => $reopened]);
+                $old = $prior[$kid] ?? null;
+                $state = $old !== null && $old['phrase_hash'] === (string) $r->phrase_hash && ! $reopened && $why !== 'doubt'
+                    ? FoundationAutoAllowPolicy::inheritedState($decision, $p, $old) : null;
+                if ($state === null && $why !== null) {
+                    $out['exceptions']++;
+                    $out['by_reason'][$why] = ($out['by_reason'][$why] ?? 0) + 1;
+                    $out['exception_items'][] = ['ledger_id' => (int) $r->id, 'ref' => 'keyword:'.$kid, 'reason' => $why];
+
+                    continue;
+                }
+                $source = $state !== null ? 'inherited' : 'auto';
+                $out[$state === null ? 'auto_allowed' : 'inherited_'.$state]++;
+                if (! $apply) {
+                    continue;
+                }
+                $p['decision_source'] = $source;
+                if ($state !== null) {
+                    $p['inherited_from'] = $old['source'];
+                }
+                $result['decision_history'] = [...$history, ['action' => 'auto_allow', 'from_state' => (string) $r->state, 'to_state' => $state ?? 'approved',
+                    'decision_source' => $source, 'policy' => FoundationAutoAllowPolicy::VERSION, 'requested_by' => $actorId, 'at' => $now->toIso8601String()]];
+                $db->table('seo_foundation_ledger')->where('id', $r->id)->update([
+                    'state' => $state ?? 'approved', 'decided_by' => null, 'decided_at' => $now, 'updated_at' => $now,
+                    'proposal' => json_encode($p, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES),
+                    'result' => json_encode($result, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES),
+                ]);
+            }
+
+            return $out;
+        };
+        $out = $apply ? $db->transaction($run) : $run();
+        app(FoundationReviewModel::class)->forget();
+        $labels = array_intersect_key(FoundationAutoAllowPolicy::EXCEPTIONS, $out['by_reason']);
+
+        return ['run_ref' => $runRef, 'policy' => FoundationAutoAllowPolicy::VERSION, 'applied' => $apply] + $out + ['reason_labels' => $labels];
     }
 
     private function normalizeProposalConfidence(mixed $raw): ?float

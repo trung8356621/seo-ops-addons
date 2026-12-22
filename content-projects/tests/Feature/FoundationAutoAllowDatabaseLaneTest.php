@@ -1,0 +1,96 @@
+<?php
+
+declare(strict_types=1);
+
+namespace Omnichannel\Addons\ContentProjects\Tests\Feature;
+
+use Illuminate\Support\Facades\Config;
+use Illuminate\Support\Facades\DB;
+use Omnichannel\Addons\ContentProjects\Services\Foundation\RangeTagService;
+use Omnichannel\Addons\ContentProjects\Services\Foundation\SiteFoundationService;
+use PHPUnit\Framework\Attributes\Group;
+use Tests\Support\TestDatabaseGuard;
+use Tests\TestCase;
+
+/**
+ * Auto Allow SQL on real engines (PostgreSQL = production, MySQL = local): boolean lock filter, earlier-run decisions,
+ * preview without writes, apply with history, and Tag regeneration with inherited merges. Every row is rolled back.
+ */
+#[Group('pgsql')]
+#[Group('mysql-lane')]
+final class FoundationAutoAllowDatabaseLaneTest extends TestCase
+{
+    private const SEO = 'omi_seo_ai';
+
+    private const SITE = 990501;
+
+    protected function setUp(): void
+    {
+        if (getenv('PG_LANE') !== '1' && getenv('MYSQL_LANE') !== '1') {
+            $this->markTestSkipped('Database lane disabled (PG_LANE=1 or MYSQL_LANE=1).');
+        }
+        parent::setUp();
+        $pg = getenv('PG_LANE') === '1';
+        $env = static fn (string $k, string $d = ''): string => (string) (getenv(($pg ? 'PG_LANE_' : 'MYSQL_LANE_').$k) ?: $d);
+        $base = $pg
+            ? ['driver' => 'pgsql', 'host' => $env('HOST'), 'port' => (int) $env('PORT', '5432'), 'username' => $env('USER'), 'password' => $env('PASSWORD'), 'charset' => 'utf8', 'prefix' => '', 'search_path' => 'public', 'sslmode' => 'disable']
+            : ['driver' => 'mysql', 'host' => $env('HOST'), 'port' => (int) $env('PORT', '3306'), 'username' => $env('USER'), 'password' => $env('PASSWORD'), 'charset' => 'utf8mb4', 'collation' => 'utf8mb4_unicode_ci', 'prefix' => '', 'strict' => true];
+        Config::set('database.connections.mysql', $base + ['database' => $env('CORE_DB')]);
+        Config::set('database.connections.'.self::SEO, $base + ['database' => $env('SEO_DB')]);
+        Config::set('database.core_connection', 'mysql');
+        DB::purge('mysql');
+        DB::purge(self::SEO);
+        TestDatabaseGuard::make()->assertConfiguredConnectionsAreTestSafe(['mysql', self::SEO]);
+        $this->assertSame($pg ? 'pgsql' : 'mysql', DB::connection(self::SEO)->getDriverName());
+        DB::connection(self::SEO)->beginTransaction();
+    }
+
+    protected function tearDown(): void
+    {
+        if (getenv('PG_LANE') === '1' || getenv('MYSQL_LANE') === '1') {
+            while (DB::connection(self::SEO)->transactionLevel() > 0) {
+                DB::connection(self::SEO)->rollBack();
+            }
+        }
+        parent::tearDown();
+    }
+
+    public function test_backlog_preview_and_apply_with_inherited_decisions(): void
+    {
+        $db = DB::connection(self::SEO);
+        $db->table('seo_site_foundations')->insert(['site_id' => self::SITE, 'run_ref' => 'fnd_lane_2', 'state' => 'review', 'created_at' => now(), 'updated_at' => now()]);
+        $row = static fn (string $run, int $kid, string $state, array $p, string $decision = 'keep'): bool => $db->table('seo_foundation_ledger')->insert([
+            'run_ref' => $run, 'site_id' => self::SITE, 'keyword_id' => $kid, 'phrase_hash' => hash('sha256', 'k'.$kid), 'state' => $state, 'decision' => $decision,
+            'proposal' => json_encode($p + ['decision' => $decision]), 'created_at' => now(), 'updated_at' => now()]);
+        $topic = ['topic_ref' => 'topic:990001', 'confidence' => 0.9];
+        $row('fnd_lane_1', 990001, 'rejected', $topic + ['decision_source' => 'owner']);
+        $row('fnd_lane_1', 990002, 'approved', $topic + ['decision_source' => 'auto']);
+        foreach ([990001, 990002, 990003] as $kid) {
+            $row('fnd_lane_2', $kid, 'proposed', $topic);
+        }
+        $row('fnd_lane_2', 990004, 'proposed', ['confidence' => 0.2], 'quarantine');
+        $db->table('seo_topic_keywords')->insert(['site_id' => self::SITE, 'topic_id' => 990002, 'keyword_id' => 990003, 'source' => 'recluster', 'is_locked' => true, 'created_at' => now(), 'updated_at' => now()]);
+
+        $svc = app(SiteFoundationService::class);
+        $counts = ['total' => 4, 'auto_allowed' => 1, 'inherited_approved' => 0, 'inherited_rejected' => 1, 'exceptions' => 2];
+        $preview = $svc->autoAllow(self::SITE, 'fnd_lane_2', false);
+        $this->assertSame($counts, array_intersect_key($preview, $counts));
+        $this->assertEqualsCanonicalizing(['locked_topic' => 1, 'low_confidence' => 1], $preview['by_reason']);
+        $this->assertSame(4, $db->table('seo_foundation_ledger')->where('run_ref', 'fnd_lane_2')->where('state', 'proposed')->count());
+
+        $this->assertSame($counts, array_intersect_key($svc->autoAllow(self::SITE, 'fnd_lane_2', true, 1), $counts));
+        $this->assertSame([990001 => 'rejected', 990002 => 'approved', 990003 => 'proposed', 990004 => 'proposed'],
+            $db->table('seo_foundation_ledger')->where('run_ref', 'fnd_lane_2')->orderBy('keyword_id')->pluck('state', 'keyword_id')->all());
+        $this->assertSame(['rejected', 'approved'], $db->table('seo_foundation_ledger')->where('run_ref', 'fnd_lane_1')->orderBy('keyword_id')->pluck('state')->all());
+    }
+
+    public function test_regenerated_tags_inherit_merges(): void
+    {
+        config(['semantic.enabled' => false]);
+        $db = DB::connection(self::SEO);
+        $keep = (int) $db->table('seo_range_tags')->insertGetId(['industry_context_key' => 'lane-bags', 'account_owner_id' => 990001, 'label' => 'Vải chống nước', 'label_key' => RangeTagService::normalize('Vải chống nước')['key'],
+            'state' => 'active', 'review_note' => json_encode(['aliases' => ['Vải chống thấm nước']]), 'created_at' => now(), 'updated_at' => now()]);
+        $m = new \ReflectionMethod(RangeTagService::class, 'mergedAliases');
+        $this->assertSame([RangeTagService::normalize('vải  CHỐNG thấm nước')['key'] => $keep], $m->invoke(app(RangeTagService::class), 'lane-bags', 990001));
+    }
+}

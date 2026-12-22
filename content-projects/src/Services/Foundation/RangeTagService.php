@@ -93,8 +93,9 @@ final class RangeTagService implements TopicTagProtection
      * @param  list<array<string, mixed>>  $lines
      * @return array<string, mixed>
      */
-    private function saveGeneratedInScope(string $industryKey, int $ownerId, array $lines, ?string $runRef, ?int $actorId, bool $forceReview = false): array
+    private function saveGeneratedInScope(string $industryKey, int $ownerId, array $lines, ?string $runRef, ?int $actorId, bool $regenerated = false): array
     {
+        $this->semanticChecked = true;
         $catalogTopics = $this->catalogTopicIds($industryKey, $ownerId);
         // K19: Website Topics without any Tag before this session are the Topics the user added → Semantic Scan after save.
         $websiteKeys = [];
@@ -107,10 +108,11 @@ final class RangeTagService implements TopicTagProtection
         }
         $alreadyTagged = $websiteKeys === [] ? [] : array_fill_keys(DB::connection(self::C)->table('seo_range_tag_topics')
             ->whereIn('topic_key', array_keys($websiteKeys))->distinct()->pluck('topic_key')->all(), true);
-        $out = ['created' => 0, 'reused_exact' => 0, 'reused' => 0, 'review' => 0, 'relations' => 0, 'rejected' => []];
+        $out = ['created' => 0, 'reused_exact' => 0, 'reused' => 0, 'review' => 0, 'inherited_merges' => 0, 'relations' => 0, 'rejected' => []];
         $newTags = [];
-        DB::connection(self::C)->transaction(function () use ($industryKey, $ownerId, $lines, $catalogTopics, $forceReview, &$out, &$newTags): void {
+        DB::connection(self::C)->transaction(function () use ($industryKey, $ownerId, $lines, $catalogTopics, $regenerated, &$out, &$newTags): void {
             $db = DB::connection(self::C);
+            $aliases = $this->mergedAliases($industryKey, $ownerId);
             foreach (array_slice($lines, 0, 2000) as $i => $line) {
                 if (! is_array($line)) {
                     $out['rejected'][] = ['line' => $i, 'reason' => 'invalid_line'];
@@ -153,17 +155,30 @@ final class RangeTagService implements TopicTagProtection
                     continue;
                 }
                 $existing = $db->table('seo_range_tags')->where('industry_context_key', $industryKey)->where('account_owner_id', $ownerId)->where('label_key', $n['key'])->first();
+                if (! $existing && isset($aliases[$n['key']])) {
+                    // Already refused as a separate Tag (merged in Tag Review): that decision holds in every later run.
+                    $out['inherited_merges']++;
+                    $out['relations'] += $this->attachTopics($aliases[$n['key']], $topics, self::SOURCE_GENERATE);
+
+                    continue;
+                }
                 if ($existing) {
                     $out['reused_exact']++; // exact duplicate after normalization, same scope: one Tag, all relations kept
                     $out['relations'] += $this->attachTopics((int) $existing->id, $topics, self::SOURCE_GENERATE);
+                    $note = $existing->review_note ? (json_decode((string) $existing->review_note, true) ?: []) : [];
+                    if ((string) $existing->state === self::STATE_REVIEW && ($note['regenerated'] ?? false) === true && empty($note['near_duplicates']) && empty($note['resolved'])) {
+                        // Queued only because it was new in an earlier regenerate, without any conflict: evaluated again now.
+                        $db->table('seo_range_tags')->where('id', $existing->id)->update(['state' => self::STATE_ACTIVE, 'updated_at' => now()]);
+                        $newTags[(int) $existing->id] = (string) $existing->label;
+                    }
 
                     continue;
                 }
                 $merged = array_values(array_unique(array_filter(array_map(static fn ($m) => self::normalize((string) $m)['label'], (array) ($line['merged'] ?? [])))));
                 $id = (int) $db->table('seo_range_tags')->insertGetId([
                     'industry_context_key' => $industryKey, 'account_owner_id' => $ownerId, 'label' => $n['label'], 'label_key' => $n['key'],
-                    'state' => $forceReview ? self::STATE_REVIEW : self::STATE_ACTIVE,
-                    'review_note' => ($forceReview || $merged !== []) ? json_encode(array_filter(['regenerated' => $forceReview ?: null, 'merged_in_session' => $merged ?: null]), JSON_UNESCAPED_UNICODE) : null,
+                    'state' => self::STATE_ACTIVE,
+                    'review_note' => ($regenerated || $merged !== []) ? json_encode(array_filter(['regenerated' => $regenerated ?: null, 'merged_in_session' => $merged ?: null]), JSON_UNESCAPED_UNICODE) : null,
                     'created_at' => now(), 'updated_at' => now(),
                 ]);
                 $out['created']++;
@@ -171,12 +186,39 @@ final class RangeTagService implements TopicTagProtection
                 $newTags[$id] = $n['label'];
             }
         });
-        $out['review'] = $forceReview ? count($newTags) : $this->flagNearDuplicates($industryKey, $ownerId, $newTags);
+        // Auto Allow: an ordinary new Tag is active at once, also when Tags are regenerated. Only a near-duplicate waits.
+        $out['review'] = $this->flagNearDuplicates($industryKey, $ownerId, $newTags);
+        $out['auto_allowed'] = count($newTags) - $out['review'];
+        $out['near_duplicate_check'] = $newTags === [] ? 'not_needed' : ($this->semanticChecked ? 'done' : 'unavailable');
         $newlyTagged = $websiteKeys === [] ? [] : DB::connection(self::C)->table('seo_range_tag_topics')
             ->whereIn('topic_key', array_keys(array_diff_key($websiteKeys, $alreadyTagged)))->distinct()->pluck('topic_key')->all();
         $out['semantic_scan'] = $newlyTagged === [] ? [] : app(FoundationTopicScopeService::class)->scanNewlyTaggedTopics($newlyTagged, $actorId);
 
         return $out + ['run_ref' => $runRef];
+    }
+
+    /** false when the last near-duplicate check could not run (Semantic Engine off or failing): reported, never hidden. */
+    private bool $semanticChecked = true;
+
+    /**
+     * Labels merged into another Tag by a Tag Review decision (kept as `aliases` of the surviving Tag).
+     *
+     * @return array<string, int>  label key => surviving Tag id
+     */
+    private function mergedAliases(string $industryKey, int $ownerId): array
+    {
+        $out = [];
+        foreach (DB::connection(self::C)->table('seo_range_tags')->where('industry_context_key', $industryKey)->where('account_owner_id', $ownerId)
+            ->whereNotNull('review_note')->orderBy('id')->get(['id', 'review_note']) as $t) {
+            foreach ((array) ((json_decode((string) $t->review_note, true) ?: [])['aliases'] ?? []) as $label) {
+                $key = self::normalize((string) $label)['key'];
+                if ($key !== '') {
+                    $out[$key] ??= (int) $t->id;
+                }
+            }
+        }
+
+        return $out;
     }
 
     /** Website the current saveGenerated() call is restricted to (site-scoped workflow action); null = whole scope. */
@@ -191,7 +233,7 @@ final class RangeTagService implements TopicTagProtection
      * @param  list<array<string, mixed>>  $lines
      * @return array<string, mixed>
      */
-    public function saveGeneratedForSite(int $siteId, array $lines, ?int $actorId = null, ?string $requestRef = null, bool $forceReview = false): array
+    public function saveGeneratedForSite(int $siteId, array $lines, ?int $actorId = null, ?string $requestRef = null, bool $regenerated = false): array
     {
         $scope = $this->scopeForSite($siteId);
         if ($lines === []) {
@@ -200,7 +242,7 @@ final class RangeTagService implements TopicTagProtection
         $this->onlySiteId = $siteId;
         try {
             $result = $this->saveGeneratedInScope($scope['industry_context_key'], $scope['account_owner_id'], array_slice($lines, 0, 2000),
-                $requestRef !== null ? mb_substr($requestRef, 0, 40) : null, $actorId, $forceReview);
+                $requestRef !== null ? mb_substr($requestRef, 0, 40) : null, $actorId, $regenerated);
         } finally {
             $this->onlySiteId = null;
         }
@@ -375,6 +417,8 @@ final class RangeTagService implements TopicTagProtection
     {
         $client = $this->semantic ?? app(SemanticAnalyticsClient::class);
         if ($client === null || ! (bool) config('semantic.enabled', false)) {
+            $this->semanticChecked = false;
+
             return [];
         }
         $concepts = [];
@@ -391,6 +435,7 @@ final class RangeTagService implements TopicTagProtection
                 $response = $client->postJson('/v1/concept-matches/analyses', ['scope_ref' => 'kf-range-tags', 'entities' => $entities, 'concepts' => $concepts], 'kf-range-tag-dedup');
             } catch (\Throwable $e) {
                 report($e);
+                $this->semanticChecked = false;
 
                 return $out;
             }
@@ -561,7 +606,7 @@ final class RangeTagService implements TopicTagProtection
             $db->table('seo_range_tag_topics')->where('tag_id', $tagId)->delete();
             $db->table('seo_range_tags')->where('id', $tagId)->delete();
             $intoNote = $into->review_note ? (json_decode((string) $into->review_note, true) ?: []) : [];
-            $intoNote['aliases'] = array_values(array_unique(array_merge((array) ($intoNote['aliases'] ?? []), [(string) $tag->label])));
+            $intoNote['aliases'] = array_values(array_unique(array_merge((array) ($intoNote['aliases'] ?? []), (array) ($note['aliases'] ?? []), [(string) $tag->label])));
             $db->table('seo_range_tags')->where('id', $intoTagId)->update(['review_note' => json_encode($intoNote, JSON_UNESCAPED_UNICODE), 'updated_at' => now()]);
 
             return ['tag_id' => $intoTagId, 'merged_from' => $tagId, 'relations_moved' => $moved];

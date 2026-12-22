@@ -211,13 +211,14 @@ final class FoundationReviewModel
      * Independent Manager Review queues (no double-counting across statuses or decision types):
      * topic, quarantine, doubt, and case_study (auto-approved, removable by Owner).
      *
-     * @return array<string, array{total: int, auto_approved: int, pending_owner: int, owner_approved: int, rejected: int, applied: int, failed: int, stale: int}>
+     * @return array<string, array{total: int, auto_approved: int, inherited: int, pending_owner: int, owner_approved: int, rejected: int, applied: int, failed: int, stale: int}>
      */
     public function queues(int $siteId, string $runRef): array
     {
         $blank = static fn (): array => [
             'total' => 0,
             'auto_approved' => 0,
+            'inherited' => 0,
             'pending_owner' => 0,
             'owner_approved' => 0,
             'rejected' => 0,
@@ -286,7 +287,7 @@ final class FoundationReviewModel
     private static function queueStateBucket(string $state, string $decisionSource): string
     {
         return match ($state) {
-            'approved' => $decisionSource === 'auto' ? 'auto_approved' : 'owner_approved',
+            'approved' => match ($decisionSource) { 'auto' => 'auto_approved', 'inherited' => 'inherited', default => 'owner_approved' },
             'rejected' => 'rejected',
             'applied' => 'applied',
             'failed' => 'failed',
