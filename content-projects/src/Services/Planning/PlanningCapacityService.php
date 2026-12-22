@@ -116,7 +116,7 @@ final class PlanningCapacityService
         $used = [];
         $names = $this->writerNames($ids);
         try {
-            $used = $this->monthly->itemCountsByUserId($ids, $month.'-01');
+            $used = $this->monthly->itemBreakdownByUserId($ids, $month.'-01');
         } catch (\Throwable $e) {
             $usageAvailable = false;
             $usageError = 'Không đọc được capacity đã dùng. Không được coi Writer còn toàn bộ chỗ.';
@@ -126,7 +126,15 @@ final class PlanningCapacityService
         foreach ($ids as $id) {
             $override = $this->settings->overrideForUserId($id);
             $capacity = $override !== null ? $override : $defaultArticles;
-            $usedCount = $usageAvailable ? (int) ($used[$id] ?? 0) : null;
+            $ledger = $usageAvailable ? ($used[$id] ?? []) : [];
+            $usedCount = $usageAvailable ? (int) ($ledger['total'] ?? 0) : null;
+            // Assigned, waiting for review and approved all hold a slot; approved articles are also tracked apart.
+            $work = [
+                'reviewed' => $usageAvailable ? (int) ($ledger['reviewed'] ?? 0) : null,
+                'in_review' => $usageAvailable ? (int) ($ledger['in_review'] ?? 0) : null,
+                'used_new' => $usageAvailable ? (int) ($ledger['new'] ?? 0) : null,
+                'used_rewrite' => $usageAvailable ? (int) ($ledger['rewrite'] ?? 0) : null,
+            ];
             if ($capacity <= 0) {
                 $writers[] = [
                     'id' => $id,
@@ -137,10 +145,14 @@ final class PlanningCapacityService
                     'counted' => false,
                     'override' => $override,
                     'usage_available' => $usageAvailable,
-                ];
+                    'remaining_new' => 0,
+                    'remaining_rewrite' => 0,
+                ] + $work;
                 continue;
             }
             $remaining = $usageAvailable ? max(0, $capacity - (int) $usedCount) : null;
+            $quotaNew = (int) round($capacity * (int) $settings['new_percent'] / 100);
+            $quota = ['new' => $quotaNew, 'rewrite' => $capacity - $quotaNew];
             $teamCapacity += $capacity;
             if ($usageAvailable) {
                 $teamUsed += (int) $usedCount;
@@ -155,7 +167,11 @@ final class PlanningCapacityService
                 'counted' => $usageAvailable,
                 'override' => $override,
                 'usage_available' => $usageAvailable,
-            ];
+                'quota_new' => $quota['new'],
+                'quota_rewrite' => $quota['rewrite'],
+                'remaining_new' => $usageAvailable ? max(0, min((int) $remaining, $quota['new'] - (int) $work['used_new'])) : null,
+                'remaining_rewrite' => $usageAvailable ? max(0, min((int) $remaining, $quota['rewrite'] - (int) $work['used_rewrite'])) : null,
+            ] + $work;
         }
 
         return [
@@ -198,6 +214,32 @@ final class PlanningCapacityService
             ->pluck('id')
             ->map(static fn ($id): int => (int) $id)
             ->all();
+    }
+
+    /**
+     * Why an employee may not take an item of this website now (null = allowed): the existing Project/Employee
+     * mapping (eligible staff of this Owner) and the website scope of that account (sites of its account owner).
+     * Planning never moves an item to an employee outside that scope.
+     */
+    public function staffRefusal(int $ownerId, int $staffId, int $siteId, ?array $eligible = null): ?string
+    {
+        $eligible ??= $this->writerIdsForOwner($ownerId);
+        if (! in_array($staffId, $eligible, true)) {
+            return 'staff_not_eligible';
+        }
+        $user = User::query()->find($staffId);
+        if (! $user instanceof User) {
+            return 'staff_missing';
+        }
+        try {
+            if (! app(\App\Core\Sites\SiteAccess::class)->canAccessSite($siteId, $user)) {
+                return 'site_out_of_staff_scope';
+            }
+        } catch (\Throwable) {
+            return 'site_scope_unknown';
+        }
+
+        return null;
     }
 
     /**

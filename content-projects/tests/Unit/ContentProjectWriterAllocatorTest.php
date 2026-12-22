@@ -128,7 +128,8 @@ final class ContentProjectWriterAllocatorTest extends TestCase
         self::assertStringContainsString('KIND_MONTHLY', $src);
         self::assertStringContainsString('SeoOpsSystemUser::isSystemUserId', $src);
         self::assertStringContainsString('Include archived projects', $src);
-        self::assertStringContainsString('COUNT(t.id)', $src);
+        // One slot per article (Planning V2): edits of the same article never count twice.
+        self::assertStringContainsString('$key = $articleId > 0 ? \'a\'.$articleId : \'t\'.(int) $row->task_id;', $src);
         self::assertStringContainsString('remainingByUserId', $src);
         // Active branch excludes live archived projects; archived slots counted via archive_items.
         self::assertStringContainsString('seo_project_archive_items', $src);

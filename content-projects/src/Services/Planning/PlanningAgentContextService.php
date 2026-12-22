@@ -73,6 +73,7 @@ final class PlanningAgentContextService
             }
             $direction = $this->direction($siteId);
             $strategy = $this->strategy($siteId, false);
+            $inventory = $this->inventory($siteId);
             $sites[] = [
                 'site_id' => $siteId,
                 'versions' => [
@@ -81,10 +82,13 @@ final class PlanningAgentContextService
                     'website_direction' => $direction['version_ref'],
                     'master_strategy' => $strategy['version_ref'],
                     'keyword_foundation' => $this->foundation($siteId),
+                    // Content inventory state: a new or removed article changes the context the Agent worked on.
+                    // Reservations made by Planning itself are left out: only the published inventory counts.
+                    'inventory' => substr(sha1((string) json_encode($inventory['published_articles'] ?? null)), 0, 12),
                 ],
                 'website_direction' => $direction['summary'],
                 'master_strategy' => $strategy['summary'],
-                'inventory' => $this->inventory($siteId),
+                'inventory' => $inventory,
                 'missing' => array_values(array_filter([
                     $key === null ? 'industry_context' : null,
                     $direction['version_ref'] === null ? 'website_direction' : null,
@@ -172,13 +176,14 @@ final class PlanningAgentContextService
         if ($matching !== null) {
             $inventory['matching_articles'] = $matching;
         }
-        $cite = self::citeRefs($siteId, $direction, $strategy, $foundation, $matching);
+        $cite = self::citeRefs($siteId, $direction, $strategy, $foundation, $matching, $mr);
 
         return [
             'version' => self::VERSION,
             'site_id' => $siteId,
             'topic' => $topic,
             'prepare_complete' => $cite['website_direction'] !== null && $cite['master_strategy'] !== null && $cite['keyword_foundation'] !== null,
+            'market_research_approved' => $cite['market_research'] !== null,
             'website_direction' => $direction,
             'master_strategy' => $strategy,
             'market_research' => $mr,
@@ -200,8 +205,11 @@ final class PlanningAgentContextService
      * @param  list<array<string, mixed>>|null  $matching
      * @return array{website_direction: ?string, master_strategy: ?string, master_strategy_directions: list<string>, keyword_foundation: ?string, inventory: list<string>, all: list<string>}
      */
-    public static function citeRefs(int $siteId, array $direction, array $strategy, ?array $foundation, ?array $matching): array
+    public static function citeRefs(int $siteId, array $direction, array $strategy, ?array $foundation, ?array $matching, array $marketResearch = []): array
     {
+        // Approved Market Research snapshot of this website: mr:<site>:<snapshot_ref>.
+        $mr = is_string($marketResearch['snapshot_ref'] ?? null) && $marketResearch['snapshot_ref'] !== '' && ($marketResearch['approved_at'] ?? null) !== null
+            ? 'mr:'.$siteId.':'.$marketResearch['snapshot_ref'] : null;
         $wd = ($direction['available'] ?? true) !== false && ($direction['version'] ?? null) !== null ? 'wd:'.$siteId.':'.$direction['version'] : null;
         $msVersion = ($strategy['available'] ?? true) !== false ? ($strategy['version'] ?? null) : null;
         $ms = $msVersion !== null ? 'ms:'.$siteId.':'.$msVersion : null;
@@ -231,18 +239,23 @@ final class PlanningAgentContextService
             'master_strategy_directions' => $dirs,
             'keyword_foundation' => $kf,
             'inventory' => $inv,
-            'all' => array_values(array_filter(array_merge([$wd, $ms, $kf], $dirs, $inv))),
+            'market_research' => $mr,
+            'all' => array_values(array_filter(array_merge([$wd, $ms, $kf, $mr], $dirs, $inv))),
         ];
     }
 
     /** Source of a cite ref (website_direction / master_strategy / keyword_foundation / inventory) and its site, or null. */
     public static function citeSource(string $ref): ?array
     {
-        if (preg_match('/^(wd|ms|kf|inv):([1-9]\d*):/', $ref, $m) !== 1) {
+        if (preg_match('/^(wd|ms|kf|inv|mr|gsc):([1-9]\d*):/', $ref, $m) !== 1) {
             return null;
         }
+        $source = ['wd' => 'website_direction', 'ms' => 'master_strategy', 'kf' => 'keyword_foundation', 'inv' => 'inventory', 'mr' => 'market_research', 'gsc' => 'gsc'][$m[1]];
+        if ($source === 'master_strategy' && preg_match('/^ms:[1-9]\d*:[^:]+:dir:.+$/', $ref) === 1) {
+            $source = 'master_strategy_topic';
+        }
 
-        return ['source' => ['wd' => 'website_direction', 'ms' => 'master_strategy', 'kf' => 'keyword_foundation', 'inv' => 'inventory'][$m[1]], 'site_id' => (int) $m[2]];
+        return ['source' => $source, 'site_id' => (int) $m[2]];
     }
 
     /**
@@ -308,10 +321,15 @@ final class PlanningAgentContextService
     /** @return array<string, mixed> eligible findings only (compactContent analysis consumer) */
     private function marketResearch(int $siteId, bool $full = false): array
     {
-        try {
-            $mr = app(MarketResearchReadiness::class)->compactForSite($siteId);
-        } catch (\Throwable) {
-            return [];
+        [$overridden, $value] = $this->source($siteId, 'market_research');
+        if ($overridden) {
+            $mr = is_array($value) ? $value + ['available' => true] : ['available' => false];
+        } else {
+            try {
+                $mr = app(MarketResearchReadiness::class)->compactForSite($siteId);
+            } catch (\Throwable) {
+                return [];
+            }
         }
         if (($mr['available'] ?? false) !== true) {
             return $full ? ['available' => false, 'reason' => $mr['reason'] ?? null] : [];

@@ -48,7 +48,10 @@ final class PlanningExecutionService
                 $remaining[(int) $writer['id']] = (int) $writer['remaining'];
             }
         }
-        $writerIds = array_values(array_filter($writerIds, static fn (int $id): bool => isset($remaining[$id])));
+        // Only eligible staff of this Owner (existing Project/Employee mapping), never an arbitrary user id.
+        $eligible = $this->capacity->writerIdsForOwner($ownerId);
+        $writerIds = array_values(array_filter($writerIds, static fn (int $id): bool => isset($remaining[$id]) && in_array($id, $eligible, true)));
+        $scope = [];
         sort($writerIds);
         $seed = crc32($plan->plan_ref.'|'.$month.'|'.implode(',', $writerIds));
         $assigned = [];
@@ -64,6 +67,11 @@ final class PlanningExecutionService
             for ($i = 0; $i < count($writerIds); $i++) {
                 $wid = $writerIds[($writerIndex + $i + ($seed % count($writerIds))) % count($writerIds)];
                 if (($remaining[$wid] ?? 0) <= 0) {
+                    continue;
+                }
+                $scopeKey = $wid.'|'.(int) $item->site_id;
+                $scope[$scopeKey] ??= $this->capacity->staffRefusal($ownerId, $wid, (int) $item->site_id, $eligible);
+                if ($scope[$scopeKey] !== null) {
                     continue;
                 }
                 $packKey = $wid.'|'.$month;
@@ -83,7 +91,8 @@ final class PlanningExecutionService
                 break;
             }
             if (! $placed) {
-                $rejected[] = $this->reject($item, 'capacity_exhausted');
+                $outOfScope = $writerIds !== [] && array_filter($writerIds, fn (int $w): bool => ($scope[$w.'|'.(int) $item->site_id] ?? null) === null) === [];
+                $rejected[] = $this->reject($item, $outOfScope ? 'writer_out_of_scope' : 'capacity_exhausted');
             }
         }
 

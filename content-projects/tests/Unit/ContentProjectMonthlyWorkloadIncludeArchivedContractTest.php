@@ -55,7 +55,8 @@ final class ContentProjectMonthlyWorkloadIncludeArchivedContractTest extends Tes
         self::assertStringContainsString('ContentProjectWriterCapacitySettingsService', $src);
         self::assertStringContainsString('STATUS_DRAFT', $src);
         self::assertStringContainsString('seo_project_archive_items as ai', $src);
-        self::assertStringContainsString('COUNT(ai.id)', $src);
+        // One slot per article (Planning V2): edits of the same article never count twice.
+        self::assertStringContainsString('$key = $articleId > 0 ? \'a\'.$articleId : \'t\'.(int) $row->task_id;', $src);
         self::assertStringNotContainsString('MAX_WRITER_MONTHLY_ITEMS', $src);
     }
 

@@ -43,6 +43,10 @@ final class ContentPlanPublisher
      */
     public function publish(SeoContentPlan $plan, string $month, array $writerIds, int $actorId): array
     {
+        if (! empty($plan->planning_session_id) || (string) ($plan->source ?? '') === 'planning_v2') {
+            // Planning V2 plans are assigned only through the Owner-approved Work Plan, never by this legacy publisher.
+            return ['status' => 409, 'body' => ['error' => ['code' => 'work_plan_only', 'message' => 'Kế hoạch Planning V2 chỉ giao qua bảng phân công đã được Owner duyệt.']]];
+        }
         if (! in_array($plan->status, [SeoContentPlan::STATUS_IDEAS, SeoContentPlan::STATUS_PUBLISHING], true)) {
             return ['status' => 409, 'body' => ['error' => ['code' => 'publish_not_allowed', 'message' => 'Publish starts from Step 2 (or resumes Step 3).']]];
         }

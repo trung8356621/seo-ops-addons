@@ -104,12 +104,18 @@ final class PlanningWorkBreakdownService
         $rows = $this->prioritize($rows);
 
         // 4. Writers by cluster, with site affinity.
+        // Each employee reviews at most `remaining` articles this month, split by kind along Settings
+        // (30 at 80/20 → 24 new + 6 optimise). A kind's unused share is never given to the other kind.
         $capacity = [];
+        $kindCapacity = ['new' => [], 'rewrite' => []];
         $names = [];
         foreach ($writers as $w) {
             if (($w['counted'] ?? false) === true && (int) ($w['remaining'] ?? 0) > 0) {
-                $capacity[(int) $w['id']] = (int) $w['remaining'];
-                $names[(int) $w['id']] = (string) ($w['name'] ?? ('Writer '.$w['id']));
+                $id = (int) $w['id'];
+                $capacity[$id] = (int) $w['remaining'];
+                $kindCapacity['new'][$id] = min($capacity[$id], max(0, (int) ($w['remaining_new'] ?? $w['remaining'])));
+                $kindCapacity['rewrite'][$id] = min($capacity[$id], max(0, (int) ($w['remaining_rewrite'] ?? $w['remaining'])));
+                $names[$id] = (string) ($w['name'] ?? ('Writer '.$w['id']));
             }
         }
         $startCapacity = $capacity;
@@ -117,7 +123,7 @@ final class PlanningWorkBreakdownService
         $groups = [];
         foreach ($rows as $key => $row) {
             if ($row['status'] === 'planned') {
-                $groups[$row['cluster_key']][] = $key;
+                $groups[$row['cluster_key'].'|'.$row['kind']][] = $key;
             }
         }
         uasort($groups, function (array $a, array $b) use ($rows): int {
@@ -131,19 +137,25 @@ final class PlanningWorkBreakdownService
         foreach ($groups as $clusterKey => $keys) {
             usort($keys, static fn (string $a, string $b): int => [$rows[$a]['priority_rank'], $a] <=> [$rows[$b]['priority_rank'], $b]);
             $siteId = $rows[$keys[0]]['site_id'];
+            $kind = $rows[$keys[0]]['kind'];
             while ($keys !== []) {
-                $writerId = $this->pickWriter($capacity, $writerSites, $siteId, count($keys));
+                $room = [];
+                foreach ($capacity as $id => $left) {
+                    $room[$id] = min($left, (int) ($kindCapacity[$kind][$id] ?? 0));
+                }
+                $writerId = $this->pickWriter($room, $writerSites, $siteId, count($keys));
                 if ($writerId === null) {
                     foreach ($keys as $k) {
                         $rows[$k]['status'] = 'unplaced';
                     }
                     break;
                 }
-                $take = array_splice($keys, 0, $capacity[$writerId]);
+                $take = array_splice($keys, 0, $room[$writerId]);
                 foreach ($take as $k) {
                     $rows[$k]['writer_id'] = $writerId;
                 }
                 $capacity[$writerId] -= count($take);
+                $kindCapacity[$kind][$writerId] -= count($take);
                 $writerSites[$writerId][$siteId] = ($writerSites[$writerId][$siteId] ?? 0) + count($take);
             }
         }
@@ -170,9 +182,14 @@ final class PlanningWorkBreakdownService
                 }
                 $slot = min(count($prepareDays) - 1, (int) floor(($i + 1) * count($prepareDays) / max(1, $n)) - 1);
                 $slot = max(0, $slot);
-                $rows[$k]['prepare_due'] = $prepareDays[$slot];
-                $reviewIndex = array_search($prepareDays[$slot], $days, true);
-                $rows[$k]['review_due'] = $days[min(count($days) - 1, (int) $reviewIndex + $reviewDays)];
+                $reviewIndex = (int) array_search($prepareDays[$slot], $days, true);
+                $reviewAt = min(count($days) - 1, $reviewIndex + $reviewDays);
+                // The employee reviews after the Agent draft: never the same day when an earlier working day exists.
+                if ($reviewAt === $reviewIndex && $reviewIndex > 0 && $reviewDays > 0) {
+                    $reviewIndex--;
+                }
+                $rows[$k]['prepare_due'] = $days[$reviewIndex];
+                $rows[$k]['review_due'] = $days[$reviewAt];
             }
         }
 
@@ -491,6 +508,7 @@ final class PlanningWorkBreakdownService
                 'type' => 'cross_site_duplicate',
                 'severity' => 'blocking',
                 'message' => 'Cùng chủ đề và cùng ý định "'.$label.'" trên '.count($sites).' website.',
+                'topic' => $label,
                 'items' => $keys,
                 'sites' => $sites,
                 'profiles' => $profiles,

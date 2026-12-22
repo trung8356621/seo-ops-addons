@@ -973,6 +973,7 @@ final class PlanningV2ImplementationTest extends TestCase
             app(\Omnichannel\Addons\ContentProjects\Services\ContentProjectWriterCapacitySettingsService::class)->setUserOverride($w, 10);
         }
         $this->installPrepareGate();
+        $this->app->instance(PlanningAgentContextService::class, app(PlanningAgentContextService::class)->withSources(fn (int $siteId): array => $this->prepareSources($siteId)));
         $auto = app(PlanningAutomationService::class);
         $this->app->instance(PlanningAutomationService::class, $auto);
         $auto->setCandidateProvider(function (int $siteId, string $kind, ?string $lang, int $limit): array {
@@ -988,6 +989,56 @@ final class PlanningV2ImplementationTest extends TestCase
         });
 
         return [$ownerId, $writers, $auto];
+    }
+
+    /** Active Prepare records of one test website (Website Direction, Master Strategy, Keyword Foundation, approved Market Research). */
+    private function prepareSources(int $siteId, array $override = []): array
+    {
+        return $override + [
+            'direction' => ['version' => 3, 'direction' => 'Hướng website '.$siteId, 'confirmed_at' => '2026-12-10'],
+            'strategy' => ['version' => 2, 'approved_at' => '2026-12-12', 'body' => ['directions' => [['id' => 'd'.$siteId, 'name' => 'Chủ đề '.$siteId, 'audience' => 'văn phòng', 'status' => 'active']]]],
+            'foundation' => ['unlocked' => true, 'run_ref' => 'fr_'.$siteId, 'verified_at' => '2026-12-15'],
+            'market_research' => ['snapshot_ref' => 'mrs_'.$siteId, 'version' => 1, 'content_hash' => 'h'.$siteId, 'approved_at' => '2026-12-11', 'sections' => []],
+        ];
+    }
+
+    /**
+     * Agent result that honours the Planning Context contract: reads every website through planning_context in one
+     * run, then cites only refs those reads returned.
+     *
+     * @param  list<int>  $insufficient  websites the Agent marks as lacking data
+     * @return array<string, mixed>
+     */
+    private function tracedProposal(PlanningAutomationService $auto, int $ownerId, string $ref, array $weights, array $childPlans = [], string $runId = 'run_plan', array $insufficient = []): array
+    {
+        $context = $auto->agentContext($ownerId, $this->sites, $ref)['context_ref'];
+        $cites = [];
+        foreach ($this->sites as $siteId) {
+            $cites[$siteId] = $auto->readContext($ownerId, $this->sites, $ref, $siteId, 'từ khóa', $runId)['cite'];
+        }
+        $p = $this->agentProposal($weights, $childPlans);
+        foreach ($p['sites'] as &$row) {
+            $c = $cites[$row['site_id']];
+            if (in_array($row['site_id'], $insufficient, true)) {
+                $row['decision'] = 'insufficient';
+                $row['missing'] = ['keyword_foundation'];
+
+                continue;
+            }
+            $row['sources'] = array_values(array_filter([$c['website_direction'], $c['master_strategy'], $c['master_strategy_directions'][0] ?? null, $c['keyword_foundation'], $c['market_research'], $c['gsc'] ?? null]));
+        }
+        unset($row);
+        $p['assessment']['growing_site_ids'] = array_values(array_filter($p['assessment']['growing_site_ids'], static fn (int $id): bool => ($cites[$id]['gsc'] ?? null) !== null));
+        foreach ($p['child_plans'] as &$plan) {
+            foreach ($plan['sites'] as &$s) {
+                $c = $cites[$s['site_id']];
+                $s['topic_refs'] = array_values(array_filter(array_merge([$c['master_strategy_directions'][0] ?? null], array_filter($c['inventory'], static fn (string $r): bool => ! str_ends_with($r, ':none')))));
+            }
+            unset($s);
+        }
+        unset($plan);
+
+        return ['context_ref' => $context, 'run_id' => $runId] + $p;
     }
 
     /** @return array<string, mixed> */
@@ -1052,20 +1103,20 @@ final class PlanningV2ImplementationTest extends TestCase
 
         // Bad Agent output: one website takes everything.
         try {
-            $auto->storeAgentResult($ownerId, $this->sites, $ref, $this->agentProposal([100, 0, 0, 0, 0, 0]), $ownerId);
+            $auto->storeAgentResult($ownerId, $this->sites, $ref, $this->tracedProposal($auto, $ownerId, $ref, [100, 0, 0, 0, 0, 0]), $ownerId);
             $this->fail('A single site above 70% must be refused.');
         } catch (\InvalidArgumentException $e) {
             $this->assertStringContainsString('70%', $e->getMessage());
         }
         $this->assertTrue($auto->board($ownerId, $this->sites, $ref)['workflow']['needs_agent']);
 
-        $board = $auto->storeAgentResult($ownerId, $this->sites, $ref, $this->agentProposal([40, 20, 10, 10, 10, 10], [
+        $board = $auto->storeAgentResult($ownerId, $this->sites, $ref, $this->tracedProposal($auto, $ownerId, $ref, [40, 20, 10, 10, 10, 10], [
             ['group' => 'new', 'title' => 'Cụm A', 'goal' => 'Mở rộng', 'topics' => ['balo'], 'sites' => [['site_id' => $this->sites[0], 'count' => 3], ['site_id' => $this->sites[1], 'count' => 2]], 'reason' => 'GSC'],
             ['group' => 'new', 'title' => 'Cụm B', 'goal' => 'Mở rộng', 'topics' => ['túi'], 'sites' => [['site_id' => $this->sites[0], 'count' => 3]], 'reason' => 'GSC'],
         ]), $ownerId, 'test-provider');
         $this->assertSame('review', $board['phase']);
         $this->assertFalse($board['workflow']['needs_agent']);
-        $this->assertSame([$this->sites[0]], $board['assessment']['growing_site_ids'], 'unknown site ids are dropped');
+        $this->assertSame([], $board['assessment']['growing_site_ids'], 'no GSC ref in this fixture: no trend claim');
         $this->assertEqualsWithDelta(100.0, array_sum(array_column($board['allocation_rows'], 'weight')), 0.01);
         $this->assertSame(20, array_sum(array_column($board['allocation_rows'], 'total')));
         $this->assertSame($board['summary']['new'], array_sum(array_column($board['allocation_rows'], 'new')));
@@ -1076,7 +1127,7 @@ final class PlanningV2ImplementationTest extends TestCase
         $this->assertSame(20, SeoContentPlanItem::query()->count());
 
         // Valid result is never requested again; replaying it changes nothing.
-        $again = $auto->storeAgentResult($ownerId, $this->sites, $ref, $this->agentProposal([40, 20, 10, 10, 10, 10]), $ownerId);
+        $again = $auto->storeAgentResult($ownerId, $this->sites, $ref, $this->tracedProposal($auto, $ownerId, $ref, [40, 20, 10, 10, 10, 10]), $ownerId);
         $this->assertTrue($again['already_valid'] ?? false);
         $this->assertSame(20, SeoContentPlanItem::query()->count());
         $this->assertSame(0, (int) DB::connection('omi_seo_ai')->table('seo_project_tasks')->count(), 'review never assigns work');
@@ -1106,7 +1157,23 @@ final class PlanningV2ImplementationTest extends TestCase
             $this->assertStringContainsString('100%', $e->getMessage());
         }
 
-        $deployed = $auto->deploy($ownerId, $this->sites, $ref, $ownerId);
+        try {
+            $auto->deploy($ownerId, $this->sites, $ref, $ownerId);
+            $this->fail('Approve and assign never happen in one call.');
+        } catch (\RuntimeException $e) {
+            $this->assertStringStartsWith('PLAN_NOT_APPROVED', $e->getMessage());
+        }
+        $this->assertSame(0, (int) DB::connection('omi_seo_ai')->table('seo_project_tasks')->count());
+        $auto->approvePlan($ownerId, $this->sites, $ref, $ownerId);
+        $this->assertSame(0, (int) DB::connection('omi_seo_ai')->table('seo_project_tasks')->count(), 'approval assigns nothing');
+        try {
+            $auto->deploy($ownerId, $this->sites, $ref, $ownerId);
+            $this->fail('A month is assigned only from the Work Plan the Owner reviewed.');
+        } catch (\RuntimeException $e) {
+            $this->assertStringStartsWith('WORK_PLAN_NOT_APPROVED', $e->getMessage());
+        }
+        $hash = $auto->workPlan($ownerId, $this->sites, $ref)['approval']['hash'];
+        $deployed = $auto->deploy($ownerId, $this->sites, $ref, $ownerId, $hash);
         $this->assertSame('deploying', $deployed['phase']);
         $this->assertSame(20, $deployed['deployment']['assigned']);
         $tasks = DB::connection('omi_seo_ai')->table('seo_project_tasks')->count();
@@ -1120,11 +1187,12 @@ final class PlanningV2ImplementationTest extends TestCase
             $this->assertNotSame(SeoProject::STATUS_DRAFT, $project->status);
         }
         $projectCount = SeoProject::query()->count();
-        $twice = $auto->deploy($ownerId, $this->sites, $ref, $ownerId);
-        $this->assertTrue($twice['deployment']['replayed'] ?? false);
+        $twice = $auto->deploy($ownerId, $this->sites, $ref, $ownerId, $hash);
+        $this->assertSame(0, $twice['deployment']['assigned']);
+        $this->assertSame(20, $twice['deployment']['already_assigned']);
         $this->assertSame($tasks, DB::connection('omi_seo_ai')->table('seo_project_tasks')->count());
         $this->assertSame($projectCount, SeoProject::query()->count());
-        $topUp = $auto->deployMonth($ownerId, $this->sites, $ref, now()->format('Y-m'), $ownerId, true);
+        $topUp = $auto->deployMonth($ownerId, $this->sites, $ref, now()->format('Y-m'), $ownerId);
         $this->assertSame(0, $topUp['assigned'], 'top-up finds nothing new to assign');
         $this->assertSame($tasks, DB::connection('omi_seo_ai')->table('seo_project_tasks')->count());
         $this->assertSame(20, $twice['progress']['target']);
@@ -1142,7 +1210,7 @@ final class PlanningV2ImplementationTest extends TestCase
         $future = $auto->schedule($ownerId, $this->sites, now()->addMonth()->format('Y-m'));
         $this->assertTrue($future['is_future']);
         try {
-            $auto->deployMonth($ownerId, $this->sites, $ref, now()->addMonth()->format('Y-m'), $ownerId, true);
+            $auto->deployMonth($ownerId, $this->sites, $ref, now()->addMonth()->format('Y-m'), $ownerId);
             $this->fail('Future months are schedule only.');
         } catch (\InvalidArgumentException $e) {
             $this->assertStringContainsString('Tháng tương lai', $e->getMessage());
@@ -1170,7 +1238,7 @@ final class PlanningV2ImplementationTest extends TestCase
         $this->settingsMix($ownerId, 100);
         $ref = $auto->start($ownerId, $this->sites, ['duration_months' => 1, 'new_percent' => 100], $ownerId)['session']['session_ref'];
         $auto->advance($ownerId, $this->sites, $ref, $ownerId);
-        $board = $auto->storeAgentResult($ownerId, $this->sites, $ref, $this->agentProposal([40, 20, 10, 10, 10, 10]), $ownerId, 'test-provider');
+        $board = $auto->storeAgentResult($ownerId, $this->sites, $ref, $this->tracedProposal($auto, $ownerId, $ref, [40, 20, 10, 10, 10, 10]), $ownerId, 'test-provider');
         $this->assertSame('review', $board['phase']);
 
         $plan = $auto->workPlan($ownerId, $this->sites, $ref);
@@ -1190,12 +1258,12 @@ final class PlanningV2ImplementationTest extends TestCase
         }
         $this->assertSame(0, (int) DB::connection('omi_seo_ai')->table('seo_project_tasks')->count(), 'reading the draft assigns nothing');
 
-        // "Duyệt và triển khai" refuses while a duplicate is undecided, and does not approve half-way.
+        // Deploy never approves: it refuses an unapproved session.
         try {
-            $auto->deploy($ownerId, $this->sites, $ref, $ownerId);
-            $this->fail('Undecided cross-site duplicate must block assignment.');
-        } catch (\InvalidArgumentException $e) {
-            $this->assertStringStartsWith('WORK_PLAN_EXCEPTIONS_OPEN', $e->getMessage());
+            $auto->deploy($ownerId, $this->sites, $ref, $ownerId, $plan['approval']['hash']);
+            $this->fail('Deploy must not approve the session.');
+        } catch (\RuntimeException $e) {
+            $this->assertStringStartsWith('PLAN_NOT_APPROVED', $e->getMessage());
         }
         $this->assertSame('draft', (string) DB::connection('omi_seo_ai')->table('seo_planning_sessions')->where('session_ref', $ref)->value('status'));
 
@@ -1206,9 +1274,9 @@ final class PlanningV2ImplementationTest extends TestCase
         $this->assertSame(0, (int) DB::connection('omi_seo_ai')->table('seo_project_tasks')->count(), 'approval never assigns staff');
         $this->assertSame(0, SeoProject::query()->count());
         try {
-            $auto->deployMonth($ownerId, $this->sites, $ref, now()->format('Y-m'), $ownerId, true);
+            $auto->deployMonth($ownerId, $this->sites, $ref, now()->format('Y-m'), $ownerId, $auto->workPlan($ownerId, $this->sites, $ref)['approval']['hash']);
             $this->fail('Month assignment must wait for the Owner decision.');
-        } catch (\InvalidArgumentException $e) {
+        } catch (\RuntimeException $e) {
             $this->assertStringStartsWith('WORK_PLAN_EXCEPTIONS_OPEN', $e->getMessage());
         }
         try {
@@ -1227,7 +1295,7 @@ final class PlanningV2ImplementationTest extends TestCase
             }
         }
 
-        $result = $auto->deployMonth($ownerId, $this->sites, $ref, now()->format('Y-m'), $ownerId, false);
+        $result = $auto->deployMonth($ownerId, $this->sites, $ref, now()->format('Y-m'), $ownerId, $decided['approval']['hash']);
         $this->assertSame(1, $result['held']);
         $this->assertSame(count($draftWriter), $result['assigned']);
         $heldRef = 'keyword:'.($this->sites[0] * 1000 + 1);
@@ -1245,13 +1313,14 @@ final class PlanningV2ImplementationTest extends TestCase
         app(PlanningCapacityService::class)->saveOwnerSettings($ownerId, ['projects_per_writer_month' => 1, 'new_percent' => 80, 'rewrite_percent' => 20], $ownerId);
         [$a, $b, $c, $d] = [$this->sites[0], $this->sites[1], $this->sites[2], $this->sites[3]];
         $msVersion = 2;
-        // Prepare outputs per website (active records). Website $d has no unlocked Keyword Foundation.
-        $ctx = app(PlanningAgentContextService::class)->withSources(function (int $siteId) use (&$msVersion, $d): array {
-            return [
+        $kfLockedOnD = false;
+        // Prepare outputs per website (active records). Website $d loses its Keyword Foundation after the plan.
+        $ctx = app(PlanningAgentContextService::class)->withSources(function (int $siteId) use (&$msVersion, &$kfLockedOnD, $d): array {
+            return $this->prepareSources($siteId, [
                 'direction' => ['version' => 3, 'direction' => 'Balo chống nước cho dân văn phòng', 'confirmed_at' => '2026-12-10'],
                 'strategy' => ['version' => $msVersion, 'approved_at' => '2026-12-12', 'body' => ['directions' => [['id' => 'd'.$siteId, 'name' => 'Balo chống nước', 'audience' => 'văn phòng', 'status' => 'active']]]],
-                'foundation' => $siteId === $d ? ['unlocked' => false] : ['unlocked' => true, 'run_ref' => 'fr_'.$siteId, 'verified_at' => '2026-12-15'],
-            ];
+                'foundation' => $siteId === $d && $kfLockedOnD ? ['unlocked' => false] : ['unlocked' => true, 'run_ref' => 'fr_'.$siteId, 'verified_at' => '2026-12-15'],
+            ]);
         });
         $this->app->instance(PlanningAgentContextService::class, $ctx);
         $article = DB::connection('omi_seo_ai')->table('articles')->insertGetId(['site_id' => $b, 'title' => 'Balo chống nước cao cấp', 'status' => 'publish', 'created_at' => now(), 'updated_at' => now()]);
@@ -1273,7 +1342,9 @@ final class PlanningV2ImplementationTest extends TestCase
         $auto->advance($ownerId, $this->sites, $ref, $ownerId);
         $context = $auto->agentContext($ownerId, $this->sites, $ref);
         $this->assertSame('planning_context', $context['foundation']['retrieval']['tool']);
-        $auto->storeAgentResult($ownerId, $this->sites, $ref, ['context_ref' => $context['context_ref']] + $this->agentProposal([20, 20, 15, 15, 15, 15]), $ownerId, 'test-provider');
+        $auto->storeAgentResult($ownerId, $this->sites, $ref, $this->tracedProposal($auto, $ownerId, $ref, [20, 20, 15, 15, 15, 15]), $ownerId, 'test-provider');
+        $kfLockedOnD = true;
+        $context = $auto->agentContext($ownerId, $this->sites, $ref);
 
         $plan = $auto->workPlan($ownerId, $this->sites, $ref);
         $dups = collect($plan['exceptions'])->where('type', 'cross_site_duplicate')->keyBy(fn (array $e): string => str_contains($e['message'], 'Balo') ? 'balo' : 'canvas');
@@ -1441,12 +1512,12 @@ final class PlanningV2ImplementationTest extends TestCase
         $this->assertCount(6, $context['foundation']['sites']);
         $this->assertArrayHasKey('versions', $context['foundation']['sites'][0]);
         try {
-            $auto->storeAgentResult($ownerId, $this->sites, $ref, ['context_ref' => 'ctx_0000000000000000'] + $this->agentProposal([20, 20, 15, 15, 15, 15]), $ownerId, 'test-provider');
+            $auto->storeAgentResult($ownerId, $this->sites, $ref, ['context_ref' => 'ctx_0000000000000000'] + $this->tracedProposal($auto, $ownerId, $ref, [20, 20, 15, 15, 15, 15]), $ownerId, 'test-provider');
             $this->fail('A result built on another context version is refused.');
         } catch (\InvalidArgumentException $e) {
             $this->assertStringStartsWith('AGENT_CONTEXT_STALE', $e->getMessage());
         }
-        $board = $auto->storeAgentResult($ownerId, $this->sites, $ref, ['context_ref' => $context['context_ref']] + $this->agentProposal([20, 20, 15, 15, 15, 15]), $ownerId, 'test-provider');
+        $board = $auto->storeAgentResult($ownerId, $this->sites, $ref, $this->tracedProposal($auto, $ownerId, $ref, [20, 20, 15, 15, 15, 15]), $ownerId, 'test-provider');
         $this->assertSame([330, 264, 66], [$board['summary']['target'], $board['summary']['new'], $board['summary']['rewrite']], 'month keeps the exact Settings mix');
 
         $plan = $auto->workPlan($ownerId, $this->sites, $ref);
@@ -1507,7 +1578,7 @@ final class PlanningV2ImplementationTest extends TestCase
         $board = $auto->start($ownerId, $this->sites, ['duration_months' => 1, 'new_percent' => 100], $ownerId);
         $ref = $board['session']['session_ref'];
         $auto->advance($ownerId, $this->sites, $ref, $ownerId);
-        $auto->storeAgentResult($ownerId, $this->sites, $ref, $this->agentProposal([20, 20, 15, 15, 15, 15]), $ownerId);
+        $auto->storeAgentResult($ownerId, $this->sites, $ref, $this->tracedProposal($auto, $ownerId, $ref, [20, 20, 15, 15, 15, 15]), $ownerId);
 
         $list = $plans->list($ownerId, $this->sites, null, null, 'standalone');
         $kinds = array_count_values(array_column($list, 'plan_kind'));
@@ -1520,7 +1591,8 @@ final class PlanningV2ImplementationTest extends TestCase
         $this->assertNull(\Omnichannel\Addons\ContentProjects\Models\SeoContentPlan::query()->where('plan_ref', 'cp_legacy1')->value('planning_session_id'));
 
         // The approved session needs all 20 slots this month: a standalone plan may not take them.
-        $auto->deploy($ownerId, $this->sites, $ref, $ownerId);
+        $auto->approvePlan($ownerId, $this->sites, $ref, $ownerId);
+        $auto->deploy($ownerId, $this->sites, $ref, $ownerId, $auto->workPlan($ownerId, $this->sites, $ref)['approval']['hash']);
         $plans->addItems($ownerId, $standalone['plan_ref'], $this->sites, [[
             'site_id' => $this->sites[0], 'kind' => 'new', 'object_type' => 'keyword', 'object_id' => 777001, 'proposal' => ['title' => 'Lẻ'],
         ]], $ownerId);
@@ -1536,7 +1608,7 @@ final class PlanningV2ImplementationTest extends TestCase
         $board = $auto->start($ownerId, $this->sites, ['duration_months' => 1, 'new_percent' => 100], $ownerId);
         $ref = $board['session']['session_ref'];
         $auto->advance($ownerId, $this->sites, $ref, $ownerId);
-        $auto->storeAgentResult($ownerId, $this->sites, $ref, $this->agentProposal([20, 20, 15, 15, 15, 15]), $ownerId);
+        $auto->storeAgentResult($ownerId, $this->sites, $ref, $this->tracedProposal($auto, $ownerId, $ref, [20, 20, 15, 15, 15, 15]), $ownerId);
         app(PlanningSessionService::class)->approve($ownerId, $ref, $this->sites, $ownerId);
         $this->assertSame(20, $auto->reservedForSessions($ownerId, now()->format('Y-m')), 'approved but not yet assigned → reserved');
         $history = $auto->historyRows($ownerId, $this->sites);
@@ -1699,7 +1771,7 @@ final class PlanningV2ImplementationTest extends TestCase
         $this->assertSame($metaBefore, DB::connection('omi_seo_ai')->table('seo_planning_sessions')->value('meta'), 'blocked advance writes nothing');
         foreach ([
             fn () => $auto->agentContext($ownerId, $this->sites, $ref),
-            fn () => $auto->storeAgentResult($ownerId, $this->sites, $ref, $this->agentProposal([20, 20, 15, 15, 15, 15]), $ownerId),
+            fn () => $auto->storeAgentResult($ownerId, $this->sites, $ref, $this->tracedProposal($auto, $ownerId, $ref, [20, 20, 15, 15, 15, 15]), $ownerId),
             fn () => $auto->retryStep($ownerId, $this->sites, $ref, $ownerId),
         ] as $call) {
             try {
@@ -1713,7 +1785,7 @@ final class PlanningV2ImplementationTest extends TestCase
 
         // Prepare complete again → Agent result accepted, then Prepare regresses before approval.
         $this->prepare = [];
-        $auto->storeAgentResult($ownerId, $this->sites, $ref, $this->agentProposal([20, 20, 15, 15, 15, 15]), $ownerId, 'test-provider', ['prompt' => 'P', 'raw_response' => '```manager-task {} ```', 'model' => 'm-1']);
+        $auto->storeAgentResult($ownerId, $this->sites, $ref, $this->tracedProposal($auto, $ownerId, $ref, [20, 20, 15, 15, 15, 15]), $ownerId, 'test-provider', ['prompt' => 'P', 'raw_response' => '```manager-task {} ```', 'model' => 'm-1']);
         $this->prepare = [$this->sites[0] => ['strategy' => ['active_legacy' => true]]];
         try {
             $auto->deploy($ownerId, $this->sites, $ref, $ownerId);
@@ -1730,7 +1802,7 @@ final class PlanningV2ImplementationTest extends TestCase
         $this->settingsMix($ownerId, 80);
         $ref = $auto->start($ownerId, $this->sites, ['duration_months' => 1, 'new_percent' => 80], $ownerId)['session']['session_ref'];
         $auto->advance($ownerId, $this->sites, $ref, $ownerId);
-        $auto->storeAgentResult($ownerId, $this->sites, $ref, $this->agentProposal([20, 20, 15, 15, 15, 15]), $ownerId, 'test-provider');
+        $auto->storeAgentResult($ownerId, $this->sites, $ref, $this->tracedProposal($auto, $ownerId, $ref, [20, 20, 15, 15, 15, 15]), $ownerId, 'test-provider');
         $db = DB::connection('omi_seo_ai');
         $meta = json_decode((string) $db->table('seo_planning_sessions')->where('session_ref', $ref)->value('meta'), true);
         unset($meta['prepare_gate'], $meta['agent_attempts']);
@@ -1829,10 +1901,10 @@ final class PlanningV2ImplementationTest extends TestCase
         $ref = $auto->start($ownerId, $this->sites, ['duration_months' => 1, 'new_percent' => 75], $ownerId)['session']['session_ref'];
         $auto->advance($ownerId, $this->sites, $ref, $ownerId);
         try {
-            $auto->storeAgentResult($ownerId, $this->sites, $ref, $this->agentProposal([100, 0, 0, 0, 0, 0]), $ownerId, 'p1', ['raw_response' => 'bad']);
+            $auto->storeAgentResult($ownerId, $this->sites, $ref, $this->tracedProposal($auto, $ownerId, $ref, [100, 0, 0, 0, 0, 0]), $ownerId, 'p1', ['raw_response' => 'bad']);
         } catch (\InvalidArgumentException) {
         }
-        $auto->storeAgentResult($ownerId, $this->sites, $ref, $this->agentProposal([40, 20, 10, 10, 10, 10]), $ownerId, 'p1', [
+        $auto->storeAgentResult($ownerId, $this->sites, $ref, $this->tracedProposal($auto, $ownerId, $ref, [40, 20, 10, 10, 10, 10]), $ownerId, 'p1', [
             'prompt' => 'PROMPT-TEXT', 'context' => ['sites' => [1], 'access_token' => 'abc'], 'raw_response' => 'RAW-OUT', 'model' => 'model-x',
         ]);
         $auto->adjust($ownerId, $this->sites, $ref, ['weights' => array_combine($this->sites, [30, 30, 10, 10, 10, 10])], $ownerId);
@@ -1907,6 +1979,244 @@ final class PlanningV2ImplementationTest extends TestCase
     }
 
     /** The NEW/REWRITE mix comes only from Owner Settings: tests set Settings, never override per session. */
+    public function test_month_deploy_only_from_frozen_owner_reviewed_work_plan_and_legacy_paths_closed(): void
+    {
+        [$ownerId, $writers, $auto] = $this->automationFixture();
+        $this->settingsMix($ownerId, 100);
+        $ref = $auto->start($ownerId, $this->sites, ['duration_months' => 1, 'new_percent' => 100], $ownerId)['session']['session_ref'];
+        $auto->advance($ownerId, $this->sites, $ref, $ownerId);
+        $auto->storeAgentResult($ownerId, $this->sites, $ref, $this->tracedProposal($auto, $ownerId, $ref, [20, 20, 15, 15, 15, 15]), $ownerId, 'test-provider');
+        $db = DB::connection('omi_seo_ai');
+        $tasks = static fn (): int => (int) $db->table('seo_project_tasks')->count();
+        $actor = new ExternalAgentManagerActor($ownerId, 1, $this->sites, 'owner', $ownerId);
+        $wf = app(PlanningWorkflow::class);
+
+        // Combined approve + assign is closed.
+        $res = $wf->handle('session-deploy', 'POST', ['session_ref' => $ref], $actor);
+        $this->assertSame(409, $res['status']);
+        $this->assertStringStartsWith('PLAN_NOT_APPROVED', $res['body']['error']['message']);
+        $this->assertSame('draft', (string) $db->table('seo_planning_sessions')->where('session_ref', $ref)->value('status'));
+
+        // Legacy paths: child plans are never executed or published directly.
+        $child = \Omnichannel\Addons\ContentProjects\Models\SeoContentPlan::query()->whereNotNull('planning_session_id')->firstOrFail();
+        foreach (['execution-preview', 'execution-confirm'] as $action) {
+            $res = $wf->handle($action, 'POST', ['plan_ref' => $child->plan_ref, 'month' => now()->format('Y-m'), 'writer_ids' => $writers, 'preview_hash' => 'x'], $actor);
+            $this->assertSame(409, $res['status'], $action);
+            $this->assertStringStartsWith('WORK_PLAN_ONLY', $res['body']['error']['message']);
+        }
+        $pub = app(\Omnichannel\Addons\ContentProjects\Services\ContentPlanning\ContentPlanPublisher::class)->publish($child, now()->format('Y-m'), $writers, $ownerId);
+        $this->assertSame(409, $pub['status']);
+        $this->assertSame('work_plan_only', $pub['body']['error']['code']);
+        $this->assertSame(0, $tasks());
+
+        // Approval assigns nothing.
+        $auto->approvePlan($ownerId, $this->sites, $ref, $ownerId);
+        $this->assertSame(0, $tasks(), 'approval never assigns');
+        $this->assertSame(0, SeoProject::query()->count());
+        $plan = $auto->workPlan($ownerId, $this->sites, $ref);
+        $hash = $plan['approval']['hash'];
+        $this->assertCount($plan['totals']['planned'], $plan['approval']['items']);
+        foreach (['' => 'WORK_PLAN_NOT_APPROVED', str_repeat('0', 64) => 'WORK_PLAN_CHANGED'] as $h => $code) {
+            try {
+                $auto->deployMonth($ownerId, $this->sites, $ref, now()->format('Y-m'), $ownerId, (string) $h);
+                $this->fail($code);
+            } catch (\RuntimeException $e) {
+                $this->assertStringStartsWith($code, $e->getMessage());
+            }
+        }
+        // A reviewed item skipped after the Owner's review: the plan changed, nothing is assigned.
+        $first = $plan['approval']['items'][0];
+        [$type, $oid] = explode(':', $first['ref']);
+        $item = SeoContentPlanItem::query()->where('object_type', $type)->where('object_id', (int) $oid)->where('site_id', $first['site_id'])->firstOrFail();
+        $state = $item->state;
+        $item->forceFill(['state' => 'skipped'])->save();
+        try {
+            $auto->deployMonth($ownerId, $this->sites, $ref, now()->format('Y-m'), $ownerId, $hash);
+            $this->fail('Changed data must be reported.');
+        } catch (\RuntimeException $e) {
+            $this->assertStringStartsWith('WORK_PLAN_CHANGED', $e->getMessage());
+        }
+        $this->assertSame(0, $tasks());
+        $item->forceFill(['state' => $state])->save();
+
+        $result = $auto->deployMonth($ownerId, $this->sites, $ref, now()->format('Y-m'), $ownerId, $hash);
+        $this->assertSame(count($plan['approval']['items']), $result['assigned']);
+        foreach ($plan['approval']['items'] as $row) {
+            [$type, $oid] = explode(':', $row['ref']);
+            $it = SeoContentPlanItem::query()->where('object_type', $type)->where('object_id', (int) $oid)->where('site_id', $row['site_id'])->firstOrFail();
+            $task = $db->table('seo_project_tasks')->where('id', $it->task_id)->first();
+            $this->assertSame((int) $row['staff_id'], (int) $db->table('seo_projects')->where('id', $task->project_id)->value('user_id'), 'approved employee');
+            $this->assertSame((int) $row['site_id'], (int) $task->site_id, 'approved website');
+        }
+        $count = $tasks();
+        // Second run (same, or resumed through schedule-deploy): no duplicates.
+        $again = $auto->deployMonth($ownerId, $this->sites, $ref, now()->format('Y-m'), $ownerId, $hash);
+        $this->assertSame(0, $again['assigned']);
+        $this->assertSame($count, $again['already_assigned']);
+        $res = $wf->handle('schedule-deploy', 'POST', ['session_ref' => $ref, 'month' => now()->format('Y-m')], $actor);
+        $this->assertSame(200, $res['status']);
+        $this->assertSame(0, $res['body']['assigned']);
+        $this->assertSame($count, $tasks());
+
+        // An assignment changed outside the plan is a conflict, never silently re-assigned.
+        $tid = (int) $db->table('seo_project_tasks')->value('id');
+        $db->table('seo_project_tasks')->where('id', $tid)->update(['site_id' => 999]);
+        try {
+            $auto->deployMonth($ownerId, $this->sites, $ref, now()->format('Y-m'), $ownerId);
+            $this->fail('Conflict must be reported.');
+        } catch (\RuntimeException $e) {
+            $this->assertStringStartsWith('WORK_PLAN_CONFLICT', $e->getMessage());
+            $this->assertStringContainsString('assigned_differently', $e->getMessage());
+        }
+        $this->assertSame($count, $tasks());
+    }
+
+    public function test_capacity_counts_assigned_and_in_review_once_per_article_and_never_over_assigns(): void
+    {
+        [$ownerId, $writers, $auto] = $this->automationFixture();
+        $ledger = app(\Omnichannel\Addons\ContentProjects\Services\ContentProjectWriterMonthlyCapacityService::class);
+        $month = now()->startOfMonth()->toDateString();
+        $project = static fn (int $userId): SeoProject => SeoProject::query()->create(['name' => 'Cap '.uniqid('', true), 'user_id' => $userId, 'site_id' => null, 'month' => $month, 'status' => SeoProject::STATUS_MANUAL, 'kind' => SeoProject::KIND_MONTHLY, 'total_tasks' => 0]);
+        $T = \Omnichannel\Addons\ContentProjects\Models\SeoProjectTask::class;
+        $seq = 0;
+        $task = static function (SeoProject $p, array $attrs) use (&$seq, $T): void {
+            $T::query()->create($attrs + ['project_id' => (int) $p->id, 'site_id' => null, 'type' => $T::TYPE_CREATE,
+                'source_content' => 'cap-'.(++$seq), 'keyword' => 'cap-kw-'.$seq, 'status' => $T::STATUS_PENDING]);
+        };
+        // One article edited three times counts once (reviewed); a second article waits for review.
+        $p = $project($writers[0]);
+        $task($p, ['article_id' => 70001, 'status' => $T::STATUS_PENDING]);
+        $task($p, ['article_id' => 70001, 'status' => $T::STATUS_REVIEWING]);
+        $task($p, ['article_id' => 70001, 'status' => $T::STATUS_COMPLETED]);
+        $task($p, ['article_id' => 70002, 'status' => $T::STATUS_REVIEWING]);
+        $task($p, ['article_id' => 70003, 'type' => $T::TYPE_REWRITE]);
+        $b = $ledger->itemBreakdownByUserId([$writers[0]], now()->format('Y-m'))[$writers[0]];
+        $this->assertSame(3, $b['total'], 'distinct articles, not edits');
+        $this->assertSame(1, $b['reviewed'], 'approved tracked separately');
+        $this->assertSame(1, $b['in_review']);
+        $this->assertSame([2, 1], [$b['new'], $b['rewrite']]);
+
+        // Owner rule: 30 per staff at 80/20 → 24 NEW + 6 REWRITE quota.
+        $settings = app(\Omnichannel\Addons\ContentProjects\Services\ContentProjectWriterCapacitySettingsService::class);
+        $settings->setUserOverride($writers[1], 30);
+        $this->settingsMix($ownerId, 80);
+        $row = collect(app(PlanningCapacityService::class)->snapshot($ownerId, now()->format('Y-m'))['writers'])->firstWhere('id', $writers[1]);
+        $this->assertSame([24, 6], [$row['quota_new'], $row['quota_rewrite']]);
+        $settings->setUserOverride($writers[1], 10);
+
+        // Scope: only eligible staff, only websites of their account.
+        $cap = app(PlanningCapacityService::class);
+        $stranger = User::query()->create(['name' => 'Other owner', 'email' => 'other-owner@test.local', 'password' => Hash::make('x'), 'role' => User::ROLE_OWNER, 'status' => User::STATUS_NORMAL]);
+        DB::table('sites')->insert(['id' => 899, 'user_id' => $stranger->id, 'domain' => 'other.test', 'status' => 'active', 'ssl' => 1, 'created_at' => now(), 'updated_at' => now()]);
+        $this->assertNull($cap->staffRefusal($ownerId, $writers[1], $this->sites[0]));
+        $this->assertSame('site_out_of_staff_scope', $cap->staffRefusal($ownerId, $writers[1], 899));
+        $this->assertSame('staff_not_eligible', $cap->staffRefusal($ownerId, (int) $stranger->id, $this->sites[0]));
+
+        // Writer 1 fills up after the plan was analysed: the shortage is reported, nothing goes above capacity.
+        $this->settingsMix($ownerId, 100);
+        $ref = $auto->start($ownerId, $this->sites, ['duration_months' => 1, 'new_percent' => 100], $ownerId)['session']['session_ref'];
+        $auto->advance($ownerId, $this->sites, $ref, $ownerId);
+        $auto->storeAgentResult($ownerId, $this->sites, $ref, $this->tracedProposal($auto, $ownerId, $ref, [20, 20, 15, 15, 15, 15]), $ownerId, 'test-provider');
+        $auto->approvePlan($ownerId, $this->sites, $ref, $ownerId);
+        $q = $project($writers[0]);
+        for ($i = 0; $i < 7; $i++) {
+            $task($q, ['article_id' => 71000 + $i]);
+        }
+        $this->assertSame(10, $ledger->itemBreakdownByUserId([$writers[0]], now()->format('Y-m'))[$writers[0]]['total'], 'writer 1 full: 3 + 7');
+        $plan = $auto->workPlan($ownerId, $this->sites, $ref);
+        $planned = collect($plan['items'])->where('status', 'planned');
+        $this->assertSame(0, $planned->where('staff_id', $writers[0])->count(), 'full staff gets nothing');
+        $this->assertSame(10, $planned->count());
+        // Target 17 (writer 1 had 3 of 10 at start), writer 1 filled since: 10 placed, exactly 7 reported short.
+        $this->assertSame(7, $plan['totals']['unplaced'], 'exact shortage');
+        $this->assertSame($plan['totals']['items'], $plan['totals']['planned'] + $plan['totals']['unplaced'] + $plan['totals']['held']);
+        $this->assertNotNull(collect($plan['exceptions'])->firstWhere('key', 'capacity:unplaced'));
+        $r = $auto->deployMonth($ownerId, $this->sites, $ref, now()->format('Y-m'), $ownerId, $plan['approval']['hash']);
+        $this->assertSame(10, $r['assigned']);
+        $this->assertSame(7, $r['unfilled']);
+        foreach ($writers as $w) {
+            $this->assertLessThanOrEqual(10, $ledger->itemBreakdownByUserId([$w], now()->format('Y-m'))[$w]['total']);
+        }
+    }
+
+    public function test_agent_result_is_refused_unless_traceable_to_this_runs_planning_context_reads(): void
+    {
+        [$ownerId, , $auto] = $this->automationFixture();
+        $msVersion = 2;
+        $this->app->instance(PlanningAgentContextService::class, app(PlanningAgentContextService::class)->withSources(function (int $siteId) use (&$msVersion): array {
+            $base = $this->prepareSources($siteId);
+            $base['strategy']['version'] = $msVersion;
+
+            return $base;
+        }));
+        $this->settingsMix($ownerId, 100);
+        $ref = $auto->start($ownerId, $this->sites, ['duration_months' => 1, 'new_percent' => 100], $ownerId)['session']['session_ref'];
+        $auto->advance($ownerId, $this->sites, $ref, $ownerId);
+        [$s0, $s1] = [$this->sites[0], $this->sites[1]];
+        $child = [['group' => 'new', 'title' => 'A', 'goal' => 'g', 'topics' => ['x'], 'sites' => [['site_id' => $s0, 'count' => 2]], 'reason' => 'r']];
+        $good = $this->tracedProposal($auto, $ownerId, $ref, [20, 20, 15, 15, 15, 15], $child, 'run_ok');
+        $refuse = function (array $proposal, string $expect) use ($auto, $ownerId, $ref): void {
+            try {
+                $auto->storeAgentResult($ownerId, $this->sites, $ref, $proposal, $ownerId, 'test-provider');
+                $this->fail('Must be refused: '.$expect);
+            } catch (\InvalidArgumentException $e) {
+                $this->assertStringContainsString($expect, $e->getMessage());
+            }
+        };
+        $missing = $good;
+        unset($missing['context_ref']);
+        $refuse($missing, 'AGENT_CONTEXT_MISSING');
+        $refuse(['run_id' => 'run_never'] + $good, 'context_not_read');
+        $foreign = $good;
+        $foreign['sites'][0]['sources'] = $good['sites'][1]['sources'];
+        $refuse($foreign, 'foreign_site_ref');
+        $forged = $good;
+        $forged['sites'][0]['sources'][0] = 'wd:'.$s0.':99';
+        $refuse($forged, 'ref_not_from_tool');
+        $noMr = $good;
+        $noMr['sites'][0]['sources'] = array_values(array_filter($noMr['sites'][0]['sources'], static fn (string $r): bool => ! str_starts_with($r, 'mr:')));
+        $refuse($noMr, 'missing_source:market_research');
+        $trend = $good;
+        $trend['assessment']['growing_site_ids'] = [$s0];
+        $refuse($trend, 'missing_source:gsc');
+        $fakeTopic = $good;
+        $fakeTopic['child_plans'][0]['sites'][0]['topic_refs'] = ['ms:'.$s0.':2:dir:invented'];
+        $refuse($fakeTopic, 'ref_not_from_tool');
+        $otherTopic = $good;
+        $otherTopic['child_plans'][0]['sites'][0]['topic_refs'] = ['ms:'.$s1.':2:dir:d'.$s1];
+        $refuse($otherTopic, 'foreign_site_ref');
+        $noTopic = $good;
+        $noTopic['child_plans'][0]['sites'][0]['topic_refs'] = [];
+        $refuse($noTopic, 'missing_topic_id');
+        $rewrite = $good;
+        $rewrite['child_plans'][0]['group'] = 'rewrite';
+        $refuse($rewrite, 'rewrite_without_inventory');
+        // Prepare changed after the reads: the result is on an old context.
+        $msVersion = 3;
+        $refuse($good, 'AGENT_CONTEXT_STALE');
+        $attempts = json_decode((string) DB::connection('omi_seo_ai')->table('seo_planning_sessions')->where('session_ref', $ref)->value('meta'), true)['agent_attempts'];
+        $this->assertFalse(end($attempts)['valid'], 'rejected attempts are kept, never become the plan');
+
+        // Not enough data anywhere: kept as the Agent's note, nothing forced.
+        $none = $this->tracedProposal($auto, $ownerId, $ref, [0, 0, 0, 0, 0, 0], [], 'run_none', $this->sites);
+        $board = $auto->storeAgentResult($ownerId, $this->sites, $ref, $none, $ownerId, 'test-provider');
+        $this->assertSame('analyzing', $board['phase']);
+        $this->assertCount(6, $board['agent_insufficient']);
+        $this->assertSame(0, \Omnichannel\Addons\ContentProjects\Models\SeoContentPlan::query()->count());
+
+        // One website insufficient, the rest decided from the tool: accepted, that website gets no weight.
+        $partial = $this->tracedProposal($auto, $ownerId, $ref, [20, 20, 20, 20, 20, 0], [], 'run_partial', [$this->sites[5]]);
+        $board = $auto->storeAgentResult($ownerId, $this->sites, $ref, $partial, $ownerId, 'test-provider');
+        $this->assertSame('review', $board['phase']);
+        $show = app(PlanningSessionService::class)->show($ownerId, $ref, $this->sites);
+        $bySite = collect($show['agent_proposal']['sites'])->keyBy('site_id');
+        $this->assertSame('insufficient', $bySite[$this->sites[5]]['decision']);
+        $this->assertSame('decided', $bySite[$s0]['decision']);
+        $this->assertContains('mr:'.$s0.':mrs_'.$s0, $bySite[$s0]['sources']);
+        $this->assertSame('run_partial', $show['agent_proposal']['context_run_id']);
+        $this->assertSame(0, (int) DB::connection('omi_seo_ai')->table('seo_project_tasks')->count(), 'nothing assigned');
+    }
+
     private function settingsMix(int $ownerId, int $new): void
     {
         $capacity = app(PlanningCapacityService::class);
