@@ -128,6 +128,19 @@ final class FoundationCandidateGroupsTest extends TestCase
         self::assertSame(8, count(self::refs($out)));
     }
 
+    public function test_packed_scores_build_the_same_result_as_plain_scores(): void
+    {
+        $tags = [['id' => 1, 'label' => 'balo laptop', 'topics' => ['catalog:a']], ['id' => 2, 'label' => 'túi vải', 'topics' => ['catalog:b']]];
+        $keywords = [['id' => 10, 'phrase' => 'may balo laptop'], ['id' => 11, 'phrase' => 'xưởng may balo laptop'], ['id' => 12, 'phrase' => 'túi vải bố'], ['id' => 13, 'phrase' => 'quà tặng']];
+        $keys = ['tag:1', 'tag:2', 'ct:a', 'ct:b'];
+        $scores = [10 => ['tag:1' => 0.91234567, 'tag:2' => 0.2, 'ct:a' => 0.7, 'ct:b' => 0.1], 11 => ['tag:1' => 0.8, 'ct:b' => 0.3], 12 => ['tag:1' => 0.3, 'tag:2' => 0.3, 'ct:a' => 0.4, 'ct:b' => 0.4]];
+        $packed = array_map(static fn (array $s): string => G::packScores($s, $keys), $scores);
+        $node = ['a' => 'n1', 'b' => 'n2'];
+
+        self::assertSame(G::build($keywords, $tags, [[10, 11]], $scores, $node, 6), G::build($keywords, $tags, [[10, 11]], $packed, $node, 6, scoreKeys: $keys));
+        self::assertLessThan(4000, strlen(G::packScores([], array_fill(0, 398, 'tag:1'))));
+    }
+
     public function test_cap_splits_evenly_and_keeps_every_member(): void
     {
         $kw = [];

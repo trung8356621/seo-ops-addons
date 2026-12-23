@@ -104,11 +104,12 @@ final class FoundationCandidateGroups
      * @param  list<array{id: int, phrase: string}>  $keywords  the run workload (any order)
      * @param  list<array{id: int, label: string, topics?: list<string>}>  $tags  active Canonical Tags of the scope
      * @param  list<list<int>>  $similarityGroups  Keyword ↔ Keyword groups (Semantic Engine, whole workload, before intent split)
-     * @param  array<int, array<string, float>>  $scores  keyword id → concept key (tag:<id> | ct:<catalog topic id>) → similarity
+     * @param  array<int, array<string, float>|string>  $scores  keyword id → concept key (tag:<id> | ct:<catalog topic id>) → similarity, or packScores() of it
      * @param  array<string, string>  $catalogTopicNode  catalog topic id → Skill Node id (pinned catalog)
+     * @param  list<string>  $scoreKeys  concept keys of the packed rows
      * @return array<string, mixed>
      */
-    public static function build(array $keywords, array $tags, array $similarityGroups, array $scores = [], array $catalogTopicNode = [], int $siteId = 0, int $cap = self::DEFAULT_CAP): array
+    public static function build(array $keywords, array $tags, array $similarityGroups, array $scores = [], array $catalogTopicNode = [], int $siteId = 0, int $cap = self::DEFAULT_CAP, array $scoreKeys = []): array
     {
         $cap = max(2, $cap);
         $phrases = [];
@@ -255,11 +256,9 @@ final class FoundationCandidateGroups
         }
         usort($groups, static fn (array $a, array $b): int => $a['members'][0] <=> $b['members'][0]);
 
-        // Per-keyword candidates (proposals only).
-        $kwCand = [];
-        foreach ($phrases as $id => $_) {
-            $kwCand[$id] = self::keywordCandidates($id, $lexical[$id], $scores[$id] ?? [], $tagCatalog, $catalogTopicNode);
-        }
+        // Per-keyword candidates (proposals only). Each keyword needs them once (its group or its singleton row), so they
+        // are built on use: holding them for thousands of keywords costs more memory than the result.
+        $kwCand = static fn (int $id): array => self::keywordCandidates($id, $lexical[$id], self::unpackScores($scores[$id] ?? [], $scoreKeys), $tagCatalog, $catalogTopicNode);
 
         $grouped = [];
         $outGroups = [];
@@ -290,13 +289,13 @@ final class FoundationCandidateGroups
                 'members' => array_map(static fn (int $v): string => 'keyword:'.$v, $g['members']),
                 'size' => count($g['members']),
                 'evidence' => array_filter(['anchor_tag_id' => $g['anchor_tag_id'], 'variant_sets' => $variantSets ?: null], static fn ($v) => $v !== null),
-                'candidates' => self::aggregate(array_map(static fn (int $id): array => $kwCand[$id], $g['members']), $g['anchor_tag_id'], $tagWebsite),
+                'candidates' => self::aggregate(array_map($kwCand, $g['members']), $g['anchor_tag_id'], $tagWebsite),
             ];
         }
         $singletons = [];
         foreach ($phrases as $id => $_) {
             if (! isset($grouped[$id])) {
-                $singletons['keyword:'.$id] = ['intent' => $intent[$id], 'candidates' => self::aggregate([$kwCand[$id]], $primary[$id], $tagWebsite)];
+                $singletons['keyword:'.$id] = ['intent' => $intent[$id], 'candidates' => self::aggregate([$kwCand($id)], $primary[$id], $tagWebsite)];
             }
         }
         $groupedCount = count($grouped);
@@ -316,6 +315,32 @@ final class FoundationCandidateGroups
             'candidates_status' => $scores !== [] ? 'ok' : 'unavailable',
             'note' => 'Candidate Groups are proposals for the Group Audit. The Agent confirms every member by id; nothing is mapped from candidates.',
         ];
+    }
+
+    /**
+     * One keyword's similarities as 8 bytes per concept (NAN = not returned). A large website has millions of them
+     * (6,840 keywords × 398 concepts): as PHP arrays they exceed the web memory limit.
+     *
+     * @param  array<string, float>  $score
+     * @param  list<string>  $keys
+     */
+    public static function packScores(array $score, array $keys): string
+    {
+        return pack('e*', ...array_map(static fn (string $k): float => $score[$k] ?? NAN, $keys));
+    }
+
+    /**
+     * @param  array<string, float>|string  $score
+     * @param  list<string>  $keys
+     * @return array<string, float>
+     */
+    private static function unpackScores(array|string $score, array $keys): array
+    {
+        if (is_array($score)) {
+            return $score;
+        }
+
+        return array_filter(array_combine($keys, array_values((array) unpack('e*', $score))), static fn (float $v): bool => ! is_nan($v));
     }
 
     /**

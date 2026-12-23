@@ -173,25 +173,26 @@ final class FoundationSemanticGroupingService
                 $similarity[] = $members;
             }
         }
-        $scores = $this->conceptScores($siteId, $phrases, $tags, $catalogTopics);
+        unset($response, $body, $seen);
+        [$scoreKeys, $scores] = $this->conceptScores($siteId, $phrases, $tags, $catalogTopics);
 
         return FoundationCandidateGroups::build(array_map(static fn (int $id, string $p): array => ['id' => $id, 'phrase' => $p], array_keys($phrases), $phrases),
-            $tags, $similarity, $scores, $topicNode, $siteId);
+            $tags, $similarity, $scores, $topicNode, $siteId, scoreKeys: $scoreKeys);
     }
 
     /**
      * Keyword ↔ Canonical Tag and Keyword ↔ Catalog Topic similarity (positive_max), keyed tag:<id> / ct:<id>.
-     * Semantic unavailable ⇒ [] (Candidate Groups still form; candidates are hints, never required).
+     * Semantic unavailable ⇒ no rows (Candidate Groups still form; candidates are hints, never required).
      *
      * @param  array<int, string>  $phrases
      * @param  list<array<string, mixed>>  $tags
      * @param  list<array<string, mixed>>  $catalogTopics
-     * @return array<int, array<string, float>>
+     * @return array{0: list<string>, 1: array<int, string>} concept keys, keyword id → FoundationCandidateGroups::packScores()
      */
     private function conceptScores(int $siteId, array $phrases, array $tags, array $catalogTopics): array
     {
         if ($phrases === [] || ! (bool) config('semantic.enabled', false)) {
-            return [];
+            return [[], []];
         }
         $concepts = [];
         foreach ($tags as $t) {
@@ -206,12 +207,15 @@ final class FoundationSemanticGroupingService
             }
         }
         if ($concepts === []) {
-            return [];
+            return [[], []];
         }
+        $keys = array_column($concepts, 'key');
         $client = $this->client ?? app(SemanticAnalyticsClient::class);
         $out = [];
         try {
-            foreach (array_chunk($phrases, 100, true) as $n => $chunk) {
+            foreach (array_chunk($phrases, 50, true) as $n => $chunk) {
+                $response = $ent = null; // free the previous chunk before the next one is decoded
+                @set_time_limit(60); // per chunk: thousands of keywords pass the web CPU limit in total
                 $entities = [];
                 foreach ($chunk as $id => $phrase) {
                     $entities[] = ['ref' => 'keyword:'.$id, 'text' => mb_substr($phrase, 0, 2000)];
@@ -222,20 +226,24 @@ final class FoundationSemanticGroupingService
                     if (! isset($chunk[$kid])) {
                         continue;
                     }
+                    $row = [];
                     foreach ((array) ($ent['concepts'] ?? []) as $c) {
                         if (isset($c['key'], $c['positive_max']) && is_numeric($c['positive_max'])) {
-                            $out[$kid][(string) $c['key']] = (float) $c['positive_max'];
+                            $row[(string) $c['key']] = (float) $c['positive_max'];
                         }
+                    }
+                    if ($row !== []) {
+                        $out[$kid] = FoundationCandidateGroups::packScores($row, $keys);
                     }
                 }
             }
         } catch (\Throwable $e) {
             report($e);
 
-            return [];
+            return [[], []];
         }
 
-        return $out;
+        return [$keys, $out];
     }
 
     /**
