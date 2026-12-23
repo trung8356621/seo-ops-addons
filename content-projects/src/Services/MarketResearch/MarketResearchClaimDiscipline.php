@@ -123,7 +123,7 @@ final class MarketResearchClaimDiscipline
             }
         }
 
-        return $patterns === [] || ! ($limited || (isset($rule['unless']) && self::match($rule['unless'], $text)));
+        return $patterns === [] || ! (($limited && empty($rule['ignore_limiter'])) || (isset($rule['unless']) && self::match($rule['unless'], $text)));
     }
 
     private static function walk(array $refs, array $sources, array $findings, array &$seen, array &$external, int &$internal): void

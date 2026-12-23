@@ -1279,6 +1279,112 @@ class MarketResearchTest extends TestCase
         $this->assertSame('Kết luận cũ.', $svc->compactContent($old)['summary']);
     }
 
+    /**
+     * The last canary draft (49 findings, anonymised) corrected through the normal revision path, approved here, and
+     * read the way Website Direction reads it. MR_HANDOFF_OUT=<file> writes that payload for the Desktop fixture.
+     */
+    public function test_a_corrected_draft_is_approved_and_handed_to_website_direction_as_one_version(): void
+    {
+        $fixture = json_decode((string) file_get_contents(dirname(__DIR__).'/Fixtures/market-research/handoff-canary.json'), true, 64, JSON_THROW_ON_ERROR);
+        $svc = $this->svc();
+        $db = DB::connection('omi_seo_ai');
+
+        // An approved report already in use: nothing below may change it.
+        $before = $this->approveCycle($svc, [9101, 9102], $this->agentOutput('__', '__'));
+        $old = $db->table('seo_market_research_snapshots')->where('ref', $before)->first();
+
+        $scope = range(1, 6);
+        foreach ($scope as $id) {
+            $this->siteMap[$id] = ['owner_id' => self::OWNER, 'domain' => "site{$id}.test", 'industry_context_key' => self::KEY, 'industry_name' => 'Balo demo', 'core_revision_id' => 5, 'step0_ready' => true];
+        }
+        unset($this->siteMap[9101], $this->siteMap[9102]);
+
+        // The canary draft as it was saved: same findings, revisions, sources and summaries.
+        $ref = $svc->start(self::OWNER, self::OWNER, $scope, 1, null, [], true)['session']['session_ref'];
+        $sid = (int) $db->table('seo_market_research_sessions')->where('ref', $ref)->value('id');
+        $db->table('seo_market_research_sources')->where('session_id', $sid)->delete();
+        foreach (array_column(array_reverse($fixture['result']['sources']), null, 'ref') as $src) {
+            (new \ReflectionMethod($svc, 'insertSource'))->invoke($svc, $sid, $src);
+        }
+        $position = 0;
+        $output = ['research_date' => $fixture['result']['research_date'], 'summary' => $fixture['result']['summary'], 'sections' => []];
+        foreach ($fixture['result']['sections'] as $section => $data) {
+            $output['sections'][$section] = ['summary' => $data['summary']];
+            foreach ($data['findings'] as $f) {
+                $db->table('seo_market_research_findings')->insert(['session_id' => $sid, 'section' => $section, 'finding_key' => $f['key'], 'claim_type' => $f['claim_type'], 'evidence_basis' => $f['evidence_basis'] ?? null, 'confidence' => $f['confidence'] ?? null,
+                    'statement' => $f['statement'], 'evidence_refs' => json_encode($f['evidence_refs'] ?? []), 'site_ids' => json_encode($f['site_ids'] ?? []), 'data' => json_encode(array_filter(['missing' => $f['missing'] ?? null, 'data' => $f['data'] ?? null])),
+                    'position' => $position++, 'revision' => $f['revision'], 'status' => 'active', 'created_at' => now(), 'updated_at' => now()]);
+            }
+        }
+        $db->table('seo_market_research_sessions')->where('id', $sid)->update(['status' => 'review', 'attempt' => 1, 'agent_output' => json_encode($output, JSON_UNESCAPED_UNICODE)]);
+        $view = $svc->show($ref, self::OWNER, $scope);
+        $this->assertSame('current', $view['result']['summary_state']['overall'], '"current" says in step, not correct: this text still had the errors');
+        $ids = $db->table('seo_market_research_findings')->where('session_id', $sid)->pluck('id', 'finding_key')->all();
+
+        // Corrections: same ids, next revision, history kept, and the summaries of those sections fall out of step.
+        foreach ($fixture['corrections']['audits'] as $audit) {
+            [, $key] = explode('/', $audit['finding']);
+            $done = $svc->applyAudit($ref, self::OWNER, $scope, self::OWNER, $audit + ['finding_id' => $ids[$key], 'decision_source' => 'owner']);
+            $this->assertSame(['verdict' => 'revised', 'finding_id' => (int) $ids[$key], 'revision' => $audit['expected_revision'] + 1, 'status' => 'active'], $done['applied']);
+        }
+        $changed = array_map(static fn (array $a): string => explode('/', $a['finding'])[0], $fixture['corrections']['audits']);
+        $this->assertEqualsCanonicalizing($changed, $done['result']['summary_state']['stale']);
+        $this->assertNull($done['result']['summary']);
+        $synced = $svc->syncSummary($ref, self::OWNER, $scope, self::OWNER, ['draft_hash' => $done['actions']['draft_hash']] + $fixture['corrections']);
+        $this->assertSame(['overall' => 'current', 'stale' => [], 'without' => []], $synced['result']['summary_state']);
+
+        // The Owner can only approve the version that carries both the corrected findings and their summaries.
+        try {
+            $svc->approve($ref, self::OWNER, $scope, self::OWNER, [], null, $done['actions']['draft_hash']);
+            $this->fail('approved a version without its summaries');
+        } catch (MarketResearchException $e) {
+            $this->assertSame('market_research_draft_changed', $e->errorCode());
+        }
+        $approved = $svc->approve($ref, self::OWNER, $scope, self::OWNER, [], 'isolated test', $synced['actions']['draft_hash']);
+        $snap = $db->table('seo_market_research_snapshots')->where('ref', $approved['snapshot']['snapshot_ref'])->first();
+        $doc = json_decode($snap->content, true);
+        $this->assertSame($synced['actions']['draft_hash'], $doc['approval']['draft_hash']);
+        $kept = $db->table('seo_market_research_snapshots')->where('id', $old->id)->first();
+        $this->assertSame([$old->content, $old->content_hash], [$kept->content, $kept->content_hash], 'the approved report is never edited');
+        $this->assertSame((int) $snap->id, (int) $kept->superseded_by_snapshot_id);
+
+        // What Website Direction receives (IndustryContextNativeService::directionContext takes exactly this).
+        $payload = $this->app->make(MarketResearchReadiness::class)->compactForCluster(self::OWNER, self::KEY, 1);
+        $this->assertTrue($payload['available']);
+        $this->assertSame([$snap->ref, $snap->content_hash, false], [$payload['snapshot_ref'], $payload['content_hash'], $payload['superseded']]);
+        $sent = [];
+        foreach ($payload['sections'] as $section => $data) {
+            $this->assertSame($data['finding_count'], count($data['findings']), 'nothing cut off');
+            $this->assertSame($synced['result']['sections'][$section]['summary'], $data['summary']);
+            foreach ($data['findings'] as $f) {
+                $sent[$section.'/'.$f['key']] = $f;
+            }
+        }
+        $expected = $gaps = [];
+        foreach ($synced['result']['sections'] as $section => $data) {
+            foreach ($data['findings'] as $f) {
+                if ($f['claim_type'] === 'missing_evidence') {
+                    $gaps[] = $section.'/'.$f['key'];
+                } else {
+                    $expected[$section.'/'.$f['key']] = [$f['statement'], $f['claim_type'], $f['confidence'], $f['evidence_refs']];
+                }
+            }
+        }
+        $this->assertCount(43, $sent);
+        $this->assertEquals($expected, array_map(static fn (array $f): array => [$f['statement'], $f['claim_type'], $f['confidence'] ?? null, $f['evidence_refs'] ?? []], $sent));
+        $this->assertCount(6, $gaps);
+        $this->assertEqualsCanonicalizing($gaps, array_column($payload['evidence_gaps']['items'], 'id'));
+        $this->assertSame($fixture['corrections']['summary'], $payload['summary']);
+        foreach ($fixture['corrections']['audits'] as $audit) {
+            $this->assertSame($audit['revised']['statement'], $sent[$audit['finding']]['statement']);
+            $history = $db->table('seo_market_research_finding_revisions')->where('finding_id', $ids[explode('/', $audit['finding'])[1]])->orderByDesc('id')->first();
+            $this->assertSame([$audit['expected_revision'] + 1, 'reaudit_revised'], [(int) $history->revision, $history->event]);
+        }
+        if (($out = getenv('MR_HANDOFF_OUT')) !== false && $out !== '') {
+            file_put_contents($out, json_encode($payload, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES | JSON_PRETTY_PRINT)."\n");
+        }
+    }
+
     public function test_resubmission_keeps_finding_ids_and_withdraws_dropped_keys(): void
     {
         $svc = $this->svc();
