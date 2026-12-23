@@ -51,6 +51,19 @@ final class PlanningCandidatePoolService
         'dang nhap', 'dang ky', 'gio hang', 'thanh toan', 'tuyen dung', 'gioi thieu', 'chinh sach', 'bang gia lien he',
     ];
 
+    /** Folded words every production page carries: a run made only of these never ties a phrase to one direction. */
+    private const GENERIC_WORDS = [
+        'dat', 'may', 'xuong', 'cong', 'ty', 'in', 'logo', 'san', 'xuat', 'gia', 'bao', 'bang', 're', 'theo', 'yeu', 'cau', 'cho',
+        'va', 'cac', 'loai', 'mau', 'balo', 'ba', 'lo', 'tui', 'xach', 'cap', 'dich', 'vu', 'tai', 'tphcm', 'hcm', 'tp', 'doanh',
+        'nghiep', 'nhu', 'san', 'pham', 'dong', 'quy', 'trinh', 'chuan', 'toi', 'uu', 'chat', 'luong', 'cao', 'hop', 'phat', 'uy', 'tin',
+    ];
+
+    /** Folded words that do not make two phrases different searches. */
+    private const FILLER_WORDS = ['cac', 'loai', 'mau', 'dong', 'tai', 'tphcm', 'hcm', 'tp', 'ho', 'chi', 'minh', 'cho', 'va', 'cua', 'mot', 'chiec', 'hop', 'phat', 'uy', 'tin', 'chuyen', 'nghiep'];
+
+    /** Score a topic loses for every article it already has, so one topic cannot take the whole month. */
+    private const TOPIC_REPEAT_COST = 4.0;
+
     /** @var (callable(int, string): list<array<string, mixed>>)|null test seam: replaces the paged inventory read */
     private $inventory = null;
 
@@ -111,11 +124,13 @@ final class PlanningCandidatePoolService
         $excluded = [];
         $samples = [];
 
+        $detector = $this->caseStudy ?? app(FoundationCaseStudyDetector::class);
         if ($kind === 'new') {
             foreach ($raw as $r) {
                 $id = (int) $r['object_id'];
                 $phrase = trim((string) ($r['phrase'] ?? ''));
-                $reason = $this->newExclusion($phrase, $kf[$id] ?? [], $cls[$id] ?? [], $brand);
+                $reason = $this->newExclusion($phrase, $kf[$id] ?? [], $cls[$id] ?? [], $brand)
+                    ?? $this->customerPage($phrase, $kf[$id] ?? [], $detector);
                 if ($reason !== null) {
                     $excluded[$reason['code']] = ($excluded[$reason['code']] ?? 0) + 1;
                     if (count($samples) < 40) {
@@ -128,7 +143,6 @@ final class PlanningCandidatePoolService
                 $out[] = $r + ['score' => $signals['score'], 'signals' => $signals, 'topic' => $topics[$id] ?? null];
             }
         } else {
-            $detector = $this->caseStudy ?? app(FoundationCaseStudyDetector::class);
             foreach ($raw as $r) {
                 $id = (int) $r['object_id'];
                 $title = trim((string) ($r['title'] ?? ''));
@@ -150,6 +164,7 @@ final class PlanningCandidatePoolService
             return [$b['score'], (int) ($b['search_volume'] ?? -1), $a['object_id']] <=> [$a['score'], (int) ($a['search_volume'] ?? -1), $b['object_id']];
         });
         ksort($excluded);
+        $out = $this->spread($out);
 
         return [
             'version' => self::VERSION,
@@ -251,6 +266,70 @@ final class PlanningCandidatePoolService
         }
 
         return null;
+    }
+
+    /**
+     * A page about one customer's product is a Case Study, not a topic to write about (same rule as rewrites). The
+     * detector is over-inclusive by design, so only its high-confidence hits count here.
+     *
+     * @param  array<string, mixed>  $kf
+     * @return array{code: string, evidence: string}|null
+     */
+    private function customerPage(string $phrase, array $kf, FoundationCaseStudyDetector $detector): ?array
+    {
+        foreach ((array) ($kf['system_tags'] ?? []) as $tag) {
+            if (is_string($tag) && in_array(strtoupper($tag), ['CASE_STUDY', 'OUTDATED'], true)) {
+                return ['code' => strtolower($tag), 'evidence' => 'Keyword Foundation system tag: '.$tag];
+            }
+        }
+        $hit = $detector->detect($phrase);
+
+        return $hit !== null && ($hit['confidence'] ?? null) === 'high'
+            ? ['code' => 'case_study', 'evidence' => (string) ($hit['reason'] ?? 'case study')]
+            : null;
+    }
+
+    /**
+     * Ranked rows → the order they are taken in: the best row of the topic that is worth most after what the topic
+     * already received. Rows that repeat a phrase already taken (same words, other order or filler) come last.
+     *
+     * @param  list<array<string, mixed>>  $rows
+     * @return list<array<string, mixed>>
+     */
+    private function spread(array $rows): array
+    {
+        $queues = [];
+        $seen = [];
+        $repeats = [];
+        foreach ($rows as $i => $row) {
+            $text = (string) ($row['phrase'] ?? $row['title'] ?? '');
+            $words = array_values(array_unique(array_diff(explode(' ', self::fold($text)), self::FILLER_WORDS)));
+            sort($words);
+            $sense = implode(' ', $words);
+            if (isset($seen[$sense])) {
+                $repeats[] = $row;
+
+                continue;
+            }
+            $seen[$sense] = true;
+            $topic = self::fold((string) ($row['topic'] ?? ''));
+            $queues[$topic === '' ? '#'.$i : $topic][] = $row;
+        }
+        $heap = new \SplPriorityQueue;
+        $order = PHP_INT_MAX;
+        foreach ($queues as $topic => $queue) {
+            $heap->insert([(string) $topic, 0], [(float) $queue[0]['score'], $order--]);
+        }
+        $out = [];
+        while (! $heap->isEmpty()) {
+            [$topic, $n] = $heap->extract();
+            $out[] = $queues[$topic][$n];
+            if (isset($queues[$topic][++$n])) {
+                $heap->insert([$topic, $n], [(float) $queues[$topic][$n]['score'] - self::TOPIC_REPEAT_COST * $n, $order--]);
+            }
+        }
+
+        return array_merge($out, $repeats);
     }
 
     /**
@@ -409,7 +488,37 @@ final class PlanningCandidatePoolService
             }
         }
 
-        return null;
+        return $this->nameMatch($folded, $strategy);
+    }
+
+    /**
+     * Directions approved without keywords_hint: two or more consecutive words shared with the direction's name, at
+     * least one of them specific ("vải canvas", not "may balo"). The longest shared run wins.
+     *
+     * @return array<string, mixed>|null
+     */
+    private function nameMatch(string $folded, array $strategy): ?array
+    {
+        $words = explode(' ', $folded);
+        $n = count($words);
+        $best = null;
+        foreach ($strategy['directions'] as $id => $dir) {
+            if ($dir['hints'] !== []) {
+                continue;
+            }
+            $name = ' '.self::fold($dir['name']).' ';
+            for ($len = $n; $len >= 2 && $len > ($best['len'] ?? 1); $len--) {
+                for ($i = 0; $i + $len <= $n; $i++) {
+                    $run = array_slice($words, $i, $len);
+                    if (array_diff($run, self::GENERIC_WORDS) !== [] && str_contains($name, ' '.implode(' ', $run).' ')) {
+                        $best = ['len' => $len, 'match' => ['direction_id' => $id, 'name' => $dir['name'], 'audience' => $dir['audience'], 'by' => 'direction_name', 'hint' => implode(' ', $run)]];
+                        break 2;
+                    }
+                }
+            }
+        }
+
+        return $best['match'] ?? null;
     }
 
     private function coreTopicMatch(string $folded, array $strategy): bool

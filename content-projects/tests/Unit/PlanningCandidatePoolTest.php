@@ -75,6 +75,42 @@ final class PlanningCandidatePoolTest extends TestCase
         }
     }
 
+    public function test_a_direction_without_hints_matches_by_the_specific_words_of_its_name(): void
+    {
+        $strategy = $this->pool()->strategyFrom(['version' => 1, 'body' => ['directions' => [
+            ['id' => 'dir_c', 'name' => 'Đặt may túi vải canvas, vải bố và túi tote in logo', 'keywords_hint' => [], 'status' => 'active'],
+        ]]]);
+        $res = $this->pool()->rank(3, 'new', [$this->kw(1, 'đặt may balo giá rẻ'), $this->kw(2, 'xưởng may túi vải canvas')], ['strategy' => $strategy]);
+
+        $this->assertSame([2, 1], array_column($res['items'], 'object_id'));
+        $this->assertSame('direction_name', $res['items'][0]['signals']['strategy_match']['by']);
+        $this->assertNull($res['items'][1]['signals']['strategy_match'], 'generic production words tie to no direction');
+    }
+
+    public function test_one_topic_does_not_take_every_slot_and_repeats_come_last(): void
+    {
+        $raw = [$this->kw(1, 'may balo trẻ em hình con bò'), $this->kw(2, 'may balo trẻ em hình con cáo'), $this->kw(3, 'may balo trẻ em hình con voi'),
+            $this->kw(4, 'con bò hình trẻ em may balo'), $this->kw(5, 'vải oxford chống nước')];
+        $res = $this->pool()->rank(2, 'new', $raw, [
+            'kf' => [1 => ['relevance' => 'core'], 2 => ['relevance' => 'core'], 3 => ['relevance' => 'core'], 4 => ['relevance' => 'core'], 5 => ['relevance' => 'core']],
+            'topics' => [1 => 'Balo cho bé', 2 => 'Balo cho bé', 3 => 'Balo cho bé', 4 => 'Balo cho bé', 5 => 'Vải Oxford'],
+        ]);
+        $order = array_column($res['items'], 'object_id');
+
+        $this->assertCount(5, $order, 'spreading never drops a candidate');
+        $this->assertContains(5, array_slice($order, 0, 2), 'another topic comes before the second article of the same one');
+        $this->assertCount(1, array_intersect([1, 4], array_slice($order, 0, 4)), 'the same words in another order are one search');
+        $this->assertContains($order[4], [1, 4]);
+    }
+
+    public function test_new_pool_drops_pages_tagged_as_case_study(): void
+    {
+        $res = $this->pool()->rank(2, 'new', [$this->kw(1, 'may balo mẫu riêng'), $this->kw(2, 'may balo du lịch')], ['kf' => [1 => ['system_tags' => ['CASE_STUDY']]]]);
+
+        $this->assertSame(['case_study' => 1], $res['excluded']);
+        $this->assertSame([2], array_column($res['items'], 'object_id'));
+    }
+
     public function test_generic_domain_is_not_treated_as_a_brand(): void
     {
         $res = $this->pool()->rank(2, 'new', [$this->kw(1, 'công ty balo')], ['brand' => $this->pool()->brandTokens('congtybalo.com')]);
