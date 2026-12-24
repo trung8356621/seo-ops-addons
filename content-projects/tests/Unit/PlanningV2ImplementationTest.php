@@ -2206,6 +2206,48 @@ final class PlanningV2ImplementationTest extends TestCase
         $this->assertSame($count, $tasks());
     }
 
+    /** Planning → Content Project → Native Agent queue: what the Owner approved is exactly what can be written. */
+    public function test_deployed_month_is_ready_to_write_in_the_native_generation_queue_for_new_and_rewrite(): void
+    {
+        [$ownerId, , $auto] = $this->automationFixture();
+        $this->settingsMix($ownerId, 80);
+        $ref = $auto->start($ownerId, $this->sites, ['duration_months' => 1, 'new_percent' => 80], $ownerId)['session']['session_ref'];
+        $auto->advance($ownerId, $this->sites, $ref, $ownerId);
+        $auto->storeAgentResult($ownerId, $this->sites, $ref, $this->tracedProposal($auto, $ownerId, $ref, [20, 20, 15, 15, 15, 15]), $ownerId, 'test-provider');
+        $auto->approvePlan($ownerId, $this->sites, $ref, $ownerId);
+        $plan = $auto->workPlan($ownerId, $this->sites, $ref);
+        $this->assertSame([], $this->generationQueue(), 'an approved plan is not work yet');
+
+        $auto->deployMonth($ownerId, $this->sites, $ref, now()->format('Y-m'), $ownerId, $plan['approval']['hash']);
+
+        $queued = $this->generationQueue();
+        $this->assertCount(count($plan['approval']['items']), $queued);
+        $this->assertSame(['create' => 16, 'rewrite' => 4], array_count_values(array_column($queued, 'type')), '80/20 kept through the handoff');
+        $approved = array_column($plan['approval']['items'], 'site_id', 'ref');
+        foreach ($queued as $item) {
+            $this->assertSame(['awaiting', 'eligible'], [$item['state'], $item['eligibility']], $item['type'].' '.$item['title']);
+            if ($item['type'] === 'rewrite') {
+                $this->assertSame($item['site_id'], $approved['article:'.$item['article_id']] ?? null, 'the approved article of the same website');
+            } else {
+                $this->assertNull($item['article_id'], 'a new article has no source');
+                $this->assertNotSame('', $item['keyword']);
+            }
+        }
+    }
+
+    /** @return list<array<string, mixed>> */
+    private function generationQueue(): array
+    {
+        $out = [];
+        foreach ($this->sites as $siteId) {
+            foreach (app(\Omnichannel\Addons\ContentProjects\Services\ExternalAgent\NativeManagerGenerationService::class)->queue($siteId, now()->format('Y-m'))['items'] as $item) {
+                $out[] = $item + ['site_id' => $siteId];
+            }
+        }
+
+        return $out;
+    }
+
     public function test_capacity_counts_assigned_and_in_review_once_per_article_and_never_over_assigns(): void
     {
         [$ownerId, $writers, $auto] = $this->automationFixture();

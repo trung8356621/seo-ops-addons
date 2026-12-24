@@ -75,7 +75,7 @@ final class PlanningCandidatePoolService
     private const SUPPLIER_WORDS = ['xuong', 'cong', 'ty', 'co', 'so', 'nha', 'may', 'san', 'xuat', 'gia', 'dat', 'dich', 'vu'];
 
     /** A how-to keeps its verb: "cách may balo" is not a search for a workshop. */
-    private const HOWTO = '/(^| )(cach|huong dan|ky thuat|quy trinh|meo|kinh nghiem|checklist|kiem tra|tieu chuan|bang gia|bao gia)( |$)/';
+    private const HOWTO = '/(^| )(cach|huong dan|goi y|bao quan|sua|ky thuat|quy trinh|meo|kinh nghiem|checklist|kiem tra|tieu chuan|bang gia|bao gia)( |$)/';
 
     /** Folded words that name something these websites make or explain. A phrase without any is too general to plan. */
     private const SUBJECT = '/ (balo|tui|cap|vali|vi|bop|vai|canvas|pp|pvc|eva|khoa keo|day khoa|sua khoa|soi|logo|theu|dem|mut|leu|nylon|oxford|polyester|cotton|kate|tote|bao bi|qua tang|khau trang|day keo|day rut|day deo) /';
@@ -407,6 +407,8 @@ final class PlanningCandidatePoolService
     {
         $text = ' '.str_replace('ba lo', 'balo', self::fold($phrase)).' ';
         $text = (string) preg_replace('/ la gi .*$/', ' la gi ', $text); // "X là gì? Đặc điểm…" asks what X is
+        $text = (string) preg_replace('/ \d+ (mau|kieu) /', ' ', $text); // "500 mẫu túi…" is a list of the same thing
+        $text = str_replace(' vai bo ', ' canvas ', $text);
         $howto = preg_match(self::HOWTO, $text) === 1;
         foreach (self::FILLER_PHRASES as $filler) {
             $text = str_replace(' '.$filler.' ', ' ', $text);
@@ -419,7 +421,10 @@ final class PlanningCandidatePoolService
         if (array_intersect(['canvas', 'det'], $words) !== []) {
             $words = array_diff($words, ['vai']);
         }
-        $words = array_values(array_diff($words, self::FILLER_WORDS));
+        $words = array_values(array_diff($words, self::FILLER_WORDS, $howto ? ['cach', 'huong', 'dan', 'goi', 'y'] : []));
+        if ($howto) {
+            $words[] = '@cach';
+        }
         sort($words);
 
         return implode(' ', $words);

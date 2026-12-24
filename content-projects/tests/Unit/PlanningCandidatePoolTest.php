@@ -131,6 +131,8 @@ final class PlanningCandidatePoolTest extends TestCase
         $this->assertSame($key('Xưởng may balo giá rẻ TPHCM'), $key('công ty sản xuất ba lô uy tín'), 'one search for a workshop');
         $this->assertSame($key('túi vải canvas'), $key('các mẫu túi canvas cao cấp'));
         $this->assertSame($key('Vải Polyester là gì'), $key('Vải Polyester là gì? Ứng dụng và đặc điểm'));
+        $this->assertSame($key('Bảo quản balo'), $key('Hướng dẫn cách bảo quản balo'));
+        $this->assertSame($key('mẫu túi vải bố'), $key('500 mẫu túi vải canvas đẹp'));
         $this->assertNotSame($key('cách may balo'), $key('xưởng may balo'), 'a how-to is not a workshop search');
         $this->assertNotSame($key('balo laptop'), $key('balo du lịch'));
 
