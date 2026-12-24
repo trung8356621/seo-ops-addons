@@ -1630,6 +1630,36 @@ final class PlanningV2ImplementationTest extends TestCase
         $auto->deployStandalone($ownerId, $this->sites, $standalone['plan_ref'], $ownerId);
     }
 
+    public function test_child_plan_ideas_follow_the_session_rule_and_an_included_prefilled_item_is_no_idea(): void
+    {
+        [$ownerId, , $auto] = $this->automationFixture();
+        $this->settingsMix($ownerId, 100);
+        $ref = $auto->start($ownerId, $this->sites, ['duration_months' => 1, 'new_percent' => 100], $ownerId)['session']['session_ref'];
+        $auto->advance($ownerId, $this->sites, $ref, $ownerId);
+        $auto->storeAgentResult($ownerId, $this->sites, $ref, $this->tracedProposal($auto, $ownerId, $ref, [20, 20, 15, 15, 15, 15]), $ownerId);
+        $child = \Omnichannel\Addons\ContentProjects\Models\SeoContentPlan::query()->whereNotNull('planning_session_id')->firstOrFail();
+        $item = $child->items()->firstOrFail();
+        $site = (int) $item->site_id;
+        $ideas = app(\Omnichannel\Addons\ContentProjects\Services\ContentPlanning\ContentPlanService::class);
+
+        // Prefilled title + keyword only: excluding and including gives the candidate back, not an Idea.
+        $item->forceFill(['state' => SeoContentPlanItem::STATE_EXCLUDED])->save();
+        $ideas->setExcluded($child->fresh(), [$item->ref()], false, $site);
+        $this->assertSame(SeoContentPlanItem::STATE_CANDIDATE, $item->fresh()->state);
+        $ideas->saveIdeas($child->fresh(), [['ref' => $item->ref(), 'title' => 'Idea thật', 'reason' => 'có căn cứ']], false, [], $site);
+        $this->assertSame(SeoContentPlanItem::STATE_IDEA, $item->fresh()->state);
+        $this->assertNull($item->fresh()->approved_at, 'an Idea waits for the Owner');
+
+        $wf = app(PlanningWorkflow::class);
+        $wf->assertPlanSessionEligible($child->fresh(), $ownerId);
+        $db = DB::connection('omi_seo_ai')->table('seo_planning_sessions')->where('session_ref', $ref);
+        $meta = json_decode((string) $db->value('meta'), true);
+        unset($meta['prepare_gate']);
+        $db->update(['meta' => json_encode($meta)]);
+        $this->expectException(\Omnichannel\Addons\ContentProjects\Services\Planning\PlanningPrepareBlockedException::class);
+        $wf->assertPlanSessionEligible($child->fresh(), $ownerId);
+    }
+
     public function test_standalone_capacity_excludes_undeployed_session_target(): void
     {
         [$ownerId, , $auto] = $this->automationFixture();
@@ -2587,6 +2617,8 @@ final class PlanningV2ImplementationTest extends TestCase
             $t->json('proposal')->nullable();
             $t->json('embed_links')->nullable();
             $t->text('instruction')->nullable();
+            $t->unsignedTinyInteger('urgency')->nullable();
+            $t->unsignedInteger('regen_count')->default(0);
             $t->unsignedBigInteger('task_id')->nullable();
             $t->timestamps();
         });

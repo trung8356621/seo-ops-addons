@@ -181,13 +181,13 @@ final class PlanningWorkflow
                 'keyword-search' => ['items' => $this->catalog->searchKeywords($siteIds, (int) ($filter ?? 0), (string) ($input['q'] ?? ''))],
                 'article-search' => ['items' => $this->catalog->searchArticles($siteIds, (int) ($filter ?? 0), (string) ($input['q'] ?? ''))],
                 'plans' => ['plans' => $this->plans->list($ownerId, $siteIds, $filter, isset($input['session_id']) ? (int) $input['session_id'] : null, isset($input['scope']) ? (string) $input['scope'] : null)],
-                'plan-show' => $this->plans->present($this->plans->requirePlan($ownerId, (string) ($input['plan_ref'] ?? ''), $siteIds)),
+                'plan-show' => $this->plans->detail($ownerId, (string) ($input['plan_ref'] ?? ''), $siteIds),
                 'plan-create' => $this->plans->create($ownerId, $siteIds, $input, $uid),
                 'plan-add-items' => $this->plans->addItems($ownerId, (string) ($input['plan_ref'] ?? ''), $siteIds, array_values((array) ($input['items'] ?? [])), $uid),
                 'plan-approve-item' => $this->plans->approveItem($ownerId, (string) ($input['plan_ref'] ?? ''), $siteIds, (string) ($input['item_ref'] ?? ''), $uid),
                 'plan-save-proposal' => $this->plans->saveProposal($ownerId, (string) ($input['plan_ref'] ?? ''), $siteIds, (string) ($input['item_ref'] ?? ''), (array) ($input['proposal'] ?? [])),
                 'plan-candidates' => $this->plans->candidates($ownerId, (string) ($input['plan_ref'] ?? ''), $siteIds, (string) ($input['q'] ?? '')),
-                'plan-approve-bulk' => $this->plans->approveBulk($ownerId, (string) ($input['plan_ref'] ?? ''), $siteIds, array_values((array) ($input['item_refs'] ?? [])), $uid),
+                'plan-approve-bulk' => $this->plans->approveBulk($ownerId, (string) ($input['plan_ref'] ?? ''), $siteIds, array_values((array) ($input['item_refs'] ?? [])), $uid, $filter),
                 'plan-remove-item' => $this->plans->removeItem($ownerId, (string) ($input['plan_ref'] ?? ''), $siteIds, (string) ($input['item_ref'] ?? '')),
                 'ideas' => $this->ideas->warehouse($siteIds, $filter),
                 'ideas-add' => $this->ideas->addManual((int) $filter, array_values((array) ($input['ideas'] ?? [])), $uid),
@@ -344,6 +344,14 @@ final class PlanningWorkflow
         $db->table('seo_planning_sessions')->where('id', $created['id'])->update(['meta' => json_encode($meta, JSON_UNESCAPED_UNICODE)]);
 
         return $created;
+    }
+
+    /** Child plans written through content-plans.* follow the same session rule as plan-* (Ideas, edits, exclusions). */
+    public function assertPlanSessionEligible(\Omnichannel\Addons\ContentProjects\Models\SeoContentPlan $plan, int $ownerId): void
+    {
+        if ($plan->planning_session_id) {
+            $this->assertSessionEligible($ownerId, (string) \Illuminate\Support\Facades\DB::connection('omi_seo_ai')->table('seo_planning_sessions')->where('id', $plan->planning_session_id)->value('session_ref'));
+        }
     }
 
     private function assertSessionEligible(int $ownerId, string $sessionRef): void

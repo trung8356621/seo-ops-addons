@@ -325,6 +325,38 @@ final class PlanningWorkBreakdownService
         }
     }
 
+    /**
+     * Topic cluster of plan items, by the same rule as the staff plan: Keyword Foundation topic, else head of phrase.
+     *
+     * @param  list<array<string, mixed>>  $items  id, site_id, kind, object_type, object_id, original, proposal
+     * @return array<int, array{cluster: string, cluster_source: string}>
+     */
+    public function clusterLabels(array $items): array
+    {
+        $ids = [];
+        foreach ($items as $it) {
+            if ($it['object_type'] === 'keyword') {
+                $ids[(int) $it['site_id']][] = (int) $it['object_id'];
+            }
+        }
+        $topics = [];
+        foreach ($ids as $siteId => $keywordIds) {
+            $topics[$siteId] = $this->topicsForKeywords($siteId, $keywordIds);
+        }
+        $out = [];
+        foreach ($items as $it) {
+            $original = (array) ($it['original'] ?? []);
+            [$label, $source] = $this->cluster([
+                'topic' => $it['object_type'] === 'keyword' ? ($topics[(int) $it['site_id']][(int) $it['object_id']] ?? null) : null,
+                'keyword' => trim((string) ($original['phrase'] ?? $original['focus_keyword'] ?? '')),
+                'title' => trim((string) ($original['title'] ?? '')),
+            ]);
+            $out[(int) $it['id']] = ['cluster' => $label, 'cluster_source' => $source];
+        }
+
+        return $out;
+    }
+
     /** Normalised token set: lowercase, no diacritics, no punctuation, no function words. */
     public function tokens(string $text): array
     {

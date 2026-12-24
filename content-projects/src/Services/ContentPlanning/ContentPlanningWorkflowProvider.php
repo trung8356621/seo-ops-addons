@@ -164,6 +164,9 @@ final class ContentPlanningWorkflowProvider implements ExternalAgentManagerWorkf
         // Prepare, not just this website. Reads, removing items and cancelling stay open.
         if (in_array($key, self::PLAN_WRITES, true)) {
             try {
+                if ($plan instanceof SeoContentPlan) {
+                    app(\Omnichannel\Addons\ContentProjects\Services\Planning\PlanningWorkflow::class)->assertPlanSessionEligible($plan, (int) ($actor->accountOwnerId ?? 0));
+                }
                 app(\Omnichannel\Addons\ContentProjects\Services\Planning\PlanningPrepareGate::class)->assertReady((int) ($actor->accountOwnerId ?? 0), array_values(array_map('intval', $siteIds)), $key);
             } catch (\Omnichannel\Addons\ContentProjects\Services\Planning\PlanningPrepareBlockedException $e) {
                 return ['status' => 423, 'body' => ['error' => ['code' => $e->errorCode(), 'message' => $e->getMessage()], 'prepare' => $e->readiness()]];
@@ -178,14 +181,14 @@ final class ContentPlanningWorkflowProvider implements ExternalAgentManagerWorkf
             'content-plans.stats' => $this->ok(['stats' => $this->candidates->stats($siteId, $lang, (string) ($input['article_scope'] ?? '')),
                 'allocation' => isset($input['count']) ? $this->candidates->allocation($siteId, $lang, (string) ($input['article_scope'] ?? ''), (int) $input['count'], (int) ($input['rewrite_percent'] ?? 50)) : null]),
             'content-plans.list' => $this->ok(['plans' => $this->plans->list($siteIds, $siteId, (int) ($input['limit'] ?? 50))]),
-            'content-plans.show' => $this->ok(['plan' => $this->plans->present($plan), 'history' => $this->plans->history((int) $plan->site_id, $plan->items()->get()->map->ref()->all(), (int) $plan->id)]),
+            'content-plans.show' => $this->ok(['plan' => $this->plans->present($plan), 'history' => $this->plans->history($siteId ?? (int) $plan->site_id, $plan->items()->when($siteId !== null, static fn ($q) => $q->where('site_id', $siteId))->get()->map->ref()->all(), (int) $plan->id)]),
             'content-plans.history' => $this->ok(['history' => $this->plans->history($siteId, array_slice((array) ($input['refs'] ?? []), 0, 500))]),
             'content-plans.writers' => $this->ok(['writers' => app(ContentProjectWriterMonthlyCapacityService::class)->writerSelectorPayload(((string) ($input['month'] ?? now()->format('Y-m'))).'-01')]),
             'content-plans.create' => $this->plans->create($siteId, $input, $uid),
-            'content-plans.ideas' => $this->plans->saveIdeas($plan, array_values((array) ($input['ideas'] ?? [])), ($input['regen'] ?? false) === true, array_values((array) ($input['skill_versions'] ?? []))),
-            'content-plans.edit' => $this->plans->editItem($plan, (string) ($input['ref'] ?? ''), (array) ($input['fields'] ?? [])),
-            'content-plans.exclude' => $this->plans->setExcluded($plan, array_values((array) ($input['refs'] ?? [])), true),
-            'content-plans.include' => $this->plans->setExcluded($plan, array_values((array) ($input['refs'] ?? [])), false),
+            'content-plans.ideas' => $this->plans->saveIdeas($plan, array_values((array) ($input['ideas'] ?? [])), ($input['regen'] ?? false) === true, array_values((array) ($input['skill_versions'] ?? [])), $siteId),
+            'content-plans.edit' => $this->plans->editItem($plan, (string) ($input['ref'] ?? ''), (array) ($input['fields'] ?? []), $siteId),
+            'content-plans.exclude' => $this->plans->setExcluded($plan, array_values((array) ($input['refs'] ?? [])), true, $siteId),
+            'content-plans.include' => $this->plans->setExcluded($plan, array_values((array) ($input['refs'] ?? [])), false, $siteId),
             'content-plans.quarantine' => $this->plans->quarantineItems($plan, array_values((array) ($input['refs'] ?? [])), isset($input['reason']) ? (string) $input['reason'] : null, $uid),
             'content-plans.cancel' => $this->plans->cancel($plan),
             'content-plans.publish' => $this->publisher->publish($plan, (string) ($input['month'] ?? ''), array_values((array) ($input['writer_ids'] ?? [])), $uid),

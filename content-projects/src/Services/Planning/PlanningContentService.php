@@ -230,11 +230,11 @@ final class PlanningContentService
     {
         $plan = $this->requirePlan($ownerId, $planRef, $allowedSiteIds);
         $item = $this->findItem($plan, $itemRef);
-        $item->forceFill([
-            'state' => SeoContentPlanItem::STATE_IDEA,
-            'approved_at' => now(),
-            'approved_by' => $actorId,
-        ])->save();
+        $why = $this->approvalBlock($plan, $item);
+        if ($why !== null) {
+            throw new \InvalidArgumentException($why);
+        }
+        $this->markApproved($item, $actorId);
 
         return $this->present($plan->fresh());
     }
@@ -278,19 +278,67 @@ final class PlanningContentService
     }
 
     /**
+     * One pass over the plan. An unknown reference refuses the whole call (nothing approved); an item that cannot be
+     * approved any more (excluded, quarantined, already handed over) is skipped and reported.
+     *
      * @param  list<int>  $allowedSiteIds
      * @param  list<string>  $itemRefs
+     * @param  int|null  $onlySite  the website the caller is looking at: items of another website are unknown
      * @return array<string, mixed>
      */
-    public function approveBulk(int $ownerId, string $planRef, array $allowedSiteIds, array $itemRefs, int $actorId): array
+    public function approveBulk(int $ownerId, string $planRef, array $allowedSiteIds, array $itemRefs, int $actorId, ?int $onlySite = null): array
     {
+        $plan = $this->requirePlan($ownerId, $planRef, $allowedSiteIds);
+        $byRef = [];
+        foreach ($plan->items()->orderBy('id')->get() as $item) {
+            if ($onlySite !== null && (int) $item->site_id !== $onlySite) {
+                continue;
+            }
+            $byRef[$item->ref()] ??= $item;
+            $byRef[(string) $item->id] = $item;
+        }
+        $targets = [];
+        foreach (array_unique(array_map('strval', $itemRefs)) as $ref) {
+            if (! isset($byRef[$ref])) {
+                throw new \InvalidArgumentException('Không tìm thấy Plan Item.');
+            }
+            $targets[$ref] = $byRef[$ref];
+        }
         $approved = 0;
-        foreach ($itemRefs as $ref) {
-            $this->approveItem($ownerId, $planRef, $allowedSiteIds, (string) $ref, $actorId);
-            $approved++;
+        $skipped = [];
+        DB::connection('omi_seo_ai')->transaction(function () use ($targets, $plan, $actorId, &$approved, &$skipped): void {
+            foreach ($targets as $ref => $item) {
+                $why = $this->approvalBlock($plan, $item);
+                if ($why !== null) {
+                    $skipped[] = ['ref' => (string) $ref, 'reason' => $why];
+                    continue;
+                }
+                $this->markApproved($item, $actorId);
+                $approved++;
+            }
+        });
+
+        return ['approved' => $approved, 'skipped' => $skipped, 'plan' => $this->present($plan->fresh())];
+    }
+
+    private function markApproved(SeoContentPlanItem $item, int $actorId): void
+    {
+        $item->forceFill(['state' => SeoContentPlanItem::STATE_IDEA, 'approved_at' => now(), 'approved_by' => $actorId])->save();
+    }
+
+    /** Why an item cannot be approved; null when it can. */
+    private function approvalBlock(SeoContentPlan $plan, SeoContentPlanItem $item): ?string
+    {
+        if ($plan->status === SeoContentPlan::STATUS_CANCELLED) {
+            return 'Kế hoạch đã hủy, chỉ xem.';
         }
 
-        return ['approved' => $approved, 'plan' => $this->present($this->requirePlan($ownerId, $planRef, $allowedSiteIds))];
+        return match ((string) $item->state) {
+            SeoContentPlanItem::STATE_EXCLUDED => 'Bài đã bị loại. Đưa lại trước khi duyệt.',
+            SeoContentPlanItem::STATE_QUARANTINED => 'Bài đang cách ly.',
+            SeoContentPlanItem::STATE_TRANSFERRED => 'Bài đã chuyển sang Content Project.',
+            default => $item->task_id ? 'Bài đã chuyển sang Content Project.' : null,
+        };
     }
 
     /** @param list<int> $allowedSiteIds */
@@ -366,6 +414,8 @@ final class PlanningContentService
                 'embed_links' => $item->embed_links,
                 'task_id' => $item->task_id,
                 'approved_at' => $item->approved_at ?? null,
+                'urgency' => $item->urgency,
+                'regen_count' => (int) ($item->regen_count ?? 0),
                 'reservation_key' => $item->reservation_key,
             ];
         })->all();
@@ -392,11 +442,31 @@ final class PlanningContentService
             'planning_revision' => $plan->planning_revision ?? null,
             'plan_kind' => self::planKind($plan),
             'created_at' => $plan->created_at?->toIso8601String(),
+            'completed_at' => $plan->completed_at?->toIso8601String(),
+            'cancelled_at' => $plan->cancelled_at?->toIso8601String(),
+            'data_language' => $plan->language ?? 'all',
             'legacy' => ($plan->source ?? '') !== 'planning_v2',
             'items' => $items,
             'groups' => $groups,
             'meta' => $plan->meta,
         ];
+    }
+
+    /**
+     * One plan with the topic cluster of every item, for the plan detail screen (same clusters as the staff plan).
+     *
+     * @param  list<int>  $allowedSiteIds
+     * @return array<string, mixed>
+     */
+    public function detail(int $ownerId, string $planRef, array $allowedSiteIds): array
+    {
+        $out = $this->present($this->requirePlan($ownerId, $planRef, $allowedSiteIds));
+        $labels = app(PlanningWorkBreakdownService::class)->clusterLabels($out['items']);
+        foreach ($out['items'] as $i => $item) {
+            $out['items'][$i] += $labels[$item['id']] ?? ['cluster' => null, 'cluster_source' => 'none'];
+        }
+
+        return $out;
     }
 
     /** @param list<int> $allowedSiteIds */
