@@ -187,7 +187,7 @@ final class PlanningCandidatePoolTest extends TestCase
         foreach (['balo laptop chống nước', 'túi canvas in hoa cúc', 'cặp học sinh chống gù'] as $p) {
             $this->assertTrue(PlanningCandidatePoolService::productPhrase($p), $p);
         }
-        foreach (['balo laptop', 'cách giặt balo laptop chống nước', 'xưởng may balo học sinh', 'vải canvas chống nước', 'balo laptop loại nào tốt'] as $p) {
+        foreach (['balo laptop', 'cách giặt balo laptop chống nước', 'xưởng may balo học sinh', 'vải canvas chống nước', 'balo laptop loại nào tốt', 'bảng size balo chi tiết', 'shop bán balo đẹp', 'các hãng balo nổi tiếng giới trẻ', 'thông số cặp học sinh cấp 2'] as $p) {
             $this->assertFalse(PlanningCandidatePoolService::productPhrase($p), $p);
         }
         $this->assertFalse(PlanningCandidatePoolService::productPhrase('balo laptop chống nước', 'informational'));

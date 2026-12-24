@@ -87,7 +87,8 @@ final class PlanningCandidatePoolService
     private const PRODUCT = '/ (balo|tui|cap|vali|vi|bop|bao|khau trang|hop but) /';
 
     /** Folded words of a question, advice or a workshop: the reader wants an article (or the service), not a design. */
-    private const NOT_PRODUCT = '/ (la gi|nao|nen|top|review|so sanh|tai sao|vi sao|bao nhieu|the nao|nhu the nao|cach|huong dan|goi y|bao quan|sua|giat|ky thuat|quy trinh|meo|kinh nghiem|checklist|kiem tra|tieu chuan|bang gia|bao gia|bi quyet|xu huong|phan biet|cau tao|y nghia|dia chi|xuong|cong ty|co so|gia cong|san xuat|nha may|dich vu|thi truong|nguyen lieu|phu lieu|chat lieu|loai vai|vai) /';
+    private const NOT_PRODUCT = '/ (la gi|nao|nen|top|review|so sanh|tai sao|vi sao|bao nhieu|the nao|nhu the nao|cach|huong dan|goi y|bao quan|sua|giat|ky thuat|quy trinh|meo|kinh nghiem|checklist|kiem tra|tieu chuan|bang gia|bao gia|bi quyet|xu huong|phan biet|cau tao|y nghia|dia chi|xuong|cong ty|co so|gia cong|san xuat|nha may|dich vu|thi truong|nguyen lieu|phu lieu|chat lieu|loai vai|vai'
+        .'|kiem soat|size|kich thuoc|thong so|shop|cua hang|cac hang|hang balo|thuong hieu|noi tieng|loi ich|cong dung|uu diem|day keo|day deo|khoa|phu kien|yeu to|tieu chi|giai ma|giai phap|o dau|phoi|phat sinh|don vi|chon|mua|su dung|cac cong nghe|cac loai|uy tin|gia re) /';
 
     /** Foreign words that are products, materials, techniques or formats, not customers. */
     private const FOREIGN_TERMS = [
