@@ -13,6 +13,7 @@ use Omnichannel\Addons\ContentProjects\Models\SeoContentPlanItem;
 use Omnichannel\Addons\ContentProjects\Models\SeoContentProjectItemOrigin;
 use Omnichannel\Addons\ContentProjects\Models\SeoProjectTask;
 use Omnichannel\Addons\ContentProjects\Services\ContentProject\ContentProjectTaskPostTypeRecheckService;
+use Omnichannel\Addons\ContentProjects\Services\ExternalAgent\RewriteSourceContext;
 use Omnichannel\Addons\ContentProjects\Services\Foundation\FoundationCaseStudyDetector;
 use Omnichannel\Addons\ContentProjects\Services\Planning\PlanningCandidatePoolService;
 use Omnichannel\Addons\ContentProjects\Services\PlanV2\PlanV2AssessmentService;
@@ -135,6 +136,14 @@ final class PlanItemContentType
             $source = $this->source((int) $item->site_id, (string) ($fields['content_source'] ?? $proposal['content_source']['url'] ?? ''));
             if ($source === null) {
                 return ['error' => 'Case Study cần địa chỉ một trang sản phẩm hoặc dự án đã xuất bản trên chính website này.'];
+            }
+            // An empty page is refused here, not later when the writer already has the task.
+            if ($source['article_id'] !== (int) ($proposal['content_source']['article_id'] ?? 0)) {
+                try {
+                    app(RewriteSourceContext::class)->caseSource(SeoArticle::query()->find($source['article_id']));
+                } catch (\RuntimeException) {
+                    return ['error' => 'Trang này chưa có nội dung để làm dữ liệu gốc cho Case Study. Chọn trang khác.'];
+                }
             }
             $set['content_source'] = $source;
         }

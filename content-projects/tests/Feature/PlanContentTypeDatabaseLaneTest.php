@@ -124,6 +124,7 @@ final class PlanContentTypeDatabaseLaneTest extends TestCase
         $this->assertSame(422, $edit('keyword:82', ['content_type' => 'case_study'])['status'], 'no Case Study without a source');
         $this->assertSame(422, $edit('keyword:82', ['content_type' => 'case_study', 'content_source' => 'https://lane-a.test/p'.$post.'.html'])['status'], 'an article is not a project');
         $this->assertSame(422, $edit('keyword:82', ['content_type' => 'case_study', 'content_source' => 'https://elsewhere.test/x'])['status']);
+        $this->assertSame(422, $edit('keyword:82', ['content_type' => 'case_study', 'content_source' => 'https://lane-a.test/p'.$product.'.html'])['status'], 'a page without text has no facts');
         $this->assertSame(422, $edit('article:'.$post, ['content_type' => 'product'])['status']);
         $this->assertSame(200, $edit('article:'.$post, ['title' => 'Giặt vải canvas'])['status']);
         $info = 'Vải canvas 12oz, 38x40cm, quai dài 60cm, in lụa một màu.';
