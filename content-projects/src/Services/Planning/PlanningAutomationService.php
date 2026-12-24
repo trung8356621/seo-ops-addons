@@ -1045,11 +1045,12 @@ final class PlanningAutomationService
                 if ($kind === 'new') {
                     $rows = $this->ownedFirst((int) $siteId, $rows, $siteIds);
                 }
-                $rows = PlanningCandidatePoolService::byContentMix($this->topicFirst($rows, $topics), (int) ($products[$siteId] ?? 0) - (int) ($haveProducts[(int) $siteId] ?? 0), $need);
-                $offset = 0;
-                while ($need > 0 && $offset < count($rows)) {
-                    $batch = array_slice($rows, $offset, $need);
-                    $offset += count($batch);
+                $rows = $this->topicFirst($rows, $topics);
+                while ($need > 0 && $rows !== []) {
+                    // A candidate another website already holds is skipped: the next one of the same type replaces it.
+                    $batch = array_slice(PlanningCandidatePoolService::byContentMix($rows, (int) ($products[$siteId] ?? 0) - (int) ($haveProducts[(int) $siteId] ?? 0), $need), 0, $need);
+                    $tried = array_fill_keys(array_map(static fn (array $c): string => ($c['object_type'] ?? '').':'.($c['object_id'] ?? 0), $batch), true);
+                    $rows = array_values(array_filter($rows, static fn (array $c): bool => ! isset($tried[($c['object_type'] ?? '').':'.($c['object_id'] ?? 0)])));
                     $payload = array_map(static fn (array $c): array => [
                         'site_id' => (int) $siteId,
                         'kind' => $kind,
@@ -1061,6 +1062,10 @@ final class PlanningAutomationService
                     ], $batch);
                     $added = $this->plans->addItems($ownerId, (string) $plan->plan_ref, $siteIds, $payload, $actorId);
                     $need -= (int) $added['added'];
+                    if ($need > 0 && $rows !== [] && ($products[$siteId] ?? 0) > 0) {
+                        $placed = $plan->items()->where('site_id', (int) $siteId)->get(['id', 'site_id', 'object_type', 'object_id', 'proposal']);
+                        $haveProducts[(int) $siteId] = $placed->isEmpty() ? 0 : count(array_filter(app(PlanItemContentType::class)->forItems($placed), static fn (array $t): bool => $t['content_type'] === PlanItemContentType::PRODUCT));
+                    }
                 }
                 $short += max(0, $need);
             }
