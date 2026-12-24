@@ -655,6 +655,8 @@ final class NativeManagerContentPlanningWorkflowTest extends TestCase
         $item = $this->api($key)->getJson($this->url('generation', 'item', ['site_id' => self::SITE, 'task_id' => $pending]))->assertOk();
         self::assertSame('eligible', $item->json('eligibility.state'));
         self::assertArrayHasKey('specialized_features', $item->json());
+        self::assertSame(['domain', 'direction', 'strategy'], array_keys($item->json('website')), 'the Agent is told which website it writes for');
+        self::assertNotEmpty($item->json('website.domain'));
         $this->api($key)->getJson($this->url('generation', 'item', ['site_id' => self::SITE, 'task_id' => $foreign]))->assertStatus(403);
         $body = ['site_id' => self::SITE, 'outline' => '# O', 'vocabulary' => 'v', 'article_body' => '# Body', 'request_id' => 'nm-test-0001'];
         // already generated → refused, nothing rewritten (no regenerate path for the Native Manager)

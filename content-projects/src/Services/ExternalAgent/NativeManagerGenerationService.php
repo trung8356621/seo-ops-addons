@@ -7,11 +7,14 @@ namespace Omnichannel\Addons\ContentProjects\Services\ExternalAgent;
 use App\Api\ExternalAgent\Contracts\ExternalAgentManagerActor;
 use App\Api\ExternalAgent\ExternalAgentContext;
 use App\Models\ExternalAgentConnection;
+use App\Models\Site;
 use Illuminate\Support\Facades\DB;
 use InvalidArgumentException;
 use Omnichannel\Addons\ContentProjects\Enums\SeoProjectTaskStatus;
 use Omnichannel\Addons\ContentProjects\Models\SeoProjectTask;
 use Omnichannel\Addons\Content\Models\SeoArticle;
+use Omnichannel\Addons\ContentProjects\Services\Foundation\MasterStrategyService;
+use Omnichannel\Addons\ContentProjects\Services\Foundation\WebsiteDirectionVersions;
 use RuntimeException;
 
 /**
@@ -179,7 +182,32 @@ final class NativeManagerGenerationService
             'keyword' => (string) ($task->keyword ?? ''), 'title' => (string) (($article?->title ?: $task->title) ?? ''),
             'article_id' => $article instanceof SeoArticle ? (int) $article->id : null,
             'document_version' => $article instanceof SeoArticle ? (int) ($article->document_version ?? 0) : null,
-            'eligibility' => $el, 'specialized_features' => $specialized,
+            'eligibility' => $el, 'specialized_features' => $specialized, 'website' => $this->website($siteId),
+        ];
+    }
+
+    /**
+     * What this website is for, as the Owner approved it (Website Direction + active Master Strategy). A bare keyword
+     * ("đệm lưng Airmesh") can mean another product; the ZIP flow gets this from the website's own writing skill.
+     *
+     * @return array{domain: ?string, direction: ?string, strategy: list<string>}
+     */
+    private function website(int $siteId): array
+    {
+        $safe = static function (callable $read): mixed {
+            try {
+                return $read();
+            } catch (\Throwable) {
+                return null;
+            }
+        };
+        $strategy = $safe(static fn () => app(MasterStrategyService::class)->active($siteId));
+        $names = array_column((array) ($strategy['body']['directions'] ?? $strategy['directions'] ?? []), 'name');
+
+        return [
+            'domain' => $safe(static fn () => Site::query()->whereKey($siteId)->value('domain')),
+            'direction' => mb_substr(trim((string) ($safe(static fn () => app(WebsiteDirectionVersions::class)->active($siteId)['direction'] ?? '') ?? '')), 0, 1200) ?: null,
+            'strategy' => array_slice(array_values(array_filter(array_map(static fn ($n) => mb_substr(trim((string) $n), 0, 200), $names))), 0, 12),
         ];
     }
 
