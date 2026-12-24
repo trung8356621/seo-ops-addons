@@ -70,21 +70,26 @@ final class ContentProjectRewriteKeywordCanonicalizer
 
     /**
      * Rewrite keyword target without side effects (shared by the Generator and the External Agent):
-     * Content Project effective keyword (storage-normalized) → article focus keyword → article title.
+     * keyword set on the item (override, then keyword) → article focus keyword → legacy source_content → article title.
+     * source_content of a rewrite is usually the old title: it must not replace the keyword the article already targets.
      */
     public function selectTarget(SeoProjectTask $task, SeoArticle $article): string
     {
+        $explicit = ContentProjectGenerationKeyword::hasOverride($task)
+            || ContentProjectGenerationKeyword::normalize((string) ($task->keyword ?? '')) !== '';
+        if (! $explicit) {
+            $article->loadMissing('articleMetas');
+            $currentKeyword = ContentProjectItemIdentity::normalize(
+                $this->seoAnalyzer->resolveFocusKeywordForArticle($article),
+            );
+            if ($currentKeyword !== '') {
+                return $currentKeyword;
+            }
+        }
+
         $projectKeyword = ContentProjectGenerationKeyword::effective($task);
         if ($projectKeyword !== '') {
             return Keyword::preparePhraseForStorage($projectKeyword);
-        }
-
-        $article->loadMissing('articleMetas');
-        $currentKeyword = ContentProjectItemIdentity::normalize(
-            $this->seoAnalyzer->resolveFocusKeywordForArticle($article),
-        );
-        if ($currentKeyword !== '') {
-            return $currentKeyword;
         }
 
         return ContentProjectItemIdentity::normalize(

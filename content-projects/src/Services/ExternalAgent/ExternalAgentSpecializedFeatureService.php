@@ -1105,8 +1105,9 @@ final class ExternalAgentSpecializedFeatureService
     }
 
     /**
-     * Publish variables the External Agent body write uses (title / keyword from the Task, else the
-     * Article title). Shared by result_write and the transient compile context.
+     * Publish variables the External Agent body write uses (title from the Task, else the Article; keyword
+     * from the Task, else the one the Article already targets: without it the write would store the title
+     * as focus keyword). Shared by result_write and the transient compile context.
      *
      * @return array<string, string>
      */
@@ -1115,6 +1116,9 @@ final class ExternalAgentSpecializedFeatureService
         $vars = [];
         $title = trim((string) ($task?->title ?: $article->title ?: ''));
         $keyword = trim((string) ($task?->keyword ?? ''));
+        if ($keyword === '' && $article->exists) {
+            $keyword = trim((string) $article->articleMetas()->where('meta_key', 'seo_focus_keyword')->value('meta_value'));
+        }
 
         if ($title !== '') {
             $vars['title'] = $title;
