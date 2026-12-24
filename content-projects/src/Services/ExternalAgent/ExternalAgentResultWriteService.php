@@ -18,6 +18,7 @@ use Omnichannel\Addons\AiPrompt\Services\PromptTestPublishService;
 use Omnichannel\Addons\AiPrompt\Services\SeoPromptSettingsService;
 use Omnichannel\Addons\AiPrompt\Support\Vocabulary\VocabularyMarkdownCodec;
 use Omnichannel\Addons\Content\Models\SeoArticle;
+use Omnichannel\Addons\Content\Services\SeoArticleRevisionService;
 use Omnichannel\Addons\Content\Support\ArticleContentClassification;
 use Omnichannel\Addons\Content\Support\ArticleGenerationLengthValidator;
 use Omnichannel\Addons\ContentProjects\Models\SeoProjectTask;
@@ -593,6 +594,7 @@ final class ExternalAgentResultWriteService implements ExternalAgentResultWriteP
             $newVersion = (int) ($article->document_version ?? 0);
         } else {
             $previousDocVersion = (int) ($article->document_version ?? 0);
+            $this->keepBodyBeforeOverwrite($article);
             $publishResult = $this->publishService->publishArticle($article, $articleBody, $variables);
             if (! ($publishResult['success'] ?? false)) {
                 $isConflict = (bool) ($publishResult['conflict'] ?? false);
@@ -656,6 +658,22 @@ final class ExternalAgentResultWriteService implements ExternalAgentResultWriteP
         }
 
         return [$freshArticle, $newVersion];
+    }
+
+    /**
+     * A rewrite replaces the whole body: keep the current one in Version History first, with the same baseline the
+     * Editor takes before applying an AI result (deduplicated by content). Without it the old text is only on WordPress
+     * until the next sync. If the baseline cannot be stored, nothing is overwritten.
+     */
+    private function keepBodyBeforeOverwrite(SeoArticle $article): void
+    {
+        $current = $article->fresh() ?? $article;
+        app(SeoArticleRevisionService::class)->ensureBaselineBeforeAiApply(
+            $current,
+            (string) ($current->body ?? ''),
+            (string) ($current->title ?? ''),
+            ['origin' => 'external_agent.result_write'],
+        );
     }
 
     /**
