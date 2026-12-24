@@ -187,10 +187,15 @@ final class PlanningCandidatePoolTest extends TestCase
         foreach (['balo laptop chống nước', 'túi canvas in hoa cúc', 'cặp học sinh chống gù'] as $p) {
             $this->assertTrue(PlanningCandidatePoolService::productPhrase($p), $p);
         }
-        foreach (['balo laptop', 'cách giặt balo laptop chống nước', 'xưởng may balo học sinh', 'vải canvas chống nước', 'balo laptop loại nào tốt', 'bảng size balo chi tiết', 'shop bán balo đẹp', 'các hãng balo nổi tiếng giới trẻ', 'thông số cặp học sinh cấp 2'] as $p) {
+        foreach (['balo laptop', 'cách giặt balo laptop chống nước', 'xưởng may balo học sinh', 'vải canvas chống nước', 'balo laptop loại nào tốt', 'bảng size balo chi tiết', 'shop bán balo đẹp', 'các hãng balo nổi tiếng giới trẻ', 'thông số cặp học sinh cấp 2', '5 mẫu balo du lịch chống nước', 'Máy may balo dây rút công nghiệp', 'những phông chữ in thêu túi đẹp'] as $p) {
             $this->assertFalse(PlanningCandidatePoolService::productPhrase($p), $p);
         }
         $this->assertFalse(PlanningCandidatePoolService::productPhrase('balo laptop chống nước', 'informational'));
+
+        $article = static fn (int $id, string $lang): array => ['ref' => 'article:'.$id, 'object_type' => 'article', 'object_id' => $id, 'title' => 'Túi vải '.$id, 'language' => $lang, 'wp_post_type' => 'product'];
+        $rank = $this->pool()->rank(5, 'rewrite', [$article(1, 'en'), $article(2, 'vi')], ['language' => 'vi'])['items'];
+        $this->assertSame([2, 1], array_column($rank, 'object_id'));
+        $this->assertTrue($rank[1]['last'], 'a translation waits until the primary language runs out');
 
         $row = static fn (int $id, string $type, bool $last = false): array => ['object_id' => $id, 'object_type' => 'keyword', 'content_type' => $type] + ($last ? ['last' => true] : []);
         $rows = [$row(1, 'product'), $row(2, 'product'), $row(3, 'article'), $row(4, 'article'), $row(5, 'product', true)];

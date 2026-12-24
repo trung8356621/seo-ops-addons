@@ -69,7 +69,7 @@ final class PlanningCandidatePoolService
     ];
 
     /** Folded words that do not make two phrases different searches. */
-    private const FILLER_WORDS = ['cac', 'loai', 'mau', 'dong', 'tai', 'o', 'tphcm', 'hcm', 'hp', 'cho', 'va', 'cua', 'mot', 'chiec', 'dep', 're', 'xach', 'dang', 'dung', 'de', 'ma', 'lua', 'chon', 'lam'];
+    private const FILLER_WORDS = ['cac', 'loai', 'mau', 'kieu', 'dong', 'tai', 'o', 'tphcm', 'hcm', 'hp', 'cho', 'va', 'cua', 'mot', 'chiec', 'dep', 're', 'xach', 'dang', 'dung', 'de', 'ma', 'lua', 'chon', 'lam'];
 
     /** Folded words for "a workshop that makes it": looking for one is one search whatever the wording. */
     private const SUPPLIER_WORDS = ['xuong', 'cong', 'ty', 'co', 'so', 'nha', 'may', 'san', 'xuat', 'gia', 'dat', 'dich', 'vu'];
@@ -88,7 +88,8 @@ final class PlanningCandidatePoolService
 
     /** Folded words of a question, advice or a workshop: the reader wants an article (or the service), not a design. */
     private const NOT_PRODUCT = '/ (la gi|nao|nen|top|review|so sanh|tai sao|vi sao|bao nhieu|the nao|nhu the nao|cach|huong dan|goi y|bao quan|sua|giat|ky thuat|quy trinh|meo|kinh nghiem|checklist|kiem tra|tieu chuan|bang gia|bao gia|bi quyet|xu huong|phan biet|cau tao|y nghia|dia chi|xuong|cong ty|co so|gia cong|san xuat|nha may|dich vu|thi truong|nguyen lieu|phu lieu|chat lieu|loai vai|vai'
-        .'|kiem soat|size|kich thuoc|thong so|shop|cua hang|cac hang|hang balo|thuong hieu|noi tieng|loi ich|cong dung|uu diem|day keo|day deo|khoa|phu kien|yeu to|tieu chi|giai ma|giai phap|o dau|phoi|phat sinh|don vi|chon|mua|su dung|cac cong nghe|cac loai|uy tin|gia re) /';
+        .'|kiem soat|size|kich thuoc|thong so|shop|cua hang|cac hang|hang balo|thuong hieu|noi tieng|loi ich|cong dung|uu diem|day keo|day deo|khoa|phu kien|yeu to|tieu chi|giai ma|giai phap|o dau|phoi|phat sinh|don vi|chon|mua|su dung|cac cong nghe|cac loai|uy tin|gia re'
+        .'|phong chu|bai viet|may may|ca nhan hoa|lam ra|\d+ (mau|kieu)) /';
 
     /** Foreign words that are products, materials, techniques or formats, not customers. */
     private const FOREIGN_TERMS = [
@@ -104,7 +105,7 @@ final class PlanningCandidatePoolService
 
     /** Customers whose product pages carry no hint a rule could read (folded). Never a topic to write about. */
     private const CUSTOMER_NAMES = [
-        'salonpas', 'khanh an', 'ngoc tien', 'con cung', 'orange shop', 'icaew', 'con meo', 'mead johnson', 'bobby', 'lumitel', 'dream mark', 'chuot con',
+        'salonpas', 'khanh an', 'ngoc tien', 'con cung', 'orange shop', 'icaew', 'con meo', 'mead johnson', 'bobby', 'lumitel', 'dream mark', 'chuot con', 'tri duc',
     ];
 
     /** Below this, a row outside the approved Master Strategy is only taken when the matching ones run out. */
@@ -148,6 +149,7 @@ final class PlanningCandidatePoolService
             'cls' => $kind === 'new' ? $this->siteKeywordClass($siteId, $ids) : [],
             'topics' => $kind === 'new' ? app(PlanningWorkBreakdownService::class)->topicsForKeywords($siteId, $ids) : [],
             'gsc' => $kind === 'new' ? $this->gscQueries($siteId) : [],
+            'language' => $kind === 'rewrite' && $this->inventory === null ? $this->primaryLanguage($siteId) : null,
             'pages' => $kind === 'new' && $this->inventory === null ? $this->existingPages($siteId) : [],
         ];
 
@@ -217,6 +219,14 @@ final class PlanningCandidatePoolService
         });
         ksort($excluded);
         $out = $this->spread($out);
+        if (($context['language'] ?? null) !== null) {
+            // Pages in another language are translations: they are improved only when the primary language runs out.
+            $foreign = static fn (array $r): bool => ($r['language'] ?? '') !== '' && $r['language'] !== $context['language'];
+            $out = array_merge(
+                array_values(array_filter($out, static fn (array $r): bool => ! $foreign($r))),
+                array_map(static fn (array $r): array => ['last' => true] + $r, array_values(array_filter($out, $foreign))),
+            );
+        }
 
         return [
             'version' => self::VERSION,

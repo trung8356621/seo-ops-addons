@@ -824,6 +824,9 @@ final class PlanningAutomationService
         foreach ($proposal['sites'] ?? [] as $i => $row) {
             $proposal['sites'][$i]['weight'] = (float) ($raw[(int) $row['site_id']] ?? 0);
         }
+        if (is_array($input['products'] ?? null)) {
+            $proposal['child_plans'] = self::withContentMix((array) ($proposal['child_plans'] ?? []), $this->siteKindTotals($allocations), $input['products'], (string) ($input['mix_reason'] ?? ''));
+        }
         $proposal['owner_adjusted'] = true;
         $this->sessions->revise($ownerId, $sessionRef, $siteIds, [
             'allocations' => $allocations,
@@ -838,6 +841,71 @@ final class PlanningAutomationService
         $this->setComplete((int) $session->id, false);
 
         return $this->advance($ownerId, $siteIds, $sessionRef, $actorId);
+    }
+
+    /**
+     * The content mix the Owner approved, written into the child plans: exact product pages per website and kind.
+     * Totals and the new/rewrite share are not touched.
+     *
+     * @param  list<array<string, mixed>>  $childPlans
+     * @param  array<string, array<int, int>>  $totals kind => site => items
+     * @param  array<string, mixed>  $products kind => site => product pages
+     * @return list<array<string, mixed>>
+     */
+    public static function withContentMix(array $childPlans, array $totals, array $products, string $reason = ''): array
+    {
+        $childPlans = array_values($childPlans);
+        foreach (['new', 'rewrite'] as $kind) {
+            foreach ((array) ($products[$kind] ?? []) as $siteId => $wanted) {
+                $siteId = (int) $siteId;
+                $total = (int) ($totals[$kind][$siteId] ?? 0);
+                if (! is_numeric($wanted) || (int) $wanted < 0 || (int) $wanted > $total) {
+                    throw new \InvalidArgumentException('Số sản phẩm của website '.$siteId.' phải từ 0 đến '.$total.'.');
+                }
+                if ($total === 0) {
+                    continue;
+                }
+                $weights = [];
+                $first = null;
+                foreach ($childPlans as $i => $plan) {
+                    if (($plan['group'] ?? '') !== $kind) {
+                        continue;
+                    }
+                    $first ??= $i;
+                    foreach ((array) ($plan['sites'] ?? []) as $s) {
+                        if ((int) ($s['site_id'] ?? 0) === $siteId) {
+                            $weights[$i] = max(0, (int) ($s['count'] ?? 0));
+                        }
+                    }
+                }
+                if ($first === null) {
+                    $first = count($childPlans);
+                    $childPlans[] = ['group' => $kind, 'title' => '', 'goal' => '', 'topics' => [], 'sites' => [], 'reason' => ''];
+                }
+                if (array_sum($weights) <= 0) {
+                    $weights = [$first => 1];
+                }
+                $counts = PlanningMath::allocate($total, $weights);
+                $pages = PlanningMath::allocate((int) $wanted, $counts);
+                foreach ($counts as $i => $count) {
+                    $found = false;
+                    foreach ($childPlans[$i]['sites'] as $n => $s) {
+                        if ((int) ($s['site_id'] ?? 0) === $siteId) {
+                            $childPlans[$i]['sites'][$n] = ['count' => (int) $count, 'product_count' => (int) ($pages[$i] ?? 0)] + $s;
+                            $found = true;
+                        }
+                    }
+                    if (! $found) {
+                        $childPlans[$i]['sites'][] = ['site_id' => $siteId, 'count' => (int) $count, 'product_count' => (int) ($pages[$i] ?? 0), 'topic_refs' => []];
+                    }
+                    if (trim($reason) !== '') {
+                        $childPlans[$i]['mix_reason'] = mb_substr(trim($reason), 0, 1000);
+                    }
+                }
+            }
+        }
+
+        return $childPlans;
     }
 
     /**
