@@ -98,7 +98,7 @@ final class ContentPlanIdeasDatabaseLaneTest extends TestCase
 
         $shown = $plans->detail($owner, (string) $plan->plan_ref, [$a, $b]);
         $this->assertSame([$a, $b, $a], array_column($shown['items'], 'site_id'));
-        $this->assertSame(['balo laptop', 'balo laptop', 'balo laptop'], array_column($shown['items'], 'cluster'));
+        $this->assertSame(['Balo laptop', 'Balo laptop', 'Balo laptop'], array_column($shown['items'], 'cluster'));
 
         $plan->fresh()->forceFill(['status' => SeoContentPlan::STATUS_CANCELLED])->save();
         $done = $plans->approveBulk($owner, (string) $plan->plan_ref, [$a, $b], ['keyword:72'], $owner);

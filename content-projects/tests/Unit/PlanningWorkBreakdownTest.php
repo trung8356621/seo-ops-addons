@@ -37,6 +37,14 @@ final class PlanningWorkBreakdownTest extends TestCase
         $this->assertSame(['dia', 'chi', 'may', 'balo'], $s->tokens('Địa chỉ may balo'));
     }
 
+    public function test_a_cluster_named_from_an_old_article_keeps_its_vietnamese_marks(): void
+    {
+        $svc = app(PlanningWorkBreakdownService::class);
+        $row = static fn (int $id, string $keyword, string $title): array => ['id' => $id, 'site_id' => 1, 'object_type' => 'article', 'object_id' => $id, 'original' => ['focus_keyword' => $keyword, 'title' => $title]];
+        $labels = $svc->clusterLabels([$row(1, 'kỹ thuật may đáy balo', 'x'), $row(2, '', 'Cấu tạo Balo'), $row(3, 'ky thuat may', 'Kỹ thuật may'), $row(4, '', '')]);
+        $this->assertSame(['Kỹ thuật', 'Cấu tạo', 'Kỹ thuật', 'Khác'], array_column($labels, 'cluster'));
+    }
+
     public function test_cross_site_duplicate_with_existing_article_is_resolved_by_evidence_and_owner_can_override(): void
     {
         $s = new PlanningWorkBreakdownService;

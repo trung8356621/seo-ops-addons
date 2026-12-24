@@ -351,10 +351,28 @@ final class PlanningWorkBreakdownService
                 'keyword' => trim((string) ($original['phrase'] ?? $original['focus_keyword'] ?? '')),
                 'title' => trim((string) ($original['title'] ?? '')),
             ]);
+            if ($source === 'phrase_head') {
+                $label = $this->withDiacritics($label, ($original['phrase'] ?? '').' '.($original['focus_keyword'] ?? '').' '.($original['title'] ?? ''));
+            }
             $out[(int) $it['id']] = ['cluster' => $label, 'cluster_source' => $source];
         }
 
         return $out;
+    }
+
+    /** Display form of a folded label: each word as it is written in the source text ("ky thuat" → "Kỹ thuật"). */
+    private function withDiacritics(string $label, string $text): string
+    {
+        $words = [];
+        foreach (preg_split('/[^\p{L}\p{N}\p{M}]+/u', mb_strtolower($text), -1, PREG_SPLIT_NO_EMPTY) ?: [] as $word) {
+            $key = $this->fold($word);
+            if (! isset($words[$key]) || $words[$key] === $key) {
+                $words[$key] = $word;
+            }
+        }
+        $label = implode(' ', array_map(static fn (string $t): string => $words[$t] ?? $t, explode(' ', $label)));
+
+        return mb_strtoupper(mb_substr($label, 0, 1)).mb_substr($label, 1);
     }
 
     /** Normalised token set: lowercase, no diacritics, no punctuation, no function words. */
