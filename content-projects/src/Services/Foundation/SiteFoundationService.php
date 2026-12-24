@@ -3655,6 +3655,11 @@ final class SiteFoundationService
                 'focus' => mb_substr(trim((string) ($d['focus'] ?? '')), 0, 1500),
                 'limits' => mb_substr(trim((string) ($d['limits'] ?? '')), 0, 1500),
                 'content_ideas' => $ideas,
+                // Planning finds the articles of a direction through these.
+                'keywords_hint' => array_values(array_unique(array_slice(array_filter(array_map(
+                    static fn ($x): string => is_scalar($x) ? mb_substr(trim((string) $x), 0, 120) : '',
+                    is_array($d['keywords_hint'] ?? null) ? $d['keywords_hint'] : [],
+                )), 0, 20))),
                 'skill_node_ids' => $this->normalizeNodeIdList($d['skill_node_ids'] ?? null),
                 'supports_product' => array_key_exists('supports_product', $d) && is_bool($d['supports_product']) ? $d['supports_product'] : null,
                 // Market Research evidence-gap ids (section/key) this topic directly relies on; validated in MasterStrategyService.

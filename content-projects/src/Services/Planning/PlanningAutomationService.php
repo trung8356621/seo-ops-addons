@@ -13,6 +13,7 @@ use Omnichannel\Addons\ContentProjects\Models\SeoContentPlan;
 use Omnichannel\Addons\ContentProjects\Models\SeoContentPlanItem;
 use Omnichannel\Addons\ContentProjects\Models\SeoProjectTask;
 use Omnichannel\Addons\ContentProjects\Services\ContentPlanning\ContentPlanCandidateService;
+use Omnichannel\Addons\ContentProjects\Services\ContentPlanning\PlanItemContentType;
 
 /**
  * Owner-level planning automation on top of the existing Planning V2 tables.
@@ -500,6 +501,7 @@ final class PlanningAutomationService
                 'gsc_ref_required_for_growing_or_declining_site' => true,
                 'child_plan_site_needs_master_strategy_topic_ref' => true,
                 'rewrite_child_plan_site_needs_inventory_ref' => true,
+                'content_mix' => 'Two content types: article and product (a product page is the Case Study of this B2B business: a design offered to customers who order their own). For every child plan site propose product_count = how many of count are product pages, from candidates.new|rewrite.by_content_type of that site, its Master Strategy, topics, GSC demand and Market Research; explain it in mix_reason. The mix never changes the new/rewrite share.',
                 'insufficient_data_site' => 'decision insufficient, weight 0, list missing, no child plan',
             ],
             'output_template' => [
@@ -509,7 +511,7 @@ final class PlanningAutomationService
                 'context_ref' => $foundation['context_ref'],
                 'run_id' => '',
                 'sites' => [['site_id' => 0, 'weight' => 0, 'direction' => '', 'reason' => '', 'decision' => 'decided|insufficient', 'missing' => [''], 'sources' => ['wd:…', 'ms:…', 'ms:…:dir:…', 'kf:…', 'mr:…', 'gsc:…']]],
-                'child_plans' => [['group' => 'new', 'title' => '', 'goal' => '', 'topics' => [''], 'sites' => [['site_id' => 0, 'count' => 0, 'topic_refs' => ['ms:…:dir:…', 'inv:… (rewrite)']]], 'reason' => '']],
+                'child_plans' => [['group' => 'new', 'title' => '', 'goal' => '', 'topics' => [''], 'sites' => [['site_id' => 0, 'count' => 0, 'product_count' => 0, 'topic_refs' => ['ms:…:dir:…', 'inv:… (rewrite)']]], 'mix_reason' => '', 'reason' => '']],
             ],
         ];
     }
@@ -761,6 +763,9 @@ final class PlanningAutomationService
                     }
                     $kinds[PlanningAgentContextService::citeSource($ref)['source']] = true;
                 }
+                if (! is_numeric($s['product_count'] ?? null) || (int) $s['product_count'] < 0 || (int) $s['product_count'] > (int) $s['count']) {
+                    $problems[] = 'child_plan '.$i.' site '.$sid.': product_count_missing_or_invalid';
+                }
                 if (! isset($kinds['master_strategy_topic'])) {
                     $problems[] = 'child_plan '.$i.' site '.$sid.': missing_topic_id';
                 }
@@ -923,6 +928,8 @@ final class PlanningAutomationService
                             'goal' => $spec['goal'],
                             'topics' => $spec['topics'],
                             'reason' => $spec['reason'],
+                            'site_products' => $spec['products'],
+                            'mix_reason' => $spec['mix_reason'],
                             'context_ref' => $show['agent_proposal']['context_ref'] ?? null,
                             'period_start' => $show['period_start'],
                             'period_end' => $show['period_end'],
@@ -930,7 +937,7 @@ final class PlanningAutomationService
                     ]);
                     $created++;
                 }
-                $filled = $this->fillPlan($ownerId, $siteIds, $plan, $kind, $spec['sites'], $actorId, $spec['topics']);
+                $filled = $this->fillPlan($ownerId, $siteIds, $plan, $kind, $spec['sites'], $actorId, $spec['topics'], $spec['products']);
                 $items += $filled['items'];
                 $shortage += $filled['shortage'];
                 $summary[] = ['plan_ref' => $plan->plan_ref, 'kind' => $kind, 'target' => array_sum($spec['sites']), 'items' => $filled['items'], 'shortage' => $filled['shortage']];
@@ -951,11 +958,15 @@ final class PlanningAutomationService
      * @param  array<int, int>  $siteCounts
      * @return array{items: int, shortage: int}
      */
-    private function fillPlan(int $ownerId, array $siteIds, SeoContentPlan $plan, string $kind, array $siteCounts, int $actorId, array $topics = []): array
+    private function fillPlan(int $ownerId, array $siteIds, SeoContentPlan $plan, string $kind, array $siteCounts, int $actorId, array $topics = [], array $products = []): array
     {
         $have = [];
-        foreach ($plan->items()->get(['site_id']) as $item) {
+        $haveProducts = [];
+        $items = $plan->items()->get(['id', 'site_id', 'object_type', 'object_id', 'proposal']);
+        $types = $items->isEmpty() ? [] : app(PlanItemContentType::class)->forItems($items);
+        foreach ($items as $item) {
             $have[(int) $item->site_id] = ($have[(int) $item->site_id] ?? 0) + 1;
+            $haveProducts[(int) $item->site_id] = ($haveProducts[(int) $item->site_id] ?? 0) + ($types[(int) $item->id]['content_type'] === PlanItemContentType::PRODUCT ? 1 : 0);
         }
         $total = 0;
         $short = 0;
@@ -966,7 +977,7 @@ final class PlanningAutomationService
                 if ($kind === 'new') {
                     $rows = $this->ownedFirst((int) $siteId, $rows, $siteIds);
                 }
-                $rows = $this->topicFirst($rows, $topics);
+                $rows = PlanningCandidatePoolService::byContentMix($this->topicFirst($rows, $topics), (int) ($products[$siteId] ?? 0) - (int) ($haveProducts[(int) $siteId] ?? 0), $need);
                 $offset = 0;
                 while ($need > 0 && $offset < count($rows)) {
                     $batch = array_slice($rows, $offset, $need);
@@ -977,7 +988,8 @@ final class PlanningAutomationService
                         'object_type' => (string) ($c['object_type'] ?? ($kind === 'rewrite' ? 'article' : 'keyword')),
                         'object_id' => (int) ($c['object_id'] ?? 0),
                         'original' => $c,
-                        'proposal' => ['title' => (string) ($c['title'] ?? $c['phrase'] ?? ''), 'primary_keyword' => (string) ($c['phrase'] ?? $c['focus_keyword'] ?? $c['title'] ?? '')],
+                        'proposal' => ['title' => (string) ($c['title'] ?? $c['phrase'] ?? ''), 'primary_keyword' => (string) ($c['phrase'] ?? $c['focus_keyword'] ?? $c['title'] ?? '')]
+                            + ($kind === 'new' && isset($c['content_type']) ? ['content_type' => (string) $c['content_type'], 'content_type_by' => 'plan'] : []),
                     ], $batch);
                     $added = $this->plans->addItems($ownerId, (string) $plan->plan_ref, $siteIds, $payload, $actorId);
                     $need -= (int) $added['added'];
@@ -1119,7 +1131,7 @@ final class PlanningAutomationService
      *
      * @param  list<array<string, mixed>>  $proposed
      * @param  array<int, int>  $totals site => articles of this kind over the period
-     * @return list<array{title: string, goal: string, topics: list<string>, reason: string, sites: array<int, int>}>
+     * @return list<array{title: string, goal: string, topics: list<string>, reason: string, mix_reason: string, sites: array<int, int>, products: array<int, int>}>
      */
     private function planSpecs(string $kind, array $proposed, array $totals): array
     {
@@ -1129,10 +1141,12 @@ final class PlanningAutomationService
                 continue;
             }
             $sites = [];
+            $share = [];
             foreach ((array) ($row['sites'] ?? []) as $s) {
                 $id = (int) ($s['site_id'] ?? 0);
                 if (($totals[$id] ?? 0) > 0) {
                     $sites[$id] = max(0, (int) ($s['count'] ?? 0));
+                    $share[$id] = $sites[$id] > 0 ? min(1.0, max(0, (int) ($s['product_count'] ?? 0)) / $sites[$id]) : 0.0;
                 }
             }
             $specs[] = [
@@ -1140,7 +1154,9 @@ final class PlanningAutomationService
                 'goal' => mb_substr(trim((string) ($row['goal'] ?? '')), 0, 600),
                 'topics' => array_values(array_slice(array_filter(array_map(static fn ($t): string => mb_substr(trim((string) $t), 0, 120), (array) ($row['topics'] ?? []))), 0, 12)),
                 'reason' => mb_substr(trim((string) ($row['reason'] ?? '')), 0, 1000),
+                'mix_reason' => mb_substr(trim((string) ($row['mix_reason'] ?? '')), 0, 1000),
                 'sites' => $sites,
+                'share' => $share,
             ];
         }
         if ($specs === []) {
@@ -1149,7 +1165,9 @@ final class PlanningAutomationService
                 'goal' => $kind === 'new' ? 'Mở rộng chủ đề còn thiếu theo phân bổ đã duyệt.' : 'Cải thiện bài hiện có theo phân bổ đã duyệt.',
                 'topics' => [],
                 'reason' => 'Agent không chia nhóm chủ đề; một kế hoạch cho toàn cụm.',
+                'mix_reason' => '',
                 'sites' => [],
+                'share' => [],
             ];
         }
         // Each site's articles of this kind are split across the plans that mention it, in proportion to the Agent counts.
@@ -1175,6 +1193,12 @@ final class PlanningAutomationService
             $spec['sites'] = array_filter($spec['sites'], static fn (int $c): bool => $c > 0);
             if ($spec['sites'] !== []) {
                 ksort($spec['sites']);
+                // The counts follow the capacity; the Agent's share of product pages stays.
+                $spec['products'] = [];
+                foreach ($spec['sites'] as $id => $count) {
+                    $spec['products'][$id] = (int) round($count * ($spec['share'][$id] ?? 0.0));
+                }
+                unset($spec['share']);
                 $out[] = $spec;
             }
         }
@@ -2571,6 +2595,8 @@ final class PlanningAutomationService
             'title' => $plan->title,
             'group' => $plan->plan_group,
             'goal' => $meta['goal'] ?? null,
+            'products' => isset($meta['site_products']) ? array_sum((array) $meta['site_products']) : null,
+            'mix_reason' => $meta['mix_reason'] ?? null,
             'topics' => $meta['topics'] ?? [],
             'reason' => $meta['reason'] ?? null,
             'site_counts' => $meta['site_counts'] ?? [],
@@ -2759,7 +2785,7 @@ final class PlanningAutomationService
                 if (! in_array($id, $siteIds, true)) {
                     throw new \InvalidArgumentException('Kế hoạch con chứa website ngoài phạm vi.');
                 }
-                $sites[] = ['site_id' => $id, 'count' => max(0, (int) ($s['count'] ?? 0)), 'topic_refs' => $topicRefs[$i.':'.$id] ?? []];
+                $sites[] = ['site_id' => $id, 'count' => max(0, (int) ($s['count'] ?? 0)), 'product_count' => max(0, (int) ($s['product_count'] ?? 0)), 'topic_refs' => $topicRefs[$i.':'.$id] ?? []];
             }
             $out[] = [
                 'group' => $group,
@@ -2767,6 +2793,7 @@ final class PlanningAutomationService
                 'goal' => mb_substr(trim((string) ($row['goal'] ?? '')), 0, 600),
                 'topics' => array_values(array_slice(array_map(static fn ($t): string => mb_substr(trim((string) $t), 0, 120), (array) ($row['topics'] ?? [])), 0, 12)),
                 'sites' => $sites,
+                'mix_reason' => mb_substr(trim((string) ($row['mix_reason'] ?? '')), 0, 1000),
                 'reason' => mb_substr(trim((string) ($row['reason'] ?? '')), 0, 1000),
             ];
         }

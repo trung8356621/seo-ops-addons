@@ -42,7 +42,7 @@ final class GrowthScopeService implements GrowthScopeProvider
         }, $siteId);
     }
 
-    /** Official Case Study is a Growth exclusion, never a quarantine/quality error. */
+    /** Official Case Study keyword: excluded as a topic for new content, never a quarantine/quality error. */
     public function caseStudyKeywordIds(int $siteId): array
     {
         return $this->systemTagKeywordIds($siteId, 'CASE_STUDY');
@@ -92,7 +92,9 @@ final class GrowthScopeService implements GrowthScopeProvider
             foreach ($db->table('seo_content_quarantines')->where('site_id', $siteId)->where('object_type', SeoContentQuarantine::TYPE_ARTICLE)->pluck('object_id') as $id) {
                 $add((int) $id, 'quarantined');
             }
-            $kwIds = $this->excludedKeywordIds($siteId);
+            // A Case Study is product content: its page stays in growth, only its keyword is not a topic for a new page.
+            $kwIds = $db->table('seo_content_quarantines')->where('site_id', $siteId)->where('object_type', SeoContentQuarantine::TYPE_KEYWORD)->pluck('object_id')
+                ->map(static fn ($v): int => (int) $v)->merge($this->outdatedKeywordIds($siteId))->unique()->sort()->values()->all();
             foreach (array_chunk($kwIds, 1000) as $chunk) {
                 foreach ($db->table('keyword_meta')->whereIn('keyword_id', $chunk)->where('meta_key', KeywordMetaKey::siteMainArticleId($siteId))->get(['keyword_id', 'meta_value']) as $r) {
                     if ((int) $r->meta_value > 0) {

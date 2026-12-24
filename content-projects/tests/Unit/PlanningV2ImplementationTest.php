@@ -982,7 +982,7 @@ final class PlanningV2ImplementationTest extends TestCase
                 $id = $siteId * 1000 + $i + ($kind === 'rewrite' ? 500 : 0);
                 $rows[] = $kind === 'rewrite'
                     ? ['object_type' => 'article', 'object_id' => $id, 'title' => 'Bài '.$id]
-                    : ['object_type' => 'keyword', 'object_id' => $id, 'phrase' => 'từ khóa '.$id];
+                    : ['object_type' => 'keyword', 'object_id' => $id, 'phrase' => 'từ khóa '.$id, 'content_type' => $i % 2 === 0 ? 'product' : 'article'];
             }
 
             return $rows;
@@ -1111,9 +1111,14 @@ final class PlanningV2ImplementationTest extends TestCase
         $this->assertTrue($auto->board($ownerId, $this->sites, $ref)['workflow']['needs_agent']);
 
         $board = $auto->storeAgentResult($ownerId, $this->sites, $ref, $this->tracedProposal($auto, $ownerId, $ref, [40, 20, 10, 10, 10, 10], [
-            ['group' => 'new', 'title' => 'Cụm A', 'goal' => 'Mở rộng', 'topics' => ['balo'], 'sites' => [['site_id' => $this->sites[0], 'count' => 3], ['site_id' => $this->sites[1], 'count' => 2]], 'reason' => 'GSC'],
-            ['group' => 'new', 'title' => 'Cụm B', 'goal' => 'Mở rộng', 'topics' => ['túi'], 'sites' => [['site_id' => $this->sites[0], 'count' => 3]], 'reason' => 'GSC'],
+            ['group' => 'new', 'title' => 'Cụm A', 'goal' => 'Mở rộng', 'topics' => ['balo'], 'sites' => [['site_id' => $this->sites[0], 'count' => 3, 'product_count' => 3], ['site_id' => $this->sites[1], 'count' => 2, 'product_count' => 0]], 'mix_reason' => 'Nhu cầu mẫu balo', 'reason' => 'GSC'],
+            ['group' => 'new', 'title' => 'Cụm B', 'goal' => 'Mở rộng', 'topics' => ['túi'], 'sites' => [['site_id' => $this->sites[0], 'count' => 3, 'product_count' => 0]], 'reason' => 'GSC'],
         ]), $ownerId, 'test-provider');
+        // The Agent's mix becomes the type of each new item; the owner changes nothing by hand.
+        $mixed = $board['child_plans']['new'][0];
+        $this->assertSame([$mixed['site_counts'][$this->sites[0]], 'Nhu cầu mẫu balo'], [$mixed['products'], $mixed['mix_reason']]);
+        $typed = SeoContentPlanItem::query()->where('kind', 'new')->get()->groupBy(static fn (SeoContentPlanItem $i): string => (string) $i->proposal['content_type'])->map->count();
+        $this->assertSame([$mixed['products'], $board['summary']['new'] - $mixed['products']], [$typed['product'], $typed['article']]);
         $this->assertSame('review', $board['phase']);
         $this->assertFalse($board['workflow']['needs_agent']);
         $this->assertSame([], $board['assessment']['growing_site_ids'], 'no GSC ref in this fixture: no trend claim');
@@ -2395,6 +2400,9 @@ final class PlanningV2ImplementationTest extends TestCase
         $noTopic = $good;
         $noTopic['child_plans'][0]['sites'][0]['topic_refs'] = [];
         $refuse($noTopic, 'missing_topic_id');
+        $noMix = $good;
+        $noMix['child_plans'][0]['sites'][0]['product_count'] = null;
+        $refuse($noMix, 'product_count_missing_or_invalid');
         $rewrite = $good;
         $rewrite['child_plans'][0]['group'] = 'rewrite';
         $refuse($rewrite, 'rewrite_without_inventory');

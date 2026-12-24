@@ -1449,12 +1449,13 @@ final class NativeManagerFoundationWorkflowTest extends TestCase
 
         // A proposal naming a gap the current research does not have: dropped and reported, never silently kept.
         $this->api($key)->postJson($this->url('foundation', 'orientation-save'), ['site_id' => self::SITE, 'directions' => [
-            ['name' => 'Balo du lịch', 'goal' => 'Travel', 'content_ideas' => ['1', '2', '3', '4', '5'], 'depends_on_gaps' => ['market_demand/closed-gap']],
+            ['name' => 'Balo du lịch', 'goal' => 'Travel', 'content_ideas' => ['1', '2', '3', '4', '5'], 'depends_on_gaps' => ['market_demand/closed-gap'], 'focus' => 'Đào sâu Topic: Balo', 'keywords_hint' => ['balo du lịch 40l', '', 'balo du lịch 40l']],
         ]])->assertOk();
         $status = $this->api($key)->getJson($this->url('foundation', 'status', ['site_id' => self::SITE]))->assertOk();
         self::assertSame([['topic' => 'Balo du lịch', 'ref' => 'market_demand/closed-gap', 'reason' => 'not_a_gap_of_current_snapshot']], $status->json('strategy_init.proposed_additions.gap_refs_rejected'));
         self::assertSame([], $status->json('strategy_init.proposed_additions.new.0.depends_on_gaps'));
         self::assertSame(1, $status->json('strategy.topics_summary.proposed_pending'));
+        self::assertSame(['Đào sâu Topic: Balo', ['balo du lịch 40l']], [$status->json('strategy_init.proposed_additions.new.0.focus'), $status->json('strategy_init.proposed_additions.new.0.keywords_hint')], 'Planning needs the search phrases of a proposed topic');
 
         // Dismiss: the proposal goes, the registry (ids, content, count) stays; dismissing again is a no-op.
         $before = $this->api($key)->getJson($this->url('foundation', 'strategy', ['site_id' => self::SITE]))->json('active');

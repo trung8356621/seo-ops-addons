@@ -262,7 +262,7 @@ final class ContentPlanService
                     $state = $recommendation === 'skip' ? SeoContentPlanItem::STATE_EXCLUDED : SeoContentPlanItem::STATE_IDEA;
                 }
                 $item->forceFill([
-                    'proposal' => $proposal + array_intersect_key($item->proposal ?? [], array_flip(PlanItemContentType::PROPOSAL_KEYS)) + ['reason' => mb_substr(trim((string) ($idea['reason'] ?? '')), 0, 2000), 'recommendation' => $recommendation, 'evidence' => array_slice(array_values(array_filter((array) ($idea['evidence'] ?? []), 'is_string')), 0, 10)],
+                    'proposal' => $proposal + PlanItemContentType::fromIdea($item, $idea) + array_intersect_key($item->proposal ?? [], array_flip(PlanItemContentType::PROPOSAL_KEYS)) + ['reason' => mb_substr(trim((string) ($idea['reason'] ?? '')), 0, 2000), 'recommendation' => $recommendation, 'evidence' => array_slice(array_values(array_filter((array) ($idea['evidence'] ?? []), 'is_string')), 0, 10)],
                     'urgency' => max(1, min(5, (int) ($idea['urgency'] ?? 3))),
                     'state' => $state,
                     'regen_count' => $regen ? $item->regen_count + 1 : $item->regen_count,

@@ -161,18 +161,44 @@ final class PlanningCandidatePoolTest extends TestCase
         $this->assertSame(1, $res['eligible']);
     }
 
-    public function test_rewrite_pool_drops_case_studies_with_evidence(): void
+    public function test_product_pages_and_ordinary_articles_are_rewrite_candidates_customer_stories_are_not(): void
     {
         $raw = [
             ['ref' => 'article:1', 'object_type' => 'article', 'object_id' => 1, 'title' => 'May Balo Trẻ Em Mead Johnson', 'focus_keyword' => null, 'wp_post_type' => 'product', 'seo_score' => null, 'updated_at' => '2024-01-01 00:00:00'],
             ['ref' => 'article:2', 'object_type' => 'article', 'object_id' => 2, 'title' => 'Cách chọn balo laptop bền', 'focus_keyword' => 'chọn balo laptop', 'wp_post_type' => 'post', 'seo_score' => 42.0, 'updated_at' => '2025-01-01 00:00:00'],
             ['ref' => 'article:3', 'object_type' => 'article', 'object_id' => 3, 'title' => 'Tin tức 2019', 'focus_keyword' => 'tin tức', 'wp_post_type' => 'post', 'seo_score' => 80.0, 'updated_at' => '2026-11-01 00:00:00'],
             ['ref' => 'article:4', 'object_type' => 'article', 'object_id' => 4, 'title' => 'Balo laptop chống nước', 'focus_keyword' => 'balo laptop chống nước', 'wp_post_type' => 'product', 'seo_score' => 50.0, 'updated_at' => '2025-01-01 00:00:00'],
+            // Every word capitalised is a heading, not a customer; a bank or a foreign brand name is one.
+            ['ref' => 'article:5', 'object_type' => 'article', 'object_id' => 5, 'title' => 'Báo Giá May Balo Anh Văn Theo Yêu Cầu', 'focus_keyword' => 'Báo Giá May Balo Anh Văn', 'wp_post_type' => 'post', 'seo_score' => 60.0, 'updated_at' => '2025-01-01 00:00:00'],
+            ['ref' => 'article:6', 'object_type' => 'article', 'object_id' => 6, 'title' => 'Top 10 Mẫu Balo Cho Bé Đi Nhà Trẻ Đẹp', 'focus_keyword' => 'Balo Cho Bé Đi Nhà Trẻ Đẹp', 'wp_post_type' => 'post', 'seo_score' => 60.0, 'updated_at' => '2025-01-01 00:00:00'],
+            ['ref' => 'article:7', 'object_type' => 'article', 'object_id' => 7, 'title' => 'Ngân hàng Eximbank-Đối tác thân thiết của Hợp Phát', 'focus_keyword' => 'Ngân hàng Eximbank', 'wp_post_type' => 'post', 'seo_score' => 60.0, 'updated_at' => '2025-01-01 00:00:00'],
+            ['ref' => 'article:8', 'object_type' => 'article', 'object_id' => 8, 'title' => 'Hai mẫu Balo quảng cáo Crow Beer', 'focus_keyword' => 'Balo Quảng Cáo Crow Beer', 'wp_post_type' => 'post', 'seo_score' => 60.0, 'updated_at' => '2025-01-01 00:00:00'],
+            ['ref' => 'article:9', 'object_type' => 'article', 'object_id' => 9, 'title' => 'Top 5 Mẫu Balo Michael Kors Hot Nhất', 'focus_keyword' => 'mẫu balo Michael Kors', 'wp_post_type' => 'post', 'seo_score' => 60.0, 'updated_at' => '2025-01-01 00:00:00'],
         ];
-        $res = $this->pool()->rank(1, 'rewrite', $raw, ['strategy' => $this->strategy(), 'kf' => [3 => ['system_tags' => ['OUTDATED']]]]);
-        $this->assertSame(['case_study' => 1, 'outdated' => 1, 'product_page' => 1], $res['excluded'], 'a plain product page is not called a Case Study');
-        $this->assertSame([2], array_map(static fn (array $i): int => $i['object_id'], $res['items']));
-        $this->assertStringContainsString('product', $res['excluded_samples'][0]['evidence']);
+        $res = $this->pool()->rank(1, 'rewrite', $raw, ['strategy' => $this->strategy(), 'kf' => [2 => ['system_tags' => ['CASE_STUDY']], 3 => ['system_tags' => ['OUTDATED']]]]);
+        $this->assertSame(['case_study' => 2, 'outdated' => 1], $res['excluded']);
+        $types = array_column($res['items'], 'content_type', 'object_id');
+        ksort($types);
+        $this->assertSame([1 => 'product', 2 => 'article', 4 => 'product', 5 => 'article', 6 => 'article', 9 => 'article'], $types);
+    }
+
+    public function test_the_agent_mix_picks_the_items_and_never_changes_how_many(): void
+    {
+        foreach (['balo laptop chống nước', 'túi canvas in hoa cúc', 'cặp học sinh chống gù'] as $p) {
+            $this->assertTrue(PlanningCandidatePoolService::productPhrase($p), $p);
+        }
+        foreach (['balo laptop', 'cách giặt balo laptop chống nước', 'xưởng may balo học sinh', 'vải canvas chống nước', 'balo laptop loại nào tốt'] as $p) {
+            $this->assertFalse(PlanningCandidatePoolService::productPhrase($p), $p);
+        }
+        $this->assertFalse(PlanningCandidatePoolService::productPhrase('balo laptop chống nước', 'informational'));
+
+        $row = static fn (int $id, string $type, bool $last = false): array => ['object_id' => $id, 'object_type' => 'keyword', 'content_type' => $type] + ($last ? ['last' => true] : []);
+        $rows = [$row(1, 'product'), $row(2, 'product'), $row(3, 'article'), $row(4, 'article'), $row(5, 'product', true)];
+        $pick = static fn (int $products, int $count): array => array_column(array_slice(PlanningCandidatePoolService::byContentMix($rows, $products, $count), 0, $count), 'content_type', 'object_id');
+        $this->assertSame([1 => 'product', 3 => 'article', 4 => 'article'], $pick(1, 3));
+        $this->assertSame([3 => 'article', 4 => 'article', 1 => 'article'], $pick(0, 3), 'no product asked: the keyword becomes an article');
+        $this->assertCount(4, $pick(4, 4), 'short of products: filled, never fewer items');
+        $this->assertSame(['candidates' => 2, 'in_strategy' => 0, 'impressions' => 0], PlanningCandidatePoolService::typeEvidence($rows)['product']);
     }
 
     private function item(int $site, string $ref, string $kind, string $keyword, array $signals = [], ?int $volume = null, array $existing = []): array

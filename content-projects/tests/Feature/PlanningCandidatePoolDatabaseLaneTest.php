@@ -96,6 +96,16 @@ final class PlanningCandidatePoolDatabaseLaneTest extends TestCase
         $this->assertSame(500, $res['items'][1]['signals']['gsc_impressions'], 'GSC queries folded and summed');
         $this->assertEqualsWithDelta(15.6, $res['items'][1]['signals']['gsc_position'], 0.05, 'impression-weighted position');
 
+        // Skill Map expansion: the same GSC rows read against the Topics and keywords of the website.
+        foreach ([[880001, 'balo laptop cao cấp'], [880005, 'balo học sinh tiểu học']] as [$id, $phrase]) {
+            $db->table('keywords')->insert(['id' => $id, 'phrase' => $phrase, 'created_at' => $now, 'updated_at' => $now]);
+        }
+        $db->table('seo_topics')->insert(['id' => 880001, 'site_id' => self::SITE, 'name' => 'Balo học sinh', 'created_at' => $now, 'updated_at' => $now]);
+        $db->table('seo_topic_keywords')->insert(['site_id' => self::SITE, 'topic_id' => 880001, 'keyword_id' => 880005, 'source' => 'recluster', 'is_locked' => true, 'created_at' => $now, 'updated_at' => $now]);
+        $demand = app(PlanningCandidatePoolService::class)->searchDemand(self::SITE, 'example.test');
+        $this->assertSame([['id' => 880001, 'name' => 'Balo học sinh', 'impressions' => 500, 'clicks' => 2, 'queries' => 1]], $demand['topics']);
+        $this->assertSame(['khac'], array_column($demand['uncovered'], 'query'), 'a search no keyword covers');
+
         // Keyset pages over the real eligibility queries compile on the engine (empty site → no rows, no error).
         $candidates = app(ContentPlanCandidateService::class);
         $this->assertSame(['items' => [], 'next_after' => null], $candidates->newCandidatePage(self::SITE, null, 0, 500));

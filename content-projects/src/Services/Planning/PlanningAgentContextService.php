@@ -138,6 +138,7 @@ final class PlanningAgentContextService
                 continue;
             }
             $items = $pool['items'];
+            $byType = PlanningCandidatePoolService::typeEvidence($items);
             if ($topicFold !== '') {
                 $items = array_values(array_filter($items, static function (array $i) use ($topicFold): bool {
                     $text = ' '.PlanningCandidatePoolService::fold(($i['phrase'] ?? '').' '.($i['title'] ?? '').' '.($i['topic'] ?? '').' '.($i['signals']['strategy_match']['name'] ?? '')).' ';
@@ -155,12 +156,15 @@ final class PlanningAgentContextService
                 'scanned' => $pool['scanned'],
                 'excluded' => $pool['excluded'],
                 'signals' => $pool['signals'],
+                // Basis of the content mix: articles and product pages this website can really write or improve.
+                'by_content_type' => $byType,
                 'matching_topic' => $topicFold !== '' ? count($items) : null,
                 'top' => array_map(static fn (array $i): array => array_filter([
                     'ref' => $i['ref'],
                     'phrase' => $i['phrase'] ?? null,
                     'title' => $i['title'] ?? null,
                     'topic' => $i['topic'] ?? null,
+                    'content_type' => $i['content_type'] ?? null,
                     'score' => $i['score'],
                     'why' => $i['signals']['why'] ?? [],
                     'search_volume' => $i['search_volume'] ?? null,

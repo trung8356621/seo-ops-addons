@@ -6,7 +6,6 @@ namespace Omnichannel\Addons\ContentProjects\Tests\Feature;
 
 use Illuminate\Support\Facades\Config;
 use Illuminate\Support\Facades\DB;
-use Omnichannel\Addons\Content\Models\SeoArticle;
 use Omnichannel\Addons\ContentProjects\Models\SeoContentPlan;
 use Omnichannel\Addons\ContentProjects\Models\SeoContentPlanItem;
 use Omnichannel\Addons\ContentProjects\Models\SeoContentProjectItemOrigin;
@@ -15,17 +14,18 @@ use Omnichannel\Addons\ContentProjects\Models\SeoProjectTask;
 use Omnichannel\Addons\ContentProjects\Services\ContentPlanning\ContentPlanService;
 use Omnichannel\Addons\ContentProjects\Services\ContentPlanning\ContentPlanPublisher;
 use Omnichannel\Addons\ContentProjects\Services\ContentPlanning\PlanItemContentType;
-use Omnichannel\Addons\ContentProjects\Services\ExternalAgent\RewriteSourceContext;
+use Omnichannel\Addons\ContentProjects\Services\Foundation\GrowthScopeService;
 use Omnichannel\Addons\ContentProjects\Services\Planning\PlanningContentService;
 use Omnichannel\Addons\ContentProjects\Services\Planning\PlanningExecutionService;
+use Omnichannel\Addons\SearchFoundation\Enums\KeywordMetaKey;
 use PHPUnit\Framework\Attributes\Group;
 use Tests\Support\TestDatabaseGuard;
 use Tests\TestCase;
 
 /**
- * What a planned item is (article, product, Case Study) on real engines (PostgreSQL = production, MySQL = local): read
- * from the synced page for a rewrite, chosen with its data for a new item, and kept through both hand-over paths into
- * the writing input. Lane databases are *_test (TestDatabaseGuard); every row is rolled back.
+ * What a planned item is (article or product) on real engines (PostgreSQL = production, MySQL = local): read from the
+ * synced page for a rewrite, proposed by the Agent or set by the Owner for a new item, and kept through both hand-over
+ * paths into the writing input. Lane databases are *_test (TestDatabaseGuard); every row is rolled back.
  */
 #[Group('pgsql')]
 #[Group('mysql-lane')]
@@ -86,23 +86,30 @@ final class PlanContentTypeDatabaseLaneTest extends TestCase
         return $id;
     }
 
-    public function test_a_capitalised_keyword_is_not_a_customer(): void
+    public function test_a_product_page_can_be_rewritten_although_its_keyword_is_a_case_study(): void
     {
         $a = $this->site('lane-a.test');
-        $ids = [$this->page($a, 'Báo Giá May Balo Anh Văn', 'post'), $this->page($a, 'May Balo Quảng Cáo In Logo', 'post'), $this->page($a, 'Balo quà tặng Mead Johnson', 'post')];
-        foreach ([$ids[0] => 'Báo Giá May Balo Anh Văn', $ids[1] => 'May Balo Quảng Cáo In Logo'] as $id => $focus) {
-            DB::connection(self::SEO)->table('article_meta')->where(['article_id' => $id, 'meta_key' => 'seo_focus_keyword'])->update(['meta_value' => $focus]);
+        $db = DB::connection(self::SEO);
+        $product = $this->page($a, 'Balo laptop chống nước', 'product');
+        $quarantined = $this->page($a, 'Balo giá rẻ', 'post');
+        foreach ([[$product, 'balo laptop chống nước'], [$quarantined, 'balo giá rẻ']] as [$id, $phrase]) {
+            $kw = (int) $db->table('keywords')->insertGetId(['phrase' => $phrase.' '.uniqid(), 'created_at' => now(), 'updated_at' => now()]);
+            $db->table('keyword_meta')->insert(['keyword_id' => $kw, 'meta_key' => KeywordMetaKey::siteMainArticleId($a), 'meta_value' => (string) $id]);
+            $id === $product
+                ? $db->table('seo_object_assessments')->insert(['site_id' => $a, 'object_type' => 'keyword', 'object_id' => $kw, 'field' => 'system_tags', 'value' => '["CASE_STUDY"]', 'source' => 'native_manager_plan', 'created_at' => now(), 'updated_at' => now()])
+                : $db->table('seo_content_quarantines')->insert(['site_id' => $a, 'object_type' => 'keyword', 'object_id' => $kw, 'reason' => 'x', 'created_at' => now(), 'updated_at' => now()]);
         }
-        $this->assertSame(['article', 'article', 'case_study'], array_column(app(PlanItemContentType::class)->pages($ids), 'content_type'));
+        $scope = app(GrowthScopeService::class);
+        $this->assertCount(1, $scope->caseStudyKeywordIds($a));
+        $this->assertSame([$quarantined], $scope->excludedArticleIds($a));
     }
 
-    public function test_type_is_read_chosen_with_data_and_kept_to_the_writer(): void
+    public function test_type_is_read_proposed_or_chosen_and_kept_to_the_writer(): void
     {
         $a = $this->site('lane-a.test');
-        $facts = '<p>'.str_repeat('Đơn hàng 500 balo vải canvas in logo hai màu, giao trong 20 ngày. ', 4).'</p>';
         $post = $this->page($a, 'Cách giặt vải canvas', 'post');
         $product = $this->page($a, 'Balo laptop chống nước', 'product');
-        $case = $this->page($a, 'Balo trường tiểu học Trần Quang Khải', 'product', $facts);
+        $case = $this->page($a, 'Balo trường tiểu học Trần Quang Khải', 'product');
         $blank = $this->page($a, 'Trang chưa rõ loại', null);
         $term = $this->page($a, 'Danh mục balo', 'product_cat');
         $plan = SeoContentPlan::query()->create(['plan_ref' => 'cp_lane_'.uniqid(), 'site_id' => $a, 'status' => SeoContentPlan::STATUS_IDEAS, 'source' => 'planning_v2', 'title' => 'Lane', 'plan_group' => 'new',
@@ -115,23 +122,20 @@ final class PlanContentTypeDatabaseLaneTest extends TestCase
         }
         $svc = app(ContentPlanService::class);
         $types = static fn (): array => array_column($svc->present($plan->fresh())['items'], 'content_type', 'ref');
-        $this->assertSame(['article:'.$post => 'article', 'article:'.$product => 'product', 'article:'.$case => 'case_study', 'article:'.$blank => 'unknown', 'article:'.$term => 'category',
+        $this->assertSame(['article:'.$post => 'article', 'article:'.$product => 'product', 'article:'.$case => 'product', 'article:'.$blank => 'unknown', 'article:'.$term => 'category',
             'keyword:81' => 'article', 'keyword:82' => 'article', 'keyword:83' => 'article'], $types());
 
-        // A type needs its data; the type of an existing page is a fact.
+        // A new product needs no older page and no data; the type of an existing page is a fact.
         $edit = static fn (string $ref, array $f): array => $svc->editItem($plan->fresh(), $ref, $f, $a);
-        $this->assertSame(422, $edit('keyword:81', ['content_type' => 'product'])['status']);
-        $this->assertSame(422, $edit('keyword:82', ['content_type' => 'case_study'])['status'], 'no Case Study without a source');
-        $this->assertSame(422, $edit('keyword:82', ['content_type' => 'case_study', 'content_source' => 'https://lane-a.test/p'.$post.'.html'])['status'], 'an article is not a project');
-        $this->assertSame(422, $edit('keyword:82', ['content_type' => 'case_study', 'content_source' => 'https://elsewhere.test/x'])['status']);
-        $this->assertSame(422, $edit('keyword:82', ['content_type' => 'case_study', 'content_source' => 'https://lane-a.test/p'.$product.'.html'])['status'], 'a page without text has no facts');
+        $this->assertSame(422, $edit('keyword:81', ['content_type' => 'page'])['status']);
         $this->assertSame(422, $edit('article:'.$post, ['content_type' => 'product'])['status']);
         $this->assertSame(200, $edit('article:'.$post, ['title' => 'Giặt vải canvas'])['status']);
         $info = 'Vải canvas 12oz, 38x40cm, quai dài 60cm, in lụa một màu.';
         $this->assertSame(200, $edit('keyword:81', ['content_type' => 'product', 'product_info' => $info])['status']);
-        $this->assertSame(200, $edit('keyword:82', ['title' => 'Đơn balo', 'description' => 'Kể lại đơn hàng', 'content_type' => 'case_study', 'content_source' => 'http://www.lane-a.test/p'.$case.'.html/'])['status']);
-        $svc->saveIdeas($plan->fresh(), [['ref' => 'keyword:82', 'title' => 'Đơn balo (2)', 'description' => 'Kể lại đơn hàng', 'content_type' => 'article']], true, [], $a);
-        $this->assertSame(['product', 'case_study', 'article'], [$types()['keyword:81'], $types()['keyword:82'], $types()['keyword:83']], 'an Idea made again keeps the type');
+        $idea = static fn (string $ref, string $type): array => ['ref' => $ref, 'title' => 'Mẫu '.$ref, 'description' => 'Balo canvas in hoa cúc, quai da', 'content_type' => $type];
+        $svc->saveIdeas($plan->fresh(), [$idea('keyword:82', 'product'), $idea('keyword:83', 'nonsense'), $idea('keyword:81', 'article'), $idea('article:'.$post, 'product')], true, [], $a);
+        $this->assertSame(['product', 'product', 'article', 'article'], [$types()['keyword:81'], $types()['keyword:82'], $types()['keyword:83'], $types()['article:'.$post]], 'the Agent proposes; the Owner and the page stand');
+        $this->assertSame(200, $edit('keyword:82', ['content_type' => 'case_study'])['status'], 'an older Desktop');
         $this->assertSame($types(), array_column(app(PlanningContentService::class)->detail(1, $plan->plan_ref, [$a])['items'], 'content_type', 'ref'), 'both plan screens say the same');
 
         // Both hand-over paths.
@@ -148,28 +152,17 @@ final class PlanContentTypeDatabaseLaneTest extends TestCase
                 : $assign->invoke(app(PlanningExecutionService::class), $plan->fresh(), $monthly, ['item_id' => $item->id], now()->format('Y-m'), 1, 'h');
             $tasks[$ref] = SeoProjectTask::query()->findOrFail($item->fresh()->task_id);
         }
-        $this->assertSame(['post', 'product', 'product', 'post', 'post'], array_map(static fn (SeoProjectTask $t): string => SeoProjectTask::normalizePostType($t->post_type), array_values($tasks)));
+        $this->assertSame(['post', 'product', 'product', 'product', 'post'], array_map(static fn (SeoProjectTask $t): string => SeoProjectTask::normalizePostType($t->post_type), array_values($tasks)));
         $this->assertSame([now()->startOfMonth()->format('Y-m-d')], array_values(array_unique(array_map(static fn (SeoProjectTask $t): string => (string) \Illuminate\Support\Carbon::parse($t->target_date)->format('Y-m-d'), $tasks))));
         $this->assertNotContains(null, array_map(static fn (SeoProjectTask $t): mixed => $t->getAttributes()['post_type'], $tasks));
         $this->assertSame($info, $tasks['keyword:81']->description);
-        $this->assertStringContainsString('không tự thêm khách hàng', $tasks['keyword:82']->secondary_description);
-        $this->assertStringContainsString('Kể lại đơn hàng', $tasks['keyword:82']->secondary_description);
+        $this->assertSame('Balo canvas in hoa cúc, quai da', $tasks['keyword:82']->description, 'without product data the design idea describes it');
+        $this->assertStringContainsString('ảnh concept AI', $tasks['keyword:82']->secondary_description);
+        $this->assertStringContainsString('không nêu khách hàng', $tasks['keyword:82']->secondary_description);
+        $this->assertStringNotContainsString('Sản phẩm (Case Study)', (string) $tasks['article:'.$product]->secondary_description);
         $ct = app(PlanItemContentType::class);
-        $this->assertSame(['article', 'product', 'product', 'case_study', 'article'], array_map(static fn (SeoProjectTask $t): string => $ct->forTask($t)['content_type'], array_values($tasks)));
-        $this->assertSame($case, $ct->forTask($tasks['keyword:82'])['source_id']);
-        $this->assertContains('content_type:case_study', SeoContentProjectItemOrigin::query()->where('project_task_id', $tasks['keyword:82']->id)->firstOrFail()->reason_codes);
-
-        // The Case Study is written from its page, or not at all.
-        $source = app(RewriteSourceContext::class)->caseSource(SeoArticle::query()->find($case));
-        $this->assertStringContainsString('500 balo vải canvas', $source['content']);
-        foreach ([null, SeoArticle::query()->find($product)] as $none) {
-            try {
-                app(RewriteSourceContext::class)->caseSource($none);
-                $this->fail('a Case Study without facts must stop');
-            } catch (\RuntimeException $e) {
-                $this->assertStringContainsString('CASE_STUDY_SOURCE_MISSING', $e->getMessage());
-            }
-        }
+        $this->assertSame(['article', 'product', 'product', 'product', 'article'], array_map(static fn (SeoProjectTask $t): string => $ct->forTask($t)['content_type'], array_values($tasks)));
+        $this->assertContains('content_type:product', SeoContentProjectItemOrigin::query()->where('project_task_id', $tasks['keyword:82']->id)->firstOrFail()->reason_codes);
 
         $this->assertNull($svc->linkNeeds([$plan->fresh()], $a)['body']['need'], 'no link map: not known, never zero');
         $this->linkTo($product, $post);

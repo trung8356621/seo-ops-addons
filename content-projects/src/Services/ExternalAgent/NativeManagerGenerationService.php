@@ -179,10 +179,7 @@ final class NativeManagerGenerationService
         // Before document_version is read: a body that was only on WordPress is stored now.
         $writable = $el['state'] === ExternalAgentItemEligibility::ELIGIBLE;
         $source = $writable ? app(RewriteSourceContext::class)->build($task, $article) : null;
-        // A new Case Study is written from its product or project page, or not at all.
         $type = app(PlanItemContentType::class)->forTask($task);
-        $case = $writable && $source === null && $type['content_type'] === PlanItemContentType::CASE_STUDY
-            ? app(RewriteSourceContext::class)->caseSource($type['source_id'] ? SeoArticle::query()->where('site_id', $siteId)->find($type['source_id']) : null) : null;
         try {
             $svc = app(ExternalAgentSpecializedFeatureService::class);
             $specialized = $svc->publicView($svc->resolve($task, $article instanceof SeoArticle ? $article : null));
@@ -199,7 +196,7 @@ final class NativeManagerGenerationService
             'article_id' => $article instanceof SeoArticle ? (int) $article->id : null,
             'document_version' => $article instanceof SeoArticle ? (int) ($article->document_version ?? 0) : null,
             'eligibility' => $el, 'specialized_features' => $specialized, 'website' => $this->website($siteId),
-            'rewrite_source' => $source, 'content_type' => $type['content_type'], 'post_type' => $type['post_type'], 'case_source' => $case,
+            'rewrite_source' => $source, 'content_type' => $type['content_type'], 'post_type' => $type['post_type'],
         ];
     }
 

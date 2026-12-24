@@ -83,6 +83,12 @@ final class PlanningCandidatePoolService
     /** Folded shape of a Vietnamese syllable; anything else is a foreign word: a technical term or somebody's name. */
     private const SYLLABLE = '/^(ngh|ng|nh|gh|gi|kh|ph|qu|th|tr|ch|[bcdghklmnpqrstvx])?[aeiouy]{1,3}(ch|ng|nh|[cmnpt])?$/';
 
+    /** Folded product nouns: a phrase needs one, and something specific about it, to become a product page. */
+    private const PRODUCT = '/ (balo|tui|cap|vali|vi|bop|bao|khau trang|hop but) /';
+
+    /** Folded words of a question, advice or a workshop: the reader wants an article (or the service), not a design. */
+    private const NOT_PRODUCT = '/ (la gi|nao|nen|top|review|so sanh|tai sao|vi sao|bao nhieu|the nao|nhu the nao|cach|huong dan|goi y|bao quan|sua|giat|ky thuat|quy trinh|meo|kinh nghiem|checklist|kiem tra|tieu chuan|bang gia|bao gia|bi quyet|xu huong|phan biet|cau tao|y nghia|dia chi|xuong|cong ty|co so|gia cong|san xuat|nha may|dich vu|thi truong|nguyen lieu|phu lieu|chat lieu|loai vai|vai) /';
+
     /** Foreign words that are products, materials, techniques or formats, not customers. */
     private const FOREIGN_TERMS = [
         'balo', 'vali', 'laptop', 'logo', 'canvas', 'cotton', 'messenger', 'polypropylen', 'nilon', 'nilong', 'cataloge', 'catalog', 'vat', 'video', 'website', 'seo', 'polyester', 'oxford', 'nylon', 'cordura', 'polypropylene', 'polyamide', 'polymer', 'poly', 'spandex', 'tote', 'local', 'brand',
@@ -91,6 +97,7 @@ final class PlanningCandidatePoolService
         'kaki', 'jean', 'jeans', 'denim', 'teambuilding', 'team', 'building', 'event', 'agency', 'spunbond', 'flexo', 'offset', 'decal', 'organic', 'catalogue', 'style',
         'unisex', 'basic', 'sport', 'gym', 'yoga', 'picnic', 'trekking', 'smartphone', 'tablet', 'camera', 'gaming', 'shop', 'checklist', 'oem', 'odm', 'tpu', 'pvc', 'eva',
         'kate', 'tyvek', 'ripstop', 'taslan', 'micro', 'mesh', 'airmesh', 'melange', 'carabiner', 'zipper', 'inox', 'combo', 'quiet', 'luxury', 'poster', 'trend',
+        'streetwear', 'minimalist', 'maximalism', 'recycled', 'smart', 'roll',
         'tphcm', 'hcm', 'usb', 'esg', 'fob', 'cmt', 'moq', 'aql', 'iso', 'gsm', 'b2b', 'o2o', 'edc', 'dtf', 'dtg', 'led', 'body', 'crossbody', 'clutch', 'monotone', 'trolley',
     ];
 
@@ -184,7 +191,7 @@ final class PlanningCandidatePoolService
                     continue;
                 }
                 $signals = $this->newSignals($phrase, $r, $kf[$id] ?? [], $cls[$id] ?? [], $gsc, $strategy, $topics[$id] ?? null);
-                $out[] = $r + ['score' => $signals['score'], 'signals' => $signals, 'topic' => $topics[$id] ?? null];
+                $out[] = $r + ['score' => $signals['score'], 'signals' => $signals, 'topic' => $topics[$id] ?? null, 'content_type' => self::productPhrase($phrase, $signals['seo_intent']) ? 'product' : 'article'];
             }
         } else {
             foreach ($raw as $r) {
@@ -200,7 +207,7 @@ final class PlanningCandidatePoolService
                     continue;
                 }
                 $signals = $this->rewriteSignals($r, $kf[$id] ?? [], $strategy);
-                $out[] = $r + ['score' => $signals['score'], 'signals' => $signals];
+                $out[] = $r + ['score' => $signals['score'], 'signals' => $signals, 'content_type' => ($r['wp_post_type'] ?? null) === 'product' ? 'product' : 'article'];
             }
         }
 
@@ -327,8 +334,65 @@ final class PlanningCandidatePoolService
         return null;
     }
 
+    /** A specific product somebody could order: it can become a new product page (a design we offer to make). */
+    public static function productPhrase(string $phrase, ?string $intent = null): bool
+    {
+        $text = ' '.str_replace('ba lo', 'balo', self::fold($phrase)).' ';
+
+        return $intent !== 'informational' && preg_match(self::PRODUCT, $text) === 1 && preg_match(self::NOT_PRODUCT, $text) !== 1
+            && count(array_diff(explode(' ', trim($text)), self::GENERIC_WORDS)) >= 2;
+    }
+
     /**
-     * A page about one customer's product is a Case Study, not a topic to write about (same rule as rewrites). The
+     * Ranked rows → the order they are taken in for `$count` items of which `$products` are product pages. A type that
+     * runs short is filled with the other one, so the number of items never depends on the mix.
+     *
+     * @param  list<array<string, mixed>>  $rows
+     * @return list<array<string, mixed>>
+     */
+    public static function byContentMix(array $rows, int $products, int $count): array
+    {
+        $want = ['product' => max(0, min($products, $count)), 'article' => max(0, $count - $products)];
+        $first = [];
+        $rest = ['article' => [], 'product' => []];
+        foreach ($rows as $row) {
+            $type = ($row['content_type'] ?? null) === 'product' ? 'product' : 'article';
+            if ($want[$type] > 0 && ($row['last'] ?? false) !== true) {
+                $want[$type]--;
+                $first[] = $row;
+            } else {
+                // A keyword that could be a product is written as an article once the products are there.
+                $rest[$type][] = ($row['object_type'] ?? 'keyword') === 'keyword' ? ['content_type' => 'article'] + $row : $row;
+            }
+        }
+
+        return array_merge($first, $rest['article'], $rest['product']);
+    }
+
+    /**
+     * Candidates per content type, with the demand behind them: what the Agent proposes the mix from.
+     *
+     * @param  list<array<string, mixed>>  $rows
+     * @return array<string, array{candidates: int, in_strategy: int, impressions: int}>
+     */
+    public static function typeEvidence(array $rows): array
+    {
+        $out = array_fill_keys(['article', 'product'], ['candidates' => 0, 'in_strategy' => 0, 'impressions' => 0]);
+        foreach ($rows as $row) {
+            if (($row['last'] ?? false) === true) {
+                continue;
+            }
+            $type = ($row['content_type'] ?? null) === 'product' ? 'product' : 'article';
+            $out[$type]['candidates']++;
+            $out[$type]['in_strategy'] += ($row['signals']['strategy_match'] ?? null) !== null ? 1 : 0;
+            $out[$type]['impressions'] += (int) ($row['signals']['gsc_impressions'] ?? 0);
+        }
+
+        return $out;
+    }
+
+    /**
+     * A phrase that names a real customer is not a topic for a new page: we would have to invent their order. The
      * detector is over-inclusive by design, so its low-confidence hits (retail brands, generic names) do not count.
      *
      * @param  array<string, mixed>  $kf
@@ -456,12 +520,20 @@ final class PlanningCandidatePoolService
             return true;
         }
         foreach (explode(' ', self::fold($phrase)) as $word) {
-            if (strlen($word) >= 3 && preg_match('/\d/', $word) !== 1 && preg_match(self::SYLLABLE, $word) !== 1 && ! in_array($word, self::FOREIGN_TERMS, true)) {
+            if (self::isForeignName($word)) {
                 return true;
             }
         }
 
         return false;
+    }
+
+    /** Neither a Vietnamese syllable nor a known foreign term: most often somebody's name. */
+    public static function isForeignName(string $word): bool
+    {
+        $word = self::fold($word);
+
+        return strlen($word) >= 3 && preg_match('/\d/', $word) !== 1 && preg_match(self::SYLLABLE, $word) !== 1 && ! in_array($word, self::FOREIGN_TERMS, true);
     }
 
     /**
@@ -521,18 +593,27 @@ final class PlanningCandidatePoolService
     private function rewriteExclusion(array $r, array $kf, FoundationCaseStudyDetector $detector): ?array
     {
         foreach ((array) ($kf['system_tags'] ?? []) as $tag) {
-            if (is_string($tag) && in_array(strtoupper($tag), ['CASE_STUDY', 'OUTDATED'], true)) {
-                return ['code' => strtolower($tag), 'evidence' => 'Keyword Foundation system tag: '.$tag];
+            if (is_string($tag) && strtoupper($tag) === 'OUTDATED') {
+                return ['code' => 'outdated', 'evidence' => 'Keyword Foundation system tag: '.$tag];
             }
         }
-        $hit = $detector->detect((string) ($r['focus_keyword'] ?? ''), [
+        if (($r['wp_post_type'] ?? null) === 'product') {
+            return null; // product pages are rewritten too, from what the page already says
+        }
+        // "Top 5 mẫu balo …", "… loại nào tốt hơn": a guide that names a brand, not a customer's page.
+        $guide = self::isGuideTitle((string) ($r['title'] ?? ''));
+        $name = $guide ? null : self::customerIn(($r['title'] ?? '').' '.($r['focus_keyword'] ?? ''));
+        $hit = $name !== null ? null : $detector->detect((string) ($r['focus_keyword'] ?? ''), [
             'wp_post_type' => $r['wp_post_type'] ?? null,
             'title' => (string) ($r['title'] ?? ''),
             'seo_focus_keyword' => (string) ($r['focus_keyword'] ?? ''),
         ]);
-        if ($hit !== null) {
-            // A product page is not an article to rewrite; it is a Case Study only when it names a customer or project.
-            return ['code' => ($hit['candidate_type'] ?? '') === 'product_only' && self::customerIn(($r['title'] ?? '').' '.($r['focus_keyword'] ?? '')) === null ? 'product_page' : 'case_study', 'evidence' => (string) ($hit['reason'] ?? 'case study')];
+        if ($guide && $hit !== null && in_array($hit['kind'] ?? $hit['evidence']['entity_kind'] ?? null, ['named_customer_or_sample', 'export_project'], true)) {
+            $hit = null;
+        }
+        // An article that presents one real customer: its facts are theirs, not ours to rewrite.
+        if ($name !== null || ($hit !== null && in_array($hit['confidence'] ?? null, ['high', 'medium'], true))) {
+            return ['code' => 'case_study', 'evidence' => $name !== null ? 'Bài giới thiệu khách hàng: "'.$name.'"' : (string) ($hit['reason'] ?? 'case study')];
         }
 
         return null;
@@ -679,6 +760,59 @@ final class PlanningCandidatePoolService
         }
 
         return $out;
+    }
+
+    /**
+     * Google demand of a website read against its keyword inventory: what each Topic already receives, and the
+     * searches no inventory keyword covers. Evidence for widening the Skill Map; nothing is stored.
+     *
+     * @return array{days: int, topics: list<array<string, mixed>>, uncovered: list<array<string, mixed>>}
+     */
+    public function searchDemand(int $siteId, ?string $domain = null, int $limit = 60): array
+    {
+        $gsc = $this->gscQueries($siteId);
+        $topics = [];
+        $known = [];
+        if ($gsc !== []) {
+            $db = DB::connection('omi_seo_ai');
+            $rows = $db->table('seo_topic_keywords as tk')->join('keywords as k', 'k.id', '=', 'tk.keyword_id')
+                ->where('tk.site_id', $siteId)->get(['k.phrase as phrase', 'tk.topic_id as topic_id'])
+                ->concat($db->table('seo_site_keywords as sk')->join('keywords as k', 'k.id', '=', 'sk.keyword_id')
+                    ->where('sk.site_id', $siteId)->selectRaw('k.phrase as phrase, NULL as topic_id')->get());
+            $names = $db->table('seo_topics')->where('site_id', $siteId)->pluck('name', 'id')->all();
+            foreach ($rows as $row) {
+                $key = self::fold((string) $row->phrase);
+                $hit = $gsc[$key] ?? null;
+                if ($hit === null || isset($known[$key])) {
+                    continue;
+                }
+                $known[$key] = true;
+                $tid = (int) ($row->topic_id ?? 0);
+                if (! isset($names[$tid])) {
+                    continue;
+                }
+                $t = $topics[$tid] ?? ['id' => $tid, 'name' => (string) $names[$tid], 'impressions' => 0, 'clicks' => 0, 'queries' => 0];
+                $t['impressions'] += $hit['impressions'];
+                $t['clicks'] += $hit['clicks'];
+                $t['queries']++;
+                $topics[$tid] = $t;
+            }
+        }
+        usort($topics, static fn (array $a, array $b): int => ($b['impressions'] <=> $a['impressions']) ?: ($a['id'] <=> $b['id']));
+        $brand = $this->brandTokens($domain);
+        $uncovered = [];
+        foreach ($gsc as $key => $hit) {
+            $key = (string) $key;
+            if (isset($known[$key]) || $key === '' || $this->isBrandQuery($key, $brand)) {
+                continue;
+            }
+            $uncovered[] = ['query' => $key] + $hit;
+            if (count($uncovered) >= $limit) {
+                break;
+            }
+        }
+
+        return ['days' => self::GSC_DAYS, 'topics' => $topics, 'uncovered' => $uncovered];
     }
 
     /** @return array<string, mixed>|null */
@@ -891,6 +1025,15 @@ final class PlanningCandidatePoolService
         $label = (string) explode('.', (string) $label)[0];
 
         return $label === '' ? [] : [$label];
+    }
+
+    /** A list, comparison or how-to title, unless it presents somebody as a customer. */
+    public static function isGuideTitle(string $title): bool
+    {
+        $t = self::fold($title);
+
+        return preg_match('/^(top )?\d+ |\b(top \d+|\d+ mau|cach|huong dan|loai nao|nen chon|nen may|diem danh|lich su|tot hon|dep hon|kinh nghiem|bi quyet|so sanh|danh gia|review)\b/', $t) === 1
+            && preg_match('/\b(khach hang|doi tac|dong hanh|hop tac)\b/', $t) !== 1;
     }
 
     /** A query that only names the site's own brand. */

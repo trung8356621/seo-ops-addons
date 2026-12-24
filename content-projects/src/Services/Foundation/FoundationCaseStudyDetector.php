@@ -4,6 +4,8 @@ declare(strict_types=1);
 
 namespace Omnichannel\Addons\ContentProjects\Services\Foundation;
 
+use Omnichannel\Addons\ContentProjects\Services\Planning\PlanningCandidatePoolService;
+
 /**
  * Expanded Case Study candidate discovery (UNION: Signal A OR Signal B).
  *
@@ -24,7 +26,7 @@ final class FoundationCaseStudyDetector
         'túi xách', 'túi vải', 'túi đựng', 'túi đeo', 'túi trống', 'dây rút', 'đeo chéo', 'ba lô', 'balo',
         'cặp sách', 'học sinh', 'sinh viên', 'mầm non', 'mẫu giáo', 'tiểu học', 'công sở', 'trẻ em',
         'cho bé', 'bé gái', 'du lịch', 'quảng cáo', 'quà tặng', 'qùa tặng', 'sự kiện', 'hội nghị',
-        'đại biểu', 'đại hội', 'anh ngữ', 'tiếng anh', 'an ngữ', 'thể thao', 'tập gym', 'đi học',
+        'đại biểu', 'đại hội', 'anh ngữ', 'anh văn', 'ngoại ngữ', 'in logo', 'tiếng anh', 'an ngữ', 'thể thao', 'tập gym', 'đi học',
         'đi chơi', 'đi phượt', 'leo núi', 'chống sốc', 'chống nước', 'chống thấm', 'chống trộm',
         'thời trang', 'siêu nhẹ', 'siêu bền', 'trong suốt', 'dễ thương', 'cá tính', 'đa năng',
         'giá rẻ', 'giá sỉ', 'giá tốt', 'chất lượng', 'cao cấp', 'bền đẹp', 'bền bỉ', 'tiện lợi',
@@ -228,7 +230,7 @@ final class FoundationCaseStudyDetector
             }
             if (preg_match('/(?i:'.$productPrefix.')\s+([A-ZĐ0-9][\p{L}\d&\.\-\'\s]{1,50})/u', $text, $m) === 1) {
                 $tail = $this->cleanEntity($m[1]);
-                if ($tail !== null && ! $this->isNoise($tail) && ! $this->isRetailBrand($tail)) {
+                if ($tail !== null && ! $this->isNoise($tail) && ! $this->isRetailBrand($tail) && ! $this->isHeadline($text, $tail)) {
                     if (preg_match('/\b[A-ZĐ][A-ZĐ0-9]{1,}\b/u', $tail) === 1 || preg_match('/\b[\p{Lu}Đ][\p{L}\d\'\-]+(?:\s+[\p{Lu}Đ][\p{L}\d\'\-]+)+\b/u', $tail) === 1) {
                         return [
                             'entity' => $tail,
@@ -300,6 +302,27 @@ final class FoundationCaseStudyDetector
         });
 
         return $nonNoise === [];
+    }
+
+    /**
+     * "Balo Cho Bé Đi Nhà Trẻ Đẹp" is a heading with every word capitalised: its capitals name nobody. A heading only
+     * counts when a word of its tail is neither Vietnamese nor a known term ("Balo Quảng Cáo Crow Beer").
+     */
+    private function isHeadline(string $text, string $tail): bool
+    {
+        $words = static fn (string $s): array => preg_split('/\s+/u', trim($s)) ?: [];
+        $all = $words($text);
+        $capital = array_filter($all, static fn (string $w): bool => preg_match('/^[\p{Lu}\d]/u', $w) === 1);
+        if (count($all) < 3 || count($all) - count($capital) > 1) {
+            return false;
+        }
+        foreach ($words($tail) as $word) {
+            if (PlanningCandidatePoolService::isForeignName($word) && ! $this->isNoise($word)) {
+                return false;
+            }
+        }
+
+        return true;
     }
 
     private function isRetailBrand(string $s): bool

@@ -393,7 +393,7 @@ final class ContentPlanningWorkflowProvider implements ExternalAgentManagerWorkf
                 'link-preview' => $this->ok(app(\Omnichannel\Addons\ContentProjects\Services\Foundation\QuickFixLinkService::class)->preview($siteId, (int) ($input['link_id'] ?? 0), isset($input['run_ref']) && $input['run_ref'] !== '' ? (string) $input['run_ref'] : null)),
                 'link-apply' => app(\Omnichannel\Addons\ContentProjects\Services\Foundation\QuickFixLinkService::class)->apply($siteId, $input, $uid),
                 'link-sync' => app(\Omnichannel\Addons\ContentProjects\Services\Foundation\QuickFixLinkService::class)->sync($siteId, $input, $uid),
-                'metrics' => $this->ok((static function () use ($siteId, $actor): array {
+                'metrics' => $this->ok((static function () use ($siteId, $actor, $input): array {
                     $industry = app(\Omnichannel\Addons\ContentProjects\Services\Foundation\IndustryContextNativeService::class)->siteStatus($siteId);
                     $key = (string) ($industry['industry_context_key'] ?? '');
                     $ownerId = (int) ($actor->accountOwnerId ?? 0);
@@ -407,6 +407,12 @@ final class ContentPlanningWorkflowProvider implements ExternalAgentManagerWorkf
                     }
                     $metrics = app(\Omnichannel\Addons\ContentProjects\Services\Foundation\IndustryAlignmentMetricsService::class)
                         ->forSite($siteId, $key, $ownerId);
+
+                    // Asked for only when the Agent proposes how to widen the Skill Map.
+                    if (filter_var($input['demand'] ?? false, FILTER_VALIDATE_BOOLEAN)) {
+                        $metrics['search_demand'] = app(\Omnichannel\Addons\ContentProjects\Services\Planning\PlanningCandidatePoolService::class)
+                            ->searchDemand($siteId, (string) \Illuminate\Support\Facades\DB::connection(config('database.default'))->table('sites')->where('id', $siteId)->value('domain'));
+                    }
 
                     return ['available' => true] + $metrics;
                 })()),

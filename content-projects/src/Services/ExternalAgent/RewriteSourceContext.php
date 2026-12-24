@@ -63,26 +63,6 @@ final class RewriteSourceContext
         ];
     }
 
-    /**
-     * The page a new Case Study is written from: its text is the only source of facts.
-     *
-     * @return array{article_id: int, title: string, url: ?string, content: string}
-     */
-    public function caseSource(?SeoArticle $article): array
-    {
-        $text = '';
-        if ($article instanceof SeoArticle) {
-            $article->loadMissing(['wordpressLink', 'articleMetas']);
-            $text = self::readable($this->html($article), $this->url($article));
-        }
-        if (mb_strlen(preg_replace('/!\[[^\]]*\]\([^)]*\)|\s+/u', '', $text) ?? '') < 120) {
-            throw new RuntimeException('CASE_STUDY_SOURCE_MISSING: trang gốc của Case Study không còn hoặc không có nội dung, nên chưa viết. Chọn trang khác hoặc đổi loại nội dung.', 409);
-        }
-
-        return ['article_id' => (int) $article->id, 'title' => trim((string) $article->title), 'url' => $this->url($article) ?: null,
-            'content' => mb_strlen($text) > self::MAX_CONTENT_CHARS ? self::cut($text) : $text];
-    }
-
     private function url(SeoArticle $article): string
     {
         return trim((string) ($article->wordpressLink?->observed_permalink ?: $article->articleMetas->firstWhere('meta_key', 'wp_permalink')?->meta_value));
