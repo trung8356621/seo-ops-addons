@@ -5,9 +5,12 @@ declare(strict_types=1);
 namespace Omnichannel\Addons\ContentProjects\Services\Foundation;
 
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Log;
 use Illuminate\Support\Facades\Schema;
 use InvalidArgumentException;
 use Omnichannel\Addons\ContentProjects\Services\ContentPlanning\ContentQuarantineService;
+use Omnichannel\Addons\SearchIntelligence\Services\Topic\TopicalMapReadModel;
+use Throwable;
 
 /**
  * KF V5.2 Manager Review read model (Architect review 2026-12-13).
@@ -737,6 +740,8 @@ final class FoundationReviewModel
     public function structure(int $siteId, ?string $runRef, string $mode = 'preview', ?string $industryKey = null, ?int $ownerId = null, ?array $strategyNodeIds = null): array
     {
         $mode = $mode === 'official' ? 'official' : 'preview';
+        // The metrics pass their own scope and never read the map; only the screen read of one website carries it.
+        $withMap = $mode === 'official' && $industryKey === null;
         if ($industryKey === null || $ownerId === null) {
             $scope = app(RangeTagService::class)->scopeForSite($siteId);
             $industryKey = $scope['industry_context_key'];
@@ -745,6 +750,9 @@ final class FoundationReviewModel
         $catalog = app(IndustrySkillCatalogService::class)->active($industryKey, $ownerId);
         $base = ['mode' => $mode, 'run_ref' => $runRef, 'catalog_revision' => $catalog['catalog_revision'] ?? null,
             'label' => $mode === 'preview' ? 'Survey Preview — chưa Apply' : 'Chính thức — đã Apply'];
+        if ($withMap) {
+            $base['topical_map'] = $this->topicalMap($siteId);
+        }
         if ($catalog === null) {
             return $base + ['available' => false, 'reason' => 'catalog_missing'];
         }
@@ -1075,6 +1083,23 @@ final class FoundationReviewModel
                 'node_tag_mismatch' => $mismatch,
             ],
         ];
+    }
+
+    /**
+     * The website's Topical Map as the web draws it: Topic share, DNA phrases and the user's Topic Tags. Null when it
+     * cannot be read: the Skill Map must never fail because of it.
+     *
+     * @return array<string, mixed>|null
+     */
+    private function topicalMap(int $siteId): ?array
+    {
+        try {
+            return app(TopicalMapReadModel::class)->topicShares($siteId);
+        } catch (Throwable $e) {
+            Log::warning('foundation.review_structure.topical_map_failed', ['site_id' => $siteId, 'error' => $e::class]);
+
+            return null;
+        }
     }
 
     /**

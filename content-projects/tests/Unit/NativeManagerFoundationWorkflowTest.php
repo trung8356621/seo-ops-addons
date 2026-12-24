@@ -69,6 +69,41 @@ final class NativeManagerFoundationWorkflowTest extends TestCase
         self::assertArrayNotHasKey('quality_tags', $proposal);
     }
 
+    public function test_official_structure_carries_the_topical_map_with_share_and_user_tags(): void
+    {
+        $s = \Illuminate\Support\Facades\Schema::connection('omi_seo_ai');
+        if (! $s->hasTable('seo_topic_tags')) {
+            $s->create('seo_topic_tags', function (Blueprint $t): void { $t->id(); $t->unsignedBigInteger('site_id'); $t->string('name'); $t->string('slug')->nullable(); $t->timestamps(); });
+        }
+        if (! $s->hasTable('seo_site_keywords')) {
+            $s->create('seo_site_keywords', function (Blueprint $t): void { $t->id(); $t->unsignedBigInteger('site_id'); $t->unsignedBigInteger('keyword_id'); $t->timestamps(); });
+        }
+        if (! $s->hasTable('seo_topic_keyword_dna')) {
+            $s->create('seo_topic_keyword_dna', function (Blueprint $t): void { $t->id(); $t->unsignedBigInteger('site_id'); $t->unsignedBigInteger('topic_id'); $t->unsignedBigInteger('keyword_id'); $t->string('facet')->nullable(); $t->string('value')->nullable(); $t->timestamps(); });
+        }
+        if (! $s->hasTable('seo_topic_tag_assignments')) {
+            $s->create('seo_topic_tag_assignments', function (Blueprint $t): void { $t->id(); $t->unsignedBigInteger('topic_id'); $t->unsignedBigInteger('tag_id'); $t->timestamps(); });
+        }
+        $db = DB::connection('omi_seo_ai');
+        $topic = fn (int $site, string $name): int => (int) $db->table('seo_topics')->insertGetId(['site_id' => $site, 'name' => $name, 'source' => 'manual', 'status' => 'active', 'created_at' => now(), 'updated_at' => now()]);
+        $tagged = $topic(self::SITE, 'Balo quà tặng');
+        $plain = $topic(self::SITE, 'Balo laptop');
+        $topic(self::OTHER_SITE, 'Topic website khác');
+        $tag = (int) $db->table('seo_topic_tags')->insertGetId(['site_id' => self::SITE, 'name' => 'B2B', 'slug' => 'b2b', 'created_at' => now(), 'updated_at' => now()]);
+        $db->table('seo_topic_tag_assignments')->insert(['topic_id' => $tagged, 'tag_id' => $tag, 'created_at' => now(), 'updated_at' => now()]);
+
+        $key = $this->desktopKey($this->manager);
+        $this->confirmOrientations($key);
+        $map = $this->api($key)->getJson($this->url('foundation', 'review-structure', ['site_id' => self::SITE, 'mode' => 'official']))->assertOk()->json('topical_map');
+        self::assertIsArray($map);
+        $byId = array_column($map['topics'], null, 'id');
+        self::assertSame('B2B', $byId[$tagged]['tags'][0]['name']);
+        self::assertSame([], $byId[$plain]['tags']);
+        self::assertArrayHasKey('mcp', $byId[$tagged]);
+        self::assertSame([['id' => $tag, 'name' => 'B2B', 'topic_count' => 1]], $map['tag_facets']);
+        self::assertNotContains('Topic website khác', array_column($map['topics'], 'name'));
+    }
+
     public function test_manager_review_keyword_edit_is_single_row_scoped_preserves_identity_and_invalidates_old_audit(): void
     {
         $keywordId = $this->keyword('Tư Vấn Kích Thước');

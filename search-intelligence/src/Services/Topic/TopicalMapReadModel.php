@@ -101,6 +101,36 @@ final class TopicalMapReadModel
     }
 
     /**
+     * The overview without its per-Topic keyword counts (one query per Topic there): share, coverage, DNA and user
+     * Tags of every Topic, for a reader that already counts the keywords itself.
+     *
+     * @return array{topics: list<array<string, mixed>>, tag_facets: list<array{id: int, name: string, topic_count: int}>, topic_count: int, truncated: bool, source_updated_at: string|null}
+     */
+    public function topicShares(int $siteId): array
+    {
+        $landscape = $this->landscape->forSite($siteId, true);
+        $topics = array_slice($landscape->topics, 0, self::MAX_TOPIC_NODES);
+        $tagsByTopic = $this->topicTags->mapForTopics($siteId, array_map(static fn ($t): int => $t->id, $topics));
+
+        return [
+            'topics' => array_map(static fn ($t): array => [
+                'id' => $t->id,
+                'name' => $t->name,
+                'mcp' => $t->mcp,
+                'coverage' => $t->coverage,
+                'article_count' => $t->articleCount,
+                'dna_count' => $t->dnaCount,
+                'dna' => array_map(static fn (array $d): string => (string) ($d['phrase'] ?? ''), $t->dna),
+                'tags' => $tagsByTopic[$t->id] ?? [],
+            ], $topics),
+            'tag_facets' => $this->buildMcpEligibleTagFacets($tagsByTopic),
+            'topic_count' => count($landscape->topics),
+            'truncated' => count($landscape->topics) > count($topics),
+            'source_updated_at' => $landscape->sourceUpdatedAt,
+        ];
+    }
+
+    /**
      * Filter overview topics by selected tag facet ids (OR). Empty selection / "all" = no filter.
      *
      * @param  list<int>  $selectedTagIds  Positive tag ids; include 0 for Untagged facet.
