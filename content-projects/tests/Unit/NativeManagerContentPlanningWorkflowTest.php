@@ -681,7 +681,7 @@ final class NativeManagerContentPlanningWorkflowTest extends TestCase
         $base = 'https://'.preg_replace('#^https?://#', '', $domain);
         $this->article('Giặt balo', meta: ['wp_permalink' => $base.'/giat-balo/']);
         $body = '<h2>Tẩy mực</h2><p>Xưởng ở <a href="'.$base.'/giat-balo">cách giặt balo</a>, <a href="'.$base.'/bai-da-xoa/">bài đã xóa</a> và <a href="'.$base.'/tay-muc/#muc-1">mục 1</a>.</p>'
-            .'<img src="x.jpg"><ul><li>Cồn 70 độ</li></ul><table><tr><td>Vải</td><td>Dùng cồn</td></tr></table><script>bad()</script>';
+            .'<img src="x.jpg"><figure><img class="wp-image-7" src="'.$base.'/wp-content/con.jpg" alt="Cồn 70"></figure><ul><li>Cồn 70 độ</li></ul><table><tr><td>Vải</td><td>Dùng cồn</td></tr></table><script>bad()</script>';
         $old = $this->article('Mẹo tẩy vết mực', meta: ['wp_permalink' => $base.'/tay-muc/', 'seo_focus_keyword' => 'tẩy vết mực', 'meta_description' => 'Meta cũ'], body: $body);
         $task = fn (array $v): int => (int) $db->table('seo_project_tasks')->insertGetId($v + ['project_id' => $project->id, 'site_id' => self::SITE, 'keyword' => 'tẩy vết mực', 'source_key' => uniqid('r', true), 'created_at' => now(), 'updated_at' => now()]);
         $rewrite = $task(['type' => 'rewrite', 'status' => 'pending', 'article_id' => $old, 'rewrite_notes' => 'Thiếu H2, chưa có liên kết nội bộ']);
@@ -691,7 +691,7 @@ final class NativeManagerContentPlanningWorkflowTest extends TestCase
         $src = $read($rewrite)->assertOk()->json('rewrite_source');
         self::assertSame(['Mẹo tẩy vết mực', $base.'/tay-muc/', 'tẩy vết mực', 'Meta cũ', 'Thiếu H2, chưa có liên kết nội bộ', false],
             [$src['title'], $src['url'], $src['focus_keyword'], $src['meta_description'], $src['reason'], $src['content_truncated']]);
-        self::assertSame("## Tẩy mực\n\nXưởng ở [cách giặt balo]({$base}/giat-balo), [bài đã xóa]({$base}/bai-da-xoa/) và mục 1.\n\n- Cồn 70 độ\n\nVải | Dùng cồn", $src['content']);
+        self::assertSame("## Tẩy mực\n\nXưởng ở [cách giặt balo]({$base}/giat-balo), [bài đã xóa]({$base}/bai-da-xoa/) và mục 1.\n\n![Cồn 70]({$base}/wp-content/con.jpg)\n\n- Cồn 70 độ\n\nVải | Dùng cồn", $src['content']);
         self::assertSame([$base.'/bai-da-xoa/'], $src['unverified_links'], 'only the page SEO-OPS does not know');
 
         // A new article has no source; a long body is cut once and still names its later sections.

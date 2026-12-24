@@ -71,10 +71,17 @@ final class RewriteSourceContext
         ];
     }
 
-    /** HTML → light Markdown: headings, lists, table rows and links; images, embeds and markup are left out. */
+    /** HTML → light Markdown: headings, lists, table rows, links and images; embeds and markup are left out. */
     public static function readable(string $html, string $selfUrl = ''): string
     {
-        $t = preg_replace(['/<!--.*?-->/su', '/<(script|style|noscript|iframe|svg|form)\b[^>]*>.*?<\/\1>/isu', '/<img\b[^>]*>/iu', '/\[\/?(?:caption|gallery|embed|vc_|et_pb_|toc)[^\]]*\]/iu'], ' ', $html) ?? $html;
+        $t = preg_replace(['/<!--.*?-->/su', '/<(script|style|noscript|iframe|svg|form)\b[^>]*>.*?<\/\1>/isu', '/\[\/?(?:caption|gallery|embed|vc_|et_pb_|toc)[^\]]*\]/iu'], ' ', $html) ?? $html;
+        // An image the Agent puts back with the same address is restored with its original markup when the article is saved.
+        $t = preg_replace_callback('/<img\b[^>]*>/iu', static function (array $m): string {
+            $attr = static fn (string $name): string => preg_match('/\b'.$name.'\s*=\s*(["\'])(.*?)\1/isu', $m[0], $v) === 1 ? trim(html_entity_decode($v[2], ENT_QUOTES | ENT_HTML5)) : '';
+            $src = $attr('src');
+
+            return preg_match('/^https?:\/\/[^\s()]+$/i', $src) === 1 ? "\n\n![".str_replace(['[', ']'], '', $attr('alt')).']('.$src.")\n\n" : ' ';
+        }, $t) ?? $t;
         $self = self::linkKey($selfUrl);
         $t = preg_replace_callback('/<a\b[^>]*\bhref\s*=\s*(["\'])(.*?)\1[^>]*>(.*?)<\/a>/isu', static function (array $m) use ($self): string {
             $text = trim((string) preg_replace('/\s+/u', ' ', strip_tags($m[3])));
@@ -114,7 +121,7 @@ final class RewriteSourceContext
     private function unverifiedLinks(string $text, string $domain, int $siteId): array
     {
         $host = self::host('https://'.preg_replace('#^https?://#i', '', $domain));
-        preg_match_all('/\]\((https?:\/\/[^)\s]+|\/[^)\s]*)\)/u', $text, $m);
+        preg_match_all('/(?<!!)\[[^\]]*\]\((https?:\/\/[^)\s]+|\/[^)\s]*)\)/u', $text, $m);
         $own = [];
         foreach (array_unique($m[1]) as $href) {
             $abs = str_starts_with($href, '/') ? 'https://'.$host.$href : $href;
