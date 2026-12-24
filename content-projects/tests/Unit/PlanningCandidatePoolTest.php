@@ -65,10 +65,10 @@ final class PlanningCandidatePoolTest extends TestCase
         $this->assertSame(4, $res['eligible']);
         $this->assertSame(['junk_too_short' => 1, 'kf_junk' => 1, 'navigational' => 2, 'navigational_brand' => 1, 'off_direction' => 1], $res['excluded']);
         $order = array_map(static fn (array $i): int => $i['object_id'], $res['items']);
-        $this->assertSame([3, 4, 2, 1], $order, 'KF core first, then GSC, then strategy hint; no-signal last');
+        $this->assertSame([3, 2, 4, 1], $order, 'approved strategy first (KF core, then hint), then GSC demand outside it; no-signal last');
         $this->assertSame(1, $res['signals']['with_search_volume'], 'volume is a bonus, not a requirement');
-        $this->assertSame('dir_a', $res['items'][2]['signals']['strategy_match']['direction_id']);
-        $this->assertSame('Doanh nghiệp đặt quà tặng', $res['items'][2]['signals']['strategy_match']['audience']);
+        $this->assertSame('dir_a', $res['items'][1]['signals']['strategy_match']['direction_id']);
+        $this->assertSame('Doanh nghiệp đặt quà tặng', $res['items'][1]['signals']['strategy_match']['audience']);
         $this->assertNull($res['items'][3]['signals']['strategy_match'], 'paused direction never matches');
         foreach ($res['excluded_samples'] as $sample) {
             $this->assertNotSame('', $sample['evidence'], 'every exclusion carries its evidence');
@@ -109,6 +109,48 @@ final class PlanningCandidatePoolTest extends TestCase
 
         $this->assertSame(['case_study' => 1], $res['excluded']);
         $this->assertSame([2], array_column($res['items'], 'object_id'));
+    }
+
+    public function test_customer_product_pages_and_pages_that_exist_are_not_new_articles(): void
+    {
+        $res = $this->pool()->rank(6, 'new', [
+            $this->kw(1, 'May Túi Quảng Cáo Salonpas'),
+            $this->kw(2, 'May Balo Trẻ Em Lumitel'),
+            $this->kw(3, 'MAY TÚI NHỰA TRONG PVC'),
+            $this->kw(4, 'May Túi Canvas Thời Trang'),
+            $this->kw(5, 'may balo du lịch'),
+        ], ['pages' => ['product' => ['may tui nhua trong pvc' => true], 'own' => ['may tui canvas thoi trang' => true]]]);
+
+        $this->assertSame([5], array_column($res['items'], 'object_id'));
+        $this->assertSame(['case_study' => 2, 'existing_article' => 1, 'product_page' => 1], $res['excluded']);
+    }
+
+    public function test_one_search_is_one_article_and_general_or_named_phrases_come_last(): void
+    {
+        $key = PlanningCandidatePoolService::intentKey(...);
+        $this->assertSame($key('Xưởng may balo giá rẻ TPHCM'), $key('công ty sản xuất ba lô uy tín'), 'one search for a workshop');
+        $this->assertSame($key('túi vải canvas'), $key('các mẫu túi canvas cao cấp'));
+        $this->assertSame($key('Vải Polyester là gì'), $key('Vải Polyester là gì? Ứng dụng và đặc điểm'));
+        $this->assertNotSame($key('cách may balo'), $key('xưởng may balo'), 'a how-to is not a workshop search');
+        $this->assertNotSame($key('balo laptop'), $key('balo du lịch'));
+
+        $res = $this->pool()->rank(6, 'new', [
+            $this->kw(1, 'xưởng may balo laptop'), $this->kw(2, 'công ty may ba lô laptop giá rẻ'), $this->kw(3, 'Bảo quản'),
+            $this->kw(4, 'balo các loại'), $this->kw(5, 'May Balo Mầm Non Merak'), $this->kw(6, 'balo trường Trần Quang Khải'), $this->kw(7, 'vali kéo du lịch'),
+        ], []);
+        $last = array_column(array_filter($res['items'], static fn (array $i): bool => $i['last'] ?? false), 'object_id');
+        sort($last);
+        $this->assertSame([2, 3, 4, 5, 6], $last);
+        $this->assertCount(7, $res['items'], 'nothing is lost: the last ones fill a shortage');
+    }
+
+    public function test_the_approved_strategy_comes_before_other_core_keywords(): void
+    {
+        $core = ['relevance' => 'core'];
+        $res = $this->pool()->rank(6, 'new', [$this->kw(1, 'balo du lịch nữ'), $this->kw(2, 'balo quà tặng khách hàng')], [
+            'strategy' => $this->strategy(), 'kf' => [1 => $core],
+        ]);
+        $this->assertSame([2, 1], array_column($res['items'], 'object_id'), 'role of the website first');
     }
 
     public function test_generic_domain_is_not_treated_as_a_brand(): void

@@ -56,6 +56,9 @@ final class PlanningAutomationService
     /** @var array<string, array<string, mixed>> */
     private array $poolSummary = [];
 
+    /** @var array<string, int>|null intent key => website that writes it (per request) */
+    private ?array $intentOwners = null;
+
     public function __construct(
         private readonly PlanningSessionService $sessions,
         private readonly PlanningCapacityService $capacity,
@@ -959,7 +962,11 @@ final class PlanningAutomationService
         foreach ($siteCounts as $siteId => $count) {
             $need = max(0, (int) $count - (int) ($have[(int) $siteId] ?? 0));
             if ($need > 0) {
-                $rows = $this->topicFirst($this->candidatesFor((int) $siteId, $kind, $need * 3 + 10), $topics);
+                $rows = $this->candidatesFor((int) $siteId, $kind, $need * 3 + 10);
+                if ($kind === 'new') {
+                    $rows = $this->ownedFirst((int) $siteId, $rows, $siteIds);
+                }
+                $rows = $this->topicFirst($rows, $topics);
                 $offset = 0;
                 while ($need > 0 && $offset < count($rows)) {
                     $batch = array_slice($rows, $offset, $need);
@@ -1011,7 +1018,13 @@ final class PlanningAutomationService
         }
         $hit = [];
         $rest = [];
+        $last = [];
         foreach ($rows as $row) {
+            if (($row['last'] ?? false) === true) {
+                $last[] = $row; // a repeat or a phrase without a topic of its own: the Agent's topics do not lift it
+
+                continue;
+            }
             $text = ' '.PlanningCandidatePoolService::fold((string) ($row['phrase'] ?? '').' '.(string) ($row['title'] ?? '').' '.(string) ($row['topic'] ?? '')).' ';
             $match = false;
             foreach ($folded as $t) {
@@ -1027,7 +1040,50 @@ final class PlanningAutomationService
             }
         }
 
-        return array_merge($hit, $rest);
+        return array_merge($hit, $rest, $last);
+    }
+
+    /**
+     * One search, one website: a phrase another website of the session has a better claim to (its approved Master
+     * Strategy covers it, then the higher score) goes last here. An equal claim decides nothing: both websites keep the
+     * phrase and the work plan reports the duplicate for the Agent or the Owner.
+     *
+     * @param  list<array<string, mixed>>  $rows
+     * @param  list<int>  $siteIds
+     * @return list<array<string, mixed>>
+     */
+    private function ownedFirst(int $siteId, array $rows, array $siteIds): array
+    {
+        if ($this->intentOwners === null) {
+            $best = [];
+            foreach (array_values(array_unique(array_map('intval', $siteIds))) as $id) {
+                foreach ($this->candidatesFor($id, 'new', 1000) as $row) {
+                    if (($row['last'] ?? false) === true || ! isset($row['phrase'], $row['signals'])) {
+                        continue;
+                    }
+                    $claim = [($row['signals']['in_strategy'] ?? false) ? 1 : 0, (float) ($row['score'] ?? 0)];
+                    $key = PlanningCandidatePoolService::intentKey((string) $row['phrase']);
+                    if (! isset($best[$key]) || $claim > $best[$key][1]) {
+                        $best[$key] = [$id, $claim];
+                    } elseif ($claim == $best[$key][1] && $best[$key][0] !== $id) {
+                        $best[$key][0] = null;
+                    }
+                }
+            }
+            $this->intentOwners = array_filter(array_map(static fn (array $b): ?int => $b[0], $best));
+        }
+        $own = [];
+        $other = [];
+        foreach ($rows as $row) {
+            $key = isset($row['phrase']) ? PlanningCandidatePoolService::intentKey((string) $row['phrase']) : '';
+            if (($this->intentOwners[$key] ?? $siteId) === $siteId) {
+                $own[] = $row;
+            } else {
+                $other[] = $row + ['last' => true];
+            }
+        }
+
+        return array_merge($own, $other);
     }
 
     /**

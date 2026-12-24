@@ -1217,6 +1217,35 @@ final class PlanningV2ImplementationTest extends TestCase
         }
     }
 
+    public function test_a_search_two_websites_share_goes_to_the_one_whose_strategy_covers_it(): void
+    {
+        [$ownerId, , $auto] = $this->automationFixture();
+        $auto->setCandidateProvider(function (int $siteId, string $kind, ?string $lang, int $limit): array {
+            $rows = [];
+            for ($i = 1; $i <= min($limit, 40); $i++) {
+                $id = $siteId * 1000 + $i;
+                $first = $i === 1 && in_array($siteId, [$this->sites[0], $this->sites[1]], true);
+                $rows[] = [
+                    'object_type' => 'keyword', 'object_id' => $id,
+                    'phrase' => $first ? ($siteId === $this->sites[0] ? 'xưởng may túi canvas' : 'công ty may túi vải canvas giá rẻ') : 'từ khóa '.$id,
+                    'score' => 50 - $i, 'signals' => ['in_strategy' => $siteId === $this->sites[1]],
+                ];
+            }
+
+            return $rows;
+        });
+        $this->settingsMix($ownerId, 100);
+        $ref = $auto->start($ownerId, $this->sites, ['duration_months' => 1, 'new_percent' => 100], $ownerId)['session']['session_ref'];
+        $auto->advance($ownerId, $this->sites, $ref, $ownerId);
+        $auto->storeAgentResult($ownerId, $this->sites, $ref, $this->tracedProposal($auto, $ownerId, $ref, [40, 20, 10, 10, 10, 10]), $ownerId, 'test-provider');
+        $plan = $auto->workPlan($ownerId, $this->sites, $ref);
+
+        $canvas = array_values(array_filter($plan['items'], static fn (array $i): bool => str_contains((string) $i['keyword'], 'canvas')));
+        $this->assertCount(1, $canvas, 'one article for one search across the cluster');
+        $this->assertSame($this->sites[1], $canvas[0]['site_id']);
+        $this->assertSame(20, $plan['totals']['items'], 'the other website fills its share with its own keywords');
+    }
+
     public function test_work_plan_draft_approve_without_assignment_and_cross_site_duplicate_decision(): void
     {
         [$ownerId, $writers, $auto] = $this->automationFixture();
