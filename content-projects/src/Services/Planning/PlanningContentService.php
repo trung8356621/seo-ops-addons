@@ -10,6 +10,7 @@ use Illuminate\Support\Str;
 use Omnichannel\Addons\ContentProjects\Models\SeoContentPlan;
 use Omnichannel\Addons\ContentProjects\Models\SeoContentPlanItem;
 use Omnichannel\Addons\ContentProjects\Services\ContentPlanning\ContentPlanCandidateService;
+use Omnichannel\Addons\ContentProjects\Services\ContentPlanning\PlanItemContentType;
 
 /**
  * Multi-site content plans on existing seo_content_plans / items.
@@ -388,7 +389,8 @@ final class PlanningContentService
         $plan = $this->requirePlan($ownerId, $planRef, $allowedSiteIds);
         $item = $this->findItem($plan, $itemRef);
         $item->forceFill([
-            'proposal' => $proposal,
+            // The content type is chosen in the Idea editor, where its data is checked.
+            'proposal' => array_intersect_key($item->proposal ?? [], array_flip(PlanItemContentType::PROPOSAL_KEYS)) + array_diff_key($proposal, array_flip(PlanItemContentType::PROPOSAL_KEYS)),
             'state' => $item->state === SeoContentPlanItem::STATE_CANDIDATE ? SeoContentPlanItem::STATE_IDEA : $item->state,
         ])->save();
 
@@ -453,7 +455,7 @@ final class PlanningContentService
     }
 
     /**
-     * One plan with the topic cluster of every item, for the plan detail screen (same clusters as the staff plan).
+     * One plan with the topic cluster and content type of every item, for the plan detail screen (same clusters as the staff plan).
      *
      * @param  list<int>  $allowedSiteIds
      * @return array<string, mixed>
@@ -462,8 +464,9 @@ final class PlanningContentService
     {
         $out = $this->present($this->requirePlan($ownerId, $planRef, $allowedSiteIds));
         $labels = app(PlanningWorkBreakdownService::class)->clusterLabels($out['items']);
+        $types = app(PlanItemContentType::class)->forItems(SeoContentPlanItem::query()->where('plan_id', $out['id'])->get(['id', 'site_id', 'object_type', 'object_id', 'proposal']));
         foreach ($out['items'] as $i => $item) {
-            $out['items'][$i] += $labels[$item['id']] ?? ['cluster' => null, 'cluster_source' => 'none'];
+            $out['items'][$i] += ($labels[$item['id']] ?? ['cluster' => null, 'cluster_source' => 'none']) + ($types[$item['id']] ?? []);
         }
 
         return $out;

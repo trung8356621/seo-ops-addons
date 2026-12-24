@@ -262,7 +262,7 @@ final class ContentPlanService
                     $state = $recommendation === 'skip' ? SeoContentPlanItem::STATE_EXCLUDED : SeoContentPlanItem::STATE_IDEA;
                 }
                 $item->forceFill([
-                    'proposal' => $proposal + ['reason' => mb_substr(trim((string) ($idea['reason'] ?? '')), 0, 2000), 'recommendation' => $recommendation, 'evidence' => array_slice(array_values(array_filter((array) ($idea['evidence'] ?? []), 'is_string')), 0, 10)],
+                    'proposal' => $proposal + array_intersect_key($item->proposal ?? [], array_flip(PlanItemContentType::PROPOSAL_KEYS)) + ['reason' => mb_substr(trim((string) ($idea['reason'] ?? '')), 0, 2000), 'recommendation' => $recommendation, 'evidence' => array_slice(array_values(array_filter((array) ($idea['evidence'] ?? []), 'is_string')), 0, 10)],
                     'urgency' => max(1, min(5, (int) ($idea['urgency'] ?? 3))),
                     'state' => $state,
                     'regen_count' => $regen ? $item->regen_count + 1 : $item->regen_count,
@@ -309,6 +309,13 @@ final class ContentPlanService
                 $proposal[$f] = mb_substr(trim((string) $fields[$f]), 0, $f === 'title' || $f === 'primary_keyword' ? 300 : 4000);
             }
         }
+        if (array_intersect(PlanItemContentType::PROPOSAL_KEYS, array_keys($fields)) !== []) {
+            $chosen = app(PlanItemContentType::class)->choose($item, $fields, $proposal);
+            if (isset($chosen['error'])) {
+                return $this->error(422, 'content_type_refused', $chosen['error']);
+            }
+            $proposal = array_filter($chosen['set'] + $proposal, static fn ($v): bool => $v !== null);
+        }
         $proposal['manually_edited'] = true;
         $update = ['proposal' => $proposal];
         if (array_key_exists('instruction', $fields)) {
@@ -331,6 +338,21 @@ final class ContentPlanService
     public function linkTargets(SeoContentPlan $plan, int $siteId, array $refs, int $perItem): array
     {
         return ['status' => 200, 'body' => app(InternalLinkTargetService::class)->suggest($siteId, $this->items($plan, array_slice($refs, 0, 50), $siteId), $perItem)];
+    }
+
+    /**
+     * What internal links the given plans can solve on one website (read only): pages nobody links to, links waiting in
+     * the pool, and the pages closest to the planned articles.
+     *
+     * @param  list<SeoContentPlan>  $plans
+     * @return array{status: int, body: array<string, mixed>}
+     */
+    public function linkNeeds(array $plans, int $siteId): array
+    {
+        $items = SeoContentPlanItem::query()->whereIn('plan_id', array_map(static fn (SeoContentPlan $p): int => (int) $p->id, $plans))->where('site_id', $siteId)
+            ->whereNotIn('state', [SeoContentPlanItem::STATE_EXCLUDED, SeoContentPlanItem::STATE_QUARANTINED])->orderBy('id')->limit(200)->get()->all();
+
+        return ['status' => 200, 'body' => app(InternalLinkTargetService::class)->needs($siteId, $items)];
     }
 
     /**
@@ -543,7 +565,9 @@ final class ContentPlanService
             'cancelled_at' => $plan->cancelled_at?->toIso8601String(),
         ];
         if ($withItems) {
-            $out['items'] = $plan->items()->orderBy('id')->get()->map(fn (SeoContentPlanItem $i): array => $this->presentItem($i))->all();
+            $items = $plan->items()->orderBy('id')->get();
+            $types = app(PlanItemContentType::class)->forItems($items);
+            $out['items'] = $items->map(fn (SeoContentPlanItem $i): array => $this->presentItem($i) + $types[(int) $i->id])->all();
         }
 
         return $out;

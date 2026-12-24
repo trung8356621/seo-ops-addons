@@ -1178,7 +1178,7 @@ final class PlanningV2ImplementationTest extends TestCase
         $this->assertSame(20, $deployed['deployment']['assigned']);
         $tasks = DB::connection('omi_seo_ai')->table('seo_project_tasks')->count();
         $this->assertSame(20, $tasks);
-        $perWriter = DB::connection('omi_seo_ai')->table('seo_project_tasks')->selectRaw('user_id, COUNT(*) n')->groupBy('user_id')->pluck('n', 'user_id')->all();
+        $perWriter = DB::connection('omi_seo_ai')->table('seo_project_tasks as t')->join('seo_projects as p', 'p.id', '=', 't.project_id')->selectRaw('p.user_id, COUNT(*) n')->groupBy('p.user_id')->pluck('n', 'user_id')->all();
         foreach ($writers as $w) {
             $this->assertLessThanOrEqual(10, (int) ($perWriter[$w] ?? 0), 'never above a writer capacity');
         }
@@ -1331,7 +1331,7 @@ final class PlanningV2ImplementationTest extends TestCase
         $this->assertNull(SeoContentPlanItem::query()->where('object_type', 'keyword')->where('object_id', $this->sites[0] * 1000 + 1)->value('task_id'), 'held item is not assigned');
         $this->assertArrayNotHasKey($heldRef, $draftWriter);
         foreach (SeoContentPlanItem::query()->whereNotNull('task_id')->get() as $item) {
-            $writer = (int) DB::connection('omi_seo_ai')->table('seo_project_tasks')->where('id', $item->task_id)->value('user_id');
+            $writer = (int) SeoProject::query()->find(DB::connection('omi_seo_ai')->table('seo_project_tasks')->where('id', $item->task_id)->value('project_id'))?->user_id;
             $this->assertSame($draftWriter[$item->ref()], $writer, 'assignment follows the reviewed draft writer');
         }
     }
@@ -2286,9 +2286,9 @@ final class PlanningV2ImplementationTest extends TestCase
         $project = static fn (int $userId): SeoProject => SeoProject::query()->create(['name' => 'Cap '.uniqid('', true), 'user_id' => $userId, 'site_id' => null, 'month' => $month, 'status' => SeoProject::STATUS_MANUAL, 'kind' => SeoProject::KIND_MONTHLY, 'total_tasks' => 0]);
         $T = \Omnichannel\Addons\ContentProjects\Models\SeoProjectTask::class;
         $seq = 0;
-        $task = static function (SeoProject $p, array $attrs) use (&$seq, $T): void {
+        $task = static function (SeoProject $p, array $attrs) use (&$seq, $T, $month): void {
             $T::query()->create($attrs + ['project_id' => (int) $p->id, 'site_id' => null, 'type' => $T::TYPE_CREATE,
-                'source_content' => 'cap-'.(++$seq), 'keyword' => 'cap-kw-'.$seq, 'status' => $T::STATUS_PENDING]);
+                'source_content' => 'cap-'.(++$seq), 'keyword' => 'cap-kw-'.$seq, 'target_date' => $month, 'status' => $T::STATUS_PENDING]);
         };
         // One article edited three times counts once (reviewed); a second article waits for review.
         $p = $project($writers[0]);
@@ -2538,7 +2538,9 @@ final class PlanningV2ImplementationTest extends TestCase
             $t->unsignedBigInteger('project_id');
             $t->unsignedBigInteger('site_id')->nullable();
             $t->unsignedBigInteger('article_id')->nullable();
-            $t->unsignedBigInteger('user_id')->nullable();
+            $t->string('post_type', 32)->nullable();
+            $t->text('description')->nullable();
+            $t->date('target_date'); // required on the real table, which has no user_id
             $t->string('source_key', 191)->nullable()->unique();
             $t->string('type', 32)->nullable();
             $t->string('rewrite_mode', 32)->nullable();
@@ -2561,6 +2563,7 @@ final class PlanningV2ImplementationTest extends TestCase
             $t->unsignedBigInteger('project_task_id')->unique();
             $t->string('source_type', 64);
             $t->unsignedBigInteger('source_article_id')->nullable();
+            $t->json('reason_codes')->nullable();
             $t->string('source_fingerprint', 64)->nullable();
             $t->timestamp('created_at')->nullable();
         });

@@ -9,7 +9,9 @@ use Illuminate\Support\Facades\Schema;
 use Omnichannel\Addons\ContentProjects\Models\SeoContentPlan;
 use Omnichannel\Addons\ContentProjects\Models\SeoContentPlanItem;
 use Omnichannel\Addons\ContentProjects\Models\SeoInternalLinkRequirement;
+use Omnichannel\Addons\ContentProjects\Services\ContentPlanning\ContentPlanPublisher;
 use Omnichannel\Addons\ContentProjects\Services\ContentPlanning\InternalLinkTargetService;
+use Omnichannel\Addons\ContentProjects\Services\ContentPlanning\PlanItemContentType;
 use Omnichannel\Addons\ContentProjects\Models\SeoContentProjectItemOrigin;
 use Omnichannel\Addons\ContentProjects\Models\SeoProject;
 use Omnichannel\Addons\ContentProjects\Models\SeoProjectTask;
@@ -341,21 +343,24 @@ final class PlanningExecutionService
         $proposal = $item->proposal ?? [];
         $title = trim((string) ($proposal['title'] ?? $row['title'] ?? $item->ref()));
         $keyword = trim((string) ($proposal['primary_keyword'] ?? ''));
+        $content = app(PlanItemContentType::class)->handover($item);
         $attrs = [
             'project_id' => (int) $project->id,
             'site_id' => (int) $item->site_id,
-            'user_id' => (int) $project->user_id,
             'status' => SeoProjectTask::STATUS_PENDING,
             'type' => $item->kind === SeoContentPlanItem::KIND_REWRITE ? SeoProjectTask::TYPE_REWRITE : SeoProjectTask::TYPE_CREATE,
             'source_content' => $title !== '' ? $title : $item->ref(),
             'title' => $title,
             'keyword' => $keyword !== '' ? $keyword : $title,
             'source_key' => 'planning_v2:'.$item->id,
+            'target_date' => $month.'-01',
             'planning_month' => $month.'-01',
             'planning_reviewed_at' => now(),
             'planning_reviewed_by' => $actorId,
             'embed_links' => app(InternalLinkTargetService::class)->current((int) $item->site_id, $item->embed_links ?? $item->required_links, $item->object_type === 'article' ? (int) $item->object_id : 0) ?: null,
-            'secondary_description' => $item->instruction,
+            'post_type' => $content['post_type'],
+            'description' => $content['description'],
+            'secondary_description' => ContentPlanPublisher::brief($item, $content['note']) ?: null,
             'article_id' => $item->kind === SeoContentPlanItem::KIND_REWRITE ? (int) $item->object_id : null,
         ];
         if (! Schema::connection('omi_seo_ai')->hasColumn('seo_project_tasks', 'embed_links')) {
@@ -370,6 +375,7 @@ final class PlanningExecutionService
                     'project_id' => $project->id,
                     'source_type' => 'planning_v2',
                     'source_article_id' => $attrs['article_id'],
+                    'reason_codes' => $content['codes'],
                     'source_fingerprint' => hash('sha256', 'planning_v2:'.$item->id),
                     'created_at' => now(),
                 ],

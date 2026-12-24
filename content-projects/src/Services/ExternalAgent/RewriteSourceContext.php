@@ -40,16 +40,8 @@ final class RewriteSourceContext
             return null;
         }
         $article->loadMissing(['site', 'wordpressLink', 'articleMetas', 'seoProfile']);
-        $html = trim((string) ($article->body ?? ''));
-        if ($html === '' && (int) ($article->wordpressLink?->wp_post_id ?? 0) > 0) {
-            $pulled = app(WordPressArticleContentService::class)->hydrateEditorBodyFromWordPress($article);
-            if (! ($pulled['success'] ?? false)) {
-                throw new RuntimeException('REWRITE_SOURCE_UNAVAILABLE: chưa đọc được nội dung bài cũ từ WordPress, nên chưa viết lại. Thử lại sau.', 409);
-            }
-            $html = trim((string) $pulled['html']);
-        }
-
-        $url = trim((string) ($article->wordpressLink?->observed_permalink ?: $article->articleMetas->firstWhere('meta_key', 'wp_permalink')?->meta_value));
+        $html = $this->html($article);
+        $url = $this->url($article);
         $domain = (string) ($article->site instanceof Site ? $article->site->domain : '');
         $keyword = trim((string) ($task->keyword ?: $article->articleMetas->firstWhere('meta_key', 'seo_focus_keyword')?->meta_value));
         $text = self::readable($html, $url);
@@ -69,6 +61,45 @@ final class RewriteSourceContext
             'performance' => $this->performance((int) $article->site_id, $url, $keyword),
             'reason' => mb_substr(trim((string) $task->rewrite_notes), 0, 2000) ?: null,
         ];
+    }
+
+    /**
+     * The page a new Case Study is written from: its text is the only source of facts.
+     *
+     * @return array{article_id: int, title: string, url: ?string, content: string}
+     */
+    public function caseSource(?SeoArticle $article): array
+    {
+        $text = '';
+        if ($article instanceof SeoArticle) {
+            $article->loadMissing(['wordpressLink', 'articleMetas']);
+            $text = self::readable($this->html($article), $this->url($article));
+        }
+        if (mb_strlen(preg_replace('/!\[[^\]]*\]\([^)]*\)|\s+/u', '', $text) ?? '') < 120) {
+            throw new RuntimeException('CASE_STUDY_SOURCE_MISSING: trang gốc của Case Study không còn hoặc không có nội dung, nên chưa viết. Chọn trang khác hoặc đổi loại nội dung.', 409);
+        }
+
+        return ['article_id' => (int) $article->id, 'title' => trim((string) $article->title), 'url' => $this->url($article) ?: null,
+            'content' => mb_strlen($text) > self::MAX_CONTENT_CHARS ? self::cut($text) : $text];
+    }
+
+    private function url(SeoArticle $article): string
+    {
+        return trim((string) ($article->wordpressLink?->observed_permalink ?: $article->articleMetas->firstWhere('meta_key', 'wp_permalink')?->meta_value));
+    }
+
+    private function html(SeoArticle $article): string
+    {
+        $html = trim((string) ($article->body ?? ''));
+        if ($html !== '' || (int) ($article->wordpressLink?->wp_post_id ?? 0) <= 0) {
+            return $html;
+        }
+        $pulled = app(WordPressArticleContentService::class)->hydrateEditorBodyFromWordPress($article);
+        if (! ($pulled['success'] ?? false)) {
+            throw new RuntimeException('REWRITE_SOURCE_UNAVAILABLE: chưa đọc được nội dung bài cũ từ WordPress, nên chưa viết lại. Thử lại sau.', 409);
+        }
+
+        return trim((string) $pulled['html']);
     }
 
     /** HTML → light Markdown: headings, lists, table rows, links and images; embeds and markup are left out. */

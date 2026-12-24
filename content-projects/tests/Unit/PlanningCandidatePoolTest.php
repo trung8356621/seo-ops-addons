@@ -167,9 +167,10 @@ final class PlanningCandidatePoolTest extends TestCase
             ['ref' => 'article:1', 'object_type' => 'article', 'object_id' => 1, 'title' => 'May Balo Trẻ Em Mead Johnson', 'focus_keyword' => null, 'wp_post_type' => 'product', 'seo_score' => null, 'updated_at' => '2024-01-01 00:00:00'],
             ['ref' => 'article:2', 'object_type' => 'article', 'object_id' => 2, 'title' => 'Cách chọn balo laptop bền', 'focus_keyword' => 'chọn balo laptop', 'wp_post_type' => 'post', 'seo_score' => 42.0, 'updated_at' => '2025-01-01 00:00:00'],
             ['ref' => 'article:3', 'object_type' => 'article', 'object_id' => 3, 'title' => 'Tin tức 2019', 'focus_keyword' => 'tin tức', 'wp_post_type' => 'post', 'seo_score' => 80.0, 'updated_at' => '2026-11-01 00:00:00'],
+            ['ref' => 'article:4', 'object_type' => 'article', 'object_id' => 4, 'title' => 'Balo laptop chống nước', 'focus_keyword' => 'balo laptop chống nước', 'wp_post_type' => 'product', 'seo_score' => 50.0, 'updated_at' => '2025-01-01 00:00:00'],
         ];
         $res = $this->pool()->rank(1, 'rewrite', $raw, ['strategy' => $this->strategy(), 'kf' => [3 => ['system_tags' => ['OUTDATED']]]]);
-        $this->assertSame(['case_study' => 1, 'outdated' => 1], $res['excluded']);
+        $this->assertSame(['case_study' => 1, 'outdated' => 1, 'product_page' => 1], $res['excluded'], 'a plain product page is not called a Case Study');
         $this->assertSame([2], array_map(static fn (array $i): int => $i['object_id'], $res['items']));
         $this->assertStringContainsString('product', $res['excluded_samples'][0]['evidence']);
     }

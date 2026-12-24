@@ -72,7 +72,7 @@ final class ContentPlanningWorkflowProvider implements ExternalAgentManagerWorkf
             'quarantine.list' => false, 'quarantine.add' => true, 'quarantine.restore' => true,
             'link-pool.list' => false, 'link-pool.candidates' => false, 'link-pool.replenish' => true, 'link-pool.match-plan' => true,
             'link-pool.match-tasks' => true, 'link-pool.unmatch' => true, 'link-pool.verify' => true,
-            'link-pool.targets' => false, 'link-pool.set-links' => true,
+            'link-pool.targets' => false, 'link-pool.needs' => false, 'link-pool.set-links' => true,
             'seo-audit.overview' => false, 'seo-audit.drafts' => false, 'seo-audit.edit' => true, 'seo-audit.review' => true,
             'seo-audit.remove' => true, 'seo-audit.publish' => true, 'seo-audit.publish-preview' => false,
             // V0.4 Plan V2: bindings + ledger, system hydration, registry apply, Quick Fix batches.
@@ -204,6 +204,7 @@ final class ContentPlanningWorkflowProvider implements ExternalAgentManagerWorkf
             'link-pool.match-plan' => $this->pool->matchPlan($plan, array_values((array) ($input['matches'] ?? []))),
             'link-pool.match-tasks' => $this->pool->matchTasks($siteId, array_values((array) ($input['matches'] ?? []))),
             'link-pool.targets' => $this->plans->linkTargets($plan, (int) $siteId, array_values(array_filter(is_array($input['refs'] ?? null) ? $input['refs'] : explode(',', (string) ($input['refs'] ?? '')))), (int) ($input['per_item'] ?? 6)),
+            'link-pool.needs' => $this->plans->linkNeeds(array_values(array_filter(array_map(fn (string $r): ?SeoContentPlan => $this->plans->find(trim($r), $siteIds), array_slice(explode(',', (string) ($input['plan_refs'] ?? '')), 0, 20)))), (int) $siteId),
             'link-pool.set-links' => $this->plans->setLinks($plan, (int) $siteId, (string) ($input['ref'] ?? ''), array_values((array) ($input['links'] ?? [])), $uid),
             'link-pool.unmatch' => $this->pool->unmatch($siteId, array_map('intval', (array) ($input['requirement_ids'] ?? []))),
             'link-pool.verify' => $this->pool->verify($siteId),

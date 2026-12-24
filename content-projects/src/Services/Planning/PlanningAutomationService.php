@@ -1461,8 +1461,9 @@ final class PlanningAutomationService
                 continue;
             }
             if ($item->task_id) {
-                $task = SeoProjectTask::query()->find($item->task_id);
-                if ($task instanceof SeoProjectTask && (int) $task->user_id === $staffId && (int) $task->site_id === $siteId) {
+                // The person in charge is the Project's: a task has no user of its own.
+                $task = SeoProjectTask::query()->with('project')->find($item->task_id);
+                if ($task instanceof SeoProjectTask && (int) $task->project?->user_id === $staffId && (int) $task->site_id === $siteId) {
                     $done++;
                 } else {
                     $conflicts[] = ['ref' => $ref, 'reason' => 'assigned_differently'];

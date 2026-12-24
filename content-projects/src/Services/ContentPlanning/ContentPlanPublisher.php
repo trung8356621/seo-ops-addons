@@ -15,7 +15,6 @@ use Omnichannel\Addons\ContentProjects\Models\SeoInternalLinkRequirement;
 use Omnichannel\Addons\ContentProjects\Models\SeoProject;
 use Omnichannel\Addons\ContentProjects\Models\SeoProjectTask;
 use Omnichannel\Addons\ContentProjects\Services\ContentProject\Application\Commands\SplitDraftContentProjectCommand;
-use Omnichannel\Addons\ContentProjects\Services\ContentProject\ContentProjectTaskPostTypeRecheckService;
 use Omnichannel\Addons\ContentProjects\Services\ContentProject\Draft\SplitDraftContentProjectService;
 use Omnichannel\Addons\ContentProjects\Services\SeoProjectTaskUniqueWriter;
 use Throwable;
@@ -154,17 +153,16 @@ final class ContentPlanPublisher
         $p = $item->proposal ?? [];
         $title = trim((string) ($p['title'] ?? ''));
         $keyword = trim((string) ($p['primary_keyword'] ?? ''));
-        $brief = trim((string) ($p['description'] ?? ''));
-        $direction = trim((string) ($p['writing_direction'] ?? ''));
-        $extra = trim((string) ($item->instruction ?? ''));
-        $secondary = implode("\n", array_values(array_filter([$brief, $direction !== '' ? 'Hướng viết: '.$direction : '', $extra !== '' ? 'Yêu cầu thêm: '.$extra : ''])));
+        $content = app(PlanItemContentType::class)->handover($item);
+        $secondary = self::brief($item, $content['note']);
         $attrs = [
             'project_id' => (int) $draft->id,
             'site_id' => (int) $plan->site_id,
             'status' => SeoProjectTask::STATUS_PENDING,
             'target_date' => now()->startOfMonth()->format('Y-m-d'),
             'title' => $title !== '' ? $title : null,
-            'secondary_description' => $secondary !== '' ? mb_substr($secondary, 0, 8000) : null,
+            'secondary_description' => $secondary !== '' ? $secondary : null,
+            'post_type' => $content['post_type'],
             'embed_links' => app(InternalLinkTargetService::class)->current((int) $plan->site_id, $item->embed_links, $item->object_type === 'article' ? (int) $item->object_id : 0) ?: null,
         ];
         if ($item->kind === SeoContentPlanItem::KIND_REWRITE) {
@@ -178,7 +176,6 @@ final class ContentPlanPublisher
                 'article_id' => (int) $article->id,
                 'source_content' => $articleTitle !== '' ? $articleTitle : 'article:'.$article->id,
                 'keyword' => $keyword !== '' ? $keyword : $articleTitle,
-                'post_type' => app(ContentProjectTaskPostTypeRecheckService::class)->resolveCanonicalForArticle($article),
                 'rewrite_notes' => mb_substr((string) ($p['reason'] ?? ''), 0, 2000) ?: null,
             ];
             // V0.4 Plan V2 explicit items: Rewrite = content-based (keeps topic + direction); Full Rewrite = new
@@ -199,14 +196,14 @@ final class ContentPlanPublisher
                 'article_id' => null,
                 'source_content' => $phrase,
                 'keyword' => $keyword !== '' ? $keyword : $phrase,
-                'post_type' => SeoProjectTask::POST_TYPE_ARTICLE,
+                'description' => $content['description'],
             ];
         }
         if (! Schema::connection('omi_seo_ai')->hasColumn('seo_project_tasks', 'embed_links')) {
             unset($attrs['embed_links']);
         }
 
-        return DB::connection('omi_seo_ai')->transaction(function () use ($attrs, $item, $draft, $plan, $actorId): bool {
+        return DB::connection('omi_seo_ai')->transaction(function () use ($attrs, $item, $draft, $plan, $actorId, $content): bool {
             $task = $this->writer->createOrReturnExisting($attrs);
             $task->forceFill(['planning_reviewed_at' => now(), 'planning_reviewed_by' => $actorId > 0 ? $actorId : null])->save();
             if (! SeoContentProjectItemOrigin::query()->where('project_task_id', $task->id)->exists()) {
@@ -215,7 +212,7 @@ final class ContentPlanPublisher
                     'project_task_id' => (int) $task->id,
                     'source_type' => SeoContentProjectItemOrigin::SOURCE_AGENT_PLAN,
                     'source_article_id' => $item->object_type === 'article' ? (int) $item->object_id : null,
-                    'reason_codes' => ['content_plan:'.$plan->plan_ref],
+                    'reason_codes' => array_merge(['content_plan:'.$plan->plan_ref], $content['codes']),
                     'source_fingerprint' => hash('sha256', 'agent_plan|'.$plan->plan_ref.'|'.$item->ref()),
                     'created_at' => now(),
                 ]);
@@ -227,6 +224,17 @@ final class ContentPlanPublisher
 
             return (bool) $task->wasRecentlyCreated;
         });
+    }
+
+    /** The brief a writer gets from an Idea: what it covers, how to write it, what the Owner added. */
+    public static function brief(SeoContentPlanItem $item, string $note = ''): string
+    {
+        $p = $item->proposal ?? [];
+        $brief = trim((string) ($p['description'] ?? ''));
+        $direction = trim((string) ($p['writing_direction'] ?? ''));
+        $extra = trim((string) ($item->instruction ?? ''));
+
+        return mb_substr(implode("\n", array_values(array_filter([$note, $brief, $direction !== '' && $direction !== $brief ? 'Hướng viết: '.$direction : '', $extra !== '' ? 'Yêu cầu thêm: '.$extra : '']))), 0, 8000);
     }
 
     /** Items whose task left the plan Draft are transferred. */

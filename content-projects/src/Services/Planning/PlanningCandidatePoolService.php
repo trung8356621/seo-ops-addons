@@ -314,6 +314,19 @@ final class PlanningCandidatePoolService
         return null;
     }
 
+    /** Customer named in a title or phrase that the detector has no pattern for. */
+    public static function customerIn(string $text): ?string
+    {
+        $folded = ' '.self::fold($text).' ';
+        foreach (self::CUSTOMER_NAMES as $name) {
+            if (str_contains($folded, ' '.$name.' ')) {
+                return $name;
+            }
+        }
+
+        return null;
+    }
+
     /**
      * A page about one customer's product is a Case Study, not a topic to write about (same rule as rewrites). The
      * detector is over-inclusive by design, so its low-confidence hits (retail brands, generic names) do not count.
@@ -328,11 +341,9 @@ final class PlanningCandidatePoolService
                 return ['code' => strtolower($tag), 'evidence' => 'Keyword Foundation system tag: '.$tag];
             }
         }
-        $folded = ' '.self::fold($phrase).' ';
-        foreach (self::CUSTOMER_NAMES as $name) {
-            if (str_contains($folded, ' '.$name.' ')) {
-                return ['code' => 'case_study', 'evidence' => 'Trang sản phẩm của khách: "'.$name.'"'];
-            }
+        $name = self::customerIn($phrase);
+        if ($name !== null) {
+            return ['code' => 'case_study', 'evidence' => 'Trang sản phẩm của khách: "'.$name.'"'];
         }
         $hit = $detector->detect($phrase);
 
@@ -520,7 +531,8 @@ final class PlanningCandidatePoolService
             'seo_focus_keyword' => (string) ($r['focus_keyword'] ?? ''),
         ]);
         if ($hit !== null) {
-            return ['code' => 'case_study', 'evidence' => (string) ($hit['reason'] ?? 'case study')];
+            // A product page is not an article to rewrite; it is a Case Study only when it names a customer or project.
+            return ['code' => ($hit['candidate_type'] ?? '') === 'product_only' && self::customerIn(($r['title'] ?? '').' '.($r['focus_keyword'] ?? '')) === null ? 'product_page' : 'case_study', 'evidence' => (string) ($hit['reason'] ?? 'case study')];
         }
 
         return null;

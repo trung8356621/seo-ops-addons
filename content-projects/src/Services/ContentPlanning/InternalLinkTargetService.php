@@ -40,14 +40,14 @@ final class InternalLinkTargetService
 
     /**
      * @param  list<SeoContentPlanItem>  $items  items of one website
-     * @return array{status: string, targets: list<array<string, mixed>>, items: array<string, list<int>>}
+     * @return array{status: string, targets: list<array<string, mixed>>, items: array<string, list<int>>, need: array<string, int>|null}
      */
     public function suggest(int $siteId, array $items, int $perItem = 6): array
     {
         $pages = $this->pages($siteId);
         $inbound = $pages === [] ? ['available' => null, 'counts' => []] : $this->graph->distinctSourceCounts($siteId, array_keys($pages));
         if ($inbound['available'] === false) {
-            return ['status' => 'link_map_unavailable', 'targets' => [], 'items' => []];
+            return ['status' => 'link_map_unavailable', 'targets' => [], 'items' => [], 'need' => null];
         }
         $phrase = static fn (SeoContentPlanItem $i): string => self::phrase($i) ?: ($i->object_type === 'article' ? (string) ($pages[(int) $i->object_id]['focus_keyword'] ?? '') : '');
         $busy = []; // promised to another article; a page these items already hold can be proposed again
@@ -143,7 +143,25 @@ final class InternalLinkTargetService
                 'inbound_sources' => $r['inbound_sources'], 'anchor_hint' => $r['anchor_hint'], 'why' => $r['why']];
         }
 
-        return ['status' => 'ok', 'targets' => $targets, 'items' => $out];
+        $need = ['pages' => count($pages), 'without_links' => count(array_filter(array_keys($pages), static fn (int $id): bool => ((int) ($inbound['counts'][$id] ?? 0)) === 0)), 'waiting' => count($waiting)];
+
+        return ['status' => 'ok', 'targets' => $targets, 'items' => $out, 'need' => $need];
+    }
+
+    /**
+     * The link need of a website next to a plan: the best page of every planned article, those that fit most first.
+     *
+     * @param  list<SeoContentPlanItem>  $items
+     * @return array{status: string, need: array{pages: int, without_links: int, waiting: int}|null, targets: list<array<string, mixed>>}
+     */
+    public function needs(int $siteId, array $items): array
+    {
+        $s = $this->suggest($siteId, $items, 1);
+        $fits = array_count_values(array_merge([], ...array_values($s['items'])));
+        $targets = array_map(static fn (array $t): array => $t + ['fits' => $fits[$t['article_id']] ?? 0], $s['targets']);
+        usort($targets, static fn (array $a, array $b): int => [$b['fits'], $a['inbound_sources'], $a['article_id']] <=> [$a['fits'], $b['inbound_sources'], $b['article_id']]);
+
+        return ['status' => $s['status'], 'need' => $s['need'], 'targets' => $targets];
     }
 
     /**
