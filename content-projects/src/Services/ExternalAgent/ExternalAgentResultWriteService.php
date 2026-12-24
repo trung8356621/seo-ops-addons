@@ -361,6 +361,7 @@ final class ExternalAgentResultWriteService implements ExternalAgentResultWriteP
                 is_array($specializedPlan[ExternalAgentSpecializedFeatureService::CTA]['cta_plan'] ?? null)
                     ? $specializedPlan[ExternalAgentSpecializedFeatureService::CTA]['cta_plan']
                     : null,
+                ($payload['replace_generated_meta'] ?? false) === true,
             );
         } catch (\Throwable $e) {
             if ($isNewArticle) {
@@ -586,9 +587,13 @@ final class ExternalAgentResultWriteService implements ExternalAgentResultWriteP
         string $payloadHash,
         array $descriptor = [],
         ?array $ctaPlan = null,
+        bool $replaceMeta = false,
     ): array {
         // Meta Description owner from the item's descriptor (same rule as the internal Generator).
         $variables = ExternalAgentSpecializedFeatureService::publishVariablesForDescriptor($task, $article, $descriptor);
+        if ($replaceMeta) {
+            $variables[PromptTestPublishService::VAR_ALLOW_METADATA_UPDATE] = '1';
+        }
 
         if ($recovering) {
             $newVersion = (int) ($article->document_version ?? 0);

@@ -28,7 +28,8 @@ use RuntimeException;
  *
  * Authorization: the Core re-verified Manager-or-above and the effective website scope for this request; every
  * call is pinned to one website of that scope and to a Content Project Task (never a free article write).
- * No duplicate generation: an already generated / blocked / in-progress item is refused (no regenerate path here).
+ * No duplicate generation: an already generated / blocked / in-progress item is refused. Writing one again needs the
+ * Manager's explicit `regenerate_existing` and is limited to a result nobody has sent for review, approved or synced.
  * Nothing here publishes or syncs to WordPress: written content waits for human review and the normal sync.
  */
 final class NativeManagerGenerationService
@@ -160,21 +161,30 @@ final class NativeManagerGenerationService
     }
 
     /**
-     * Item read for one Task: eligibility (strict, no regenerate) and the specialized steps SEO-OPS requires
-     * (FAQ / Featured Snippet / Meta / CTA decided by the workflow configuration, same view as External Agent).
+     * Item read for one Task: eligibility and the specialized steps SEO-OPS requires (FAQ / Featured Snippet / Meta /
+     * CTA decided by the workflow configuration, same view as External Agent). An item that rewrites an existing
+     * article also carries that article (`rewrite_source`), once it may be written.
      *
      * @return array<string, mixed>
      */
-    public function item(int $siteId, int $taskId): array
+    public function item(int $siteId, int $taskId, bool $regenerate = false): array
     {
         $task = $this->task($siteId, $taskId);
+        if ($regenerate) {
+            $this->assertRegenerable($task);
+        }
         $article = $task->article_id ? SeoArticle::query()->find((int) $task->article_id) : null;
-        $el = ExternalAgentItemEligibility::classify((int) $task->id);
+        $el = ExternalAgentItemEligibility::classify((int) $task->id, $regenerate);
+        // Before document_version is read: a body that was only on WordPress is stored now.
+        $source = $el['state'] === ExternalAgentItemEligibility::ELIGIBLE ? app(RewriteSourceContext::class)->build($task, $article) : null;
         try {
             $svc = app(ExternalAgentSpecializedFeatureService::class);
             $specialized = $svc->publicView($svc->resolve($task, $article instanceof SeoArticle ? $article : null));
         } catch (\Throwable $e) {
             $specialized = ['source' => 'error', 'error' => $e->getMessage(), 'any_required' => null];
+        }
+        if ($regenerate && $source === null && ($specialized['faq']['decision'] ?? null) === ExternalAgentSpecializedFeatureService::DECISION_MATERIALIZE_EXISTING) {
+            throw new RuntimeException('REGENERATE_KEEPS_OLD_FAQ: bài đang có FAQ của lần viết trước và FAQ này sẽ được giữ lại. Xóa FAQ trong trình soạn thảo rồi viết lại.', 409);
         }
 
         return [
@@ -183,6 +193,7 @@ final class NativeManagerGenerationService
             'article_id' => $article instanceof SeoArticle ? (int) $article->id : null,
             'document_version' => $article instanceof SeoArticle ? (int) ($article->document_version ?? 0) : null,
             'eligibility' => $el, 'specialized_features' => $specialized, 'website' => $this->website($siteId),
+            'rewrite_source' => $source,
         ];
     }
 
@@ -224,7 +235,11 @@ final class NativeManagerGenerationService
         if (! in_array($step, self::STEPS, true)) {
             throw new InvalidArgumentException('step must be one of: '.implode(', ', self::STEPS).'.');
         }
-        $args = ['step' => $step, 'task_id' => (int) $task->id, 'include_compiled_prompt' => true, 'regenerate_existing' => false];
+        $regenerate = ($input['regenerate_existing'] ?? false) === true;
+        if ($regenerate) {
+            $this->assertRegenerable($task);
+        }
+        $args = ['step' => $step, 'task_id' => (int) $task->id, 'include_compiled_prompt' => true, 'regenerate_existing' => $regenerate];
         foreach (['outline', 'vocabulary', 'article_body', 'featured_snippet', 'internal_vocabulary_snapshot'] as $k) {
             if (isset($input[$k]) && is_string($input[$k])) {
                 $args[$k] = $input[$k];
@@ -243,8 +258,12 @@ final class NativeManagerGenerationService
     public function submit(ExternalAgentContext $context, int $siteId, array $input, ?int $userId): array
     {
         $task = $this->task($siteId, (int) ($input['task_id'] ?? 0));
-        // Strict guard first: never regenerate an item that is already generated / blocked / not eligible.
-        ExternalAgentItemEligibility::assertGenerationAllowed((int) $task->id, bulk: true, regenerateExisting: false);
+        // Strict guard first: a generated item only with the Manager's explicit request; blocked / not eligible never.
+        $regenerate = ($input['regenerate_existing'] ?? false) === true;
+        if ($regenerate) {
+            $this->assertRegenerable($task);
+        }
+        ExternalAgentItemEligibility::assertGenerationAllowed((int) $task->id, bulk: true, regenerateExisting: $regenerate);
         $requestId = trim((string) ($input['request_id'] ?? ''));
         if (preg_match('/^[A-Za-z0-9._:-]{8,120}$/', $requestId) !== 1) {
             throw new InvalidArgumentException('request_id is required (8–120 chars, letters/digits/._:-).');
@@ -255,7 +274,10 @@ final class NativeManagerGenerationService
             'outline' => (string) ($input['outline'] ?? ''),
             'vocabulary' => (string) ($input['vocabulary'] ?? ''),
             'article_body' => (string) ($input['article_body'] ?? ''),
-            'regenerate_existing' => false,
+            'regenerate_existing' => $regenerate,
+            // The article of a new-content item is this item's own result: its Meta Description goes with it.
+            // The Meta Description of a rewritten article belongs to the live page and stays protected.
+            'replace_generated_meta' => $regenerate && ! in_array(SeoProjectTask::normalizeType((string) $task->type), SeoProjectTask::typesRequiringExistingArticle(), true),
         ];
         foreach (['specialized', 'specialized_features_fingerprint', 'prompt_bundle_sha256', 'prompt_bundle_version', 'expected_document_version'] as $k) {
             if (array_key_exists($k, $input)) {
@@ -266,6 +288,16 @@ final class NativeManagerGenerationService
         $result = $this->writer()->writeResult($context, $payload);
 
         return $result + ['native_manager' => ['actor_id' => $userId, 'task_id' => (int) $task->id, 'delivery' => 'content_project_review']];
+    }
+
+    /** Writing a result again is for the Manager's own correction: never over a person's review, approval or sync. */
+    private function assertRegenerable(SeoProjectTask $task): void
+    {
+        $article = $task->article_id ? SeoArticle::query()->with('wordpressLink')->find((int) $task->article_id) : null;
+        $review = $article instanceof SeoArticle ? (string) ($article->review_status ?? '') : '';
+        if ((string) $task->status !== SeoProjectTaskStatus::Completed->value || ! $article instanceof SeoArticle || ! in_array($review, ['', 'draft'], true)) {
+            throw new RuntimeException('REGENERATE_NOT_ALLOWED: chỉ viết lại được bài Agent đã viết xong và chưa gửi duyệt.', 409);
+        }
     }
 
     private function task(int $siteId, int $taskId): SeoProjectTask

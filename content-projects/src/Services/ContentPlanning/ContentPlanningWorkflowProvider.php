@@ -241,7 +241,7 @@ final class ContentPlanningWorkflowProvider implements ExternalAgentManagerWorkf
         try {
             return match ($action) {
                 'queue' => $this->ok($svc->queue($siteId, isset($input['month']) ? (string) $input['month'] : null, array_map('intval', (array) ($input['task_ids'] ?? [])), (int) ($input['limit'] ?? 200))),
-                'item' => $this->ok($svc->item($siteId, (int) ($input['task_id'] ?? 0))),
+                'item' => $this->ok($svc->item($siteId, (int) ($input['task_id'] ?? 0), filter_var($input['regenerate_existing'] ?? false, FILTER_VALIDATE_BOOLEAN))),
                 'step-input' => $this->ok($svc->stepInput($svc->context($actor, $siteId), $siteId, $input)),
                 'submit' => $this->ok($svc->submit($svc->context($actor, $siteId), $siteId, $input, $actor->userId)),
             };

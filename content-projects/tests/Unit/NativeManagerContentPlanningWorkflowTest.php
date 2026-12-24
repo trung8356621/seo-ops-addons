@@ -672,6 +672,52 @@ final class NativeManagerContentPlanningWorkflowTest extends TestCase
         self::assertSame('completed', (string) $db->table('seo_project_tasks')->where('id', $done)->value('status'));
     }
 
+    public function test_rewrite_item_carries_the_existing_article_and_regenerate_is_explicit_and_guarded(): void
+    {
+        $project = new SeoProject;
+        $project->forceFill(['user_id' => $this->owner->id, 'site_id' => self::SITE, 'name' => 'CP', 'status' => 'active', 'month' => now()->startOfMonth()->toDateString()])->save();
+        $db = DB::connection('omi_seo_ai');
+        $domain = (string) DB::table('sites')->where('id', self::SITE)->value('domain');
+        $base = 'https://'.preg_replace('#^https?://#', '', $domain);
+        $this->article('Giặt balo', meta: ['wp_permalink' => $base.'/giat-balo/']);
+        $body = '<h2>Tẩy mực</h2><p>Xưởng ở <a href="'.$base.'/giat-balo">cách giặt balo</a>, <a href="'.$base.'/bai-da-xoa/">bài đã xóa</a> và <a href="'.$base.'/tay-muc/#muc-1">mục 1</a>.</p>'
+            .'<img src="x.jpg"><ul><li>Cồn 70 độ</li></ul><table><tr><td>Vải</td><td>Dùng cồn</td></tr></table><script>bad()</script>';
+        $old = $this->article('Mẹo tẩy vết mực', meta: ['wp_permalink' => $base.'/tay-muc/', 'seo_focus_keyword' => 'tẩy vết mực', 'meta_description' => 'Meta cũ'], body: $body);
+        $task = fn (array $v): int => (int) $db->table('seo_project_tasks')->insertGetId($v + ['project_id' => $project->id, 'site_id' => self::SITE, 'keyword' => 'tẩy vết mực', 'source_key' => uniqid('r', true), 'created_at' => now(), 'updated_at' => now()]);
+        $rewrite = $task(['type' => 'rewrite', 'status' => 'pending', 'article_id' => $old, 'rewrite_notes' => 'Thiếu H2, chưa có liên kết nội bộ']);
+        $key = $this->desktopKey($this->manager);
+        $read = fn (int $id, array $q = []) => $this->api($key)->getJson($this->url('generation', 'item', ['site_id' => self::SITE, 'task_id' => $id] + $q));
+
+        $src = $read($rewrite)->assertOk()->json('rewrite_source');
+        self::assertSame(['Mẹo tẩy vết mực', $base.'/tay-muc/', 'tẩy vết mực', 'Meta cũ', 'Thiếu H2, chưa có liên kết nội bộ', false],
+            [$src['title'], $src['url'], $src['focus_keyword'], $src['meta_description'], $src['reason'], $src['content_truncated']]);
+        self::assertSame("## Tẩy mực\n\nXưởng ở [cách giặt balo]({$base}/giat-balo), [bài đã xóa]({$base}/bai-da-xoa/) và mục 1.\n\n- Cồn 70 độ\n\nVải | Dùng cồn", $src['content']);
+        self::assertSame([$base.'/bai-da-xoa/'], $src['unverified_links'], 'only the page SEO-OPS does not know');
+
+        // A new article has no source; a long body is cut once and still names its later sections.
+        self::assertNull($read($task(['type' => 'create', 'status' => 'pending']))->assertOk()->json('rewrite_source'));
+        $long = $this->article('Dài', body: str_repeat('<p>'.str_repeat('nội dung ', 100).'</p>', 60).'<h2>Phần cuối</h2><p>hết</p>');
+        $src = $read($task(['type' => 'rewrite', 'status' => 'pending', 'article_id' => $long]))->assertOk()->json('rewrite_source');
+        self::assertTrue($src['content_truncated']);
+        self::assertLessThan(31000, mb_strlen($src['content']));
+        self::assertStringEndsWith('## Phần cuối', $src['content']);
+
+        // Writing again: only on explicit request, and never over a person's review.
+        $mine = $this->article('Sai chủ đề', status: 'draft');
+        $db->table('articles')->where('id', $mine)->update(['review_status' => 'draft']);
+        $done = $task(['type' => 'create', 'status' => 'completed', 'article_id' => $mine]);
+        self::assertSame('generated', $read($done)->assertOk()->json('eligibility.state'));
+        $again = $read($done, ['regenerate_existing' => 1])->assertOk();
+        self::assertSame('eligible', $again->json('eligibility.state'));
+        self::assertNull($again->json('rewrite_source'), 'the wrong article is not offered as a source');
+        foreach (['pending_review', 'approved'] as $review) {
+            $db->table('articles')->where('id', $mine)->update(['review_status' => $review]);
+            self::assertSame('regenerate_not_allowed', $read($done, ['regenerate_existing' => 1])->assertStatus(409)->json('error.code'));
+            $r = $this->api($key)->postJson($this->url('generation', 'submit', ['site_id' => self::SITE]), ['site_id' => self::SITE, 'task_id' => $done, 'regenerate_existing' => true, 'outline' => '# O', 'vocabulary' => 'v', 'article_body' => '# B', 'request_id' => 'nm-test-0009']);
+            self::assertSame([409, 'regenerate_not_allowed'], [$r->status(), $r->json('error.code')]);
+        }
+    }
+
     public function test_seo_audit_publish_preview_follows_smart_publish_and_publish_moves_exactly_the_plan(): void
     {
         $shared = new SeoProject;
@@ -908,6 +954,7 @@ final class NativeManagerContentPlanningWorkflowTest extends TestCase
             $t->string('slug')->nullable();
             $t->longText('body')->nullable();
             $t->string('status', 32)->nullable();
+            $t->string('review_status', 32)->nullable();
             $t->string('language', 16)->nullable();
             $t->timestamps();
             $t->softDeletes();
@@ -955,6 +1002,7 @@ final class NativeManagerContentPlanningWorkflowTest extends TestCase
             $t->id();
             $t->unsignedBigInteger('article_id');
             $t->unsignedBigInteger('wp_post_id')->nullable();
+            $t->string('observed_permalink', 2000)->nullable();
             $t->string('sync_status', 32)->nullable();
             $t->timestamps();
         });
