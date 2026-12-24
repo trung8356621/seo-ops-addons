@@ -90,7 +90,7 @@ final class SeoArticleRevisionService
             return null;
         }
 
-        $meta = array_merge($seoMeta, [
+        $meta = array_merge($this->storedSeoText($article), $seoMeta, [
             'ai_apply_baseline' => true,
             'document_version' => max(1, (int) ($article->document_version ?? 1)),
         ]);
@@ -437,7 +437,8 @@ final class SeoArticleRevisionService
 
         $article->articleMetas()->where('meta_key', 'seo_title')->delete();
 
-        foreach (['seo_meta_description', 'meta_description'] as $key) {
+        // A revision that never recorded a field says nothing about it: keep the current value.
+        foreach (array_key_exists('meta_description', $seoMeta) ? ['seo_meta_description', 'meta_description'] : [] as $key) {
             if ($metaDescription === '') {
                 $article->articleMetas()->where('meta_key', $key)->delete();
 
@@ -457,7 +458,7 @@ final class SeoArticleRevisionService
 
         $siteId = (int) ($article->site_id ?? 0);
         $userId = (int) (auth()->id() ?? 0);
-        if ($siteId > 0 && $userId > 0) {
+        if ($siteId > 0 && $userId > 0 && array_key_exists('focus_keyword', $seoMeta)) {
             \Omnichannel\Addons\SearchIntelligence\Support\KeywordFocusAttach::syncMainKeyword(
                 $article,
                 $siteId,
@@ -486,6 +487,26 @@ final class SeoArticleRevisionService
             'seo_score' => $article->seoProfile?->seo_score !== null ? (float) $article->seoProfile->seo_score : null,
             'slug' => trim((string) ($article->slug ?? '')),
         ];
+    }
+
+    /**
+     * Meta Description and focus keyword stored with the body a baseline keeps, so a restore brings them back
+     * together. Only values that exist are recorded; an unreadable value never blocks the baseline.
+     *
+     * @return array{meta_description?: string, focus_keyword?: string}
+     */
+    private function storedSeoText(SeoArticle $article): array
+    {
+        try {
+            $metas = $article->articleMetas()->whereIn('meta_key', ['seo_meta_description', 'meta_description', 'seo_focus_keyword'])->pluck('meta_value', 'meta_key');
+        } catch (\Throwable) {
+            return [];
+        }
+
+        return array_filter([
+            'meta_description' => trim((string) ($metas['seo_meta_description'] ?? $metas['meta_description'] ?? '')),
+            'focus_keyword' => trim((string) ($metas['seo_focus_keyword'] ?? '')),
+        ], static fn (string $value): bool => $value !== '');
     }
 
     private function pruneOldRevisions(int $articleId): void
