@@ -41,7 +41,11 @@ final class InternalLinkPoolService
     public function __construct(
         private readonly ContentQuarantineService $quarantine,
         private readonly ArticleInboundLinkGraphService $graph,
+        private readonly ?InternalLinkTargetService $targets = null,
     ) {}
+
+    /** Requirements made for one Idea (not by a replenishment); they leave the pool when the Idea drops the link. */
+    private const IDEA_BATCH = 'idea';
 
     /**
      * Deterministic eligible targets for the Agent to judge (it selects up to BATCH_SIZE of them).
@@ -72,7 +76,7 @@ final class InternalLinkPoolService
         if ($counts['available'] !== true) {
             return ['status' => 'link_map_unavailable', 'reason' => 'This website has no synced internal link map; inbound needs cannot be confirmed.', 'candidates' => [], 'scanned' => $rows->count()];
         }
-        $focus = DB::connection('omi_seo_ai')->table('article_meta')->whereIn('article_id', $rows->pluck('id')->all())->where('meta_key', 'focus_keyword')->pluck('meta_value', 'article_id')->all();
+        $focus = DB::connection('omi_seo_ai')->table('article_meta')->whereIn('article_id', $rows->pluck('id')->all())->where('meta_key', 'seo_focus_keyword')->pluck('meta_value', 'article_id')->all();
         $out = [];
         foreach ($rows as $r) {
             $inbound = (int) ($counts['counts'][(int) $r->id] ?? 0);
@@ -214,7 +218,7 @@ final class InternalLinkPoolService
                 }
                 $item = SeoContentPlanItem::query()->where('plan_id', $plan->id)->where('object_type', $mm[1])->where('object_id', (int) $mm[2])->lockForUpdate()->first();
                 $req = SeoInternalLinkRequirement::query()->whereKey($rid)->lockForUpdate()->first();
-                $reason = $this->rejectReason($req, (int) $plan->site_id, $item instanceof SeoContentPlanItem && $item->state === SeoContentPlanItem::STATE_IDEA, $item?->embed_links ?? [], $item?->object_type === 'article' ? (int) $item->object_id : 0);
+                $reason = $this->rejectReason($req, (int) ($item?->site_id ?? $plan->site_id), $item instanceof SeoContentPlanItem && $item->state === SeoContentPlanItem::STATE_IDEA, $item?->embed_links ?? [], $item?->object_type === 'article' ? (int) $item->object_id : 0);
                 if ($reason !== null) {
                     $rejected[] = ['item_ref' => $ref, 'requirement_id' => $rid, 'reason' => $reason];
                     continue;
@@ -226,6 +230,124 @@ final class InternalLinkPoolService
         });
 
         return ['status' => 200, 'body' => ['matched' => $applied, 'rejected' => $rejected, 'pool' => $this->counts((int) $plan->site_id)]];
+    }
+
+    /**
+     * The internal links of one Idea, replaced as a whole. The Agent and the Owner only name the target article and
+     * the anchor; the address comes from the published page. Rejected: another website, not published, the article
+     * itself, the same page twice, more than MAX_LINKS_PER_ITEM. A page already promised to another Idea is refused
+     * for the Agent (links are spread) and allowed for the Owner.
+     *
+     * @param  list<array<string, mixed>>  $links  {article_id, anchor}
+     * @return array{links: list<array<string, mixed>>, rejected: list<array<string, mixed>>}
+     */
+    public function setItemLinks(SeoContentPlanItem $item, array $links, bool $byOwner, ?int $actorId = null): array
+    {
+        $siteId = (int) $item->site_id;
+        $want = [];
+        foreach (array_slice(array_values(array_filter($links, 'is_array')), 0, 20) as $l) {
+            $want[] = [(int) preg_replace('/^article:/', '', (string) ($l['article_id'] ?? '')), self::anchorText((string) ($l['anchor'] ?? ''))];
+        }
+        $pages = $want === [] ? [] : $this->targets()->pages($siteId, array_column($want, 0));
+        $self = $item->object_type === 'article' ? (int) $item->object_id : 0;
+        $own = self::plain(InternalLinkTargetService::phrase($item));
+        $rejected = [];
+        $out = [];
+        DB::connection('omi_seo_ai')->transaction(function () use ($item, $siteId, $want, $pages, $self, $own, $byOwner, $actorId, &$rejected, &$out): void {
+            SeoContentPlanItem::query()->whereKey($item->id)->lockForUpdate()->first();
+            $mine = SeoInternalLinkRequirement::query()->where('matched_plan_item_id', $item->id)->where('status', SeoInternalLinkRequirement::STATUS_MATCHED)->get()->keyBy('target_article_id');
+            $anchors = [];
+            foreach ($want as [$id, $anchor]) {
+                $page = $pages[$id] ?? null;
+                $reason = match (true) {
+                    $page === null => 'target_not_available',
+                    $id === $self => 'self_link',
+                    isset($out[$id]) => 'duplicate_target_url',
+                    count($out) >= self::MAX_LINKS_PER_ITEM => 'too_many_links',
+                    default => null,
+                };
+                if ($reason === null && ! $mine->has($id)) {
+                    $req = $this->claim($siteId, $id, $page, $item, $byOwner, $actorId);
+                    if ($req instanceof SeoInternalLinkRequirement) {
+                        $mine->put($id, $req);
+                    } elseif (! $byOwner) {
+                        $reason = 'target_used_by_another_idea';
+                    }
+                }
+                if ($reason !== null) {
+                    $rejected[] = ['article_id' => $id, 'reason' => $reason];
+                    continue;
+                }
+                // The anchor names the linked page: never this article's own keyword, never the same words twice.
+                foreach ([$anchor, self::anchorText((string) $page['focus_keyword']), self::anchorText((string) $page['title'])] as $text) {
+                    $key = self::plain($text);
+                    if ($key !== '' && ($byOwner || $key !== $own) && ! isset($anchors[$key])) {
+                        break;
+                    }
+                }
+                $anchors[self::plain($text)] = true;
+                $out[$id] = ['requirement_id' => $mine->get($id)?->id, 'target_ref' => 'article:'.$id, 'target_article_id' => $id, 'target_url' => $page['url'], 'target_title' => mb_substr($page['title'], 0, 300), 'anchor' => $text];
+            }
+            foreach ($mine as $id => $req) {
+                if (! isset($out[$id])) {
+                    $this->release($req);
+                }
+            }
+            $item->forceFill(['embed_links' => $out === [] ? null : array_values($out)])->save();
+        });
+
+        return ['links' => array_values($out), 'rejected' => $rejected];
+    }
+
+    /** Takes the page's requirement for this Idea, or makes one. Null when another Idea or task holds it. */
+    private function claim(int $siteId, int $articleId, array $page, SeoContentPlanItem $item, bool $byOwner, ?int $actorId): ?SeoInternalLinkRequirement
+    {
+        $key = SeoInternalLinkRequirement::activeKey($siteId, $articleId);
+        $match = ['status' => SeoInternalLinkRequirement::STATUS_MATCHED, 'matched_plan_item_id' => $item->id, 'match_source' => $byOwner ? 'owner' : 'agent_plan', 'matched_at' => now()];
+        $req = SeoInternalLinkRequirement::query()->where('active_key', $key)->lockForUpdate()->first();
+        if (! $req instanceof SeoInternalLinkRequirement) {
+            try {
+                return DB::connection('omi_seo_ai')->transaction(static fn () => SeoInternalLinkRequirement::query()->create($match + [
+                    'site_id' => $siteId, 'target_article_id' => $articleId, 'target_url' => mb_substr($page['url'], 0, 2000), 'active_key' => $key,
+                    'anchor_hint' => mb_substr($page['focus_keyword'], 0, 200) ?: null, 'batch_ref' => self::IDEA_BATCH, 'created_by' => $actorId,
+                    'evidence' => ['source' => 'content_idea', 'checked_at' => now()->toIso8601String()],
+                ]));
+            } catch (QueryException) {
+                return null; // taken a moment ago
+            }
+        }
+        if ($req->status !== SeoInternalLinkRequirement::STATUS_WAITING) {
+            return null;
+        }
+        $req->forceFill($match + ['target_url' => mb_substr($page['url'], 0, 2000)])->save();
+
+        return $req;
+    }
+
+    /** Links of Ideas that leave the plan (excluded, quarantined, cancelled) go back to the pool. */
+    public function releaseItems(array $itemIds): void
+    {
+        foreach (SeoInternalLinkRequirement::query()->whereIn('matched_plan_item_id', $itemIds)->where('status', SeoInternalLinkRequirement::STATUS_MATCHED)->whereNull('matched_task_id')->get() as $req) {
+            $this->release($req);
+        }
+        SeoContentPlanItem::query()->whereIn('id', $itemIds)->update(['embed_links' => null]);
+    }
+
+    private function targets(): InternalLinkTargetService
+    {
+        return $this->targets ?? app(InternalLinkTargetService::class);
+    }
+
+    private static function anchorText(string $text): string
+    {
+        $text = trim((string) preg_replace('/\s+/u', ' ', strip_tags($text)), " \t\n\r\"'.,;:");
+
+        return preg_match('#https?://|www\.#i', $text) === 1 ? '' : mb_substr($text, 0, 120);
+    }
+
+    private static function plain(string $text): string
+    {
+        return Str::lower(Str::ascii(trim($text)));
     }
 
     /**
@@ -344,6 +466,11 @@ final class InternalLinkPoolService
             if ($item instanceof SeoContentPlanItem && $item->state !== SeoContentPlanItem::STATE_TRANSFERRED) {
                 $item->forceFill(['embed_links' => $this->withoutLink($item->embed_links ?? [], $url) ?: null])->save();
             }
+        }
+        if ($req->batch_ref === self::IDEA_BATCH) {
+            $req->forceFill(['status' => SeoInternalLinkRequirement::STATUS_DROPPED, 'active_key' => null, 'matched_plan_item_id' => null, 'matched_task_id' => null, 'match_source' => null, 'matched_at' => null])->save();
+
+            return;
         }
         $evidence = $req->evidence ?? [];
         if ($note !== null) {

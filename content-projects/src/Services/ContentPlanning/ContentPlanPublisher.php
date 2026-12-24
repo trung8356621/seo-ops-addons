@@ -165,7 +165,7 @@ final class ContentPlanPublisher
             'target_date' => now()->startOfMonth()->format('Y-m-d'),
             'title' => $title !== '' ? $title : null,
             'secondary_description' => $secondary !== '' ? mb_substr($secondary, 0, 8000) : null,
-            'embed_links' => $item->embed_links ?: null,
+            'embed_links' => app(InternalLinkTargetService::class)->current((int) $plan->site_id, $item->embed_links, $item->object_type === 'article' ? (int) $item->object_id : 0) ?: null,
         ];
         if ($item->kind === SeoContentPlanItem::KIND_REWRITE) {
             $article = SeoArticle::query()->where('site_id', $plan->site_id)->find($item->object_id);

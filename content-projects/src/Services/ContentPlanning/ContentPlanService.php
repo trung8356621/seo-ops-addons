@@ -229,15 +229,16 @@ final class ContentPlanService
      * @param  list<array<string, mixed>>  $ideas
      * @return array{status: int, body: array<string, mixed>}
      */
-    public function saveIdeas(SeoContentPlan $plan, array $ideas, bool $regen, array $skillVersions = [], ?int $onlySite = null): array
+    public function saveIdeas(SeoContentPlan $plan, array $ideas, bool $regen, array $skillVersions = [], ?int $onlySite = null, ?int $actorId = null): array
     {
         if (! in_array($plan->status, [SeoContentPlan::STATUS_CANDIDATES, SeoContentPlan::STATUS_IDEAS], true)) {
             return $this->error(409, 'plan_not_editable', 'Ideas can only change in Step 1–2.');
         }
         $items = $plan->items()->when($onlySite !== null, static fn ($q) => $q->where('site_id', $onlySite))->get()->keyBy(static fn (SeoContentPlanItem $i): string => $i->ref());
         $errors = [];
+        $linkRejects = [];
         $updated = 0;
-        DB::connection('omi_seo_ai')->transaction(function () use ($ideas, $items, $regen, &$errors, &$updated): void {
+        DB::connection('omi_seo_ai')->transaction(function () use ($ideas, $items, $regen, $actorId, &$errors, &$updated, &$linkRejects): void {
             foreach (array_slice($ideas, 0, 400) as $idx => $idea) {
                 $ref = is_array($idea) ? (string) ($idea['ref'] ?? '') : '';
                 $item = $items->get($ref);
@@ -266,6 +267,13 @@ final class ContentPlanService
                     'state' => $state,
                     'regen_count' => $regen ? $item->regen_count + 1 : $item->regen_count,
                 ] + ($regen ? $this->unapproved($item) : []))->save(); // a new Idea needs a new approval
+                if ($state === SeoContentPlanItem::STATE_EXCLUDED) {
+                    $this->releaseLinkMatches([$item->id]);
+                } elseif (is_array($idea['internal_links'] ?? null)) {
+                    foreach (app(InternalLinkPoolService::class)->setItemLinks($item, array_values($idea['internal_links']), false, $actorId)['rejected'] as $r) {
+                        $linkRejects[] = ['ref' => $ref] + $r;
+                    }
+                }
                 $updated++;
             }
         });
@@ -277,7 +285,7 @@ final class ContentPlanService
         }
         $plan->save();
 
-        return ['status' => $errors === [] ? 200 : 207, 'body' => ['updated' => $updated, 'errors' => $errors, 'plan' => $this->present($plan->fresh())]];
+        return ['status' => $errors === [] ? 200 : 207, 'body' => ['updated' => $updated, 'errors' => $errors, 'link_rejects' => $linkRejects, 'plan' => $this->present($plan->fresh())]];
     }
 
     /**
@@ -312,6 +320,40 @@ final class ContentPlanService
         $item->forceFill($update)->save();
 
         return ['status' => 200, 'body' => ['item' => $this->presentItem($item)]];
+    }
+
+    /**
+     * Pages the listed items could link to (read only), most useful first. See InternalLinkTargetService.
+     *
+     * @param  list<string>  $refs
+     * @return array{status: int, body: array<string, mixed>}
+     */
+    public function linkTargets(SeoContentPlan $plan, int $siteId, array $refs, int $perItem): array
+    {
+        return ['status' => 200, 'body' => app(InternalLinkTargetService::class)->suggest($siteId, $this->items($plan, array_slice($refs, 0, 50), $siteId), $perItem)];
+    }
+
+    /**
+     * The Owner's internal links of one Idea, replaced as a whole. Not a new approval.
+     *
+     * @param  list<array<string, mixed>>  $links
+     * @return array{status: int, body: array<string, mixed>}
+     */
+    public function setLinks(SeoContentPlan $plan, int $siteId, string $ref, array $links, int $actorId): array
+    {
+        if ($plan->status !== SeoContentPlan::STATUS_IDEAS && $plan->status !== SeoContentPlan::STATUS_CANDIDATES) {
+            return $this->error(409, 'plan_not_editable', 'Ideas can only change in Step 2.');
+        }
+        $item = $this->items($plan, [$ref], $siteId)[0] ?? null;
+        if ($item === null) {
+            return $this->error(404, 'item_not_found', 'Item is not part of this plan.');
+        }
+        if ($item->state !== SeoContentPlanItem::STATE_IDEA || $item->task_id) {
+            return $this->error(409, 'item_not_editable', 'Chỉ sửa liên kết của Idea chưa bàn giao.');
+        }
+        $r = app(InternalLinkPoolService::class)->setItemLinks($item, $links, true, $actorId);
+
+        return ['status' => 200, 'body' => ['item' => $this->presentItem($item->fresh()), 'rejected' => $r['rejected']]];
     }
 
     /**
@@ -444,12 +486,7 @@ final class ContentPlanService
         if ($itemIds === []) {
             return;
         }
-        $reqs = SeoInternalLinkRequirement::query()->whereIn('matched_plan_item_id', $itemIds)
-            ->where('status', SeoInternalLinkRequirement::STATUS_MATCHED)->whereNull('matched_task_id')->get();
-        foreach ($reqs as $r) {
-            $r->forceFill(['status' => SeoInternalLinkRequirement::STATUS_WAITING, 'matched_plan_item_id' => null, 'match_source' => null, 'matched_at' => null])->save();
-        }
-        SeoContentPlanItem::query()->whereIn('id', $itemIds)->update(['embed_links' => null]);
+        app(InternalLinkPoolService::class)->releaseItems($itemIds);
     }
 
     public function find(string $planRef, array $siteIds): ?SeoContentPlan

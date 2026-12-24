@@ -57,7 +57,7 @@ final class PlanningLinkKeywordService
         $links[] = $link;
         $payload = ['required_links' => $links];
         if (Schema::connection('omi_seo_ai')->hasColumn('seo_content_plan_items', 'embed_links')) {
-            $payload['embed_links'] = $links;
+            $payload['embed_links'] = [...(array) ($item->embed_links ?? []), $link];
         }
         $item->forceFill($payload)->save();
 

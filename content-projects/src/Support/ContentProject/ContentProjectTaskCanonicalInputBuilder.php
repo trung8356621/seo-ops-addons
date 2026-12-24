@@ -205,7 +205,7 @@ final class ContentProjectTaskCanonicalInputBuilder
             $input = self::forCreate($variables, $task);
         }
 
-        $links = self::embedLinks($task);
+        $links = self::embedLinks(self::publishedLinks($task));
         if ($links !== []) {
             $variables['embed_links'] = $links;
             $input = trim($input."\n".self::embedLinksBlock($links));
@@ -216,6 +216,20 @@ final class ContentProjectTaskCanonicalInputBuilder
         }
 
         return $variables;
+    }
+
+    /** The task's links whose page is still published, at its current address (a task can wait for weeks). */
+    private static function publishedLinks(?SeoProjectTask $task): mixed
+    {
+        $raw = $task?->getAttribute('embed_links');
+        if (! is_array($raw) || $raw === []) {
+            return $raw;
+        }
+        try {
+            return app(\Omnichannel\Addons\ContentProjects\Services\ContentPlanning\InternalLinkTargetService::class)->current((int) $task->site_id, $raw, (int) ($task->article_id ?? 0));
+        } catch (\Throwable) {
+            return $raw;
+        }
     }
 
     /**
@@ -244,7 +258,7 @@ final class ContentProjectTaskCanonicalInputBuilder
             $seen[strtolower(rtrim($url, '/'))] = true;
             $out[] = [
                 'url' => $url,
-                'anchor' => trim((string) ($row['anchor'] ?? $row['keyword'] ?? '')),
+                'anchor' => trim((string) ($row['anchor'] ?? $row['anchor_hint'] ?? $row['keyword'] ?? '')),
                 'target_ref' => isset($row['target_ref']) ? (string) $row['target_ref'] : null,
             ];
         }
@@ -257,7 +271,7 @@ final class ContentProjectTaskCanonicalInputBuilder
      */
     public static function embedLinksBlock(array $links): string
     {
-        $lines = ['Liên kết nội bộ bắt buộc chèn trong bài (đặt tự nhiên trong nội dung liên quan, mỗi URL một lần, dùng đúng URL):'];
+        $lines = ['Liên kết nội bộ cần chèn trong bài (đặt tự nhiên trong câu nói về đúng nội dung của trang đích, mỗi URL một lần, dùng đúng URL; bài đã có sẵn liên kết tới URL đó thì giữ, không chèn thêm; không có đoạn nào phù hợp thì bỏ qua, không viết câu gượng ép và không tự tạo URL khác):'];
         foreach ($links as $l) {
             $lines[] = '- '.$l['url'].($l['anchor'] !== '' ? ' — anchor gợi ý: '.$l['anchor'] : '');
         }

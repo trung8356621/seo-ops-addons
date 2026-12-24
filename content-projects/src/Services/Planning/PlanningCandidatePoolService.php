@@ -643,6 +643,32 @@ final class PlanningCandidatePoolService
         ];
     }
 
+    /**
+     * Same signals for existing pages that could receive an internal link.
+     *
+     * @param  array<int, array{title: string, focus_keyword: string, wp_post_type?: string}>  $pages  article id => page
+     * @return array<int, array{excluded: bool, strategy: ?string, impressions: int}>
+     */
+    public function linkTargetSignals(int $siteId, array $pages): array
+    {
+        $strategy = $this->strategy($siteId);
+        $kf = $this->assessments($siteId, 'article', array_keys($pages));
+        $gsc = $this->gscQueries($siteId);
+        $detector = $this->caseStudy ?? app(FoundationCaseStudyDetector::class);
+        $out = [];
+        foreach ($pages as $id => $p) {
+            $folded = self::fold($p['focus_keyword'].' '.$p['title']);
+            $match = $this->hintMatch($folded, $strategy);
+            $out[$id] = [
+                'excluded' => in_array($kf[$id]['relevance'] ?? null, self::EXCLUDE_RELEVANCE, true) || $this->rewriteExclusion($p, $kf[$id] ?? [], $detector) !== null,
+                'strategy' => $match['name'] ?? ($this->coreTopicMatch($folded, $strategy) ? 'chủ đề lõi' : null),
+                'impressions' => (int) ($gsc[self::fold($p['focus_keyword'])]['impressions'] ?? 0),
+            ];
+        }
+
+        return $out;
+    }
+
     /** @return array<string, mixed>|null */
     private function hintMatch(string $folded, array $strategy): ?array
     {

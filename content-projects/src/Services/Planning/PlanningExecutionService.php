@@ -8,6 +8,8 @@ use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Schema;
 use Omnichannel\Addons\ContentProjects\Models\SeoContentPlan;
 use Omnichannel\Addons\ContentProjects\Models\SeoContentPlanItem;
+use Omnichannel\Addons\ContentProjects\Models\SeoInternalLinkRequirement;
+use Omnichannel\Addons\ContentProjects\Services\ContentPlanning\InternalLinkTargetService;
 use Omnichannel\Addons\ContentProjects\Models\SeoContentProjectItemOrigin;
 use Omnichannel\Addons\ContentProjects\Models\SeoProject;
 use Omnichannel\Addons\ContentProjects\Models\SeoProjectTask;
@@ -352,7 +354,7 @@ final class PlanningExecutionService
             'planning_month' => $month.'-01',
             'planning_reviewed_at' => now(),
             'planning_reviewed_by' => $actorId,
-            'embed_links' => $item->required_links ?? $item->embed_links,
+            'embed_links' => app(InternalLinkTargetService::class)->current((int) $item->site_id, $item->embed_links ?? $item->required_links, $item->object_type === 'article' ? (int) $item->object_id : 0) ?: null,
             'secondary_description' => $item->instruction,
             'article_id' => $item->kind === SeoContentPlanItem::KIND_REWRITE ? (int) $item->object_id : null,
         ];
@@ -381,6 +383,11 @@ final class PlanningExecutionService
             'dna_phrases' => is_array($item->proposal) ? array_values((array) ($item->proposal['dna'] ?? [])) : [],
         ]);
         $item->forceFill(['task_id' => $task->id, 'state' => SeoContentPlanItem::STATE_TRANSFERRED])->save();
+        // Link Pool: the match now belongs to the real task (matched is not yet fulfilled).
+        if ($item->embed_links) {
+            SeoInternalLinkRequirement::query()->where('matched_plan_item_id', $item->id)
+                ->where('status', SeoInternalLinkRequirement::STATUS_MATCHED)->update(['matched_task_id' => (int) $task->id]);
+        }
         DB::connection('omi_seo_ai')->table('seo_planning_execution_records')->updateOrInsert(
             ['plan_item_id' => $item->id],
             [

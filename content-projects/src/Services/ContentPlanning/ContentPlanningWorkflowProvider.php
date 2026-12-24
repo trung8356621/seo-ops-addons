@@ -31,7 +31,7 @@ final class ContentPlanningWorkflowProvider implements ExternalAgentManagerWorkf
     ) {}
 
     /** Legacy content-plan writes that create, fill or publish a plan (removing, quarantining and cancelling stay open). */
-    private const PLAN_WRITES = ['content-plans.create', 'content-plans.ideas', 'content-plans.edit', 'content-plans.include', 'content-plans.publish'];
+    private const PLAN_WRITES = ['content-plans.create', 'content-plans.ideas', 'content-plans.edit', 'content-plans.include', 'content-plans.publish', 'link-pool.set-links'];
 
     public function workflows(): array
     {
@@ -72,6 +72,7 @@ final class ContentPlanningWorkflowProvider implements ExternalAgentManagerWorkf
             'quarantine.list' => false, 'quarantine.add' => true, 'quarantine.restore' => true,
             'link-pool.list' => false, 'link-pool.candidates' => false, 'link-pool.replenish' => true, 'link-pool.match-plan' => true,
             'link-pool.match-tasks' => true, 'link-pool.unmatch' => true, 'link-pool.verify' => true,
+            'link-pool.targets' => false, 'link-pool.set-links' => true,
             'seo-audit.overview' => false, 'seo-audit.drafts' => false, 'seo-audit.edit' => true, 'seo-audit.review' => true,
             'seo-audit.remove' => true, 'seo-audit.publish' => true, 'seo-audit.publish-preview' => false,
             // V0.4 Plan V2: bindings + ledger, system hydration, registry apply, Quick Fix batches.
@@ -141,7 +142,7 @@ final class ContentPlanningWorkflowProvider implements ExternalAgentManagerWorkf
 
         $plan = null;
         if (str_starts_with($key, 'content-plans.') && ! in_array($action, ['stats', 'list', 'history', 'create', 'writers'], true)
-            || $key === 'link-pool.match-plan') {
+            || in_array($key, ['link-pool.match-plan', 'link-pool.targets', 'link-pool.set-links'], true)) {
             $plan = $this->plans->find((string) ($input['plan_ref'] ?? ''), $siteIds);
             if (! $plan instanceof SeoContentPlan) {
                 return $this->error(404, 'plan_not_found', 'Content Plan not found in your websites.');
@@ -185,7 +186,7 @@ final class ContentPlanningWorkflowProvider implements ExternalAgentManagerWorkf
             'content-plans.history' => $this->ok(['history' => $this->plans->history($siteId, array_slice((array) ($input['refs'] ?? []), 0, 500))]),
             'content-plans.writers' => $this->ok(['writers' => app(ContentProjectWriterMonthlyCapacityService::class)->writerSelectorPayload(((string) ($input['month'] ?? now()->format('Y-m'))).'-01')]),
             'content-plans.create' => $this->plans->create($siteId, $input, $uid),
-            'content-plans.ideas' => $this->plans->saveIdeas($plan, array_values((array) ($input['ideas'] ?? [])), ($input['regen'] ?? false) === true, array_values((array) ($input['skill_versions'] ?? [])), $siteId),
+            'content-plans.ideas' => $this->plans->saveIdeas($plan, array_values((array) ($input['ideas'] ?? [])), ($input['regen'] ?? false) === true, array_values((array) ($input['skill_versions'] ?? [])), $siteId, $uid),
             'content-plans.edit' => $this->plans->editItem($plan, (string) ($input['ref'] ?? ''), (array) ($input['fields'] ?? []), $siteId),
             'content-plans.exclude' => $this->plans->setExcluded($plan, array_values((array) ($input['refs'] ?? [])), true, $siteId),
             'content-plans.include' => $this->plans->setExcluded($plan, array_values((array) ($input['refs'] ?? [])), false, $siteId),
@@ -202,6 +203,8 @@ final class ContentPlanningWorkflowProvider implements ExternalAgentManagerWorkf
             'link-pool.replenish' => $this->pool->replenish($siteId, $lang, array_values((array) ($input['entries'] ?? [])), $uid),
             'link-pool.match-plan' => $this->pool->matchPlan($plan, array_values((array) ($input['matches'] ?? []))),
             'link-pool.match-tasks' => $this->pool->matchTasks($siteId, array_values((array) ($input['matches'] ?? []))),
+            'link-pool.targets' => $this->plans->linkTargets($plan, (int) $siteId, array_values(array_filter(is_array($input['refs'] ?? null) ? $input['refs'] : explode(',', (string) ($input['refs'] ?? '')))), (int) ($input['per_item'] ?? 6)),
+            'link-pool.set-links' => $this->plans->setLinks($plan, (int) $siteId, (string) ($input['ref'] ?? ''), array_values((array) ($input['links'] ?? [])), $uid),
             'link-pool.unmatch' => $this->pool->unmatch($siteId, array_map('intval', (array) ($input['requirement_ids'] ?? []))),
             'link-pool.verify' => $this->pool->verify($siteId),
 
