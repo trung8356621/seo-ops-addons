@@ -86,6 +86,16 @@ final class PlanContentTypeDatabaseLaneTest extends TestCase
         return $id;
     }
 
+    public function test_a_capitalised_keyword_is_not_a_customer(): void
+    {
+        $a = $this->site('lane-a.test');
+        $ids = [$this->page($a, 'Báo Giá May Balo Anh Văn', 'post'), $this->page($a, 'May Balo Quảng Cáo In Logo', 'post'), $this->page($a, 'Balo quà tặng Mead Johnson', 'post')];
+        foreach ([$ids[0] => 'Báo Giá May Balo Anh Văn', $ids[1] => 'May Balo Quảng Cáo In Logo'] as $id => $focus) {
+            DB::connection(self::SEO)->table('article_meta')->where(['article_id' => $id, 'meta_key' => 'seo_focus_keyword'])->update(['meta_value' => $focus]);
+        }
+        $this->assertSame(['article', 'article', 'case_study'], array_column(app(PlanItemContentType::class)->pages($ids), 'content_type'));
+    }
+
     public function test_type_is_read_chosen_with_data_and_kept_to_the_writer(): void
     {
         $a = $this->site('lane-a.test');

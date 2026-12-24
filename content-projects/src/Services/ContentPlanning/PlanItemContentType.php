@@ -241,7 +241,8 @@ final class PlanItemContentType
         }
         $hit = $this->detector->detect($focus, ['wp_post_type' => $postType === SeoProjectTask::POST_TYPE_PRODUCT ? 'product' : 'post', 'title' => (string) $article->title]);
 
-        return $hit !== null && in_array($hit['confidence'], ['high', 'medium'], true);
+        // A capitalised word pair alone ("Báo Giá May Balo Anh Văn", "In Logo") is a hint for discovery, not a customer.
+        return $hit !== null && in_array($hit['confidence'], ['high', 'medium'], true) && ($hit['signals'] ?? []) !== ['named_entity'];
     }
 
     /** @param list<int> $ids @return array<int, true> */
