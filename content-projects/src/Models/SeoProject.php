@@ -13,6 +13,7 @@ use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Eloquent\Relations\BelongsTo;
 use Illuminate\Database\Eloquent\Relations\HasMany;
 use Illuminate\Database\Eloquent\Relations\HasOne;
+use Illuminate\Support\Facades\Schema;
 
 class SeoProject extends Model
 {
@@ -44,6 +45,13 @@ class SeoProject extends Model
      */
     public const KIND_AGENT_PLAN = 'agent_plan';
 
+    /** project_type: where the project comes from. Independent of kind (storage) and of the post_type of its articles. */
+    public const PROJECT_TYPE_MONTHLY = 'monthly';
+
+    public const PROJECT_TYPE_STANDALONE = 'standalone';
+
+    public const PROJECT_TYPES = [self::PROJECT_TYPE_MONTHLY, self::PROJECT_TYPE_STANDALONE];
+
     protected $connection = 'omi_seo_ai';
 
     protected $table = 'seo_projects';
@@ -60,6 +68,47 @@ class SeoProject extends Model
         'archived_by' => 'integer',
         'meta' => 'array',
     ];
+
+    /** monthly or standalone; anything unknown is standalone. */
+    public function projectType(): string
+    {
+        return self::normalizeProjectType($this->getAttributes()['project_type'] ?? null);
+    }
+
+    public static function normalizeProjectType(mixed $value): string
+    {
+        return $value === self::PROJECT_TYPE_MONTHLY ? self::PROJECT_TYPE_MONTHLY : self::PROJECT_TYPE_STANDALONE;
+    }
+
+    /**
+     * The type of a new project made from this one. Empty while the column is not migrated yet.
+     *
+     * @return array{project_type?: string}
+     */
+    public function inheritedProjectType(): array
+    {
+        return array_key_exists('project_type', $this->getAttributes()) ? ['project_type' => $this->projectType()] : [];
+    }
+
+    /** @return array{project_type?: string} */
+    public static function projectTypeAttributes(mixed $type): array
+    {
+        return self::hasProjectTypeColumn() ? ['project_type' => self::normalizeProjectType($type)] : [];
+    }
+
+    public static function hasProjectTypeColumn(): bool
+    {
+        return Schema::connection('omi_seo_ai')->hasColumn('seo_projects', 'project_type');
+    }
+
+    /** @return array<string, string> */
+    public static function projectTypeOptions(): array
+    {
+        return [
+            self::PROJECT_TYPE_MONTHLY => (string) __('seo-content-ai::filament.projects.plan_type_monthly'),
+            self::PROJECT_TYPE_STANDALONE => (string) __('seo-content-ai::filament.projects.plan_type_standalone'),
+        ];
+    }
 
     public function site(): BelongsTo
     {

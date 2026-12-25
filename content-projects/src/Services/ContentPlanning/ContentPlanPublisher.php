@@ -16,6 +16,7 @@ use Omnichannel\Addons\ContentProjects\Models\SeoProject;
 use Omnichannel\Addons\ContentProjects\Models\SeoProjectTask;
 use Omnichannel\Addons\ContentProjects\Services\ContentProject\Application\Commands\SplitDraftContentProjectCommand;
 use Omnichannel\Addons\ContentProjects\Services\ContentProject\Draft\SplitDraftContentProjectService;
+use Omnichannel\Addons\ContentProjects\Services\Planning\PlanningContentService;
 use Omnichannel\Addons\ContentProjects\Services\SeoProjectTaskUniqueWriter;
 use Throwable;
 
@@ -135,7 +136,7 @@ final class ContentPlanPublisher
             'total_tasks' => 0,
             'description' => null,
             'meta' => ['content_plan_ref' => $plan->plan_ref, 'planning_source' => 'agent_plan'],
-        ]);
+        ] + SeoProject::projectTypeAttributes(PlanningContentService::projectType($plan)));
         $plan->forceFill(['draft_project_id' => $draft->id])->save();
 
         return $draft;

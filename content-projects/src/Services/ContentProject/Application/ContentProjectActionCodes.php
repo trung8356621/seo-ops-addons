@@ -64,6 +64,9 @@ final class ContentProjectActionCodes
     /** Swap writers between two execution projects atomically (Change Writer swap mode). */
     public const PROJECT_WRITERS_SWAPPED = 'project.writers_swapped';
 
+    /** Change project_type (monthly / standalone) without touching tasks or articles. */
+    public const PROJECT_TYPE_CHANGED = 'project.type_changed';
+
     public const PREVIEW_READY = 'preview.ready';
 
     public const IDEMPOTENT_REPLAY = 'idempotent.replay';

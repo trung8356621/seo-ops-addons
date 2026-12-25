@@ -9,6 +9,7 @@ use Illuminate\Support\Facades\Schema;
 use Illuminate\Support\Str;
 use Omnichannel\Addons\ContentProjects\Models\SeoContentPlan;
 use Omnichannel\Addons\ContentProjects\Models\SeoContentPlanItem;
+use Omnichannel\Addons\ContentProjects\Models\SeoProject;
 use Omnichannel\Addons\ContentProjects\Services\ContentPlanning\ContentPlanCandidateService;
 use Omnichannel\Addons\ContentProjects\Services\ContentPlanning\PlanItemContentType;
 
@@ -69,6 +70,12 @@ final class PlanningContentService
         }
 
         return ($plan->source ?? '') === 'planning_v2' ? 'standalone' : 'legacy';
+    }
+
+    /** project_type of the Content Projects a plan is handed over to: the overview plan is monthly, any other is standalone. */
+    public static function projectType(SeoContentPlan $plan): string
+    {
+        return self::planKind($plan) === 'child' ? SeoProject::PROJECT_TYPE_MONTHLY : SeoProject::PROJECT_TYPE_STANDALONE;
     }
 
     /**

@@ -11,6 +11,7 @@ use Illuminate\Support\Facades\Schema;
 use Illuminate\Support\Str;
 use Omnichannel\Addons\ContentProjects\Models\SeoContentPlan;
 use Omnichannel\Addons\ContentProjects\Models\SeoContentPlanItem;
+use Omnichannel\Addons\ContentProjects\Models\SeoProject;
 use Omnichannel\Addons\ContentProjects\Models\SeoProjectTask;
 use Omnichannel\Addons\ContentProjects\Services\ContentPlanning\ContentPlanCandidateService;
 use Omnichannel\Addons\ContentProjects\Services\ContentPlanning\PlanItemContentType;
@@ -1043,6 +1044,9 @@ final class PlanningAutomationService
             if ($need > 0) {
                 $rows = $this->candidatesFor((int) $siteId, $kind, $need * 3 + 10);
                 if ($kind === 'new') {
+                    // A search a single plan (Kế hoạch lẻ) already holds is not planned a second time.
+                    $held = app(PlanningStandaloneService::class)->heldIntents($ownerId, (int) $siteId);
+                    $rows = $held === [] ? $rows : array_values(array_filter($rows, static fn (array $r): bool => ! isset($held[PlanningCandidatePoolService::intentKey((string) ($r['phrase'] ?? ''))])));
                     $rows = $this->ownedFirst((int) $siteId, $rows, $siteIds);
                 }
                 $rows = $this->topicFirst($rows, $topics);
@@ -2392,6 +2396,7 @@ final class PlanningAutomationService
             'prepare' => $this->gate()->cached($ownerId, $siteIds),
             'trial_sessions' => $this->trialSessions($ownerId),
         ];
+        $base['standalone'] = $this->standalone($ownerId, $siteIds, $session, $base['capacity']);
         if ($session === null) {
             return $base + ['phase' => 'none', 'session' => null];
         }
@@ -2506,6 +2511,26 @@ final class PlanningAutomationService
     }
 
     /**
+     * Kế hoạch lẻ next to the overview plan: own list, compared for duplicates and staff capacity.
+     *
+     * @param  list<int>  $siteIds
+     * @param  array<string, mixed>  $capacity
+     * @return array<string, mixed>
+     */
+    private function standalone(int $ownerId, array $siteIds, ?object $session, array $capacity): array
+    {
+        try {
+            $free = ($capacity['usage_available'] ?? false) === true ? max(0, (int) $capacity['remaining'] - (int) $capacity['reserved_for_sessions']) : null;
+
+            return app(PlanningStandaloneService::class)->compare($ownerId, $siteIds, $session === null ? [] : $this->childPlans((int) $session->id, (int) $session->current_revision), $free);
+        } catch (\Throwable $e) {
+            Log::warning('planning.standalone.compare_failed', ['error' => $e->getMessage()]);
+
+            return ['available' => false];
+        }
+    }
+
+    /**
      * Short lifecycle summary for the Tổng quan tab: one primary CTA.
      *
      * @param  list<int>  $siteIds
@@ -2574,9 +2599,9 @@ final class PlanningAutomationService
             }
             $rows = $query
                 ->whereIn('user_id', array_map(static fn (array $w): int => (int) $w['id'], (array) $snap['writers']) ?: [0])
-                ->get(['id', 'name', 'user_id', 'status', 'total_tasks', 'archived_at']);
+                ->get();
             foreach ($rows as $p) {
-                $projects[(int) $p->user_id][] = ['id' => (int) $p->id, 'name' => (string) $p->name, 'status' => (string) $p->status, 'tasks' => (int) $p->total_tasks, 'archived' => $p->archived_at !== null];
+                $projects[(int) $p->user_id][] = ['id' => (int) $p->id, 'name' => (string) $p->name, 'project_type' => SeoProject::normalizeProjectType($p->project_type ?? null), 'status' => (string) $p->status, 'tasks' => (int) $p->total_tasks, 'archived' => $p->archived_at !== null];
             }
         }
         $writers = [];

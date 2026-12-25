@@ -21,6 +21,7 @@ use Omnichannel\Addons\Content\Services\ArticleCompletedArchiveQueryService;
 use Omnichannel\Addons\ContentProjects\Services\ContentProject\Application\ActorContext;
 use Omnichannel\Addons\ContentProjects\Services\ContentProject\Application\Commands\ArchiveContentProjectCommand;
 use Omnichannel\Addons\ContentProjects\Services\ContentProject\Application\Commands\ChangeContentProjectWriterCommand;
+use Omnichannel\Addons\ContentProjects\Services\ContentProject\Application\Commands\ChangeContentProjectTypeCommand;
 use Omnichannel\Addons\ContentProjects\Services\ContentProject\Application\Commands\GenerateProjectItemsCommand;
 use Omnichannel\Addons\ContentProjects\Services\ContentProject\ChangeContentProjectWriterService;
 use Omnichannel\Addons\ContentProjects\Services\ContentProject\Application\ContentProjectActionResultNotifier;
@@ -1002,6 +1003,12 @@ class SeoProjectResource extends SeoPanelResource
                         fn (SeoProject $record): string => static::projectRecordUrl($record),
                     ),
 
+                Tables\Columns\TextColumn::make('project_type')
+                    ->label(__('seo-content-ai::filament.projects.plan_type'))
+                    ->badge()
+                    ->getStateUsing(fn (SeoProject $record): string => SeoProject::projectTypeOptions()[$record->projectType()])
+                    ->color(fn (SeoProject $record): string => $record->projectType() === SeoProject::PROJECT_TYPE_MONTHLY ? 'info' : 'gray'),
+
                 Tables\Columns\TextColumn::make('user.name')
                     ->label(__('seo-content-ai::filament.projects.writer'))
                     ->sortable()
@@ -1299,6 +1306,33 @@ class SeoProjectResource extends SeoPanelResource
                                     ->danger()
                                     ->send();
                             }
+                        }),
+                    Tables\Actions\Action::make('change_plan_type')
+                        ->label(__('seo-content-ai::filament.projects.change_plan_type'))
+                        ->icon('heroicon-o-tag')
+                        ->color('gray')
+                        ->visible(fn (SeoProject $record): bool => array_key_exists('project_type', $record->getAttributes())
+                            && SeoAccessControl::canChangeContentProjectType($record)
+                            && ! $record->isProjectArchived()
+                            && ! $record->isArchive()
+                            && ! $record->isDraftPlanning())
+                        ->modalHeading(fn (SeoProject $record): string => __('seo-content-ai::filament.projects.change_plan_type_heading', ['name' => (string) $record->name]))
+                        ->modalDescription(__('seo-content-ai::filament.projects.change_plan_type_help'))
+                        ->modalSubmitActionLabel(__('seo-content-ai::filament.projects.change_plan_type'))
+                        ->form(fn (SeoProject $record): array => [
+                            Forms\Components\Radio::make('project_type')
+                                ->label(__('seo-content-ai::filament.projects.plan_type'))
+                                ->options(SeoProject::projectTypeOptions())
+                                ->default($record->projectType())
+                                ->required(),
+                        ])
+                        ->action(function (SeoProject $record, array $data): void {
+                            $siteId = (int) ($record->site_id ?? 0);
+                            $result = app(ContentProjectCommandBus::class)->dispatch(
+                                new ChangeContentProjectTypeCommand((int) $record->getKey(), (string) ($data['project_type'] ?? '')),
+                                ActorContext::user(auth()->id() !== null ? (int) auth()->id() : null, $siteId > 0 ? $siteId : null),
+                            );
+                            app(ContentProjectActionResultNotifier::class)->send($result, allowSuccessToast: true);
                         }),
                     Tables\Actions\Action::make('archive_project')
                         ->label(__('seo-content-ai::filament.projects.archive_project'))

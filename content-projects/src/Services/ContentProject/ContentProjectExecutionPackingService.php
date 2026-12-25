@@ -164,6 +164,7 @@ final class ContentProjectExecutionPackingService
      * Prefer WORK buckets (zero generator_done), then fill remaining free slots on
      * any appendable writer+month project (incl. started manual with room under max-30),
      * then create new containers. Avoids -2 while base still has free slots.
+     * With $projectType only containers of that project_type are filled: monthly and standalone never mix.
      *
      * @param  list<int>  $taskIds
      * @return list<array{
@@ -174,7 +175,7 @@ final class ContentProjectExecutionPackingService
      *     item_count: int
      * }>
      */
-    public function planPack(int $userId, Carbon|string $month, array $taskIds): array
+    public function planPack(int $userId, Carbon|string $month, array $taskIds, ?string $projectType = null): array
     {
         $taskIds = array_values(array_filter(
             array_map(static fn (mixed $id): int => (int) $id, $taskIds),
@@ -188,6 +189,9 @@ final class ContentProjectExecutionPackingService
         $remaining = $taskIds;
         $bins = [];
         $projects = $this->listAppendableProjects($userId, $month);
+        if ($projectType !== null) {
+            $projects = $projects->filter(static fn (SeoProject $project): bool => $project->projectType() === $projectType);
+        }
 
         foreach ($projects as $project) {
             if ($remaining === []) {
@@ -455,40 +459,46 @@ final class ContentProjectExecutionPackingService
         });
 
         $before = [];
-        $orderedTaskIds = [];
-        foreach ($reusable as $project) {
-            $ids = $this->activeTaskIdsOrdered($project);
-            $before[] = [
-                'project_id' => (int) $project->getKey(),
-                'name' => (string) ($project->name ?? ''),
-                'item_count' => count($ids),
-            ];
-            foreach ($ids as $id) {
-                $orderedTaskIds[] = $id;
-            }
-        }
-
-        $taskCount = count($orderedTaskIds);
-        $max = $this->maxItemsPerProject();
-        $needed = $taskCount > 0 ? (int) ceil($taskCount / $max) : 0;
-
         $bins = [];
-        $offset = 0;
-        for ($i = 0; $i < $needed; $i++) {
-            $chunk = array_slice($orderedTaskIds, $offset, $max);
-            $offset += count($chunk);
-            $existing = $reusable[$i] ?? null;
-            $bins[] = [
-                'project_id' => $existing instanceof SeoProject ? (int) $existing->getKey() : null,
-                'reused' => $existing instanceof SeoProject,
-                'task_ids' => $chunk,
-                'item_count' => count($chunk),
-            ];
-        }
-
         $emptyIds = [];
-        for ($i = $needed; $i < count($reusable); $i++) {
-            $emptyIds[] = (int) $reusable[$i]->getKey();
+        $taskCount = 0;
+        // Items are only packed together with items of the same project_type.
+        foreach (collect($reusable)->groupBy(static fn (SeoProject $project): string => $project->projectType()) as $type => $group) {
+            $group = $group->values()->all();
+            $orderedTaskIds = [];
+            foreach ($group as $project) {
+                $ids = $this->activeTaskIdsOrdered($project);
+                $before[] = [
+                    'project_id' => (int) $project->getKey(),
+                    'name' => (string) ($project->name ?? ''),
+                    'item_count' => count($ids),
+                ];
+                foreach ($ids as $id) {
+                    $orderedTaskIds[] = $id;
+                }
+            }
+
+            $taskCount += count($orderedTaskIds);
+            $max = $this->maxItemsPerProject();
+            $needed = (int) ceil(count($orderedTaskIds) / $max);
+
+            $offset = 0;
+            for ($i = 0; $i < $needed; $i++) {
+                $chunk = array_slice($orderedTaskIds, $offset, $max);
+                $offset += count($chunk);
+                $existing = $group[$i] ?? null;
+                $bins[] = [
+                    'project_id' => $existing instanceof SeoProject ? (int) $existing->getKey() : null,
+                    'reused' => $existing instanceof SeoProject,
+                    'task_ids' => $chunk,
+                    'item_count' => count($chunk),
+                    'project_type' => (string) $type,
+                ];
+            }
+
+            for ($i = $needed; $i < count($group); $i++) {
+                $emptyIds[] = (int) $group[$i]->getKey();
+            }
         }
 
         return [
@@ -566,7 +576,7 @@ final class ContentProjectExecutionPackingService
                         'total_tasks' => 0,
                         'description' => null,
                         'source_draft_project_id' => null,
-                    ]);
+                    ] + SeoProject::projectTypeAttributes($bin['project_type'] ?? null));
                     $created[] = (int) $execution->getKey();
                 }
 

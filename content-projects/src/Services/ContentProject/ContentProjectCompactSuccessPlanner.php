@@ -90,20 +90,30 @@ final class ContentProjectCompactSuccessPlanner
         if ($blocked) {
             $warnings[] = 'blocked:'.($blockReason ?: self::SKIP_ACTIVE_RUNNING);
         } else {
-            $result = $this->planBucketGroup($projects, $siteId, $capacity);
-            foreach ($result['moves'] as $move) {
-                $allMoves[] = $move;
+            // Items never move between a monthly and a standalone project.
+            $groups = [];
+            foreach ($projects as $id => $project) {
+                $groups[$project['project_type']][$id] = $project;
             }
-            $afterProjects = $this->applyMoves($afterProjects, $result['moves']);
-            foreach ($result['done_bucket_ids'] as $id) {
-                $doneBucketIds[$id] = true;
-            }
-            foreach ($result['work_bucket_ids'] as $id) {
-                $workBucketIds[$id] = true;
-            }
-            if (! $result['strict_possible']) {
-                $strictPossible = false;
-                $warnings = array_merge($warnings, $result['warnings']);
+            foreach ($groups as $group) {
+                if (count($groups) > 1 && count($group) < 2) {
+                    continue; // nothing to swap with; it must not block the other type
+                }
+                $result = $this->planBucketGroup($group, $siteId, $capacity);
+                foreach ($result['moves'] as $move) {
+                    $allMoves[] = $move;
+                }
+                $afterProjects = $this->applyMoves($afterProjects, $result['moves']);
+                foreach ($result['done_bucket_ids'] as $id) {
+                    $doneBucketIds[$id] = true;
+                }
+                foreach ($result['work_bucket_ids'] as $id) {
+                    $workBucketIds[$id] = true;
+                }
+                if (! $result['strict_possible']) {
+                    $strictPossible = false;
+                    $warnings = array_merge($warnings, $result['warnings']);
+                }
             }
         }
 
@@ -457,6 +467,7 @@ final class ContentProjectCompactSuccessPlanner
                 'name' => (string) ($row['name'] ?? ('#'.$projectId)),
                 'writer_id' => (int) ($row['writer_id'] ?? 0),
                 'writer_name' => (string) ($row['writer_name'] ?? ''),
+                'project_type' => (string) ($row['project_type'] ?? ''),
                 'items' => $items,
             ];
         }

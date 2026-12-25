@@ -64,7 +64,7 @@ final class SplitDraftContentProjectService
         $resolved = $this->resolveItems($draft, $selectionMode, $quantity, $itemIds);
         $month = $this->resolveTargetMonth($targetMonth);
         $taskIds = $resolved['task_ids'];
-        $plan = $this->planAllocations($taskIds, $assigneeIds, $month);
+        $plan = $this->planAllocations($taskIds, $assigneeIds, $month, $draft->projectType());
         $assigned = (int) ($plan['assigned_items'] ?? 0);
         $remaining = max(0, $this->currentDraftItemCount($draft) - $assigned);
 
@@ -150,7 +150,7 @@ final class SplitDraftContentProjectService
                 ->lockForUpdate()
                 ->get(['id']);
 
-            $plan = $this->planAllocations($taskIds, $writerIds, $month);
+            $plan = $this->planAllocations($taskIds, $writerIds, $month, $lockedDraft->projectType());
             $requestedItems = (int) ($plan['requested_items'] ?? count($taskIds));
             $assignableTaskIds = [];
             foreach ($plan['allocations'] as $allocation) {
@@ -252,7 +252,7 @@ final class SplitDraftContentProjectService
                 }
 
                 $bins = $allocation['pack_bins']
-                    ?? $this->packing->planPack($writerId, $month, $writerTaskIds);
+                    ?? $this->packing->planPack($writerId, $month, $writerTaskIds, $lockedDraft->projectType());
 
                 foreach ($bins as $bin) {
                     $chunkIds = array_values(array_map('intval', $bin['task_ids'] ?? []));
@@ -288,7 +288,7 @@ final class SplitDraftContentProjectService
                             'total_tasks' => 0,
                             'description' => null,
                             'source_draft_project_id' => (int) $lockedDraft->getKey(),
-                        ]);
+                        ] + $lockedDraft->inheritedProjectType());
                     }
 
                     $existingCount = $reused ? $this->packing->activeItemCount($execution) : 0;
@@ -522,7 +522,7 @@ final class SplitDraftContentProjectService
      *     unallocated_task_ids: list<int>
      * }
      */
-    public function planAllocations(array $taskIds, array $assigneeIds, Carbon|string $month): array
+    public function planAllocations(array $taskIds, array $assigneeIds, Carbon|string $month, ?string $projectType = null): array
     {
         $writerIds = $this->capacity->normalizeUserIds($assigneeIds);
         $remainingRaw = $this->capacity->remainingByUserId($writerIds, $month);
@@ -540,7 +540,7 @@ final class SplitDraftContentProjectService
             $writerTaskIds = $row['task_ids'];
             $bins = $writerTaskIds === []
                 ? []
-                : $this->packing->planPack($userId, $month, $writerTaskIds);
+                : $this->packing->planPack($userId, $month, $writerTaskIds, $projectType);
             $allocations[] = [
                 'user_id' => $userId,
                 'user_name' => (string) ($names[$userId] ?? '#'.$userId),

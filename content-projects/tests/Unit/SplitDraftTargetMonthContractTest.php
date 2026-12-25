@@ -141,7 +141,7 @@ final class SplitDraftTargetMonthContractTest extends TestCase
             (string) (new ReflectionClass(ContentProjectWriterMonthlyCapacityService::class))->getFileName(),
         );
 
-        self::assertStringContainsString('planAllocations($taskIds, $assigneeIds, $month)', $service);
+        self::assertStringContainsString('planAllocations($taskIds, $assigneeIds, $month, ', $service);
         self::assertStringContainsString("->whereDate('month', \$month->format('Y-m-d'))", $service);
         self::assertStringContainsString('itemBreakdownByUserId', $capacity);
         self::assertStringContainsString("'archived'", $capacity);

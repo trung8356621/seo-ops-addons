@@ -462,6 +462,7 @@ final class ContentProjectCompactSuccessService
                 'name' => (string) ($project->name ?? ('#'.$project->getKey())),
                 'writer_id' => $writerId,
                 'writer_name' => $writerName,
+                'project_type' => $project->projectType(),
                 'archived' => false,
                 'items' => $items,
             ];

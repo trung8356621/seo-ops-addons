@@ -354,6 +354,19 @@ final class SeoAccessControl
     }
 
     /**
+     * Label monthly / standalone: planner and above for every project, a Content Manager for the projects assigned to them.
+     */
+    public static function canChangeContentProjectType(SeoProject $project): bool
+    {
+        if (! self::canMutateInSeoPanel()) {
+            return false;
+        }
+
+        return self::canManageContentProjectWorkflow()
+            || (self::isContentManager() && (int) auth()->id() > 0 && (int) $project->user_id === (int) auth()->id());
+    }
+
+    /**
      * Dev/recovery lifecycle override (Approved ↔ Scheduled ↔ Published).
      * Feature-flagged; Planner-equivalent only; never content_manager.
      */

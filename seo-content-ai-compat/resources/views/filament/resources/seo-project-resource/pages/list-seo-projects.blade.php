@@ -34,7 +34,7 @@
 >
     <x-seo-content-ai::list-table-loading-shell
         preset="filament-table"
-        targets="planningMonth,projectType,updatedPlanningMonth,updatedProjectType"
+        targets="planningMonth,projectType,planType,updatedPlanningMonth,updatedProjectType,updatedPlanType"
     >
     {{-- Active month navigator = page SoT (above charts) --}}
     <div class="mb-3 flex flex-col gap-2 sm:flex-row sm:flex-wrap sm:items-center sm:justify-between">
@@ -56,6 +56,18 @@
             >
                 @foreach ($projectTypeOptions as $option)
                     <option value="{{ $option['value'] }}">{{ $option['label'] }}</option>
+                @endforeach
+            </x-select>
+
+            <label class="sr-only" for="plan-type">{{ __('seo-content-ai::filament.projects.plan_type') }}</label>
+            <x-select
+                id="plan-type"
+                wire:model.live="planType"
+                size="inline"
+                class="min-w-[10rem] text-sm"
+            >
+                @foreach ($this->getPlanTypeOptions() as $value => $label)
+                    <option value="{{ $value }}">{{ $label }}</option>
                 @endforeach
             </x-select>
         </div>

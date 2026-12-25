@@ -158,7 +158,7 @@ final class CreateContentProjectHandler extends AbstractPublishingHandler
                     'user_id' => $userId,
                     'total_tasks' => $totalTasks,
                     'description' => $attrs['description'] ?? null,
-                ]);
+                ] + (isset($attrs['project_type']) ? SeoProject::projectTypeAttributes($attrs['project_type']) : []));
             });
 
             $projectId = (int) $project->getKey();

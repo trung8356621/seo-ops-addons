@@ -34,7 +34,7 @@ final class ContentProjectContinuationService
     }
 
     /**
-     * Chain identity: assigned writer (`user_id`) + site + monthly kind.
+     * Chain identity: assigned writer (`user_id`) + site + monthly kind + project_type.
      *
      * @return Builder<SeoProject>
      */
@@ -47,6 +47,7 @@ final class ContentProjectContinuationService
             ->where('site_id', $siteId)
             ->where('user_id', $userId)
             ->whereNull('archived_at')
+            ->where($source->inheritedProjectType())
             ->where(function (Builder $query): void {
                 $query->where('kind', SeoProject::KIND_MONTHLY)->orWhereNull('kind');
             });
@@ -126,7 +127,7 @@ final class ContentProjectContinuationService
             'kind' => SeoProject::KIND_MONTHLY,
             'total_tasks' => 0,
             'description' => $source->description,
-        ];
+        ] + $source->inheritedProjectType();
     }
 
     public function cloneForMonth(SeoProject $source, Carbon|string $month): SeoProject

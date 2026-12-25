@@ -50,7 +50,12 @@ final class PlanningOverviewService
         $capacity = $this->capacity->snapshot($ownerId, $month);
         $gsc = $this->gsc->statusForSites($ownerId, $siteIds, $filterSiteId);
         $sessions = $this->sessions->list($ownerId, $siteIds, $filterSiteId);
-        $plans = $this->plans->list($ownerId, $siteIds, $filterSiteId);
+        // The overview plan and the single plans are counted apart.
+        $isChild = static fn (array $p): bool => ($p['plan_kind'] ?? '') === 'child';
+        $all = $this->plans->list($ownerId, $siteIds, $filterSiteId);
+        $plans = array_values(array_filter($all, $isChild));
+        $ownerPlans = $filterSiteId === null ? $all : $this->plans->list($ownerId, $siteIds, null);
+        $ownerChild = count(array_filter($ownerPlans, $isChild));
         $progress = $this->archive->progress($ownerId);
         $approved = array_values(array_filter($sessions, static fn (array $s): bool => ($s['status'] ?? '') === 'approved'));
         $allocations = $approved[0]['allocations'] ?? [];
@@ -72,7 +77,8 @@ final class PlanningOverviewService
                 'used' => $capacity['team_used'],
                 'remaining' => $capacity['team_remaining'],
                 'sessions' => count($this->sessions->list($ownerId, $siteIds, null)),
-                'plans' => count($this->plans->list($ownerId, $siteIds, null)),
+                'plans' => $ownerChild,
+                'standalone_plans' => count($ownerPlans) - $ownerChild,
                 'new_percent' => $settings['new_percent'],
                 'rewrite_percent' => $settings['rewrite_percent'],
                 'gsc_ready' => $gsc['owner_totals']['ready'] ?? 0,
@@ -84,6 +90,7 @@ final class PlanningOverviewService
             'filtered' => [
                 'sessions' => count($sessions),
                 'plans' => count($plans),
+                'standalone_plans' => count($all) - count($plans),
             ],
             'capacity' => $capacity,
             'gsc' => $gsc,

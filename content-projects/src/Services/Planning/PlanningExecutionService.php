@@ -154,7 +154,7 @@ final class PlanningExecutionService
                     throw new \RuntimeException('CAPACITY: Writer '.$writerId.' không còn đủ chỗ.');
                 }
                 foreach (array_chunk($rows, ContentProjectExecutionLimits::MAX_EXECUTION_PROJECT_ITEMS) as $chunk) {
-                    $project = $this->openExecutionProject((int) $writerId, $month, count($chunk), $actorId);
+                    $project = $this->openExecutionProject((int) $writerId, $month, count($chunk), $actorId, PlanningContentService::projectType($plan));
                     $projects[] = (int) $project->id;
                     foreach ($chunk as $row) {
                         $created[] = $this->assignItem($plan, $project, $row, $month, $actorId, $previewHash);
@@ -295,15 +295,17 @@ final class PlanningExecutionService
         ]));
     }
 
-    private function openExecutionProject(int $writerId, string $month, int $incoming, int $actorId): SeoProject
+    private function openExecutionProject(int $writerId, string $month, int $incoming, int $actorId, string $projectType = SeoProject::PROJECT_TYPE_STANDALONE): SeoProject
     {
         $monthDate = $month.'-01';
+        $type = SeoProject::projectTypeAttributes($projectType);
         $existing = SeoProject::query()
             ->where('user_id', $writerId)
             ->where('month', $monthDate)
             ->where('status', SeoProject::STATUS_PENDING)
             ->whereNull('archived_at')
             ->whereNull('site_id')
+            ->where($type) // monthly and standalone work never share a project
             ->orderBy('id')
             ->get();
         foreach ($existing as $project) {
@@ -327,7 +329,7 @@ final class PlanningExecutionService
             'total_tasks' => 0,
             'source_draft_project_id' => null,
             'meta' => ['planning_source' => 'planning_v2', 'created_by' => $actorId],
-        ]);
+        ] + $type);
     }
 
     /** @param array<string, mixed> $row */

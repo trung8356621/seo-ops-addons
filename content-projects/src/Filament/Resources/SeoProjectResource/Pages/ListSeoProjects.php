@@ -51,6 +51,9 @@ class ListSeoProjects extends ListRecords
     /** High-level list bucket: all|project|archived */
     public string $projectType = ContentProjectListBucket::ALL;
 
+    /** Where the projects come from: all|monthly|standalone. Filters the table only; month KPIs stay for all projects. */
+    public string $planType = 'all';
+
     /**
      * Table column mode — Generate (default) | Biên tập.
      * Content Manager presentation always resolves to editorial (URL cannot force generate).
@@ -70,6 +73,7 @@ class ListSeoProjects extends ListRecords
 
         $this->planningMonth = $this->resolvePlanningMonthFromRequest();
         $this->projectType = $this->resolveProjectTypeFromRequest();
+        $this->planType = self::normalizePlanType(request()->query('plan_type'));
         $this->listViewMode = $this->resolveListViewModeForMount($this->listViewMode);
         $this->syncToolbarFiltersToTableState();
     }
@@ -123,6 +127,11 @@ class ListSeoProjects extends ListRecords
                     ->where('kind', SeoProject::KIND_MONTHLY)
                     ->orWhereNull('kind');
             });
+
+        $planType = self::normalizePlanType($this->planType);
+        if ($planType !== 'all' && SeoProject::hasProjectTypeColumn()) {
+            $query->where('project_type', $planType);
+        }
 
         return ContentProjectListBucket::apply(
             $query,
@@ -880,6 +889,23 @@ class ListSeoProjects extends ListRecords
         $this->redirect($this->planningMonthUrl($this->planningMonth, $type), navigate: true);
     }
 
+    public function updatedPlanType(mixed $value): void
+    {
+        $this->planType = self::normalizePlanType($value);
+        $this->redirect($this->planningMonthUrl($this->planningMonth, $this->projectType), navigate: true);
+    }
+
+    public static function normalizePlanType(mixed $value): string
+    {
+        return in_array($value, SeoProject::PROJECT_TYPES, true) ? $value : 'all';
+    }
+
+    /** @return array<string, string> */
+    public function getPlanTypeOptions(): array
+    {
+        return ['all' => (string) __('seo-content-ai::filament.projects.plan_type_all')] + SeoProject::projectTypeOptions();
+    }
+
     public function updatedTableFilters(): void
     {
         $fromFilter = $this->monthFromTableFilters();
@@ -940,6 +966,10 @@ class ListSeoProjects extends ListRecords
             $params['project_type'] = $type;
             $params['tableFilters'] ??= [];
             $params['tableFilters']['project_type'] = ['value' => $type];
+        }
+        $planType = self::normalizePlanType($this->planType);
+        if ($planType !== 'all') {
+            $params['plan_type'] = $planType;
         }
         if ($this->canSwitchListViewMode() && $this->effectiveListViewMode() === self::VIEW_EDITORIAL) {
             $params['view'] = self::VIEW_EDITORIAL;

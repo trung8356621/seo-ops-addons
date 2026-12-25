@@ -163,7 +163,7 @@ final class MoveContentProjectToNextMonthService
                 ->lockForUpdate()
                 ->get(['id']);
 
-            $bins = $this->packing->planPack($writerId, $targetMonth, $taskIds);
+            $bins = $this->packing->planPack($writerId, $targetMonth, $taskIds, $locked->projectType());
             if ($bins === []) {
                 throw new RuntimeException('Nothing to move.');
             }
@@ -207,7 +207,7 @@ final class MoveContentProjectToNextMonthService
                         'description' => null,
                         'source_draft_project_id' => (int) ($locked->source_draft_project_id ?? 0) ?: null,
                         'meta' => null,
-                    ]);
+                    ] + $locked->inheritedProjectType());
                 }
 
                 $this->moveTasksPreservingState($execution, $chunkIds, $targetMonth);
