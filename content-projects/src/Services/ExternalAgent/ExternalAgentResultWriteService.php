@@ -23,6 +23,7 @@ use Omnichannel\Addons\Content\Support\ArticleContentClassification;
 use Omnichannel\Addons\Content\Support\ArticleGenerationLengthValidator;
 use Omnichannel\Addons\ContentProjects\Models\SeoProjectTask;
 use Omnichannel\Addons\ContentProjects\Services\ArticleGenerationInputResolver;
+use Omnichannel\Addons\ContentProjects\Support\ContentProject\ContentProjectWriterAssignment;
 use Omnichannel\Addons\SearchIntelligence\Services\KeywordIntelligence\ArticleVocabularyFinalizeService;
 use RuntimeException;
 
@@ -388,6 +389,7 @@ final class ExternalAgentResultWriteService implements ExternalAgentResultWriteP
 
         // 7c. Task completed ONLY after the body, skeleton and every required specialized step persisted.
         if ($task instanceof SeoProjectTask) {
+            $this->keepStaffAsOwner($task, $freshArticle);
             $this->markTaskCompleted((int) $task->id, (int) $freshArticle->id);
         }
 
@@ -861,6 +863,21 @@ final class ExternalAgentResultWriteService implements ExternalAgentResultWriteP
         }
     }
 
+    /** Staff member in charge of the task, or null when its Content Project has no real writer. */
+    private static function staffOf(SeoProjectTask $task): ?int
+    {
+        return $task->project !== null && ContentProjectWriterAssignment::hasRealWriter($task->project) ? (int) $task->project->user_id : null;
+    }
+
+    /** Saving the body makes the connection's account the owner of a new article: give it back to the staff member. */
+    private function keepStaffAsOwner(SeoProjectTask $task, SeoArticle $article): void
+    {
+        $staff = self::staffOf($task);
+        if ($staff !== null && SeoProjectTask::isNewArticleType((string) $task->type) && (int) $article->user_id !== $staff) {
+            $article->forceFill(['user_id' => $staff])->saveQuietly();
+        }
+    }
+
     private function createArticleForTask(SeoProjectTask $task, string $postType): SeoArticle
     {
         $title = trim((string) ($task->title ?: $task->keyword ?: 'Untitled'));
@@ -870,7 +887,8 @@ final class ExternalAgentResultWriteService implements ExternalAgentResultWriteP
 
         $article = SeoArticle::query()->create([
             'site_id' => (int) $task->site_id,
-            'user_id' => $task->user_id,
+            // The article belongs to the staff member of its Content Project, as with articles written on the Web.
+            'user_id' => self::staffOf($task),
             'title' => $title,
             'slug' => $slug !== '' ? $slug : null,
             'status' => 'draft',

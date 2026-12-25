@@ -14,9 +14,9 @@ use Omnichannel\Addons\ContentProjects\Models\SeoContentProjectItemOrigin;
 use Omnichannel\Addons\ContentProjects\Models\SeoInternalLinkRequirement;
 use Omnichannel\Addons\ContentProjects\Models\SeoProject;
 use Omnichannel\Addons\ContentProjects\Models\SeoProjectTask;
+use Omnichannel\Addons\ContentProjects\Services\Planning\PlanningContentService;
 use Omnichannel\Addons\ContentProjects\Services\ContentProject\Application\Commands\SplitDraftContentProjectCommand;
 use Omnichannel\Addons\ContentProjects\Services\ContentProject\Draft\SplitDraftContentProjectService;
-use Omnichannel\Addons\ContentProjects\Services\Planning\PlanningContentService;
 use Omnichannel\Addons\ContentProjects\Services\SeoProjectTaskUniqueWriter;
 use Throwable;
 
@@ -153,7 +153,6 @@ final class ContentPlanPublisher
         }
         $p = $item->proposal ?? [];
         $title = trim((string) ($p['title'] ?? ''));
-        $keyword = trim((string) ($p['primary_keyword'] ?? ''));
         $content = app(PlanItemContentType::class)->handover($item);
         $secondary = self::brief($item, $content['note']);
         $attrs = [
@@ -176,27 +175,16 @@ final class ContentPlanPublisher
                 'type' => SeoProjectTask::TYPE_REWRITE,
                 'article_id' => (int) $article->id,
                 'source_content' => $articleTitle !== '' ? $articleTitle : 'article:'.$article->id,
-                'keyword' => $keyword !== '' ? $keyword : $articleTitle,
-                'rewrite_notes' => mb_substr((string) ($p['reason'] ?? ''), 0, 2000) ?: null,
+                'keyword' => PlanItemContext::keyword($item, $articleTitle),
             ];
-            // V0.4 Plan V2 explicit items: Rewrite = content-based (keeps topic + direction); Full Rewrite = new
-            // direction from the new keyword/title. Same article ID → same URL/slug (O8). Parameter-mode items keep
-            // the previous behaviour (no rewrite_mode set).
-            $mode = (string) ($p['rewrite_mode'] ?? '');
-            if (in_array($mode, [SeoProjectTask::REWRITE_MODE_CONTENT, SeoProjectTask::REWRITE_MODE_KEYWORD], true)
-                && Schema::connection('omi_seo_ai')->hasColumn('seo_project_tasks', 'rewrite_mode')) {
-                $attrs['rewrite_mode'] = $mode;
-            }
-            if (($p['treatment'] ?? null) === 'full_rewrite') {
-                $attrs['secondary_description'] = mb_substr('Viết lại toàn bộ theo hướng mới (giữ nguyên bài và URL).'.($secondary !== '' ? "\n".$secondary : ''), 0, 8000);
-            }
+            $attrs = array_merge($attrs, self::rewrite($item, $secondary));
         } else {
-            $phrase = trim((string) ($item->original['phrase'] ?? $keyword));
+            $phrase = trim((string) ($item->original['phrase'] ?? $p['primary_keyword'] ?? ''));
             $attrs += [
                 'type' => SeoProjectTask::TYPE_CREATE,
                 'article_id' => null,
                 'source_content' => $phrase,
-                'keyword' => $keyword !== '' ? $keyword : $phrase,
+                'keyword' => PlanItemContext::keyword($item, $phrase),
                 'description' => $content['description'],
             ];
         }
@@ -204,19 +192,23 @@ final class ContentPlanPublisher
             unset($attrs['embed_links']);
         }
 
-        return DB::connection('omi_seo_ai')->transaction(function () use ($attrs, $item, $draft, $plan, $actorId, $content): bool {
+        $context = app(PlanItemContext::class)->forItem($item);
+        $month = (string) (($plan->meta ?? [])['publish']['month'] ?? now()->format('Y-m'));
+
+        return DB::connection('omi_seo_ai')->transaction(function () use ($attrs, $item, $draft, $plan, $actorId, $content, $context, $month): bool {
             $task = $this->writer->createOrReturnExisting($attrs);
             $task->forceFill(['planning_reviewed_at' => now(), 'planning_reviewed_by' => $actorId > 0 ? $actorId : null])->save();
             if (! SeoContentProjectItemOrigin::query()->where('project_task_id', $task->id)->exists()) {
-                SeoContentProjectItemOrigin::query()->create([
+                $origin = SeoContentProjectItemOrigin::query()->create([
                     'project_id' => (int) $draft->id,
                     'project_task_id' => (int) $task->id,
                     'source_type' => SeoContentProjectItemOrigin::SOURCE_AGENT_PLAN,
                     'source_article_id' => $item->object_type === 'article' ? (int) $item->object_id : null,
-                    'reason_codes' => array_merge(['content_plan:'.$plan->plan_ref], $content['codes']),
+                    'reason_codes' => array_merge(['content_plan:'.$plan->plan_ref], $content['codes'], PlanItemContext::codes($context)),
                     'source_fingerprint' => hash('sha256', 'agent_plan|'.$plan->plan_ref.'|'.$item->ref()),
                     'created_at' => now(),
                 ]);
+                app(PlanItemContext::class)->attribute($task, $origin, $item, $context, $month, SeoContentProjectItemOrigin::SOURCE_AGENT_PLAN);
             }
             $item->forceFill(['task_id' => (int) $task->id, 'transfer_error' => null])->save();
             // Link Pool: the match is now bound to the real task (matched ≠ fulfilled).
@@ -225,6 +217,29 @@ final class ContentPlanPublisher
 
             return (bool) $task->wasRecentlyCreated;
         });
+    }
+
+    /**
+     * What a rewrite adds to its task: why the page is rewritten and how much of it may change. Rewrite keeps topic and
+     * direction; Full Rewrite follows the new keyword/title. Same article ID → same URL/slug (O8). An item without a
+     * chosen mode keeps the default of the task.
+     *
+     * @return array<string, string|null>
+     */
+    public static function rewrite(SeoContentPlanItem $item, string $secondary): array
+    {
+        $p = $item->proposal ?? [];
+        $out = ['rewrite_notes' => mb_substr(trim((string) ($p['reason'] ?? '')), 0, 2000) ?: null];
+        $mode = (string) ($p['rewrite_mode'] ?? '');
+        if (in_array($mode, [SeoProjectTask::REWRITE_MODE_CONTENT, SeoProjectTask::REWRITE_MODE_KEYWORD], true)
+            && Schema::connection('omi_seo_ai')->hasColumn('seo_project_tasks', 'rewrite_mode')) {
+            $out['rewrite_mode'] = $mode;
+        }
+        if (($p['treatment'] ?? null) === 'full_rewrite') {
+            $out['secondary_description'] = mb_substr('Viết lại toàn bộ theo hướng mới (giữ nguyên bài và URL).'.($secondary !== '' ? "\n".$secondary : ''), 0, 8000);
+        }
+
+        return $out;
     }
 
     /** The brief a writer gets from an Idea: what it covers, how to write it, what the Owner added. */

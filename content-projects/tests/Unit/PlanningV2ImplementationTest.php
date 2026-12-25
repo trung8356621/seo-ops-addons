@@ -2518,6 +2518,13 @@ final class PlanningV2ImplementationTest extends TestCase
             $t->string('phrase');
             $t->timestamps();
         });
+        foreach (['article_meta' => 'article_id', 'keyword_meta' => 'keyword_id'] as $table => $owner) {
+            $s->create($table, function (Blueprint $t) use ($owner): void {
+                $t->unsignedBigInteger($owner);
+                $t->string('meta_key');
+                $t->text('meta_value')->nullable();
+            });
+        }
         $s->create('articles', function (Blueprint $t): void {
             $t->id();
             $t->unsignedBigInteger('site_id')->nullable();
@@ -2557,6 +2564,7 @@ final class PlanningV2ImplementationTest extends TestCase
             $t->string('keyword', 500)->nullable();
             $t->string('title', 500)->nullable();
             $t->text('secondary_description')->nullable();
+            $t->text('rewrite_notes')->nullable();
             $t->date('planning_month')->nullable();
             $t->timestamp('planning_reviewed_at')->nullable();
             $t->unsignedBigInteger('planning_reviewed_by')->nullable();

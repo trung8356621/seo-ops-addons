@@ -12,10 +12,10 @@ use Omnichannel\Addons\ContentProjects\Models\SeoInternalLinkRequirement;
 use Omnichannel\Addons\ContentProjects\Services\ContentPlanning\ContentPlanPublisher;
 use Omnichannel\Addons\ContentProjects\Services\ContentPlanning\InternalLinkTargetService;
 use Omnichannel\Addons\ContentProjects\Services\ContentPlanning\PlanItemContentType;
+use Omnichannel\Addons\ContentProjects\Services\ContentPlanning\PlanItemContext;
 use Omnichannel\Addons\ContentProjects\Models\SeoContentProjectItemOrigin;
 use Omnichannel\Addons\ContentProjects\Models\SeoProject;
 use Omnichannel\Addons\ContentProjects\Models\SeoProjectTask;
-use Omnichannel\Addons\ContentProjects\Services\ContentProject\SitePlanning\PlanningAttributionWriter;
 use Omnichannel\Addons\ContentProjects\Services\SeoProjectTaskUniqueWriter;
 use Omnichannel\Addons\ContentProjects\Services\WriterMonthlyCapacityGate;
 use Omnichannel\Addons\ContentProjects\Support\ContentProject\ContentProjectExecutionLimits;
@@ -31,7 +31,7 @@ final class PlanningExecutionService
         private readonly PlanningCapacityService $capacity,
         private readonly WriterMonthlyCapacityGate $gate,
         private readonly SeoProjectTaskUniqueWriter $writer,
-        private readonly PlanningAttributionWriter $attribution,
+        private readonly PlanItemContext $context,
     ) {}
 
     /**
@@ -344,8 +344,10 @@ final class PlanningExecutionService
         }
         $proposal = $item->proposal ?? [];
         $title = trim((string) ($proposal['title'] ?? $row['title'] ?? $item->ref()));
-        $keyword = trim((string) ($proposal['primary_keyword'] ?? ''));
+        $keyword = PlanItemContext::keyword($item, $title);
         $content = app(PlanItemContentType::class)->handover($item);
+        $context = $this->context->forItem($item);
+        $brief = ContentPlanPublisher::brief($item, $content['note']);
         $attrs = [
             'project_id' => (int) $project->id,
             'site_id' => (int) $item->site_id,
@@ -353,7 +355,7 @@ final class PlanningExecutionService
             'type' => $item->kind === SeoContentPlanItem::KIND_REWRITE ? SeoProjectTask::TYPE_REWRITE : SeoProjectTask::TYPE_CREATE,
             'source_content' => $title !== '' ? $title : $item->ref(),
             'title' => $title,
-            'keyword' => $keyword !== '' ? $keyword : $title,
+            'keyword' => $keyword,
             'source_key' => 'planning_v2:'.$item->id,
             'target_date' => $month.'-01',
             'planning_month' => $month.'-01',
@@ -362,9 +364,12 @@ final class PlanningExecutionService
             'embed_links' => app(InternalLinkTargetService::class)->current((int) $item->site_id, $item->embed_links ?? $item->required_links, $item->object_type === 'article' ? (int) $item->object_id : 0) ?: null,
             'post_type' => $content['post_type'],
             'description' => $content['description'],
-            'secondary_description' => ContentPlanPublisher::brief($item, $content['note']) ?: null,
+            'secondary_description' => $brief ?: null,
             'article_id' => $item->kind === SeoContentPlanItem::KIND_REWRITE ? (int) $item->object_id : null,
         ];
+        if ($item->kind === SeoContentPlanItem::KIND_REWRITE) {
+            $attrs = array_merge($attrs, ContentPlanPublisher::rewrite($item, $brief));
+        }
         if (! Schema::connection('omi_seo_ai')->hasColumn('seo_project_tasks', 'embed_links')) {
             unset($attrs['embed_links']);
         }
@@ -377,19 +382,13 @@ final class PlanningExecutionService
                     'project_id' => $project->id,
                     'source_type' => 'planning_v2',
                     'source_article_id' => $attrs['article_id'],
-                    'reason_codes' => $content['codes'],
+                    'reason_codes' => array_merge(['content_plan:'.$plan->plan_ref], $content['codes'], PlanItemContext::codes($context)),
                     'source_fingerprint' => hash('sha256', 'planning_v2:'.$item->id),
                     'created_at' => now(),
                 ],
             );
         }
-        $this->attribution->writeForTask($task, $origin, [
-            'planning_month' => $month,
-            'source_type' => 'planning_v2',
-            'source_keyword_id' => $item->object_type === 'keyword' ? (int) $item->object_id : null,
-            'cluster_ref' => is_array($item->original) ? (string) ($item->original['cluster_ref'] ?? '') : '',
-            'dna_phrases' => is_array($item->proposal) ? array_values((array) ($item->proposal['dna'] ?? [])) : [],
-        ]);
+        $this->context->attribute($task, $origin, $item, $context, $month, 'planning_v2');
         $item->forceFill(['task_id' => $task->id, 'state' => SeoContentPlanItem::STATE_TRANSFERRED])->save();
         // Link Pool: the match now belongs to the real task (matched is not yet fulfilled).
         if ($item->embed_links) {

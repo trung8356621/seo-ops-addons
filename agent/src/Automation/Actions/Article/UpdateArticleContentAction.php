@@ -18,6 +18,7 @@ use Omnichannel\Addons\Content\Services\ArticleEditorPersistService;
 use Omnichannel\Addons\Content\Services\ArticleLastSavedTimestampService;
 use Omnichannel\Addons\ContentProjects\Services\ContentProject\ContentProjectContentManagerHandoffService;
 use Omnichannel\Addons\Content\Support\ArticleEditorSaveContext;
+use Omnichannel\Addons\Content\Support\ArticleWordPressPostType;
 use Omnichannel\Addons\Seo\Support\SeoAccessControl;
 use App\Models\User;
 use App\Support\LocalArticleSaveTimer;
@@ -317,7 +318,7 @@ final class UpdateArticleContentAction implements BusinessAction
 
         $publishBox = [
             'status' => (string) ($input['status'] ?? $article->status ?? 'draft'),
-            'post_type' => (string) ($input['post_type'] ?? $article->type ?? 'article'),
+            'post_type' => (string) ($input['post_type'] ?? ArticleWordPressPostType::resolve($article)),
         ];
         foreach (['visibility', 'publish_day', 'publish_month', 'publish_year', 'publish_hour', 'publish_minute'] as $field) {
             if (array_key_exists($field, $input)) {

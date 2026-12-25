@@ -150,12 +150,27 @@ final class PlanItemContentType
      */
     public function forTask(SeoProjectTask $task): array
     {
-        if ($task->article_id && in_array(SeoProjectTask::normalizeType((string) $task->type), SeoProjectTask::typesRequiringExistingArticle(), true)) {
-            return $this->pages([(int) $task->article_id])[(int) $task->article_id] ?? ['content_type' => self::UNKNOWN, 'post_type' => null];
-        }
-        $postType = SeoProjectTask::normalizePostType($task->post_type);
+        return $this->forTasks([$task])[(int) $task->id];
+    }
 
-        return ['content_type' => self::ofPostType($postType), 'post_type' => $postType];
+    /**
+     * @param  iterable<object>  $tasks  models or rows with id, article_id, type and post_type
+     * @return array<int, array{content_type: string, post_type: ?string}> task id => type
+     */
+    public function forTasks(iterable $tasks): array
+    {
+        $tasks = Collection::make($tasks);
+        $rewrites = static fn (object $t): bool => $t->article_id && in_array(SeoProjectTask::normalizeType((string) $t->type), SeoProjectTask::typesRequiringExistingArticle(), true);
+        $pages = $this->pages($tasks->filter($rewrites)->map(static fn (object $t): int => (int) $t->article_id)->values()->all());
+        $out = [];
+        foreach ($tasks as $task) {
+            $postType = SeoProjectTask::normalizePostType($task->post_type);
+            $out[(int) $task->id] = $rewrites($task)
+                ? ($pages[(int) $task->article_id] ?? ['content_type' => self::UNKNOWN, 'post_type' => null])
+                : ['content_type' => self::ofPostType($postType), 'post_type' => $postType];
+        }
+
+        return $out;
     }
 
     private static function ofPostType(string $postType): string

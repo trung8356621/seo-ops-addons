@@ -14,6 +14,8 @@ use Omnichannel\Addons\ContentProjects\Models\SeoProjectTask;
 use Omnichannel\Addons\ContentProjects\Services\ContentPlanning\ContentPlanService;
 use Omnichannel\Addons\ContentProjects\Services\ContentPlanning\ContentPlanPublisher;
 use Omnichannel\Addons\ContentProjects\Services\ContentPlanning\PlanItemContentType;
+use Omnichannel\Addons\ContentProjects\Services\ExternalAgent\ExternalAgentResultWriteService;
+use Omnichannel\Addons\ContentProjects\Services\ExternalAgent\NativeManagerGenerationService;
 use Omnichannel\Addons\ContentProjects\Services\Foundation\GrowthScopeService;
 use Omnichannel\Addons\ContentProjects\Services\Planning\PlanningContentService;
 use Omnichannel\Addons\ContentProjects\Services\Planning\PlanningExecutionService;
@@ -169,6 +171,76 @@ final class PlanContentTypeDatabaseLaneTest extends TestCase
         $need = $svc->linkNeeds([$plan->fresh()], $a);
         $this->assertSame([200, 'ok', 5, 4, 0], [$need['status'], $need['body']['status'], $need['body']['need']['pages'], $need['body']['need']['without_links'], $need['body']['need']['waiting']]);
         $this->assertNotContains(0, array_column($need['body']['targets'], 'fits'));
+    }
+
+    public function test_topic_tags_skill_links_and_staff_reach_the_writer_on_both_hand_over_paths(): void
+    {
+        $a = $this->site('lane-a.test');
+        $db = DB::connection(self::SEO);
+        $month = now()->format('Y-m');
+        $staff = (int) DB::connection('mysql')->table('sites')->where('id', $a)->value('user_id');
+        $target = $this->page($a, 'Balo canvas', 'post');
+        $post = $this->page($a, 'Cách giặt vải canvas', 'post');
+        $product = $this->page($a, 'Balo laptop chống nước', 'product');
+        $topic = (int) $db->table('seo_topics')->insertGetId(['site_id' => $a, 'name' => 'Vải canvas', 'created_at' => now(), 'updated_at' => now()]);
+        $ownTag = (int) $db->table('seo_topic_tags')->insertGetId(['site_id' => $a, 'name' => 'Ưu tiên', 'slug' => 'uu-tien', 'created_at' => now()]);
+        $db->table('seo_topic_tag_assignments')->insert(['topic_id' => $topic, 'tag_id' => $ownTag, 'created_at' => now()]);
+        $tag = (int) $db->table('seo_range_tags')->insertGetId(['industry_context_key' => 'lane', 'account_owner_id' => $staff, 'label' => 'Chất liệu: vải', 'label_key' => uniqid(), 'created_at' => now(), 'updated_at' => now()]);
+        $keywords = [];
+        // The page of a rewrite is known by its focus keyword, or by the keyword that names it as its main page.
+        foreach (['k1' => 'giá túi canvas', 'k2' => 'mẫu túi canvas', 'post' => 'cách giặt vải canvas', 'product' => 'balo chống nước cho laptop'] as $key => $phrase) {
+            $phrase .= $key === 'post' ? ' '.uniqid() : ' '.uniqid('', true);
+            $kw = $keywords[$key] = (int) $db->table('keywords')->insertGetId(['phrase' => $phrase, 'created_at' => now(), 'updated_at' => now()]);
+            $db->table('seo_topic_keywords')->insert(['site_id' => $a, 'topic_id' => $topic, 'keyword_id' => $kw, 'created_at' => now(), 'updated_at' => now()]);
+            $db->table('seo_keyword_range_tags')->insert(['site_id' => $a, 'keyword_id' => $kw, 'tag_id' => $tag, 'created_at' => now(), 'updated_at' => now()]);
+            $db->table('seo_object_assessments')->insert(['site_id' => $a, 'object_type' => 'keyword', 'object_id' => $kw, 'field' => 'skill_mapping', 'value' => '{"classification":"matched","skill_node_id":"vat-lieu"}', 'source' => 'native_manager_plan', 'created_at' => now(), 'updated_at' => now()]);
+            if ($key === 'post') {
+                $db->table('article_meta')->where('article_id', $post)->where('meta_key', 'seo_focus_keyword')->update(['meta_value' => mb_strtoupper($phrase).', khác']);
+            } elseif ($key === 'product') {
+                $db->table('keyword_meta')->insert(['keyword_id' => $kw, 'meta_key' => KeywordMetaKey::siteMainArticleId($a), 'meta_value' => (string) $product]);
+            }
+        }
+        $plan = SeoContentPlan::query()->create(['plan_ref' => 'cp_lane_'.uniqid(), 'site_id' => $a, 'status' => SeoContentPlan::STATUS_IDEAS, 'source' => 'planning_v2', 'title' => 'Lane', 'plan_group' => 'new',
+            'requested_count' => 4, 'rewrite_percent' => 0, 'article_scope' => SeoContentPlan::SCOPE_OUTSIDE, 'created_by' => 1, 'owner_user_id' => 1, 'meta' => ['publish' => ['month' => $month]]]);
+        $refs = ['keyword:'.$keywords['k1'], 'keyword:'.$keywords['k2'], 'article:'.$post, 'article:'.$product];
+        foreach ($refs as $n => $ref) {
+            [$type, $id] = explode(':', $ref);
+            $this->item($plan, $a, $type, (int) $id);
+            $item = $plan->items()->get()->first(static fn (SeoContentPlanItem $i): bool => $i->ref() === $ref);
+            $item->forceFill(['proposal' => ['primary_keyword' => $n === 2 ? '' : 'từ khóa '.$n, 'reason' => 'Đang tụt hạng', 'treatment' => $n === 3 ? 'full_rewrite' : 'rewrite', 'content_type' => $n === 1 ? 'product' : 'article'] + $item->proposal,
+                'original' => [], 'embed_links' => [['target_article_id' => $target, 'target_url' => 'https://lane-a.test/p'.$target.'.html', 'anchor' => 'balo canvas']]])->save();
+        }
+        $draft = SeoProject::query()->create(['site_id' => $a, 'user_id' => $staff, 'name' => 'Lane', 'status' => 'pending', 'month' => $month.'-01']);
+        $execution = app(PlanningExecutionService::class);
+        $monthly = (new \ReflectionMethod($execution, 'openExecutionProject'))->invoke($execution, $staff, $month, 2, 1);
+        $tasks = [];
+        foreach ($refs as $n => $ref) {
+            $item = $plan->items()->get()->first(static fn (SeoContentPlanItem $i): bool => $i->ref() === $ref);
+            $n % 3 === 0
+                ? (new \ReflectionMethod(ContentPlanPublisher::class, 'stage'))->invoke(app(ContentPlanPublisher::class), $plan->fresh(), $draft, $item, 1)
+                : (new \ReflectionMethod($execution, 'assignItem'))->invoke($execution, $plan->fresh(), $monthly, ['item_id' => $item->id], $month, 1, 'h');
+            $tasks[] = SeoProjectTask::query()->findOrFail($item->fresh()->task_id);
+        }
+
+        $svc = app(NativeManagerGenerationService::class);
+        $queue = array_column($svc->queue($a, $month)['items'], null, 'task_id');
+        $this->assertCount(4, $queue);
+        foreach ($tasks as $n => $task) {
+            $row = $queue[$task->id];
+            $this->assertSame(['Vải canvas', ['Chất liệu: vải', 'Ưu tiên'], 'vat-lieu', 1, ['id' => $staff, 'name' => 'Lane'], $month], [$row['topic'], $row['tags'], $row['skill'], $row['links'], $row['staff'], $row['month']], $refs[$n]);
+            $this->assertSame([['create', 'article', 'post'], ['create', 'product', 'product'], ['rewrite', 'article', 'post'], ['rewrite', 'product', 'product']][$n], [$row['type'], $row['content_type'], $row['post_type']]);
+            $this->assertSame($n < 2 ? null : 'Đang tụt hạng', $task->rewrite_notes);
+            $attribution = $db->table('seo_content_project_task_planning_attributions')->where('project_task_id', $task->id)->first();
+            $this->assertSame(['topic:'.$topic, $month, array_values($keywords)[$n]], [$attribution->cluster_ref, $attribution->planning_month, (int) $attribution->source_keyword_id]);
+        }
+        // An Idea without a keyword keeps the focus keyword of the page, not the new title.
+        $focus = (string) $db->table('article_meta')->where('article_id', $post)->where('meta_key', 'seo_focus_keyword')->value('meta_value');
+        $this->assertSame($focus, $tasks[2]->keyword);
+        $this->assertStringStartsWith('Viết lại toàn bộ', (string) $tasks[3]->secondary_description);
+
+        // The article written for an item belongs to the staff member of its Content Project.
+        $write = new \ReflectionMethod(ExternalAgentResultWriteService::class, 'createArticleForTask');
+        $this->assertSame($staff, (int) $write->invoke((new \ReflectionClass(ExternalAgentResultWriteService::class))->newInstanceWithoutConstructor(), $tasks[1]->fresh(), 'product')->fresh()->user_id);
     }
 
     private function linkTo(int $target, int $source): void

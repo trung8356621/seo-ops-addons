@@ -8,12 +8,14 @@ use App\Api\ExternalAgent\Contracts\ExternalAgentManagerActor;
 use App\Api\ExternalAgent\ExternalAgentContext;
 use App\Models\ExternalAgentConnection;
 use App\Models\Site;
+use App\Models\User;
 use Illuminate\Support\Facades\DB;
 use InvalidArgumentException;
 use Omnichannel\Addons\ContentProjects\Enums\SeoProjectTaskStatus;
 use Omnichannel\Addons\ContentProjects\Models\SeoProjectTask;
 use Omnichannel\Addons\Content\Models\SeoArticle;
 use Omnichannel\Addons\ContentProjects\Services\ContentPlanning\PlanItemContentType;
+use Omnichannel\Addons\ContentProjects\Services\ContentPlanning\PlanItemContext;
 use Omnichannel\Addons\ContentProjects\Services\Foundation\MasterStrategyService;
 use Omnichannel\Addons\ContentProjects\Services\Foundation\WebsiteDirectionVersions;
 use RuntimeException;
@@ -81,12 +83,16 @@ final class NativeManagerGenerationService
             $q->whereBetween('p.month', [$start, date('Y-m-t', (int) strtotime($start))]); // portable (MySQL/PostgreSQL date column)
         }
         $rows = $q->orderBy('p.id')->orderBy('t.id')->limit(max(1, min(500, $limit)))
-            ->get(['t.id', 't.project_id', 't.article_id', 't.type', 't.status', 't.keyword', 't.title', 'p.name as project']);
+            ->get(['t.id', 't.project_id', 't.article_id', 't.type', 't.status', 't.keyword', 't.title', 't.post_type', 't.embed_links', 'p.name as project', 'p.user_id as staff_id', 'p.month as project_month']);
 
         $ids = $rows->pluck('id')->map(static fn ($v) => (int) $v)->all();
         $eligibility = ExternalAgentItemEligibility::classifyMany($ids);
         $articleIds = $rows->pluck('article_id')->filter()->map(static fn ($v) => (int) $v)->unique()->values()->all();
         $articles = $articleIds === [] ? collect() : SeoArticle::query()->with(['wordpressLink', 'seoProfile'])->whereIn('id', $articleIds)->get()->keyBy('id');
+
+        $types = app(PlanItemContentType::class)->forTasks($rows);
+        $context = app(PlanItemContext::class)->forTasks($ids);
+        $staff = $this->staff($rows->pluck('staff_id')->all());
 
         $items = [];
         $counts = [];
@@ -99,7 +105,12 @@ final class NativeManagerGenerationService
                 'task_id' => (int) $r->id,
                 'project_id' => (int) $r->project_id,
                 'project' => (string) $r->project,
+                'month' => substr((string) $r->project_month, 0, 7),
+                'staff' => $staff[(int) $r->staff_id] ?? null,
                 'type' => (string) $r->type,
+                'content_type' => $types[(int) $r->id]['content_type'],
+                'post_type' => $types[(int) $r->id]['post_type'],
+                'links' => self::links($r->embed_links),
                 'keyword' => (string) ($r->keyword ?? ''),
                 'title' => (string) (($article?->title ?: $r->title) ?? ''),
                 'article_id' => $r->article_id ? (int) $r->article_id : null,
@@ -109,10 +120,43 @@ final class NativeManagerGenerationService
                 'eligibility_reason' => $el['reason'],
                 'review_status' => $article instanceof SeoArticle ? (string) ($article->review_status ?? '') : null,
                 'sync_status' => $article instanceof SeoArticle ? $this->syncStatus($article) : null,
-            ];
+            ] + $context[(int) $r->id];
         }
 
         return ['site_id' => $siteId, 'month' => $month, 'counts' => $counts, 'items' => $items];
+    }
+
+    /**
+     * @param  array<int, mixed>  $ids
+     * @return array<int, array{id: int, name: string}>
+     */
+    private function staff(array $ids): array
+    {
+        $ids = array_values(array_unique(array_filter(array_map('intval', $ids))));
+
+        return $ids === [] ? [] : User::query()->whereIn('id', $ids)->get(['id', 'name'])->keyBy('id')->map(static fn (User $u): array => ['id' => (int) $u->id, 'name' => (string) $u->name])->all();
+    }
+
+    /** Number of internal links planned for an item. */
+    private static function links(mixed $embedLinks): int
+    {
+        $links = is_string($embedLinks) ? json_decode($embedLinks, true) : $embedLinks;
+
+        return is_array($links) ? count($links) : 0;
+    }
+
+    /** @return list<array{url: string, anchor: string}> the planned internal links, for the step that writes the text */
+    private static function plannedLinks(mixed $embedLinks): array
+    {
+        $out = [];
+        foreach ((array) (is_string($embedLinks) ? json_decode($embedLinks, true) : $embedLinks) as $link) {
+            $url = is_array($link) ? trim((string) ($link['target_url'] ?? $link['url'] ?? '')) : '';
+            if ($url !== '') {
+                $out[] = ['url' => $url, 'anchor' => trim((string) ($link['anchor'] ?? ''))];
+            }
+        }
+
+        return $out;
     }
 
     /**
@@ -197,7 +241,9 @@ final class NativeManagerGenerationService
             'document_version' => $article instanceof SeoArticle ? (int) ($article->document_version ?? 0) : null,
             'eligibility' => $el, 'specialized_features' => $specialized, 'website' => $this->website($siteId),
             'rewrite_source' => $source, 'content_type' => $type['content_type'], 'post_type' => $type['post_type'],
-        ];
+            'staff' => $this->staff([$task->project?->user_id])[(int) $task->project?->user_id] ?? null, 'links' => self::links($task->embed_links),
+            'planned_links' => self::plannedLinks($task->embed_links),
+        ] + app(PlanItemContext::class)->forTasks([(int) $task->id])[(int) $task->id];
     }
 
     /**
