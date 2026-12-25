@@ -39,6 +39,7 @@ use Illuminate\Support\Facades\Log;
 use Throwable;
 use Omnichannel\Addons\Media\Services\ArticleMediaLocalService;
 use Omnichannel\Addons\Media\Services\ArticlePostImagesService;
+use Omnichannel\Addons\Media\Support\NativeAgentImage;
 
 final class WordPressArticleSyncService
 {
@@ -1649,6 +1650,7 @@ final class WordPressArticleSyncService
         if ($postContent === '') {
             $postContent = trim((string) ($article->body ?? ''));
         }
+        $postContent = trim(NativeAgentImage::withoutHeld($postContent));
         $localMediaSyncErrors = [];
         $syncedLocalMediaIds = [];
         if ($postContent !== '') {

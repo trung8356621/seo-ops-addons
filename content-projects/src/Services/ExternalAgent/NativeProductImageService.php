@@ -207,7 +207,7 @@ final class NativeProductImageService
         if (preg_match('/^[A-Za-z0-9._:-]{8,120}$/', $requestId) !== 1) {
             throw new InvalidArgumentException('request_id is required (8–120 chars, letters/digits/._:-).');
         }
-        [$binary, $extension] = $this->decode((string) ($input['image_base64'] ?? ''), $kind);
+        [$binary, $extension] = self::decode((string) ($input['image_base64'] ?? ''), $kind === 'sheet');
         $article = $this->article($task, $kind, ($input['for_existing_images'] ?? false) === true);
 
         return $this->locked($article, function () use ($task, $article, $input, $kind, $requestId, $binary, $extension, $userId): array {
@@ -320,7 +320,7 @@ final class NativeProductImageService
     }
 
     /** @return array{0: string, 1: string} */
-    private function decode(string $base64, string $kind): array
+    public static function decode(string $base64, bool $square = false): array
     {
         $binary = strlen($base64) <= (int) (self::MAX_BYTES * 1.4) ? base64_decode($base64, true) : false;
         $size = is_string($binary) && $binary !== '' ? @getimagesizefromstring($binary) : false;
@@ -328,7 +328,7 @@ final class NativeProductImageService
         if ($extension === null || strlen((string) $binary) > self::MAX_BYTES) {
             throw new InvalidArgumentException('image_base64 phải là ảnh JPG, PNG hoặc WebP, tối đa 8 MB.');
         }
-        if (min($size[0], $size[1]) < 512 || max($size[0], $size[1]) > 4096 || ($kind === 'sheet' && $size[0] !== $size[1])) {
+        if (min($size[0], $size[1]) < 512 || max($size[0], $size[1]) > 4096 || ($square && $size[0] !== $size[1])) {
             throw new InvalidArgumentException("Kích thước ảnh {$size[0]}×{$size[1]} không dùng được (512–4096 px, bộ 9 góc phải vuông).");
         }
 

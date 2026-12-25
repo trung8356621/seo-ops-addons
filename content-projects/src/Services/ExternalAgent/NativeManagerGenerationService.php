@@ -94,6 +94,7 @@ final class NativeManagerGenerationService
         $context = app(PlanItemContext::class)->forTasks($ids);
         $staff = $this->staff($rows->pluck('staff_id')->all());
         $images = app(NativeProductImageService::class)->states($articleIds);
+        $pictures = app(NativeArticleImageService::class)->states($articleIds);
 
         $items = [];
         $counts = [];
@@ -123,6 +124,7 @@ final class NativeManagerGenerationService
                 'sync_status' => $article instanceof SeoArticle ? $this->syncStatus($article) : null,
                 // Apart from `state`: an article is written and reviewed whether or not it has images yet.
                 'images' => $types[(int) $r->id]['content_type'] === PlanItemContentType::PRODUCT ? ($images[(int) $r->article_id] ?? ['state' => 'none', 'count' => 0, 'reason' => null]) : null,
+                'article_images' => $r->article_id && $types[(int) $r->id]['content_type'] !== PlanItemContentType::PRODUCT ? ($pictures[(int) $r->article_id] ?? ['state' => 'none', 'placed' => 0, 'total' => 0, 'open' => 0]) : null,
             ] + $context[(int) $r->id];
         }
 
@@ -149,7 +151,7 @@ final class NativeManagerGenerationService
     }
 
     /** @return list<array{url: string, anchor: string}> the planned internal links, for the step that writes the text */
-    private static function plannedLinks(mixed $embedLinks): array
+    public static function plannedLinks(mixed $embedLinks): array
     {
         $out = [];
         foreach ((array) (is_string($embedLinks) ? json_decode($embedLinks, true) : $embedLinks) as $link) {
@@ -369,6 +371,32 @@ final class NativeManagerGenerationService
     public function imageSubmit(int $siteId, array $input, ?int $userId): array
     {
         return app(NativeProductImageService::class)->submit($this->task($siteId, (int) ($input['task_id'] ?? 0)), $input, $userId);
+    }
+
+    /** Checks of a written article and changes to single sections of it. @return array<string, mixed> */
+    public function auditRead(int $siteId, array $input): array
+    {
+        return app(NativeArticleAuditService::class)->read($this->task($siteId, (int) ($input['task_id'] ?? 0)));
+    }
+
+    /** @param  array<string, mixed>  $input @return array<string, mixed> */
+    public function auditApply(int $siteId, array $input, ?int $userId): array
+    {
+        return app(NativeArticleAuditService::class)->apply($this->task($siteId, (int) ($input['task_id'] ?? 0)), $input, $userId);
+    }
+
+    /** Images of an article: read | plan | submit | decide. @param  array<string, mixed>  $input @return array<string, mixed> */
+    public function articleImages(string $action, int $siteId, array $input, ?int $userId): array
+    {
+        $svc = app(NativeArticleImageService::class);
+        $task = $this->task($siteId, (int) ($input['task_id'] ?? 0));
+
+        return match ($action) {
+            'read' => $svc->read($task),
+            'plan' => $svc->plan($task, $input),
+            'submit' => $svc->submit($task, $input, $userId),
+            'decide' => $svc->decide($task, $input, $userId),
+        };
     }
 
     /** Writing a result again is for the Manager's own correction: never over a person's review, approval or sync. */

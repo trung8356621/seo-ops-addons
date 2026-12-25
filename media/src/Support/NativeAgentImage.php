@@ -36,4 +36,31 @@ final class NativeAgentImage
     {
         return ! self::publishAllowed() && self::is($media);
     }
+
+    /** The article as it may leave SEO-OPS: held images are taken out of the copy, the article itself keeps them. */
+    public static function withoutHeld(string $html): string
+    {
+        if (self::publishAllowed() || preg_match_all('#/storage/(uploads/seo_media/[^"\'\s>?]+)#i', $html, $m) < 1) {
+            return $html;
+        }
+        $paths = array_values(array_unique(array_merge($m[1], array_map(static fn (string $p): string => rawurldecode(html_entity_decode($p, ENT_QUOTES | ENT_HTML5, 'UTF-8')), $m[1]))));
+        foreach (SeoMedia::query()->whereIn('path', $paths)->get() as $media) {
+            if (self::isHeld($media)) {
+                $html = self::removeImage($html, $media->publicUrl());
+            }
+        }
+
+        return $html;
+    }
+
+    /** Takes one image out of the text together with the figure, or the paragraph that holds nothing else. */
+    public static function removeImage(string $html, string $url): string
+    {
+        $img = '<img\b[^>]*\bsrc\s*=\s*["\'][^"\']*'.preg_quote($url, '#').'(?:\?[^"\']*)?["\'][^>]*>';
+        foreach (['#<figure\b[^>]*>(?:(?!</?figure\b)[\s\S])*?'.$img.'(?:(?!</?figure\b)[\s\S])*?</figure\s*>\s*#iu', '#<p\b[^>]*>\s*'.$img.'\s*</p\s*>\s*#iu', '#'.$img.'#iu'] as $pattern) {
+            $html = preg_replace($pattern, '', $html) ?? $html;
+        }
+
+        return $html;
+    }
 }

@@ -84,6 +84,9 @@ final class ContentPlanningWorkflowProvider implements ExternalAgentManagerWorkf
             'generation.queue' => false, 'generation.item' => false, 'generation.step-input' => true, 'generation.submit' => true,
             // Design of a new product and its images (made by a Native Agent on the Manager's computer).
             'generation.concept-save' => true, 'generation.image-input' => false, 'generation.image-submit' => true,
+            // Checks and small corrections of a written article, and the images in its sections.
+            'generation.audit-read' => false, 'generation.audit-apply' => true,
+            'generation.article-images' => false, 'generation.article-images-plan' => true, 'generation.article-image-submit' => true, 'generation.article-image-decide' => true,
             // V0.6 Keyword Foundation, Master Strategy, Growth scope, Quick Fix Anchor/Link.
             'foundation.status' => false, 'foundation.overview' => false, 'foundation.review' => false, 'foundation.scope' => false,
             'foundation.remediation' => false, 'foundation.strategy' => false, 'foundation.agent-context' => false, 'foundation.link-preview' => false,
@@ -256,6 +259,12 @@ final class ContentPlanningWorkflowProvider implements ExternalAgentManagerWorkf
                 'concept-save' => $this->ok($svc->conceptSave($siteId, $input)),
                 'image-input' => $this->ok($svc->imageInput($siteId, $input)),
                 'image-submit' => $this->ok($svc->imageSubmit($siteId, $input, $actor->userId)),
+                'audit-read' => $this->ok($svc->auditRead($siteId, $input)),
+                'audit-apply' => $this->ok($svc->auditApply($siteId, $input, $actor->userId)),
+                'article-images' => $this->ok($svc->articleImages('read', $siteId, $input, $actor->userId)),
+                'article-images-plan' => $this->ok($svc->articleImages('plan', $siteId, $input, $actor->userId)),
+                'article-image-submit' => $this->ok($svc->articleImages('submit', $siteId, $input, $actor->userId)),
+                'article-image-decide' => $this->ok($svc->articleImages('decide', $siteId, $input, $actor->userId)),
             };
         } catch (\InvalidArgumentException $e) {
             return $this->error(422, 'validation_failed', $e->getMessage());

@@ -87,6 +87,69 @@ final class ArticleHtmlStructure
         return $section['kind'] === 'body' && ! $section['has_table'];
     }
 
+    /**
+     * Name of a section that stays the same while its text changes: its heading, and which one of that heading it is.
+     *
+     * @param  list<array{heading: string}>  $sections
+     */
+    public static function sectionId(array $sections, int $index): string
+    {
+        $key = static fn (array $s): string => mb_strtolower(trim($s['heading']), 'UTF-8');
+        $same = array_filter(array_slice($sections, 0, $index), static fn (array $s): bool => $key($s) === $key($sections[$index]));
+
+        return substr(sha1($key($sections[$index])), 0, 12).(count($same) > 0 ? '-'.(count($same) + 1) : '');
+    }
+
+    /**
+     * Problem of a fragment that would break the page around it, or null. Every opened element has to be closed.
+     */
+    public static function fragmentProblem(string $html): ?string
+    {
+        if (preg_match('/<!--|<\s*(script|style|iframe|object|embed|form|input|link|meta|svg)\b|\son\w+\s*=|javascript:/iu', $html) === 1) {
+            return 'có mã không được phép';
+        }
+        $open = [];
+        preg_match_all('/<(\/?)([a-z][a-z0-9]*)\b[^>]*?(\/?)>/iu', $html, $m, PREG_SET_ORDER);
+        foreach ($m as [, $close, $tag, $self]) {
+            $tag = strtolower($tag);
+            if (in_array($tag, ['img', 'br', 'hr', 'col', 'wbr'], true) || $self === '/') {
+                continue;
+            }
+            if ($close === '') {
+                $open[] = $tag;
+            } elseif (array_pop($open) !== $tag) {
+                return "thẻ </{$tag}> không khớp";
+            }
+        }
+
+        return $open === [] ? null : 'thẻ <'.end($open).'> chưa đóng';
+    }
+
+    /** Puts a block after the first paragraph of a section (never inside a list, table or box), else after its heading. */
+    public static function insertAfterFirstParagraph(string $section, string $block): string
+    {
+        $depth = 0;
+        $at = null;
+        preg_match_all('/<(\/?)([a-z][a-z0-9]*)\b[^>]*?(\/?)>/iu', $section, $m, PREG_SET_ORDER | PREG_OFFSET_CAPTURE);
+        foreach ($m as $t) {
+            $tag = strtolower($t[2][0]);
+            if (in_array($tag, ['img', 'br', 'hr', 'col', 'wbr'], true) || $t[3][0] === '/') {
+                continue;
+            }
+            $depth += $t[1][0] === '/' ? -1 : 1;
+            if ($t[1][0] === '/' && $depth === 0) {
+                $end = $t[0][1] + strlen($t[0][0]);
+                if ($tag === 'p') {
+                    return substr($section, 0, $end)."\n".$block.substr($section, $end);
+                }
+                $at ??= $tag === 'h2' ? $end : null;
+            }
+        }
+        $at ??= 0;
+
+        return substr($section, 0, $at)."\n".$block.substr($section, $at);
+    }
+
     /** How many images the body should have; words alone never ask for more than the sections can carry. */
     public static function recommendedImages(string $html, int $words, int $wordsPerImage): int
     {
