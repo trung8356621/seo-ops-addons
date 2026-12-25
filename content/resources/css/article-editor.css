@@ -1166,6 +1166,39 @@ p.article-cta a.article-cta__value {
     justify-content: center;
 }
 
+.wp-article-edit .wp-product-gallery-replace {
+    position: absolute;
+    right: 4px;
+    bottom: 4px;
+    width: 18px;
+    height: 18px;
+    border: 0;
+    border-radius: 9999px;
+    background: rgba(0, 0, 0, 0.7);
+    color: #fff;
+    cursor: pointer;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+}
+
+.wp-article-edit .wp-product-gallery-replace:hover {
+    background: #2271b1;
+}
+
+.wp-article-edit .wp-product-gallery-ai {
+    position: absolute;
+    left: 4px;
+    bottom: 4px;
+    font-size: 10px;
+    line-height: 1;
+    font-weight: 700;
+    border-radius: 9999px;
+    background: rgba(0, 0, 0, 0.7);
+    color: #fff;
+    padding: 3px 6px;
+}
+
 .wp-article-edit .wp-product-gallery-remove:hover {
     background: #b32d2e;
 }

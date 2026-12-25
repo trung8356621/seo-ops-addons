@@ -171,8 +171,8 @@ final class PromptPostProcessingApplyService
 
         for ($row = 0; $row < $rows; $row++) {
             for ($col = 0; $col < $cols; $col++) {
-                $x = $col * $cellWidth;
-                $y = $row * $cellHeight;
+                $x = QuickSplitCanvasValidator::cellOffset($origWidth, $gridSize, $col);
+                $y = QuickSplitCanvasValidator::cellOffset($origHeight, $gridSize, $row);
 
                 $pieceImage = Image::decodeBinary($sourceBinary)->crop($cellWidth, $cellHeight, $x, $y);
                 $binary = (string) $pieceImage->encodeUsingFormat(Format::PNG);

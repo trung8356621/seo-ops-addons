@@ -1,5 +1,5 @@
 ﻿import React, { useCallback, useMemo, useState } from 'react';
-import { LayoutGrid, Plus, Trash2 } from 'lucide-react';
+import { LayoutGrid, Plus, RefreshCw, Trash2 } from 'lucide-react';
 import { EditorModuleErrorBoundary } from '@content-addon/editor/runtime/EditorModuleErrorBoundary.jsx';
 import { useEditorMedia } from '../../host/hooks/useEditorMedia';
 import { useEditorMediaPicker } from '../../host/hooks/useEditorMediaPicker';
@@ -9,6 +9,16 @@ import ContextHelpButton from '@content-addon/components/ContextHelpButton.jsx';
 
 function stableId(item, index) {
     return String(item?.asset_key || item?.id || item?.stable_id || `idx-${index}`);
+}
+
+/** A row chosen in the media picker, as the gallery API wants it. */
+function pickedItem(row) {
+    return { url: row.url, wp_attachment_id: row.wp_attachment_id, media_id: row.seo_media_id, asset_key: row.asset_key, source: row.source, alt: row.alt };
+}
+
+/** A row that is already in the gallery. */
+function keptItem(row) {
+    return { url: row.url, wp_attachment_id: row.wp_attachment_id, media_id: row.media_id, asset_key: row.asset_key, source: row.source, alt: row.alt, id: row.id };
 }
 
 /**
@@ -64,31 +74,39 @@ export function GallerySidebarPanel({ articleId = null, active = false }) {
             mode: 'gallery',
             selection: 'multiple',
             onConfirm: async (selected) => {
-                const mapped = selected
-                    .filter((row) => row?.url)
-                    .map((row) => ({
-                        url: row.url,
-                        wp_attachment_id: row.wp_attachment_id,
-                        media_id: row.seo_media_id,
-                        asset_key: row.asset_key,
-                        source: row.source,
-                        alt: row.alt,
-                    }));
+                const mapped = selected.filter((row) => row?.url).map(pickedItem);
                 if (mapped.length === 0) return;
                 const merged = [
-                    ...items.map((row) => ({
-                        url: row.url,
-                        wp_attachment_id: row.wp_attachment_id,
-                        media_id: row.media_id,
-                        asset_key: row.asset_key,
-                        source: row.source,
-                        alt: row.alt,
-                        id: row.id,
-                    })),
+                    ...items.map(keptItem),
                     ...mapped,
                 ];
                 try {
                     await media.replaceGallery(merged);
+                    notify({ title: t('editor_gallery_updated'), status: 'success' });
+                } catch (error) {
+                    notify({
+                        title: t('editor_gallery_failed'),
+                        body: String(error?.message || t('prompt_hook_try_again')),
+                        status: 'warning',
+                    });
+                }
+            },
+        });
+    }, [mutable, picker, items, media, notify]);
+
+    // The new image takes the place of the old one: in the first place it becomes the featured image.
+    const replaceItem = useCallback((index) => {
+        if (!mutable) return;
+        picker.open({
+            mode: 'gallery',
+            selection: 'single',
+            onConfirm: async (selected) => {
+                const picked = (Array.isArray(selected) ? selected : [selected]).find((row) => row?.url);
+                if (!picked) return;
+                const next = items.map((row, i) => (i === index ? pickedItem(picked) : keptItem(row)))
+                    .filter((row, i) => i === index || row.url !== picked.url);
+                try {
+                    await media.replaceGallery(next);
                     notify({ title: t('editor_gallery_updated'), status: 'success' });
                 } catch (error) {
                     notify({
@@ -171,11 +189,25 @@ export function GallerySidebarPanel({ articleId = null, active = false }) {
                                         onDrop={() => void onDrop(sid)}
                                         onDragEnd={() => setDragId(null)}
                                     >
-                                        <img src={String(image.url || '')} alt="" className="wp-product-gallery-thumb" />
+                                        <a href={String(image.url || '')} target="_blank" rel="noopener noreferrer" title={image.alt || t('editor_product_album_open')} aria-label={t('editor_product_album_open')} draggable={false}>
+                                            <img src={String(image.url || '')} alt={String(image.alt || '')} className="wp-product-gallery-thumb" draggable={false} />
+                                        </a>
+                                        {image.ai_illustration ? <span className="wp-product-gallery-ai">{t('editor_product_album_badge_ai')}</span> : null}
                                         {index === 0 ? (
                                             <span className="wp-product-gallery-badge">
                                                 {t('editor_product_album_badge_featured')}
                                             </span>
+                                        ) : null}
+                                        {mutable ? (
+                                            <button
+                                                type="button"
+                                                className="wp-product-gallery-replace"
+                                                onClick={() => replaceItem(index)}
+                                                title={t('editor_product_album_replace')}
+                                                aria-label={t('editor_product_album_replace')}
+                                            >
+                                                <RefreshCw size={12} />
+                                            </button>
                                         ) : null}
                                         {mutable ? (
                                             <button
@@ -194,6 +226,9 @@ export function GallerySidebarPanel({ articleId = null, active = false }) {
                     ) : (
                         <p className="text-xs text-gray-500 dark:text-gray-400">{t('editor_product_album_empty')}</p>
                     )}
+                    {items.some((row) => row.publish_held) ? (
+                        <p className="mt-1 text-xs text-amber-700 dark:text-amber-400">{t('editor_product_album_ai_held')}</p>
+                    ) : null}
                     <button
                         type="button"
                         className="wp-product-gallery-generate mt-2"

@@ -1140,6 +1140,8 @@ final class WordPressArticleSyncService
             } else {
                 $message .= ' Ảnh chưa đẩy được: '.mb_substr((string) $mediaPush['message'], 0, 200);
             }
+        } elseif (trim((string) $mediaPush['message']) !== '') {
+            $message .= ' '.$mediaPush['message'];
         }
         if (($dirtySync['synced'] ?? 0) > 0) {
             $message .= ' Đã ghi đè '.(int) $dirtySync['synced'].' ảnh local đã chỉnh sửa lên WordPress.';

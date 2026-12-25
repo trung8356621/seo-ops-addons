@@ -106,7 +106,7 @@ final class ProductSpriteValidator
         }
 
         $cell = QuickSplitCanvasValidator::cellSize($width, $expectedGrid);
-        $rectangles = $this->buildExpectedRectangles($expectedGrid, $cell);
+        $rectangles = $this->buildExpectedRectangles($expectedGrid, $cell, $width);
         $detectedPanels = count($rectangles);
 
         if ($detectedPanels < $expectedPanels) {
@@ -209,14 +209,14 @@ final class ProductSpriteValidator
     /**
      * @return list<array{x: int, y: int, w: int, h: int, row: int, col: int}>
      */
-    private function buildExpectedRectangles(int $grid, int $cell): array
+    private function buildExpectedRectangles(int $grid, int $cell, int $canvas): array
     {
         $rects = [];
         for ($row = 0; $row < $grid; $row++) {
             for ($col = 0; $col < $grid; $col++) {
                 $rects[] = [
-                    'x' => $col * $cell,
-                    'y' => $row * $cell,
+                    'x' => QuickSplitCanvasValidator::cellOffset($canvas, $grid, $col),
+                    'y' => QuickSplitCanvasValidator::cellOffset($canvas, $grid, $row),
                     'w' => $cell,
                     'h' => $cell,
                     'row' => $row,

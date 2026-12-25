@@ -63,7 +63,7 @@ final class ProductSpriteValidatorTest extends TestCase
         $this->assertFalse($result->passesThreshold(0.8));
     }
 
-    public function test_hard_fail_not_divisible(): void
+    public function test_a_size_the_grid_does_not_divide_is_no_hard_fail(): void
     {
         if (! function_exists('imagecreatetruecolor')) {
             $this->markTestSkipped('GD required');
@@ -73,7 +73,7 @@ final class ProductSpriteValidatorTest extends TestCase
         $result = (new ProductSpriteValidator(['confidence_threshold' => 0.8, 'min_canvas_px' => 256]))
             ->validate($path, 3);
 
-        $this->assertTrue($result->hardFailed);
+        $this->assertFalse($result->hardFailed, 'the picture decides, not its size');
     }
 
     public function test_pass_valid_square_grid_with_gutters(): void

@@ -31,12 +31,23 @@ final class QuickSplitCanvasAndWarningTest extends TestCase
         $this->assertStringContainsString('1536 × 1024', $result['message']);
     }
 
-    public function test_not_divisible_fails(): void
+    public function test_a_canvas_the_grid_does_not_divide_is_cut_into_equal_cells_inside_it(): void
     {
-        $result = QuickSplitCanvasValidator::validate(1000, 1000, 3);
-
-        $this->assertNotNull($result);
-        $this->assertSame('QUICK_SPLIT_DIMENSION_NOT_DIVISIBLE', $result['code']);
+        foreach ([1000, 1022, 1023, 1024, 1025, 1535, 2047] as $canvas) {
+            foreach ([2, 3, 4, 5, 6] as $grid) {
+                $this->assertNull(QuickSplitCanvasValidator::validate($canvas, $canvas, $grid));
+                $cell = QuickSplitCanvasValidator::cellSize($canvas, $grid);
+                $end = 0;
+                for ($i = 0; $i < $grid; $i++) {
+                    $start = QuickSplitCanvasValidator::cellOffset($canvas, $grid, $i);
+                    $this->assertGreaterThanOrEqual($end, $start, "cells of $canvas/$grid overlap");
+                    $end = $start + $cell;
+                }
+                $this->assertLessThanOrEqual($canvas, $end);
+                $this->assertGreaterThan($canvas - $grid, $end);
+            }
+        }
+        $this->assertSame([0, 341, 683], array_map(static fn (int $i): int => QuickSplitCanvasValidator::cellOffset(1024, 3, $i), [0, 1, 2]));
     }
 
     public function test_manual_grid_warning_when_split_off(): void

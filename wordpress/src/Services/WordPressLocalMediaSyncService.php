@@ -9,6 +9,7 @@ use Omnichannel\Addons\Media\Models\SeoImageOptimizationSetting;
 use Omnichannel\Addons\Media\Models\SeoMedia;
 use Omnichannel\Addons\Media\Services\SeoImageOptimizationService;
 use Omnichannel\Addons\Media\Services\SeoMediaStorageService;
+use Omnichannel\Addons\Media\Support\NativeAgentImage;
 use Omnichannel\Addons\WordPress\Services\WordPressSlugFixRequiredException;
 use Omnichannel\Addons\WordPress\Services\WordPressWriteReadinessGuard;
 use App\Models\Site;
@@ -396,6 +397,16 @@ final class WordPressLocalMediaSyncService
      */
     private function syncMedia(SeoArticle $article, SeoMedia $media): array
     {
+        if (NativeAgentImage::isHeld($media)) {
+            return [
+                'success' => false,
+                'attachment_id' => 0,
+                'wp_url' => '',
+                'seo_media_id' => (int) $media->id,
+                'message' => "Ảnh #{$media->id}: ".NativeAgentImage::HELD_MESSAGE,
+            ];
+        }
+
         try {
             app(WordPressWriteReadinessGuard::class)->assertCanWriteToWordPress($article, 'media.sync');
         } catch (WordPressSlugFixRequiredException) {

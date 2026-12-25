@@ -32,18 +32,6 @@ final class QuickSplitCanvasValidator
             ];
         }
 
-        if ($width % $gridSize !== 0 || $height % $gridSize !== 0) {
-            return [
-                'code' => 'QUICK_SPLIT_DIMENSION_NOT_DIVISIBLE',
-                'message' => sprintf(
-                    'Quick Split failed: canvas %d × %d is not divisible by grid size %d. The original image was preserved.',
-                    $width,
-                    $height,
-                    $gridSize,
-                ),
-            ];
-        }
-
         $cellWidth = intdiv($width, $gridSize);
         $cellHeight = intdiv($height, $gridSize);
         if ($cellWidth !== $cellHeight || $cellWidth < 1) {
@@ -60,6 +48,15 @@ final class QuickSplitCanvasValidator
         }
 
         return null;
+    }
+
+    /**
+     * Where cell $index starts. A canvas the grid does not divide (1024 ÷ 3) keeps cells of one size: at most
+     * grid − 1 pixels stay unused, spread between the cells, and no cell ends outside the canvas.
+     */
+    public static function cellOffset(int $canvasSize, int $gridSize, int $index): int
+    {
+        return (int) round($index * $canvasSize / PromptPostProcessing::clampGridSize($gridSize));
     }
 
     public static function cellSize(int $canvasSize, int $gridSize): int

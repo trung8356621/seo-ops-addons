@@ -6,6 +6,7 @@ namespace Omnichannel\Addons\Media\Services;
 
 use Omnichannel\Addons\Content\Models\SeoArticle;
 use Omnichannel\Addons\Media\Models\SeoMedia;
+use Omnichannel\Addons\Media\Support\NativeAgentImage;
 use Omnichannel\Addons\Media\Support\ProductGallery\ProductGalleryArtifactRole;
 use Omnichannel\Addons\Media\Support\ProductGallery\ProductGalleryReadyState;
 use Omnichannel\Addons\WordPress\Services\WordPressArticleContentService;
@@ -476,6 +477,10 @@ final class ArticleMediaLocalService
         }
 
         $article->loadMissing('articleMetas');
+        if ($this->albumHasHeldImage($article)) {
+            // The text still goes to WordPress; the images wait as a whole and stay marked as pending.
+            return ['attempted' => false, 'success' => true, 'message' => NativeAgentImage::HELD_MESSAGE, 'synced_local_media_ids' => []];
+        }
         $mediaService = app(WordPressArticleMediaService::class);
         $localMediaSync = app(WordPressLocalMediaSyncService::class);
         $messages = [];
@@ -572,6 +577,18 @@ final class ArticleMediaLocalService
                 $syncedLocalMediaIds,
             )))),
         ];
+    }
+
+    private function albumHasHeldImage(SeoArticle $article): bool
+    {
+        if (NativeAgentImage::publishAllowed()) {
+            return false;
+        }
+        $ids = array_column($this->resolveGalleryAttachmentRefs($article), 'id');
+        $ids[] = $article->articleMetas->firstWhere('meta_key', self::META_FEATURED_ATTACHMENT_ID)?->meta_value;
+        $ids = array_values(array_filter(array_map('intval', $ids)));
+
+        return $ids !== [] && SeoMedia::query()->whereIn('id', $ids)->get()->contains(static fn (SeoMedia $m): bool => NativeAgentImage::isHeld($m));
     }
 
     /**

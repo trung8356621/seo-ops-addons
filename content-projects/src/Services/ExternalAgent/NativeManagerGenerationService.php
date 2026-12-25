@@ -93,6 +93,7 @@ final class NativeManagerGenerationService
         $types = app(PlanItemContentType::class)->forTasks($rows);
         $context = app(PlanItemContext::class)->forTasks($ids);
         $staff = $this->staff($rows->pluck('staff_id')->all());
+        $images = app(NativeProductImageService::class)->states($articleIds);
 
         $items = [];
         $counts = [];
@@ -120,6 +121,8 @@ final class NativeManagerGenerationService
                 'eligibility_reason' => $el['reason'],
                 'review_status' => $article instanceof SeoArticle ? (string) ($article->review_status ?? '') : null,
                 'sync_status' => $article instanceof SeoArticle ? $this->syncStatus($article) : null,
+                // Apart from `state`: an article is written and reviewed whether or not it has images yet.
+                'images' => $types[(int) $r->id]['content_type'] === PlanItemContentType::PRODUCT ? ($images[(int) $r->article_id] ?? ['state' => 'none', 'count' => 0, 'reason' => null]) : null,
             ] + $context[(int) $r->id];
         }
 
@@ -243,6 +246,7 @@ final class NativeManagerGenerationService
             'rewrite_source' => $source, 'content_type' => $type['content_type'], 'post_type' => $type['post_type'],
             'staff' => $this->staff([$task->project?->user_id])[(int) $task->project?->user_id] ?? null, 'links' => self::links($task->embed_links),
             'planned_links' => self::plannedLinks($task->embed_links),
+            'description' => NativeProductImageService::brief($task) ?: null, 'concept' => NativeProductImageService::concept($task) ?: null, 'needs_concept' => NativeProductImageService::needsConcept($task),
         ] + app(PlanItemContext::class)->forTasks([(int) $task->id])[(int) $task->id];
     }
 
@@ -337,6 +341,34 @@ final class NativeManagerGenerationService
         $result = $this->writer()->writeResult($context, $payload);
 
         return $result + ['native_manager' => ['actor_id' => $userId, 'task_id' => (int) $task->id, 'delivery' => 'content_project_review']];
+    }
+
+    /**
+     * @param  array<string, mixed>  $input
+     * @return array<string, mixed>
+     */
+    public function conceptSave(int $siteId, array $input): array
+    {
+        return app(NativeProductImageService::class)->saveConcept($this->task($siteId, (int) ($input['task_id'] ?? 0)), (string) ($input['concept'] ?? ''));
+    }
+
+    /**
+     * @param  array<string, mixed>  $input
+     * @return array<string, mixed>
+     */
+    public function imageInput(int $siteId, array $input): array
+    {
+        return app(NativeProductImageService::class)->input($this->task($siteId, (int) ($input['task_id'] ?? 0)), (string) ($input['kind'] ?? ''),
+            filter_var($input['redo'] ?? false, FILTER_VALIDATE_BOOLEAN), filter_var($input['for_existing_images'] ?? false, FILTER_VALIDATE_BOOLEAN));
+    }
+
+    /**
+     * @param  array<string, mixed>  $input
+     * @return array<string, mixed>
+     */
+    public function imageSubmit(int $siteId, array $input, ?int $userId): array
+    {
+        return app(NativeProductImageService::class)->submit($this->task($siteId, (int) ($input['task_id'] ?? 0)), $input, $userId);
     }
 
     /** Writing a result again is for the Manager's own correction: never over a person's review, approval or sync. */

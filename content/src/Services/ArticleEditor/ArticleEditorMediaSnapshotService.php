@@ -8,6 +8,7 @@ use Omnichannel\Addons\Content\Models\SeoArticle;
 use Omnichannel\Addons\Media\Models\SeoMedia;
 use Omnichannel\Addons\ContentProjects\Models\SeoProjectTask;
 use Omnichannel\Addons\Media\Services\ArticleMediaLocalService;
+use Omnichannel\Addons\Media\Support\NativeAgentImage;
 use Omnichannel\Addons\Media\Services\ArticlePostImagesService;
 use Omnichannel\Addons\Content\Support\ArticleFeaturedImageStatus;
 use Omnichannel\Addons\Content\Support\ArticleFeaturedImageResolver;
@@ -280,6 +281,8 @@ final class ArticleEditorMediaSnapshotService
             'alt' => $alt,
             'title' => $title,
             'position' => (int) ($base['position'] ?? 0),
+            'ai_illustration' => $seoMedia instanceof SeoMedia && NativeAgentImage::is($seoMedia),
+            'publish_held' => $seoMedia instanceof SeoMedia && NativeAgentImage::isHeld($seoMedia),
             'exists' => $exists && ! $uploadIncomplete,
             'upload_status' => $uploadIncomplete ? 'pending' : ($exists ? 'ready' : 'missing'),
             'integrity' => [

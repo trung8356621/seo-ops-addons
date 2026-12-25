@@ -82,6 +82,8 @@ final class ContentPlanningWorkflowProvider implements ExternalAgentManagerWorkf
             // V0.5 WP9: native content execution via the External Agent article services (step-input is a read-only
             // dry compile sent as POST because it carries the outline/vocabulary/body of the running item).
             'generation.queue' => false, 'generation.item' => false, 'generation.step-input' => true, 'generation.submit' => true,
+            // Design of a new product and its images (made by a Native Agent on the Manager's computer).
+            'generation.concept-save' => true, 'generation.image-input' => false, 'generation.image-submit' => true,
             // V0.6 Keyword Foundation, Master Strategy, Growth scope, Quick Fix Anchor/Link.
             'foundation.status' => false, 'foundation.overview' => false, 'foundation.review' => false, 'foundation.scope' => false,
             'foundation.remediation' => false, 'foundation.strategy' => false, 'foundation.agent-context' => false, 'foundation.link-preview' => false,
@@ -251,6 +253,9 @@ final class ContentPlanningWorkflowProvider implements ExternalAgentManagerWorkf
                 'item' => $this->ok($svc->item($siteId, (int) ($input['task_id'] ?? 0), filter_var($input['regenerate_existing'] ?? false, FILTER_VALIDATE_BOOLEAN))),
                 'step-input' => $this->ok($svc->stepInput($svc->context($actor, $siteId), $siteId, $input)),
                 'submit' => $this->ok($svc->submit($svc->context($actor, $siteId), $siteId, $input, $actor->userId)),
+                'concept-save' => $this->ok($svc->conceptSave($siteId, $input)),
+                'image-input' => $this->ok($svc->imageInput($siteId, $input)),
+                'image-submit' => $this->ok($svc->imageSubmit($siteId, $input, $actor->userId)),
             };
         } catch (\InvalidArgumentException $e) {
             return $this->error(422, 'validation_failed', $e->getMessage());
