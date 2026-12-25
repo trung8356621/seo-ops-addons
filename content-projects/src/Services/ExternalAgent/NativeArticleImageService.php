@@ -218,6 +218,22 @@ final class NativeArticleImageService
         });
     }
 
+    /** A small copy of one picture for the Manager's screen. @param  array<string, mixed>  $input @return array{slot: string, mime: string, base64: string} */
+    public function preview(SeoProjectTask $task, array $input): array
+    {
+        [, $slot, $item] = $this->item($this->article($task), $input);
+        $path = (string) SeoMedia::query()->find((int) ($item['media_id'] ?? 0))?->path;
+        $image = $path !== '' && Storage::disk('public')->exists($path) ? @imagecreatefromstring((string) Storage::disk('public')->get($path)) : false;
+        if ($image === false) {
+            throw new RuntimeException('IMAGE_MISSING: chưa có ảnh ở vị trí này.', 404);
+        }
+        $small = imagesx($image) > 960 ? imagescale($image, 960) : $image;
+        ob_start();
+        imagejpeg($small, null, 82);
+
+        return ['slot' => $slot, 'mime' => 'image/jpeg', 'base64' => base64_encode((string) ob_get_clean())];
+    }
+
     /**
      * For the list of a month (one query): how far the images of an article are.
      *

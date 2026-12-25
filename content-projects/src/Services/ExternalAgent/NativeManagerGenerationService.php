@@ -385,7 +385,7 @@ final class NativeManagerGenerationService
         return app(NativeArticleAuditService::class)->apply($this->task($siteId, (int) ($input['task_id'] ?? 0)), $input, $userId);
     }
 
-    /** Images of an article: read | plan | submit | decide. @param  array<string, mixed>  $input @return array<string, mixed> */
+    /** Images of an article: read | preview | plan | submit | decide. @param  array<string, mixed>  $input @return array<string, mixed> */
     public function articleImages(string $action, int $siteId, array $input, ?int $userId): array
     {
         $svc = app(NativeArticleImageService::class);
@@ -393,6 +393,7 @@ final class NativeManagerGenerationService
 
         return match ($action) {
             'read' => $svc->read($task),
+            'preview' => $svc->preview($task, $input),
             'plan' => $svc->plan($task, $input),
             'submit' => $svc->submit($task, $input, $userId),
             'decide' => $svc->decide($task, $input, $userId),

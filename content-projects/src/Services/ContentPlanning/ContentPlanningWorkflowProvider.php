@@ -86,7 +86,7 @@ final class ContentPlanningWorkflowProvider implements ExternalAgentManagerWorkf
             'generation.concept-save' => true, 'generation.image-input' => false, 'generation.image-submit' => true,
             // Checks and small corrections of a written article, and the images in its sections.
             'generation.audit-read' => false, 'generation.audit-apply' => true,
-            'generation.article-images' => false, 'generation.article-images-plan' => true, 'generation.article-image-submit' => true, 'generation.article-image-decide' => true,
+            'generation.article-images' => false, 'generation.article-image-preview' => false, 'generation.article-images-plan' => true, 'generation.article-image-submit' => true, 'generation.article-image-decide' => true,
             // V0.6 Keyword Foundation, Master Strategy, Growth scope, Quick Fix Anchor/Link.
             'foundation.status' => false, 'foundation.overview' => false, 'foundation.review' => false, 'foundation.scope' => false,
             'foundation.remediation' => false, 'foundation.strategy' => false, 'foundation.agent-context' => false, 'foundation.link-preview' => false,
@@ -262,6 +262,7 @@ final class ContentPlanningWorkflowProvider implements ExternalAgentManagerWorkf
                 'audit-read' => $this->ok($svc->auditRead($siteId, $input)),
                 'audit-apply' => $this->ok($svc->auditApply($siteId, $input, $actor->userId)),
                 'article-images' => $this->ok($svc->articleImages('read', $siteId, $input, $actor->userId)),
+                'article-image-preview' => $this->ok($svc->articleImages('preview', $siteId, $input, $actor->userId)),
                 'article-images-plan' => $this->ok($svc->articleImages('plan', $siteId, $input, $actor->userId)),
                 'article-image-submit' => $this->ok($svc->articleImages('submit', $siteId, $input, $actor->userId)),
                 'article-image-decide' => $this->ok($svc->articleImages('decide', $siteId, $input, $actor->userId)),

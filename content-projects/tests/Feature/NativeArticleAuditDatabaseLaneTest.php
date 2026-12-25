@@ -204,6 +204,7 @@ final class NativeArticleAuditDatabaseLaneTest extends TestCase
         $done = $put('s2', 'pic-s2-0001');
         $this->assertSame(['review', 3, 3], [$done['summary']['state'], $done['summary']['placed'], $done['summary']['open']]);
         $this->assertTrue($put('s2', 'pic-s2-0001')['replayed']);
+        $this->assertSame(960, getimagesizefromstring((string) base64_decode($svc->articleImages('preview', $site, $in + ['slot' => 's1'], 1)['base64']))[0]);
         $body = (string) $article->fresh()->body;
         $this->assertMatchesRegularExpression('#May từng bước\.</p>\s*<figure class="wp-block-image aligncenter"><img src="/storage/uploads/[^"]+" alt="Túi &quot;canvas&quot; trên bàn" /></figure><h3>Cắt#u', $body);
         $this->assertMatchesRegularExpression('#<p>Phơi khô\.</p></li></ul><p>Cất nơi thoáng\.</p>\s*<figure#u', $body, 'not inside the list');
