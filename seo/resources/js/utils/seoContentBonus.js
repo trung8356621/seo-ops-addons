@@ -352,23 +352,9 @@ export function resolveFeaturedSnippetTableScoreFromTables(
 
 export function resolveFeaturedSnippetViolationFromTables(
     tables,
-    thresholds = DEFAULT_FEATURED_SNIPPET_THRESHOLDS,
 ) {
-    if (!Array.isArray(tables) || tables.length === 0) {
-        return 'featured_snippet_missing';
-    }
-
-    const score = resolveFeaturedSnippetTableScoreFromTables(tables, thresholds);
-    if (score.tier === SNIPPET_TIER_EXCELLENT) {
-        return null;
-    }
-    if (score.tier === SNIPPET_TIER_GOOD) {
-        return 'featured_snippet_below_excellent';
-    }
-
-    // Existing but undersized/average tables need improvement, not a false
-    // "missing table" diagnosis.
-    return 'featured_snippet_below_good';
+    // Same rule as the official PHP score: a table is there or it is not. Its size is advice (computeContentBonus).
+    return Array.isArray(tables) && tables.length > 0 ? null : 'featured_snippet_missing';
 }
 
 function formatBonusItem(key, label, raw, faqCount = null) {

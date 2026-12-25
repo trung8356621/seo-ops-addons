@@ -56,7 +56,7 @@ final class SeoScoringEngineTest extends TestCase
         $this->assertSame([SeoScoringRulesRegistry::KEY_MISSING_FOCUS_KEYWORD], $violations);
     }
 
-    public function test_rough_faq_passes_on_matching_heading_without_pairs(): void
+    public function test_faq_heading_without_questions_and_answers_does_not_pass(): void
     {
         $violations = app(SeoScoringEngine::class)->analyzeViolations(
             '<h2>Câu hỏi thường gặp</h2><h2>Nội dung</h2><p>keyword</p>',
@@ -65,7 +65,7 @@ final class SeoScoringEngineTest extends TestCase
             ['seo_title' => 'keyword', 'meta_description' => 'keyword', 'slug' => 'keyword', 'article_length_target' => 1],
         );
 
-        $this->assertNotContains(SeoScoringRulesRegistry::KEY_FAQ_MISSING, $violations);
+        $this->assertContains(SeoScoringRulesRegistry::KEY_FAQ_MISSING, $violations);
     }
 
     public function test_rough_faq_passes_from_canonical_rows_and_fails_without_rows_or_matching_heading(): void

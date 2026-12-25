@@ -280,6 +280,11 @@ function convertInlineChildren(el) {
             content.push({ type: 'hardBreak' });
             return;
         }
+        if (tag === 'img') {
+            // An image inside a paragraph counts like one that stands alone.
+            content.push(convertDomNode(childEl));
+            return;
+        }
         if (tag === 'a') {
             const href = String(childEl.getAttribute('href') ?? '').trim();
             const inner = convertInlineChildren(childEl);

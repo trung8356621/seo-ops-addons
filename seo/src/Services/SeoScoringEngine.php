@@ -7,37 +7,14 @@ namespace Omnichannel\Addons\Seo\Services;
 use Omnichannel\Addons\Seo\Enums\SeoLinkMapType;
 use Omnichannel\Addons\SearchFoundation\Support\KeywordPhraseMatcher;
 use Omnichannel\Addons\Seo\Support\SeoLinkMapLinkTypeClassifier;
+use Omnichannel\Addons\Seo\Support\ArticleHtmlStructure;
 use Omnichannel\Addons\Seo\Support\FaqHeadingMatcher;
 use Omnichannel\Addons\Seo\Support\SeoReasonPresentation;
 use Omnichannel\Addons\Seo\Support\SeoScoringRulesRegistry;
-use DOMDocument;
-use DOMElement;
 use Illuminate\Support\Str;
 
 final class SeoScoringEngine
 {
-    private const SNIPPET_TIER_NONE = 'none';
-
-    private const SNIPPET_TIER_AVERAGE = 'average';
-
-    private const SNIPPET_TIER_GOOD = 'good';
-
-    private const SNIPPET_TIER_EXCELLENT = 'excellent';
-
-    /**
-     * @return array{rows_min: int, rows_range: int, rows_max: int, min_columns: int, max_columns: int}
-     */
-    private function defaultFeaturedSnippetThresholds(): array
-    {
-        return [
-            'rows_min' => 6,
-            'rows_range' => 8,
-            'rows_max' => 10,
-            'min_columns' => 2,
-            'max_columns' => 5,
-        ];
-    }
-
     /**
      * @param  list<array{question?: string, answer?: string}>  $faqsMeta
      * @param  array{seo_title?: string, meta_description?: string, slug?: string, domain?: string, article_length_target?: int, featured_snippet_thresholds?: array<string, int>}  $context
@@ -111,7 +88,7 @@ final class SeoScoringEngine
         $wordCount = max(0, (int) ($result['current_word_count'] ?? 0));
 
         $ratioKey = match (true) {
-            $wordCount >= 10 && $validCount === 0 => SeoScoringRulesRegistry::KEY_IMAGE_RATIO_MISSING,
+            $wordCount >= 10 && $validCount === 0 && $missing > 0 => SeoScoringRulesRegistry::KEY_IMAGE_RATIO_MISSING,
             $missing >= 3 => SeoScoringRulesRegistry::KEY_IMAGE_RATIO_POOR,
             $missing >= 2 => SeoScoringRulesRegistry::KEY_IMAGE_RATIO_LOW,
             $missing === 1 => SeoScoringRulesRegistry::KEY_IMAGE_RATIO_SUBOPTIMAL,
@@ -196,188 +173,6 @@ final class SeoScoringEngine
     }
 
     /**
-     * @param  array{rows_min?: int, rows_range?: int, rows_max?: int, min_columns?: int, max_columns?: int}  $thresholds
-     */
-    private function bestFeaturedSnippetTierFromHtml(string $html, array $thresholds): string
-    {
-        $dom = new DOMDocument;
-        libxml_use_internal_errors(true);
-        $dom->loadHTML(
-            '<?xml encoding="utf-8" ?><div id="omi-snippet-root">'.$html.'</div>',
-            LIBXML_HTML_NOIMPLIED | LIBXML_HTML_NODEFDTD,
-        );
-        libxml_clear_errors();
-
-        $minCols = max(1, (int) ($thresholds['min_columns'] ?? 2));
-        $maxCols = max($minCols, (int) ($thresholds['max_columns'] ?? 5));
-        $best = self::SNIPPET_TIER_NONE;
-        $rank = [
-            self::SNIPPET_TIER_NONE => 0,
-            self::SNIPPET_TIER_AVERAGE => 1,
-            self::SNIPPET_TIER_GOOD => 2,
-            self::SNIPPET_TIER_EXCELLENT => 3,
-        ];
-
-        $root = $dom->getElementById('omi-snippet-root');
-        $topLevel = [];
-        if ($root instanceof DOMElement) {
-            foreach ($root->getElementsByTagName('table') as $table) {
-                if ($table instanceof DOMElement && $this->isTopLevelHtmlTable($table)) {
-                    $topLevel[] = $table;
-                }
-            }
-        }
-
-        $primary = null;
-        foreach ($topLevel as $table) {
-            if ($table->getAttribute('data-seo-primary-table') === '1') {
-                $primary = $table;
-                break;
-            }
-        }
-        $candidates = $primary instanceof DOMElement ? [$primary] : $topLevel;
-
-        foreach ($candidates as $table) {
-            $metrics = $this->htmlTableFeaturedSnippetMetrics($table, $minCols, $maxCols);
-            if ($metrics === null) {
-                continue;
-            }
-
-            $tier = $this->featuredSnippetTierFromDataRows($metrics['data_rows'], $thresholds);
-
-            if ($rank[$tier] > $rank[$best]) {
-                $best = $tier;
-            }
-        }
-
-        return $best;
-    }
-
-    /**
-     * @return array{data_rows: int, columns: int}|null
-     */
-    private function htmlTableFeaturedSnippetMetrics(DOMElement $table, int $minCols, int $maxCols): ?array
-    {
-        $rowColCounts = [];
-        $headerRowCount = 0;
-        $hasFirstColumnDescriptor = true;
-
-        foreach ($table->getElementsByTagName('tr') as $row) {
-            if (! $row instanceof DOMElement) {
-                continue;
-            }
-
-            $cellCount = 0;
-            $hasTh = false;
-            $firstCellText = '';
-            $colIndex = 0;
-            foreach ($row->childNodes as $cell) {
-                if (! $cell instanceof DOMElement) {
-                    continue;
-                }
-
-                $tag = strtolower($cell->tagName);
-                if ($tag !== 'td' && $tag !== 'th') {
-                    continue;
-                }
-
-                $cellCount++;
-                $hasTh = $hasTh || $tag === 'th';
-                if ($colIndex === 0) {
-                    $firstCellText = trim((string) $cell->textContent);
-                }
-                $colIndex++;
-            }
-
-            if ($cellCount === 0) {
-                continue;
-            }
-
-            $rowColCounts[] = $cellCount;
-            if ($hasTh) {
-                $headerRowCount++;
-            }
-            if ($firstCellText === '') {
-                $hasFirstColumnDescriptor = false;
-            }
-        }
-
-        if ($rowColCounts === []) {
-            return null;
-        }
-
-        $colCount = max($rowColCounts);
-        if (! $this->featuredSnippetColumnCountPasses($colCount, $minCols, $maxCols, $hasFirstColumnDescriptor)) {
-            return null;
-        }
-
-        $dataRowCount = count($rowColCounts) - ($headerRowCount > 0 ? 1 : 0);
-
-        return [
-            'data_rows' => max(0, $dataRowCount),
-            'columns' => $colCount,
-        ];
-    }
-
-    private function isTopLevelHtmlTable(DOMElement $table): bool
-    {
-        $parent = $table->parentNode;
-        while ($parent instanceof DOMElement) {
-            if (strtolower($parent->tagName) === 'table') {
-                return false;
-            }
-
-            $parent = $parent->parentNode;
-        }
-
-        return true;
-    }
-
-    /**
-     * Cho phép bảng so sánh có thêm 1 cột đầu làm tiêu chí (vd. STT).
-     */
-    private function featuredSnippetColumnCountPasses(
-        int $colCount,
-        int $minCols,
-        int $maxCols,
-        bool $hasFirstColumnDescriptor,
-    ): bool {
-        if ($colCount >= $minCols && $colCount <= $maxCols) {
-            return true;
-        }
-
-        if ($hasFirstColumnDescriptor && $colCount > 1) {
-            $effective = $colCount - 1;
-
-            return $effective >= $minCols && $effective <= $maxCols;
-        }
-
-        return false;
-    }
-
-    /**
-     * @param  array{rows_min?: int, rows_range?: int, rows_max?: int}  $thresholds
-     */
-    private function featuredSnippetTierFromDataRows(int $dataRows, array $thresholds): string
-    {
-        $rowsMin = (int) ($thresholds['rows_min'] ?? 6);
-        $rowsRange = (int) ($thresholds['rows_range'] ?? 8);
-        $rowsMax = (int) ($thresholds['rows_max'] ?? 10);
-
-        if ($dataRows >= $rowsMax) {
-            return self::SNIPPET_TIER_EXCELLENT;
-        }
-        if ($dataRows >= $rowsRange) {
-            return self::SNIPPET_TIER_GOOD;
-        }
-        if ($dataRows >= $rowsMin) {
-            return self::SNIPPET_TIER_AVERAGE;
-        }
-
-        return self::SNIPPET_TIER_NONE;
-    }
-
-    /**
      * @param  list<array{question?: string, answer?: string}>  $faqsMeta
      */
     private function hasFaqData(array $faqsMeta, string $html = '', array $faqCatchKeywords = []): bool
@@ -403,15 +198,8 @@ final class SeoScoringEngine
         $matcher = new FaqHeadingMatcher($faqCatchKeywords !== [] ? $faqCatchKeywords : [
             'FAQ', 'Câu hỏi thường gặp', 'Frequently Asked Questions',
         ]);
-        preg_match_all('/<h[2-6]\b[^>]*>([\s\S]*?)<\/h[2-6]>/iu', $html, $matches);
 
-        foreach ($matches[1] ?? [] as $heading) {
-            if ($matcher->matches((string) $heading)) {
-                return true;
-            }
-        }
-
-        return false;
+        return ArticleHtmlStructure::countFaqPairs($html, $matcher) >= ArticleHtmlStructure::MIN_FAQ_PAIRS;
     }
 
     private function hasWikiTrustExternalLink(string $html, string $domain): bool
@@ -493,31 +281,12 @@ final class SeoScoringEngine
 
     private function countWords(string $html): int
     {
-        $text = trim(strip_tags($html));
-        $text = preg_replace('/\s+/u', ' ', $text) ?? '';
-
-        if ($text === '') {
-            return 0;
-        }
-
-        preg_match_all('/\pL[\pL\pN\-]*/u', $text, $matches);
-
-        return count($matches[0] ?? []);
+        return count(ArticleHtmlStructure::words($html));
     }
 
     private function sliceFirstWords(string $html, int $wordLimit): string
     {
-        $text = trim(strip_tags($html));
-        $text = preg_replace('/\s+/u', ' ', $text) ?? '';
-
-        if ($text === '') {
-            return '';
-        }
-
-        preg_match_all('/\pL[\pL\pN\-]*/u', $text, $matches);
-        $words = $matches[0] ?? [];
-
-        return implode(' ', array_slice($words, 0, max(1, $wordLimit)));
+        return implode(' ', array_slice(ArticleHtmlStructure::words($html), 0, max(1, $wordLimit)));
     }
 
     private function slugContainsFocusKeyword(string $slug, string $focusKeyword): bool

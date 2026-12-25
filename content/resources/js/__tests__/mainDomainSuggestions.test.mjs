@@ -32,12 +32,9 @@ test('already linked and current URLs are not duplicated', () => {
     assert.equal(suggestions[0].href, 'https://main.example/other');
 });
 
-test('featured snippet missing vs below_good stay distinct', () => {
+test('a table of any size is a table, as in the official PHP score', () => {
     assert.equal(resolveFeaturedSnippetViolationFromTables([]), 'featured_snippet_missing');
-    assert.equal(
-        resolveFeaturedSnippetViolationFromTables([{ rows: 2, cols: 2, cells: 4 }]),
-        'featured_snippet_below_good',
-    );
+    assert.equal(resolveFeaturedSnippetViolationFromTables([{ rows: 2, cols: 2, cells: 4 }]), null);
 });
 
 // 6 — external main-domain suggestions still only dedupe by href; no content-matching

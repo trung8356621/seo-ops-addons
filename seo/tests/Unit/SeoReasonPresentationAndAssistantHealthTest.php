@@ -20,8 +20,8 @@ final class SeoReasonPresentationAndAssistantHealthTest extends TestCase
         $metrics = SeoReasonPresentation::imageRatioMetrics($html);
 
         self::assertSame(2, $metrics['current_image_count']);
-        self::assertSame(6, $metrics['recommended_image_count']);
-        self::assertSame(4, $metrics['missing_image_count']);
+        self::assertSame(3, $metrics['recommended_image_count']);
+        self::assertSame(1, $metrics['missing_image_count']);
         self::assertSame(1150, $metrics['current_word_count']);
         self::assertSame(200, $metrics['target_words_per_image']);
     }
@@ -37,11 +37,11 @@ final class SeoReasonPresentationAndAssistantHealthTest extends TestCase
         $metrics = SeoReasonPresentation::imageRatioMetrics('<p>'.$words.'</p>'.$imgs);
 
         self::assertSame(6, $metrics['current_image_count']);
-        self::assertSame(6, $metrics['recommended_image_count']);
+        self::assertSame(3, $metrics['recommended_image_count']);
         self::assertSame(0, $metrics['missing_image_count']);
     }
 
-    public function test_image_ratio_five_images_missing_one_for_1150_words(): void
+    public function test_image_ratio_never_asks_for_more_than_three_images(): void
     {
         $words = implode(' ', array_fill(0, 1150, 'word'));
         $imgs = '';
@@ -52,8 +52,8 @@ final class SeoReasonPresentationAndAssistantHealthTest extends TestCase
         $metrics = SeoReasonPresentation::imageRatioMetrics('<p>'.$words.'</p>'.$imgs);
 
         self::assertSame(5, $metrics['current_image_count']);
-        self::assertSame(6, $metrics['recommended_image_count']);
-        self::assertSame(1, $metrics['missing_image_count']);
+        self::assertSame(3, $metrics['recommended_image_count']);
+        self::assertSame(0, $metrics['missing_image_count']);
     }
 
     public function test_image_ratio_ignores_figcaption_and_alt_inflation(): void
@@ -66,7 +66,7 @@ final class SeoReasonPresentationAndAssistantHealthTest extends TestCase
         $metrics = SeoReasonPresentation::imageRatioMetrics($html);
 
         self::assertSame(1150, $metrics['current_word_count']);
-        self::assertSame(6, $metrics['recommended_image_count']);
+        self::assertSame(3, $metrics['recommended_image_count']);
     }
 
     public function test_invalid_image_blocks_are_excluded_from_count(): void

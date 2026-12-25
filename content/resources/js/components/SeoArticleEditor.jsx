@@ -1269,11 +1269,9 @@ export default function SeoArticleEditor({
             || 200,
         );
         const recommendedFromWords = wordCount > 0
-            ? Math.max(1, Math.ceil(wordCount / wordsPerImage))
+            ? Math.min(3, Math.max(1, Math.ceil(wordCount / wordsPerImage)))
             : 0;
-        const recommended = Number(fromAnalysis.recommended_image_count) > 0
-            ? Number(fromAnalysis.recommended_image_count)
-            : recommendedFromWords;
+        const recommended = Number(fromAnalysis.recommended_image_count ?? recommendedFromWords) || 0;
         const imageRatioMetrics = analysisReady
             ? {
                 ...fromAnalysis,

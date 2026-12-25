@@ -7,7 +7,6 @@ namespace Omnichannel\Addons\Content\Tests\Unit;
 use Omnichannel\Addons\AiPrompt\Services\PromptOwnership\DefaultFeaturedSnippetOptimizePromptInstaller;
 use Omnichannel\Addons\AiPrompt\Services\WorkflowParserService;
 use Omnichannel\Addons\Content\Services\ArticleTableOptimizeService;
-use Omnichannel\Addons\Seo\Services\SeoScoringEngine;
 use PHPUnit\Framework\TestCase;
 use ReflectionClass;
 
@@ -45,55 +44,6 @@ final class ArticleTableManagerPrimaryOptimizeTest extends TestCase
         // Settings-bound PromptRunner path (v01 hook) — not legacy PromptHookRegistry schema_v1.
         self::assertStringContainsString('PromptRunnerService', $src);
         self::assertStringNotContainsString('PromptHookExecutionService', $src);
-    }
-
-    public function test_primary_attr_preferred_in_scoring_engines(): void
-    {
-        $small = '<table><thead><tr><th>A</th><th>B</th></tr></thead><tbody>'
-            .'<tr><td>1</td><td>2</td></tr><tr><td>3</td><td>4</td></tr></tbody></table>';
-        $rows = '';
-        for ($i = 1; $i <= 10; $i++) {
-            $rows .= '<tr><td>R'.$i.'</td><td>V'.$i.'</td></tr>';
-        }
-        $large = '<table data-seo-primary-table="1"><thead><tr><th>A</th><th>B</th></tr></thead><tbody>'
-            .$rows.'</tbody></table>';
-        $html = $small.$large;
-
-        $engine = new SeoScoringEngine;
-        $ref = new ReflectionClass($engine);
-        $method = $ref->getMethod('bestFeaturedSnippetTierFromHtml');
-        $method->setAccessible(true);
-        $tier = $method->invoke($engine, $html, [
-            'rows_min' => 3,
-            'rows_range' => 6,
-            'rows_max' => 10,
-            'min_columns' => 2,
-            'max_columns' => 5,
-        ]);
-        self::assertSame('excellent', $tier);
-
-        $legacyHtml = $small.str_replace(' data-seo-primary-table="1"', '', $large);
-        // Without primary, best-of-all still excellent because large table remains.
-        $legacyTier = $method->invoke($engine, $legacyHtml, [
-            'rows_min' => 3,
-            'rows_range' => 6,
-            'rows_max' => 10,
-            'min_columns' => 2,
-            'max_columns' => 5,
-        ]);
-        self::assertSame('excellent', $legacyTier);
-
-        // Primary points at the weak table → score drops to none/average.
-        $weakPrimary = str_replace('<table>', '<table data-seo-primary-table="1">', $small)
-            .str_replace(' data-seo-primary-table="1"', '', $large);
-        $weakTier = $method->invoke($engine, $weakPrimary, [
-            'rows_min' => 3,
-            'rows_range' => 6,
-            'rows_max' => 10,
-            'min_columns' => 2,
-            'max_columns' => 5,
-        ]);
-        self::assertNotSame('excellent', $weakTier);
     }
 
     public function test_js_table_manager_contracts(): void

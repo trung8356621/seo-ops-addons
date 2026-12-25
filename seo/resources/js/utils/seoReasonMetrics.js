@@ -1,7 +1,8 @@
 /**
- * Soft content-image recommendation.
- * target_words_per_image = 200 → ~6 ảnh cho bài ~1.150 từ (không dùng ~120–140).
+ * Soft content-image recommendation: one per 200 words, never more than the sections can carry (articleImageCap).
  */
+
+import { MAX_RECOMMENDED_IMAGES, articleImageCap, recommendedImageCount } from './articleHtmlStructure.js';
 
 export const TARGET_WORDS_PER_IMAGE = 200;
 
@@ -13,6 +14,7 @@ export const TARGET_WORDS_PER_IMAGE = 200;
  *   wordsPerImage?: number,
  *   validImageCountOverride?: number|null,
  *   missingAltOverride?: number|null,
+ *   imageCap?: number|null,
  * }} [options]
  */
 export function computeImageRatioMetrics(html, {
@@ -21,6 +23,7 @@ export function computeImageRatioMetrics(html, {
     wordsPerImage = TARGET_WORDS_PER_IMAGE,
     validImageCountOverride = null,
     missingAltOverride = null,
+    imageCap = null,
 } = {}) {
     const source = String(html ?? '');
     const targetWords = Math.max(1, Number(wordsPerImage) || TARGET_WORDS_PER_IMAGE);
@@ -58,9 +61,8 @@ export function computeImageRatioMetrics(html, {
         ? Number(countWordsForImageRatio(source)) || 0
         : 0;
 
-    const recommended = wordCount > 0
-        ? Math.max(1, Math.ceil(wordCount / targetWords))
-        : 0;
+    const cap = imageCap ?? (source !== '' ? articleImageCap(source) : MAX_RECOMMENDED_IMAGES);
+    const recommended = recommendedImageCount(wordCount, targetWords, cap);
     const missing = Math.max(0, recommended - validImageCount);
 
     // Soft score aligned to target words/image (ideal ~0.75x–1.5x band).
@@ -93,6 +95,7 @@ export function computeImageRatioMetrics(html, {
         current_word_count: wordCount,
         recommended_image_count: recommended,
         missing_image_count: missing,
+        image_cap: cap,
         target_words_per_image: targetWords,
         baseScore,
         missingAlt,

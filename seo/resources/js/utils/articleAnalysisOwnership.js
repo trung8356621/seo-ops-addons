@@ -4,6 +4,7 @@
  */
 
 import { getMediaSnapshot } from '@content-addon/utils/articleEditorMediaSnapshot.js';
+import { MAX_RECOMMENDED_IMAGES, recommendedImageCount } from './articleHtmlStructure.js';
 import { TARGET_WORDS_PER_IMAGE as FALLBACK_WORDS_PER_IMAGE } from './seoReasonMetrics';
 
 export const ARTICLE_EDITOR_ANALYSIS_POLICY_EVENT = 'article-editor-analysis-policy-changed';
@@ -128,7 +129,7 @@ export function applyImageCountsToMetrics(metrics, counts, policy = getAnalysisP
     const words = Math.max(0, Number(metrics?.current_word_count) || 0);
     const wordsPerImage = wordsPerImageFromPolicy(policy);
     const valid = Math.max(0, Number(counts?.valid_image_count) || 0);
-    const recommended = words > 0 ? Math.max(1, Math.ceil(words / wordsPerImage)) : 0;
+    const recommended = recommendedImageCount(words, wordsPerImage, metrics?.image_cap ?? MAX_RECOMMENDED_IMAGES);
     const missing = Math.max(0, recommended - valid);
 
     return {

@@ -26,7 +26,7 @@ final class DocumentAnalysisInputTest extends TestCase
         self::assertStringContainsString('createCurrentDraftAnalysisSnapshot', $analyzer);
         self::assertStringContainsString('currentDraft.h2Count', $analyzer);
         self::assertStringContainsString('selectFaqPlaceholders', $analyzer);
-        self::assertStringContainsString('snapshot?.tables', $analyzer);
+        self::assertStringContainsString('currentDraft.tables', $analyzer);
     }
 
     public function test_compose_and_editor_pass_document_or_blocks(): void

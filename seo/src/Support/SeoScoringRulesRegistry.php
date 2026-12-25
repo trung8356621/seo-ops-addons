@@ -20,7 +20,7 @@ final class SeoScoringRulesRegistry
     public const META_KEY_VIOLATIONS = 'seo_rule_violations';
 
     /** Canonical scoring contract version — bump when rule weights / normalization change. */
-    public const SCORE_VERSION = 'seo-scoring.v1';
+    public const SCORE_VERSION = 'seo-scoring.v2';
 
     public const META_KEY_ANALYZED_CONTENT_HASH = 'seo_analyzed_content_hash';
 

@@ -9,7 +9,7 @@ namespace Omnichannel\Addons\Seo\Support;
  */
 final class SeoReasonPresentation
 {
-    /** Soft recommendation: ~6 ảnh cho bài ~1.150 từ. */
+    /** Soft recommendation, never more than the sections can carry (ArticleHtmlStructure::imageCap). */
     public const TARGET_WORDS_PER_IMAGE = 200;
 
     /**
@@ -25,24 +25,7 @@ final class SeoReasonPresentation
      */
     public static function imageRatioMetrics(string $htmlContent): array
     {
-        $eligibleHtml = (string) preg_replace(
-            [
-                '/<figcaption\b[^>]*>[\s\S]*?<\/figcaption>/iu',
-                '/<figure\b[^>]*>[\s\S]*?<\/figure>/iu',
-                '/<img\b[^>]*>/iu',
-                '/\s(?:alt|title|aria-label|data-filename|data-slug)\s*=\s*(["\'])[\s\S]*?\1/iu',
-            ],
-            ' ',
-            $htmlContent,
-        );
-        $textContent = preg_replace('/\s+/u', ' ', trim(strip_tags($eligibleHtml))) ?? '';
-        if ($textContent === '') {
-            $wordCount = 0;
-        } elseif (preg_match_all('/[\p{L}][\p{L}\p{N}\-]*/u', $textContent, $matches) > 0) {
-            $wordCount = count($matches[0]);
-        } else {
-            $wordCount = 0;
-        }
+        $wordCount = count(ArticleHtmlStructure::words($htmlContent));
 
         $validImageCount = 0;
         $missingAlt = 0;
@@ -68,9 +51,7 @@ final class SeoReasonPresentation
             }
         }
 
-        $recommended = $wordCount > 0
-            ? max(1, (int) ceil($wordCount / self::TARGET_WORDS_PER_IMAGE))
-            : 0;
+        $recommended = ArticleHtmlStructure::recommendedImages($htmlContent, $wordCount, self::TARGET_WORDS_PER_IMAGE);
         $missing = max(0, $recommended - $validImageCount);
 
         $baseScore = 0;

@@ -22,6 +22,7 @@ import {
     normalizeViolationList,
     wordsPerImageFromPolicy,
 } from './articleAnalysisOwnership';
+import { MIN_FAQ_PAIRS, countFaqPairs } from './articleHtmlStructure.js';
 import { DEFAULT_WIKI_TRUST_DOMAINS, isWikiTrustUrl, normalizeDomainHost, resolveLinkHost } from './wikiTrustDomains';
 import {
     createDocumentModel,
@@ -480,16 +481,6 @@ function resolveArticleLengthTarget(postType, settings = {}) {
     return Number.isFinite(parsed) && parsed > 0 ? parsed : fallback;
 }
 
-function resolveFeaturedSnippetViolation(snapshot, thresholds = {}) {
-    return resolveFeaturedSnippetViolationFromTables(snapshot?.tables ?? [], {
-        rows_min: Number(thresholds?.rows_min ?? 6),
-        rows_range: Number(thresholds?.rows_range ?? 8),
-        rows_max: Number(thresholds?.rows_max ?? 10),
-        min_columns: Number(thresholds?.min_columns ?? 2),
-        max_columns: Number(thresholds?.max_columns ?? 5),
-    });
-}
-
 function resolveImageRatioViolations(html, imageMetricsOverride = null, wordsPerImage = TARGET_WORDS_PER_IMAGE) {
     const metrics = imageMetricsOverride || calculateTextToImageMetrics(html, { wordsPerImage });
     const missingAlt = metrics.missingAlt;
@@ -499,7 +490,7 @@ function resolveImageRatioViolations(html, imageMetricsOverride = null, wordsPer
     const violations = [];
 
     // Soft optimization warnings from missing vs recommended (policy words/image).
-    if (wordCount >= 10 && validCount === 0) {
+    if (wordCount >= 10 && validCount === 0 && missing > 0) {
         violations.push(RULE_KEYS.imageRatioMissing);
     } else if (missing >= 3) {
         violations.push(RULE_KEYS.imageRatioPoor);
@@ -553,7 +544,7 @@ function computeViolations({
     faqCountHint = 0,
     wikiTrustDomains,
     articleLengthTarget = 2000,
-    featuredSnippetThresholds = {},
+    faqCatchKeywords = [],
     seoScoringRules = [],
     imageMetricsOverride = null,
     wordsPerImage = TARGET_WORDS_PER_IMAGE,
@@ -588,28 +579,8 @@ function computeViolations({
         html: content,
         documentHasFaqPlaceholder: selectFaqPlaceholders(model).length > 0,
     });
-    if (!Array.isArray(faqs)) {
-        const fallbackRows = resolveFaqsForScoring(content, null, model);
-        const schemaReadyFallback = fallbackRows.filter((row) => {
-            const question = String(row?.question ?? '').trim();
-            const answer = String(row?.answer ?? '').trim();
-            return question !== '' && answer !== ''
-                && question !== '[omi_faq]'
-                && answer !== 'shortcode'
-                && answer !== 'detected';
-        });
-        if (schemaReadyFallback.length > 0 || faqState.has_faq_schema) {
-            // HTML-detected real Q/A OR bootstrap DB faqCount = schema present while unhydrated.
-            // no FAQ violation
-        } else {
-            violations.push(...resolveFaqSeoViolationCodes({
-                ...faqState,
-                has_faq_content: faqState.has_faq_content || fallbackRows.length > 0,
-                has_faq_schema: false,
-                faq_question_count: Math.max(faqState.faq_question_count, 0),
-            }));
-        }
-    } else {
+    // Saved questions, or questions with answers written in the article itself (same rule as PHP).
+    if (!faqState.has_faq_schema && countFaqPairs(content, faqCatchKeywords) < MIN_FAQ_PAIRS) {
         violations.push(...resolveFaqSeoViolationCodes(faqState));
     }
 
@@ -624,7 +595,7 @@ function computeViolations({
         }),
     );
 
-    const snippetViolation = resolveFeaturedSnippetViolation(currentDraft, featuredSnippetThresholds);
+    const snippetViolation = resolveFeaturedSnippetViolationFromTables(currentDraft.tables ?? []);
     if (snippetViolation) {
         violations.push(snippetViolation);
     }
@@ -713,7 +684,7 @@ export function computeSeoAnalysis({
         // Ensure snapshot counts available to resolveContentImageCounts via store.
     }
 
-    const imageMetrics = computeImageRatioMetrics('', {
+    const imageMetrics = computeImageRatioMetrics(content, {
         countWordsForImageRatio: () => modelWordCount,
         wordsPerImage,
         validImageCountOverride: snapshot.imageCount,
@@ -724,9 +695,6 @@ export function computeSeoAnalysis({
     const rules = Array.isArray(policy?.seo_scoring_rules) && policy.seo_scoring_rules.length > 0
         ? policy.seo_scoring_rules
         : seoScoringRules;
-    const snippetThresholds = policy?.featured_snippet_thresholds && typeof policy.featured_snippet_thresholds === 'object'
-        ? policy.featured_snippet_thresholds
-        : featuredSnippetThresholds;
 
     if (keyword === '') {
         const extractedLinks = extractLinksFromDocument(documentModel, siteDomain, content);
@@ -776,7 +744,7 @@ export function computeSeoAnalysis({
         faqCountHint,
         wikiTrustDomains,
         articleLengthTarget: lengthTarget,
-        featuredSnippetThresholds: snippetThresholds,
+        faqCatchKeywords: policy?.faq?.catch_keywords ?? [],
         seoScoringRules: rules,
         imageMetricsOverride: imageMetrics,
         wordsPerImage,

@@ -89,9 +89,9 @@ final class ArticleEditorRichText3eContractTest extends TestCase
         self::assertSame(5, $a['current_image_count']);
         self::assertSame(6, $b['current_image_count']);
         self::assertSame($a['recommended_image_count'], $b['recommended_image_count']);
-        // target_words_per_image = 200 → ceil(1150/200) = 6
-        self::assertSame(6, $a['recommended_image_count']);
-        self::assertSame(1, $a['missing_image_count']);
+        // One image per 200 words, at most 3.
+        self::assertSame(3, $a['recommended_image_count']);
+        self::assertSame(0, $a['missing_image_count']);
         self::assertSame(0, $b['missing_image_count']);
     }
 

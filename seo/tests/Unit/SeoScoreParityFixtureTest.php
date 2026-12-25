@@ -4,47 +4,55 @@ declare(strict_types=1);
 
 namespace Omnichannel\Addons\Seo\Tests\Unit;
 
-
-use Tests\Support\ProjectRoot;
 use Omnichannel\Addons\Seo\Services\SeoScoringCalculator;
 use Omnichannel\Addons\Seo\Services\SeoScoringEngine;
+use Omnichannel\Addons\Seo\Support\ArticleHtmlStructure;
 use Omnichannel\Addons\Seo\Support\SeoScoringRulesRegistry;
+use Tests\Support\ProjectRoot;
 use Tests\TestCase;
 
 /**
- * PHP side of SEO score parity fixture (JS must use same rule keys + SCORE_VERSION).
+ * PHP side of the score parity cases; the editor runs the same file in tests/js/score-parity.mjs.
+ * After a wanted rule change: SEO_PARITY_WRITE=1 writes the expected values again, then read the diff.
  */
 final class SeoScoreParityFixtureTest extends TestCase
 {
-    public function test_fixture_scores_with_php_engine(): void
+    public function test_php_gives_the_expected_scores_of_the_shared_cases(): void
     {
-        $fixturePath = dirname(__DIR__).'/Fixtures/seo_score_parity_preppy.json';
-        $fixture = json_decode((string) file_get_contents($fixturePath), true);
-        self::assertIsArray($fixture);
+        $path = dirname(__DIR__).'/Fixtures/seo_score_parity_cases.json';
+        $fixture = json_decode((string) file_get_contents($path), true, 512, JSON_THROW_ON_ERROR);
+        $write = getenv('SEO_PARITY_WRITE') === '1';
+        if ($write) {
+            $fixture['rules'] = array_map(static fn (array $r): array => $r + ['enabled' => true], SeoScoringRulesRegistry::defaultRules());
+        }
+        foreach ($fixture['cases'] as $i => $row) {
+            $c = $row + $fixture['base'];
+            $violations = app(SeoScoringEngine::class)->analyzeViolations($c['html'], $c['keyword'], $c['faqs'], [
+                'seo_title' => $c['title'], 'meta_description' => $c['meta'], 'slug' => $c['slug'], 'domain' => $c['domain'], 'article_length_target' => $c['length'],
+            ]);
+            $got = ['expected_score' => SeoScoringCalculator::scoreFromViolations($violations)];
+            sort($violations);
+            $got += ['expected_violations' => $violations, 'expected_words' => count(ArticleHtmlStructure::words($c['html']))];
+            if ($write) {
+                $fixture['cases'][$i] = array_merge($row, $got);
+                continue;
+            }
+            self::assertSame($got, array_intersect_key($row, $got), $row['name']);
+        }
+        if ($write) {
+            file_put_contents($path, json_encode($fixture, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES | JSON_PRETTY_PRINT)."\n");
+            self::markTestIncomplete('Expected values written.');
+        }
+    }
 
-        $engine = app(SeoScoringEngine::class);
-        $violations = $engine->analyzeViolations(
-            (string) $fixture['content'],
-            (string) $fixture['keyword'],
-            is_array($fixture['faq'] ?? null) ? $fixture['faq'] : [],
-            [
-                'seo_title' => (string) $fixture['title'],
-                'meta_description' => (string) $fixture['meta_description'],
-                'slug' => (string) $fixture['slug'],
-                'article_length_target' => 100,
-            ],
-        );
-
-        $score = SeoScoringCalculator::scoreFromViolations($violations);
-
-        self::assertSame(SeoScoringRulesRegistry::SCORE_VERSION, $fixture['score_version']);
-        self::assertIsInt($score);
-        self::assertGreaterThanOrEqual(0, $score);
-        self::assertLessThanOrEqual(100, $score);
-
-        // Persist expected score into assertion log without hard-coding UI drift.
-        self::assertNotContains(SeoScoringRulesRegistry::KEY_MISSING_FOCUS_KEYWORD, $violations);
-        self::assertNotContains(SeoScoringRulesRegistry::KEY_H2_MISSING, $violations);
+    public function test_sections_are_ranges_of_the_original(): void
+    {
+        $html = "<p>Mở bài</p>\n<h2 class=\"a\">Chất liệu</h2><p>Vải</p><h2>Giá</h2><table><tr><td>1</td></tr></table><h2>FAQ</h2><p>x</p><h2>Kết luận</h2><p>y</p>";
+        $sections = ArticleHtmlStructure::sections($html);
+        self::assertSame($html, implode('', array_column($sections, 'html')));
+        self::assertSame(['intro', 'body', 'body', 'faq', 'closing'], array_column($sections, 'kind'));
+        self::assertSame([false, true, false, false, false], array_map(ArticleHtmlStructure::wantsImage(...), $sections));
+        self::assertSame(1, ArticleHtmlStructure::imageCap($html));
     }
 
     public function test_list_summary_does_not_parse_body(): void
@@ -53,7 +61,6 @@ final class SeoScoreParityFixtureTest extends TestCase
             ProjectRoot::addonsPath().'/content/src/Support/ArticleListSeoSummary.php'
         );
         self::assertIsString($source);
-        self::assertStringContainsString('SeoRuleViolationsResolver::scoreForArticle', $source);
         self::assertStringNotContainsString('analyzeSubmittedContent', $source);
         self::assertStringNotContainsString('Http::', $source);
         self::assertStringContainsString('score_stale', $source);

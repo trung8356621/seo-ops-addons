@@ -7,6 +7,7 @@ namespace Omnichannel\Addons\Content\Services\ArticleEditor;
 use Omnichannel\Addons\Content\Models\SeoArticle;
 use Omnichannel\Addons\AiPrompt\Services\SeoPromptSettingsService;
 use Omnichannel\Addons\Content\Support\ArticlePostTypeResolver;
+use Omnichannel\Addons\Seo\Services\SeoOverviewSettingsService;
 use Omnichannel\Addons\Seo\Support\AssistantWidgetHealthRules;
 use Omnichannel\Addons\Seo\Support\SeoReasonPresentation;
 use Omnichannel\Addons\Seo\Support\SeoScoringRulesRegistry;
@@ -62,6 +63,9 @@ final class ArticleEditorAnalysisPolicyService
                 'count_featured' => false,
                 'count_gallery' => false,
                 'ratio_severity' => 'info',
+            ],
+            'faq' => [
+                'catch_keywords' => app(SeoOverviewSettingsService::class)->getFaqCatchKeywords(),
             ],
             'featured' => [
                 'required' => true,
