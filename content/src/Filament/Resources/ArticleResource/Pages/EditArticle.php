@@ -4326,6 +4326,7 @@ class EditArticle extends SeoEditRecord
             'history_step' => $editorSettings['history_step'] ?? 20,
             'autosave_interval_seconds' => $editorSettings['autosave_interval_seconds'] ?? 60,
             'wiki_trust_domains' => $editorSettings['wiki_trust_domains'] ?? [],
+            'image_slug_strategy' => $editorSettings['image_slug_strategy'] ?? ArticleEditorHistoryService::DEFAULT_IMAGE_SLUG_STRATEGY,
             'faq_catch_keywords' => app(\Omnichannel\Addons\Seo\Services\SeoOverviewSettingsService::class)->getFaqCatchKeywords(),
             'show_reviews_tab' => true,
             'show_link_widgets' => true,

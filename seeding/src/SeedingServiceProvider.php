@@ -298,6 +298,7 @@ final class SeedingServiceProvider extends ServiceProvider
             ShareErrorsFromSession::class,
             VerifyCsrfToken::class,
             \Illuminate\Auth\Middleware\Authenticate::class,
+            \App\Http\Middleware\EnsureActiveMemberAccess::class,
             SubstituteBindings::class,
         ];
 
@@ -434,7 +435,7 @@ final class SeedingServiceProvider extends ServiceProvider
             return redirect('/seeding'.($qs !== null && $qs !== '' ? '?'.$qs : ''));
         };
 
-        Route::middleware(['web', 'auth'])
+        Route::middleware(['web', 'auth', \App\Http\Middleware\EnsureActiveMemberAccess::class])
             ->group(function () use ($redirect): void {
                 Route::get('/seo/seeding-topics', $redirect)
                     ->name('seeding.legacy.seo-main.topics');

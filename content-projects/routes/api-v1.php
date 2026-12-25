@@ -12,7 +12,7 @@ use Omnichannel\Addons\ContentProjects\Http\Controllers\Api\V1\ContentProjectAge
 use Omnichannel\Addons\SearchFoundation\Http\Middleware\SetDynamicSeoDatabase;
 use Illuminate\Support\Facades\Route;
 
-Route::middleware(['auth:sanctum', SetDynamicSeoDatabase::class])
+Route::middleware(['auth:sanctum', \App\Http\Middleware\EnsureActiveMemberAccess::class, SetDynamicSeoDatabase::class])
     ->prefix('v1')
     ->group(function (): void {
         Route::get('/content-projects', [ContentProjectApiController::class, 'index']);

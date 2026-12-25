@@ -95,6 +95,19 @@ class SeoSettingsEditor extends Page implements HasForms
                             ->normalizer(SettingsTagsInput::PHRASE)
                             ->columnSpanFull(),
                     ]),
+                Forms\Components\Section::make('SEO Media / Image Slug')
+                    ->schema([
+                        Forms\Components\Select::make('image_slug_strategy')
+                            ->label('Chiến lược tạo slug ảnh (Fix Slug All)')
+                            ->options([
+                                ArticleEditorHistoryService::IMAGE_SLUG_STRATEGY_KEYWORD => 'Theo từ khóa chính (Keyword-based)',
+                                ArticleEditorHistoryService::IMAGE_SLUG_STRATEGY_H2 => 'Theo H2 gần ảnh nhất (H2-based)',
+                            ])
+                            ->default(ArticleEditorHistoryService::DEFAULT_IMAGE_SLUG_STRATEGY)
+                            ->required()
+                            ->native(false)
+                            ->helperText('Mặc định Keyword-based. Thay đổi cài đặt không tự động đổi tên ảnh cũ; chỉ áp dụng cho các lần Fix Slug All tiếp theo.'),
+                    ]),
             ])
             ->statePath('editorSettingsData');
     }
@@ -122,6 +135,7 @@ class SeoSettingsEditor extends Page implements HasForms
             'history_step' => $data['history_step'] ?? ArticleEditorHistoryService::DEFAULT_HISTORY_STEP,
             'autosave_interval_seconds' => $data['autosave_interval_seconds'] ?? ArticleEditorHistoryService::DEFAULT_AUTOSAVE_INTERVAL_SECONDS,
             'wiki_trust_domains' => $trustDomains,
+            'image_slug_strategy' => $data['image_slug_strategy'] ?? ArticleEditorHistoryService::DEFAULT_IMAGE_SLUG_STRATEGY,
         ]);
 
         $faqKeywords = $data[SeoOverviewSettingsService::KEY_FAQ_CATCH_KEYWORDS] ?? [];

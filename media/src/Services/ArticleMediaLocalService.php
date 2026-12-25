@@ -12,7 +12,9 @@ use Omnichannel\Addons\Media\Support\ProductGallery\ProductGalleryReadyState;
 use Omnichannel\Addons\WordPress\Services\WordPressArticleContentService;
 use Omnichannel\Addons\WordPress\Services\WordPressArticleMediaService;
 use Omnichannel\Addons\WordPress\Services\WordPressLocalMediaSyncService;
+use Omnichannel\Addons\WordPress\Services\WordPressMediaLibraryService;
 use Illuminate\Support\Facades\Storage;
+use Throwable;
 
 final class ArticleMediaLocalService
 {
@@ -513,6 +515,38 @@ final class ArticleMediaLocalService
                     $messages[] = (string) $result['message'];
                 }
             }
+        } elseif ($featuredUrl !== '') {
+            $resolved = $this->resolveWordPressAttachmentIdFromUrl($article, $featuredUrl, $localMediaSync);
+            if ($resolved['seo_media_id'] !== null) {
+                $syncedLocalMediaIds[] = (int) $resolved['seo_media_id'];
+            }
+            if (! ($resolved['success'] ?? false) || (int) ($resolved['attachment_id'] ?? 0) <= 0) {
+                $ok = false;
+                if (filled($resolved['message'] ?? null)) {
+                    $syncErrors[] = (string) $resolved['message'];
+                }
+            } else {
+                $featuredWpId = (int) $resolved['attachment_id'];
+                $article->articleMetas()->updateOrCreate(
+                    ['meta_key' => self::META_FEATURED_ATTACHMENT_ID],
+                    ['meta_value' => (string) $featuredWpId],
+                );
+                if (filled($resolved['wp_url'] ?? null)) {
+                    $article->articleMetas()->updateOrCreate(
+                        ['meta_key' => self::META_FEATURED_URL],
+                        ['meta_value' => (string) $resolved['wp_url']],
+                    );
+                }
+                $article->unsetRelation('articleMetas');
+                $result = $mediaService->setFeaturedImage($article, $featuredWpId);
+                $ok = $ok && ($result['success'] ?? false);
+                if (filled($result['message'] ?? null)) {
+                    $messages[] = (string) $result['message'];
+                }
+                if ($result['success'] ?? false) {
+                    app(ArticleFeaturedImageProjection::class)->rebuildAndPersist($article);
+                }
+            }
         } elseif ($clearFeatured) {
             $result = $mediaService->clearFeaturedImage($article);
             $ok = $ok && ($result['success'] ?? false);
@@ -646,6 +680,172 @@ final class ArticleMediaLocalService
             'seo_media_id' => null,
             'message' => '',
         ];
+    }
+
+    /**
+     * Resolve/import featured image URL (without numeric ID) on target site's WordPress.
+     *
+     * @return array{success: bool, attachment_id: int, seo_media_id: int|null, wp_url: string, message: string}
+     */
+    private function resolveWordPressAttachmentIdFromUrl(
+        SeoArticle $article,
+        string $url,
+        WordPressLocalMediaSyncService $localMediaSync,
+    ): array {
+        $url = trim($url);
+        if ($url === '') {
+            return [
+                'success' => false,
+                'attachment_id' => 0,
+                'seo_media_id' => null,
+                'wp_url' => '',
+                'message' => 'URL ảnh đại diện trống.',
+            ];
+        }
+
+        $article->loadMissing('site');
+        $site = $article->site;
+        if ($site === null) {
+            return [
+                'success' => false,
+                'attachment_id' => 0,
+                'seo_media_id' => null,
+                'wp_url' => '',
+                'message' => 'Không tìm thấy site để đồng bộ ảnh đại diện.',
+            ];
+        }
+
+        $siteId = (int) $site->id;
+        $localSeoId = $this->resolveLocalRefIdFromImageUrl($siteId, $url);
+        if ($localSeoId > 0) {
+            $res = $this->resolveWordPressAttachmentId($article, $localSeoId, $localMediaSync, $url);
+
+            return [
+                'success' => (bool) ($res['success'] ?? false),
+                'attachment_id' => (int) ($res['attachment_id'] ?? 0),
+                'seo_media_id' => $res['seo_media_id'] ?? $localSeoId,
+                'wp_url' => '',
+                'message' => (string) ($res['message'] ?? ''),
+            ];
+        }
+
+        if (! $this->isSafeRemoteImageUrl($url)) {
+            return [
+                'success' => false,
+                'attachment_id' => 0,
+                'seo_media_id' => null,
+                'wp_url' => '',
+                'message' => 'URL ảnh đại diện không hợp lệ hoặc bị chặn (SSRF).',
+            ];
+        }
+
+        try {
+            $existing = app(WordPressMediaLibraryService::class)->fetchAttachmentBySourceUrl($site, $url);
+            if (is_array($existing) && (int) ($existing['id'] ?? 0) > 0) {
+                return [
+                    'success' => true,
+                    'attachment_id' => (int) $existing['id'],
+                    'seo_media_id' => null,
+                    'wp_url' => trim((string) ($existing['url'] ?? $url)),
+                    'message' => '',
+                ];
+            }
+        } catch (Throwable $e) {
+            return [
+                'success' => false,
+                'attachment_id' => 0,
+                'seo_media_id' => null,
+                'wp_url' => '',
+                'message' => 'Không kiểm tra được media trên WordPress: '.$e->getMessage(),
+            ];
+        }
+
+        $slugSeed = trim((string) pathinfo((string) parse_url($url, PHP_URL_PATH), PATHINFO_FILENAME));
+        $seoMedia = null;
+        if ($slugSeed !== '') {
+            $candidate = SeoMedia::query()
+                ->where('site_id', $siteId)
+                ->where('source', 'url_import')
+                ->where('slug', $slugSeed)
+                ->orderByDesc('id')
+                ->first();
+            if ($candidate instanceof SeoMedia) {
+                $candidatePath = ltrim(str_replace('\\', '/', (string) ($candidate->path ?? '')), '/');
+                if ($candidatePath !== '' && Storage::disk('public')->exists($candidatePath)) {
+                    $seoMedia = $candidate;
+                }
+            }
+        }
+
+        if (! $seoMedia instanceof SeoMedia) {
+            try {
+                $seoMedia = app(SeoMediaStorageService::class)->storeFromRemoteUrl(
+                    $url,
+                    $siteId,
+                    (int) $article->id,
+                    false,
+                );
+            } catch (Throwable $e) {
+                return [
+                    'success' => false,
+                    'attachment_id' => 0,
+                    'seo_media_id' => null,
+                    'wp_url' => '',
+                    'message' => 'Không tải được ảnh đại diện từ URL: '.$e->getMessage(),
+                ];
+            }
+        }
+
+        $syncResult = $localMediaSync->syncAttachmentRef($article, (int) $seoMedia->id);
+
+        return [
+            'success' => (bool) ($syncResult['success'] ?? false),
+            'attachment_id' => (int) ($syncResult['attachment_id'] ?? 0),
+            'seo_media_id' => isset($syncResult['seo_media_id']) ? (int) $syncResult['seo_media_id'] : (int) $seoMedia->id,
+            'wp_url' => trim((string) ($syncResult['wp_url'] ?? '')),
+            'message' => (string) ($syncResult['message'] ?? ''),
+        ];
+    }
+
+    private function isSafeRemoteImageUrl(string $url): bool
+    {
+        if (! filter_var($url, FILTER_VALIDATE_URL)) {
+            return false;
+        }
+
+        $parts = parse_url($url);
+        if (! is_array($parts)) {
+            return false;
+        }
+
+        $scheme = strtolower((string) ($parts['scheme'] ?? ''));
+        if (! in_array($scheme, ['http', 'https'], true)) {
+            return false;
+        }
+
+        if (isset($parts['user']) || isset($parts['pass'])) {
+            return false;
+        }
+
+        $host = strtolower(trim((string) ($parts['host'] ?? ''), '[]'));
+        if ($host === '' || $host === 'localhost' || str_ends_with($host, '.local') || str_ends_with($host, '.internal')) {
+            return false;
+        }
+
+        if (filter_var($host, FILTER_VALIDATE_IP)) {
+            return (bool) filter_var($host, FILTER_VALIDATE_IP, FILTER_FLAG_NO_PRIV_RANGE | FILTER_FLAG_NO_RES_RANGE);
+        }
+
+        $resolved = @gethostbynamel($host);
+        if (is_array($resolved)) {
+            foreach ($resolved as $ip) {
+                if (! filter_var($ip, FILTER_VALIDATE_IP, FILTER_FLAG_NO_PRIV_RANGE | FILTER_FLAG_NO_RES_RANGE)) {
+                    return false;
+                }
+            }
+        }
+
+        return true;
     }
 
     public function hasPendingMediaSync(SeoArticle $article): bool
