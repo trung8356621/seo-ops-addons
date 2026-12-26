@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace Omnichannel\Addons\Media\Services;
 
 
+use Omnichannel\Addons\Media\Exceptions\ImageApiOffException;
 use Omnichannel\Addons\Seo\Services\SeoAnalyzerService;
 use Omnichannel\Addons\Seo\Services\SeoCreateArticleSettingsService;
 use Omnichannel\Addons\AiPrompt\Filament\Resources\PromptResource;
@@ -1160,9 +1161,7 @@ final class ArticleEditorMediaAiService
 
             $promptId = $this->workflowSettings->getCreateProductGalleryImagePromptId();
             if ($promptId === null) {
-                throw new \InvalidArgumentException(
-                    (string) __('seo-content-ai::filament.settings_workflows.product_gallery_prompt_required'),
-                );
+                throw new ImageApiOffException(self::GALLERY_API_OFF);
             }
 
             return [
@@ -1278,7 +1277,7 @@ final class ArticleEditorMediaAiService
         // Unset on purpose while the paid Image API is off: never tell staff to set it.
         if ($imagePipeline && ($source === SeoCreateArticleSettingsService::SOURCE_NONE || $source === ''
             || ($source === SeoCreateArticleSettingsService::SOURCE_WORKFLOW ? $taskId : $promptId) === null)) {
-            throw new \InvalidArgumentException(self::IMAGE_API_OFF);
+            throw new ImageApiOffException(self::IMAGE_API_OFF);
         }
 
         if ($source === SeoCreateArticleSettingsService::SOURCE_NONE || $source === '') {

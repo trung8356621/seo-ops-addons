@@ -9,6 +9,7 @@ use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Http;
 use Illuminate\Support\Facades\Queue;
 use Illuminate\Support\Facades\Storage;
+use Omnichannel\Addons\Media\Exceptions\ImageApiOffException;
 use Omnichannel\Addons\Content\Models\SeoArticle;
 use Omnichannel\Addons\Media\Models\SeoMedia;
 use Omnichannel\Addons\Media\Services\ArticleEditorMediaAiService;
@@ -96,8 +97,8 @@ final class GalleryPromptPreviewDatabaseLaneTest extends TestCase
             try {
                 $service->generateImage($article, '', '', 'Balo xanh', '', $target);
                 $this->fail('not refused');
-            } catch (\InvalidArgumentException $e) {
-                $this->assertStringNotContainsString('Settings', $e->getMessage(), $target);
+            } catch (ImageApiOffException $e) {
+                $this->assertStringContainsString('Image API đang tắt', $e->getMessage(), $target);
             }
         }
         Http::assertNothingSent();
@@ -111,7 +112,8 @@ final class GalleryPromptPreviewDatabaseLaneTest extends TestCase
         try {
             app(ArticleEditorMediaAiService::class)->generateImage($article, '', '', 'Balo xanh', '', 'product-gallery');
             $this->fail('not refused');
-        } catch (\InvalidArgumentException) {
+        } catch (ImageApiOffException $e) {
+            $this->assertStringContainsString('Native Manager', $e->getMessage());
         }
         $this->assertSame($media, SeoMedia::query()->count());
         Http::assertNothingSent();
