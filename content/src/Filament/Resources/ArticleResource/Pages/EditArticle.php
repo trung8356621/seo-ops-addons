@@ -51,6 +51,7 @@ use Omnichannel\Addons\Content\Services\ArticleAiHistory\ArticleAiHistoryPending
 use Omnichannel\Addons\Content\Services\ArticleWritingExecutionService;
 use Omnichannel\Addons\WordPress\Services\ArticlePolylangSyncService;
 use Omnichannel\Addons\Media\Services\ArticlePostImagesService;
+use Omnichannel\Addons\Commerce\Services\ProductReview\ProductReviewCreationPolicy;
 use Omnichannel\Addons\Content\Services\ArticleQuickPostReviewService;
 use Omnichannel\Addons\Content\Services\ArticleQuickTranslateService;
 use Omnichannel\Addons\Content\Services\ArticleReviewService;
@@ -3101,8 +3102,8 @@ class EditArticle extends SeoEditRecord
 
     public function canGenerateQuickPostReviews(): bool
     {
-        return app(SeoCreateArticleSettingsService::class)
-            ->getBoundPromptId('article.comment.generate') !== null;
+        return ProductReviewCreationPolicy::generationEnabled()
+            && app(SeoCreateArticleSettingsService::class)->getBoundPromptId('article.comment.generate') !== null;
     }
 
     /**
@@ -4466,7 +4467,7 @@ class EditArticle extends SeoEditRecord
             'seo_scoring_messages' => SeoEngineService::scoringMessagesForLocale(),
             'show_reviews_tab' => true,
             'can_quick_create_reviews' => ! SeoAccessControl::isContentManager() && $this->canGenerateQuickPostReviews(),
-            'show_configure_reviews_link' => ! SeoAccessControl::isContentManager() && ! $this->canGenerateQuickPostReviews(),
+            'show_configure_reviews_link' => ProductReviewCreationPolicy::generationEnabled() && ! SeoAccessControl::isContentManager() && ! $this->canGenerateQuickPostReviews(),
             'quick_create_reviews_config_url' => SeoSettingsWorkflows::getUrl(),
             'show_link_widgets' => true,
             'allow_wp_sync' => ! SeoAccessControl::isContentManager(),

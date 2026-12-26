@@ -75,6 +75,17 @@ final class ArticleWordPressBusinessSequence
      */
     public function runCreate(SeoArticle $article, array $settings = []): array
     {
+        if (! ProductReviewCreationPolicy::generationEnabled()) {
+            return [
+                'article_id' => (int) $article->id,
+                'created_count' => 0,
+                'pending_review_ids' => [],
+                'status' => 'skipped',
+                'reason' => 'feature_disabled',
+                'reason_label' => ProductReviewCreationPolicy::reasonLabel('feature_disabled'),
+            ];
+        }
+
         $settings = $this->reviewSettingsResolver->resolve($settings);
         // Always live-fetch WP reviews before create — never trust empty cache.
         $status = $this->statusService->statusForArticle($article, $settings, fresh: true);

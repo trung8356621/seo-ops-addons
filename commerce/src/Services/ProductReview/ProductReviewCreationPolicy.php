@@ -49,7 +49,7 @@ final class ProductReviewCreationPolicy
     ): ProductReviewCreationDecision {
         $target = max(0, (int) ($settings['target_count'] ?? self::DEFAULT_TARGET_COUNT));
         $blockIfReal = ($settings['block_if_real_reviews_exist'] ?? true) !== false;
-        $featureEnabled = ($settings['enabled'] ?? true) !== false;
+        $featureEnabled = self::generationEnabled() && ($settings['enabled'] ?? true) !== false;
 
         $wpReal = max(0, (int) ($wordpressState['wordpress_real_review_count'] ?? 0));
         $wpGenerated = max(0, (int) ($wordpressState['wordpress_generated_review_count'] ?? 0));
@@ -104,6 +104,15 @@ final class ProductReviewCreationPolicy
         );
     }
 
+    /**
+     * Owner decision E3 (2026-12-26): SEO-OPS does not write product reviews itself, neither automatically
+     * nor from a button. Every creator asks this policy, so no rule or request setting can turn it back on.
+     */
+    public static function generationEnabled(): bool
+    {
+        return (bool) config('seo-content-ai.product_reviews.generate', false);
+    }
+
     public static function reasonLabel(?string $reason): ?string
     {
         return match (trim((string) $reason)) {
@@ -113,7 +122,7 @@ final class ProductReviewCreationPolicy
             'local_pending_reviews_exist' => 'Đang có review chờ đồng bộ.',
             'wordpress_unavailable' => 'Không thể kiểm tra WordPress (fetch reviews thất bại).',
             'not_product' => 'Chỉ áp dụng cho product.',
-            'feature_disabled' => 'Tính năng tạo review đang tắt.',
+            'feature_disabled' => 'SEO-OPS không tự tạo đánh giá sản phẩm (đã tắt theo quyết định của Owner).',
             '' => null,
             default => $reason,
         };

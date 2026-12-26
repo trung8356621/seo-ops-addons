@@ -44,6 +44,10 @@ final class ProductReviewGenerateService
      */
     public function generateForArticle(SeoArticle $article): array
     {
+        if (! ProductReviewCreationPolicy::generationEnabled()) {
+            return ['success' => false, 'message' => (string) ProductReviewCreationPolicy::reasonLabel('feature_disabled')];
+        }
+
         if (ArticlePostTypeResolver::resolve($article) !== 'product') {
             return [
                 'success' => false,

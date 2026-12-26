@@ -4,10 +4,13 @@ declare(strict_types=1);
 
 namespace Omnichannel\Addons\Content\Tests\Unit;
 
+use Illuminate\Support\Facades\Http;
 use Omnichannel\Addons\Commerce\Services\ProductReview\ProductReviewCreationPolicy;
+use Omnichannel\Addons\Commerce\Services\ProductReview\ProductReviewGenerateService;
 use Omnichannel\Addons\Content\Models\SeoArticle;
 use Omnichannel\Addons\Content\Support\ArticlePostTypeResolver;
 use Omnichannel\Addons\WordPress\Jobs\ManualWordPressSyncJob;
+use Omnichannel\Addons\WordPress\Services\ArticleWordPressBusinessSequence;
 use Omnichannel\Addons\WordPress\Services\ArticleWpSyncQueueService;
 use Omnichannel\Addons\WordPress\Services\WordPressManualSyncService;
 use ReflectionClass;
@@ -19,6 +22,39 @@ use Tests\TestCase as LaravelTestCase;
  */
 final class ProductReviewAutoSyncOnWordPressSyncTest extends LaravelTestCase
 {
+    protected function setUp(): void
+    {
+        parent::setUp();
+        // The counting rules are tested here; that SEO-OPS writes no reviews is tested below.
+        config(['seo-content-ai.product_reviews.generate' => true]);
+    }
+
+    /** Owner decision E3: no rule, request or button can turn writing reviews back on. */
+    public function test_seo_ops_writes_no_reviews_when_generation_is_off(): void
+    {
+        config(['seo-content-ai.product_reviews.generate' => false]);
+        Http::fake();
+        $article = $this->productArticle(1002, 56);
+
+        $decision = (new ProductReviewCreationPolicy())->evaluate($article, ['wordpress_connected' => true, 'fetch_success' => true], [], ['target_count' => 10, 'enabled' => true]);
+        self::assertFalse($decision->allowed);
+        self::assertSame('feature_disabled', $decision->reason);
+
+        $run = app(ArticleWordPressBusinessSequence::class)->runCreate($article, ['enabled' => true]);
+        self::assertSame(['skipped', 0], [$run['status'], $run['created_count']], 'skipped, never failed: a failed step would mark the product as not published');
+
+        $button = app(ProductReviewGenerateService::class)->generateForArticle($article);
+        self::assertFalse($button['success']);
+        self::assertStringContainsString('không tự tạo đánh giá', $button['message']);
+        Http::assertNothingSent();
+    }
+
+    public function test_config_leaves_generation_off_by_default(): void
+    {
+        $config = require ProjectRoot::path().'/config/seo-content-ai.php';
+        self::assertFalse($config['product_reviews']['generate']);
+    }
+
     public function test_missing_math_no_reviews_creates_full_target(): void
     {
         $policy = new ProductReviewCreationPolicy();
