@@ -35,6 +35,8 @@ enum ContentProjectErrorCode: string
     case SyncDuplicateInput = 'CONTENT_PROJECT_SYNC_DUPLICATE_INPUT';
     case SyncArticleIdentityConflict = 'CONTENT_PROJECT_SYNC_ARTICLE_IDENTITY_CONFLICT';
     case TaskSourceKeyConflict = 'CONTENT_PROJECT_TASK_SOURCE_KEY_CONFLICT';
+    /** Another live task or an open plan of this website already writes a new article for the keyword. */
+    case KeywordAlreadyPlanned = 'CONTENT_PROJECT_KEYWORD_ALREADY_PLANNED';
 
     /**
      * @return list<string>

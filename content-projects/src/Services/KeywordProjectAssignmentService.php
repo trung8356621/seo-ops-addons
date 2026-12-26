@@ -94,6 +94,7 @@ final class KeywordProjectAssignmentService
 
             $existingKeys = SeoProjectTask::query()
                 ->where('project_id', (int) $project->id)
+                ->where('status', '!=', SeoProjectTask::STATUS_CANCELLED)
                 ->get(['site_id', 'type', 'source_content'])
                 ->map(static fn (SeoProjectTask $task): string => (int) $task->site_id.'|'.SeoProjectTask::TYPE_NEW_KEYWORD.'|'.mb_strtolower(trim((string) $task->source_content)))
                 ->all();
@@ -120,6 +121,11 @@ final class KeywordProjectAssignmentService
 
                 $sourceContent = trim((string) $record->phrase);
                 $siteId = $targetSiteId;
+                if (app(ContentProjectKeywordGuard::class)->conflict($siteId, $sourceContent) !== null) {
+                    $alreadyInProject++;
+
+                    continue;
+                }
                 $key = $siteId.'|'.SeoProjectTask::TYPE_CREATE.'|'.mb_strtolower($sourceContent);
                 if (isset($existingMap[$key])) {
                     $duplicate++;
@@ -279,6 +285,7 @@ final class KeywordProjectAssignmentService
             $existingKeys = SeoProjectTask::query()
                 ->where('project_id', (int) $project->id)
                 ->where('type', SeoProjectTask::TYPE_CREATE)
+                ->where('status', '!=', SeoProjectTask::STATUS_CANCELLED)
                 ->get(['source_content', 'keyword', 'title'])
                 ->map(static function (SeoProjectTask $task): string {
                     $needle = trim((string) ($task->keyword ?: $task->source_content ?: $task->title));
@@ -293,6 +300,7 @@ final class KeywordProjectAssignmentService
                 ->where('type', SeoProjectTask::TYPE_CREATE)
                 ->where('site_id', $targetSiteId)
                 ->where('project_id', '!=', $targetProjectId)
+                ->where('status', '!=', SeoProjectTask::STATUS_CANCELLED)
                 ->get(['source_content', 'keyword', 'title'])
                 ->map(static function (SeoProjectTask $task): string {
                     $needle = trim((string) ($task->keyword ?: $task->source_content ?: $task->title));
@@ -317,7 +325,7 @@ final class KeywordProjectAssignmentService
                     continue;
                 }
 
-                if (isset($otherProjectMap[$key])) {
+                if (isset($otherProjectMap[$key]) || app(ContentProjectKeywordGuard::class)->conflict($targetSiteId, $sourceContent) !== null) {
                     $alreadyInProject++;
 
                     continue;
@@ -414,6 +422,7 @@ final class KeywordProjectAssignmentService
         $projectId = SeoProjectTask::query()
             ->where('type', SeoProjectTask::TYPE_NEW_KEYWORD)
             ->where('site_id', $siteId)
+            ->where('status', '!=', SeoProjectTask::STATUS_CANCELLED)
             ->whereRaw('LOWER(TRIM(source_content)) = ?', [$needle])
             ->value('project_id');
 
@@ -427,6 +436,7 @@ final class KeywordProjectAssignmentService
 
         $query = SeoProjectTask::query()
             ->where('type', SeoProjectTask::TYPE_NEW_KEYWORD)
+            ->where('status', '!=', SeoProjectTask::STATUS_CANCELLED)
             ->whereRaw('LOWER(TRIM(source_content)) = ?', [$needle]);
 
         if ($siteId > 0) {

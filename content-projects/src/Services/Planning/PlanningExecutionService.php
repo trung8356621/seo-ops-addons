@@ -6,6 +6,7 @@ namespace Omnichannel\Addons\ContentProjects\Services\Planning;
 
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Schema;
+use Illuminate\Validation\ValidationException;
 use Omnichannel\Addons\ContentProjects\Models\SeoContentPlan;
 use Omnichannel\Addons\ContentProjects\Models\SeoContentPlanItem;
 use Omnichannel\Addons\ContentProjects\Models\SeoInternalLinkRequirement;
@@ -16,6 +17,7 @@ use Omnichannel\Addons\ContentProjects\Services\ContentPlanning\PlanItemContext;
 use Omnichannel\Addons\ContentProjects\Models\SeoContentProjectItemOrigin;
 use Omnichannel\Addons\ContentProjects\Models\SeoProject;
 use Omnichannel\Addons\ContentProjects\Models\SeoProjectTask;
+use Omnichannel\Addons\ContentProjects\Services\ContentProjectKeywordGuard;
 use Omnichannel\Addons\ContentProjects\Services\SeoProjectTaskUniqueWriter;
 use Omnichannel\Addons\ContentProjects\Services\WriterMonthlyCapacityGate;
 use Omnichannel\Addons\ContentProjects\Support\ContentProject\ContentProjectExecutionLimits;
@@ -43,7 +45,7 @@ final class PlanningExecutionService
     public function preview(int $ownerId, string $planRef, array $allowedSiteIds, string $month, array $writerIds, ?array $itemRefs = null): array
     {
         $plan = $this->plans->requirePlan($ownerId, $planRef, $allowedSiteIds);
-        $items = $this->eligibleItems($plan, $allowedSiteIds, $itemRefs);
+        [$items, $refused] = $this->eligibleItems($plan, $allowedSiteIds, $itemRefs);
         $snap = $this->capacity->snapshot($ownerId, $month, $writerIds);
         $this->capacity->assertUsageAvailable($snap);
         $remaining = [];
@@ -59,7 +61,7 @@ final class PlanningExecutionService
         sort($writerIds);
         $seed = crc32($plan->plan_ref.'|'.$month.'|'.implode(',', $writerIds));
         $assigned = [];
-        $rejected = [];
+        $rejected = $refused;
         $packLoad = [];
         $writerIndex = 0;
         foreach ($items as $item) {
@@ -246,7 +248,67 @@ final class PlanningExecutionService
         return ['project_id' => $projectId, 'restored_item_ids' => $restored, 'depends_on_source_draft' => false];
     }
 
-    /** @param list<int> $allowedSiteIds @param list<string>|null $itemRefs */
+    /**
+     * Why an open plan item may not become a task now, by item id (absent = it may). The server decides, whatever the
+     * client shows: the Idea must be approved, and no live task may already do the same work.
+     *
+     * @param  iterable<SeoContentPlanItem>  $items
+     * @return array<int, string> not_approved | keyword_open_task | article_open_task
+     */
+    public function refusals(iterable $items): array
+    {
+        $live = [];
+        $out = [];
+        $articles = [];
+        foreach ($items as $item) {
+            $id = (int) $item->id;
+            $siteId = (int) $item->site_id;
+            if ($item->kind === SeoContentPlanItem::KIND_REWRITE) {
+                $articles[(int) $item->object_id][] = $id;
+            } else {
+                $live[$siteId] ??= app(ContentProjectKeywordGuard::class)->liveTasks($siteId);
+                if (isset($live[$siteId][ContentProjectKeywordGuard::key(self::itemKeyword($item))])) {
+                    $out[$id] = 'keyword_open_task';
+                }
+            }
+            if (empty($item->approved_at)) {
+                $out[$id] ??= 'not_approved';
+            }
+        }
+        foreach (array_chunk(array_keys($articles), 500) as $chunk) {
+            foreach (SeoProjectTask::query()->whereIn('article_id', $chunk)->whereNull('archived_at')
+                ->where('status', '!=', SeoProjectTask::STATUS_CANCELLED)->pluck('article_id') as $articleId) {
+                foreach ($articles[(int) $articleId] as $id) {
+                    $out[$id] = 'article_open_task';
+                }
+            }
+        }
+
+        return $out;
+    }
+
+    public static function refusalLabel(string $reason): string
+    {
+        return match ($reason) {
+            'not_approved' => 'Idea chưa được duyệt',
+            'keyword_open_task' => 'Từ khóa đã có bài viết mới trên website này',
+            'article_open_task' => 'Bài viết này đang được làm ở một mục khác',
+            default => $reason,
+        };
+    }
+
+    private static function itemKeyword(SeoContentPlanItem $item): string
+    {
+        $title = trim((string) (($item->proposal ?? [])['title'] ?? ($item->original ?? [])['title'] ?? $item->ref()));
+
+        return ContentProjectKeywordGuard::keywordOf(PlanItemContext::keyword($item, $title), $title);
+    }
+
+    /**
+     * @param list<int> $allowedSiteIds
+     * @param list<string>|null $itemRefs
+     * @return array{0: list<SeoContentPlanItem>, 1: list<array<string, mixed>>} items to assign, refused items
+     */
     private function eligibleItems(SeoContentPlan $plan, array $allowedSiteIds, ?array $itemRefs): array
     {
         $items = [];
@@ -263,13 +325,18 @@ final class PlanningExecutionService
             if (! in_array($item->state, [SeoContentPlanItem::STATE_IDEA, SeoContentPlanItem::STATE_CANDIDATE], true)) {
                 continue;
             }
-            if (Schema::connection('omi_seo_ai')->hasColumn('seo_content_plan_items', 'approved_at') && empty($item->approved_at) && $item->state !== SeoContentPlanItem::STATE_IDEA) {
-                continue;
-            }
             $items[] = $item;
         }
+        $refusals = $this->refusals($items);
+        $refused = [];
+        foreach ($items as $i => $item) {
+            if (isset($refusals[(int) $item->id])) {
+                $refused[] = $this->reject($item, $refusals[(int) $item->id]);
+                unset($items[$i]);
+            }
+        }
 
-        return $items;
+        return [array_values($items), $refused];
     }
 
     private function reject(SeoContentPlanItem $item, string $reason): array
@@ -288,6 +355,8 @@ final class PlanningExecutionService
         return hash('sha256', json_encode([
             'plan' => $plan->plan_ref,
             'updated' => (string) $plan->updated_at,
+            // One more after every confirm: items returned to the plan get a new hash, never the replay of the old one.
+            'confirms' => DB::connection('omi_seo_ai')->table('seo_planning_execution_confirms')->where('plan_id', $plan->id)->count(),
             'month' => $month,
             'writers' => $writerIds,
             'assigned' => $assigned,
@@ -373,7 +442,12 @@ final class PlanningExecutionService
         if (! Schema::connection('omi_seo_ai')->hasColumn('seo_project_tasks', 'embed_links')) {
             unset($attrs['embed_links']);
         }
-        $task = $this->writer->createOrReturnExisting($attrs);
+        try {
+            $task = $this->writer->createOrReturnExisting($attrs, (int) $item->id);
+        } catch (ValidationException $e) {
+            // Taken between preview and confirm (Web or another Agent): the whole hand-over is rolled back.
+            throw new \RuntimeException('ITEM_TAKEN: Không giao được '.$item->ref().' ('.$keyword.'): '.implode(' ', array_merge([], ...array_values($e->errors()))).'. Tải lại rồi giao lại.');
+        }
         $origin = null;
         if (Schema::connection('omi_seo_ai')->hasTable('seo_content_project_item_origins')) {
             $origin = SeoContentProjectItemOrigin::query()->firstOrCreate(

@@ -12,6 +12,7 @@ use Omnichannel\Addons\ContentProjects\Models\SeoContentPlanItem;
 use Omnichannel\Addons\ContentProjects\Models\SeoProject;
 use Omnichannel\Addons\ContentProjects\Services\ContentPlanning\ContentPlanCandidateService;
 use Omnichannel\Addons\ContentProjects\Services\ContentPlanning\PlanItemContentType;
+use Omnichannel\Addons\ContentProjects\Services\ContentProjectKeywordGuard;
 
 /**
  * Multi-site content plans on existing seo_content_plans / items.
@@ -186,6 +187,7 @@ final class PlanningContentService
         $plan = $this->requirePlan($ownerId, $planRef, $allowedSiteIds);
         $added = 0;
         $rejected = [];
+        $liveKeywords = [];
         foreach ($items as $item) {
             $siteId = (int) ($item['site_id'] ?? 0);
             if (! in_array($siteId, $allowedSiteIds, true)) {
@@ -204,6 +206,12 @@ final class PlanningContentService
                 continue;
             }
             $block = $this->duplicateReason($ownerId, $siteId, $objectType, $objectId, (int) $plan->id);
+            if ($block === null && $kind === SeoContentPlanItem::KIND_NEW && $objectType === 'keyword') {
+                // Same rule as Web Assign and the hand-over: a keyword with an open new-article task is taken.
+                $liveKeywords[$siteId] ??= app(ContentProjectKeywordGuard::class)->liveTasks($siteId);
+                $phrase = (string) DB::connection('omi_seo_ai')->table('keywords')->where('id', $objectId)->value('phrase');
+                $block = isset($liveKeywords[$siteId][ContentProjectKeywordGuard::key($phrase)]) ? 'open_task' : null;
+            }
             if ($block !== null) {
                 $rejected[] = ['reason' => $block, 'item' => $item];
                 continue;

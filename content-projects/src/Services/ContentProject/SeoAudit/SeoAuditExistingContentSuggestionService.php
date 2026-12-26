@@ -357,6 +357,7 @@ final class SeoAuditExistingContentSuggestionService
         $taskRows = SeoProjectTask::query()
             ->whereIn('article_id', $articleIds)
             ->whereNull('archived_at')
+            ->where('status', '!=', SeoProjectTask::STATUS_CANCELLED)
             ->get(['id', 'project_id', 'article_id', 'type']);
 
         $taskByArticle = [];
@@ -683,6 +684,7 @@ final class SeoAuditExistingContentSuggestionService
                 $sub->select('article_id')
                     ->from($tasksTable)
                     ->whereNull('archived_at')
+                    ->where('status', '!=', SeoProjectTask::STATUS_CANCELLED)
                     ->whereNotNull('article_id');
             });
 
@@ -703,6 +705,7 @@ final class SeoAuditExistingContentSuggestionService
             $sub->select('article_id')
                 ->from($tasksTable)
                 ->whereNull('archived_at')
+                ->where('status', '!=', SeoProjectTask::STATUS_CANCELLED)
                 ->whereNotNull('article_id');
         });
 
