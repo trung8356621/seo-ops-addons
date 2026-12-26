@@ -19,6 +19,8 @@ use Omnichannel\Addons\Agent\Automation\BusinessHook\Services\AutomationVersionS
 
 final class AutomationDefaultRulesSeeder
 {
+    private const DETACHED_DESCRIPTION = 'Đã gỡ: bài viết xong không tự gửi WordPress. Chỉ gửi sau khi có người duyệt và xác nhận.';
+
     public function __construct(
         private readonly AutomationRuleService $ruleService,
         private readonly AutomationGraphRuleService $graphRuleService,
@@ -32,65 +34,17 @@ final class AutomationDefaultRulesSeeder
             data: [
                 'code' => 'sync-article-to-wordpress',
                 'name' => 'article > wordpress',
-                'description' => 'When article completed and has site, Linear: wordpress.article.sync → product-review.create → product-review.sync-wp. Business.',
-                'classification' => AutomationRuleClassification::Business->value,
+                'description' => self::DETACHED_DESCRIPTION,
+                'classification' => AutomationRuleClassification::Deprecated->value,
                 'visibility' => AutomationRuleVisibility::User->value,
                 'event_name' => BusinessEventName::ArticleCompleted->value,
-                'is_enabled' => true,
+                'is_enabled' => false,
                 'priority' => 100,
                 'stop_on_failure' => true,
                 'run_mode' => 'queued',
-                'conditions' => [
-                    'all' => [
-                        [
-                            'field' => 'event.site_id',
-                            'operator' => 'exists',
-                        ],
-                    ],
-                ],
+                'conditions' => null,
             ],
-            actions: [
-                [
-                    'action_code' => AutomationActionCode::WordpressArticleSync->value,
-                    'position' => 0,
-                    'is_enabled' => true,
-                    'continue_on_failure' => false,
-                    'delay_seconds' => 0,
-                    'input_mapping' => [
-                        'article_id' => '{{ payload.article_id }}',
-                    ],
-                    'settings' => ['mode' => 'sync'],
-                ],
-                [
-                    'action_code' => AutomationActionCode::ProductReviewCreate->value,
-                    'position' => 1,
-                    'is_enabled' => true,
-                    'continue_on_failure' => true,
-                    'delay_seconds' => 0,
-                    'input_mapping' => [
-                        'article_id' => '{{ payload.article_id }}',
-                    ],
-                    'settings' => [
-                        'enabled' => true,
-                        'target_count' => 10,
-                        'block_if_real_reviews_exist' => true,
-                    ],
-                ],
-                [
-                    'action_code' => AutomationActionCode::ProductReviewSyncWp->value,
-                    'position' => 2,
-                    'is_enabled' => true,
-                    'continue_on_failure' => true,
-                    'delay_seconds' => 0,
-                    'input_mapping' => [
-                        'article_id' => '{{ payload.article_id }}',
-                    ],
-                    'settings' => [
-                        'enabled' => true,
-                        'retry_failed' => true,
-                    ],
-                ],
-            ],
+            actions: [],
         );
 
         $this->seedIfMissing(
@@ -458,90 +412,28 @@ final class AutomationDefaultRulesSeeder
     }
 
     /**
-     * Production ownership: article.completed → WP sync; publish_requested → WP publish.
-     * Graph sample stays disabled.
+     * A finished article is not a request to publish: only publish_requested leads to WordPress, after a person
+     * approved and confirmed. The rule stays for its history, with nothing left to run.
      */
-    private function promoteArticleOwnershipRules(): void
+    public function detachArticleCompletedSync(): void
     {
         $sync = AutomationRule::query()->where('code', 'sync-article-to-wordpress')->first();
-        if ($sync instanceof AutomationRule) {
-            $sync->forceFill([
-                'name' => 'article > wordpress',
-                'description' => 'When article completed and has site, Linear: wordpress.article.sync → product-review.create → product-review.sync-wp. Business.',
-                'classification' => AutomationRuleClassification::Business->value,
-                'visibility' => AutomationRuleVisibility::User->value,
-                'event_name' => BusinessEventName::ArticleCompleted->value,
-                'is_enabled' => true,
-                'priority' => 100,
-                'stop_on_failure' => true,
-                'run_mode' => 'queued',
-                'workflow_mode' => AutomationWorkflowMode::Linear->value,
-                'conditions' => [
-                    'all' => [
-                        [
-                            'field' => 'event.site_id',
-                            'operator' => 'exists',
-                        ],
-                    ],
-                ],
-            ])->save();
-
-            $desiredActions = [
-                [
-                    'action_code' => AutomationActionCode::WordpressArticleSync->value,
-                    'position' => 0,
-                    'is_enabled' => true,
-                    'continue_on_failure' => false,
-                    'delay_seconds' => 0,
-                    'input_mapping' => ['article_id' => '{{ payload.article_id }}'],
-                    'settings' => ['mode' => 'sync'],
-                ],
-                [
-                    'action_code' => AutomationActionCode::ProductReviewCreate->value,
-                    'position' => 1,
-                    'is_enabled' => true,
-                    'continue_on_failure' => true,
-                    'delay_seconds' => 0,
-                    'input_mapping' => ['article_id' => '{{ payload.article_id }}'],
-                    'settings' => [
-                        'enabled' => true,
-                        'target_count' => 10,
-                        'block_if_real_reviews_exist' => true,
-                    ],
-                ],
-                [
-                    'action_code' => AutomationActionCode::ProductReviewSyncWp->value,
-                    'position' => 2,
-                    'is_enabled' => true,
-                    'continue_on_failure' => true,
-                    'delay_seconds' => 0,
-                    'input_mapping' => ['article_id' => '{{ payload.article_id }}'],
-                    'settings' => [
-                        'enabled' => true,
-                        'retry_failed' => true,
-                    ],
-                ],
-            ];
-
-            $sync->loadMissing('actions');
-            $currentCodes = $sync->actions->sortBy('position')->pluck('action_code')->map(static fn ($c) => (string) $c)->values()->all();
-            $desiredCodes = array_map(static fn (array $a): string => (string) $a['action_code'], $desiredActions);
-            $needsReplace = $currentCodes !== $desiredCodes;
-
-            if ($needsReplace) {
-                foreach ($sync->actions as $old) {
-                    $old->delete();
-                }
-                foreach ($desiredActions as $row) {
-                    $sync->actions()->create($row);
-                }
-            }
-
-            $sync = $sync->fresh(['actions']) ?? $sync;
-            if ($needsReplace || $sync->published_version_id === null) {
-                $this->versionService->publish($sync);
-            }
+        if (! $sync instanceof AutomationRule) {
+            return;
         }
+        $sync->actions()->get()->each(static fn ($action) => $action->delete());
+        $sync->forceFill([
+            'description' => self::DETACHED_DESCRIPTION,
+            'classification' => AutomationRuleClassification::Deprecated->value,
+            'is_enabled' => false,
+            'published_version_id' => null, // An older version still holds the actions; enabling the rule must not bring them back.
+        ])->save();
+    }
+
+    /** Graph sample stays disabled. */
+    private function promoteArticleOwnershipRules(): void
+    {
+        $this->detachArticleCompletedSync();
 
         $publishReq = AutomationRule::query()->where('code', 'dispatch-publish-request')->first();
         if ($publishReq instanceof AutomationRule) {
@@ -591,7 +483,7 @@ final class AutomationDefaultRulesSeeder
         if ($graph instanceof AutomationRule) {
             $graph->forceFill([
                 'name' => 'sample: article complete pipeline (graph)',
-                'description' => 'SAMPLE only — disabled. Production ownership is sync-article-to-wordpress linear rule.',
+                'description' => 'SAMPLE only — disabled. article.completed never leads to WordPress.',
                 'classification' => AutomationRuleClassification::Sample->value,
                 'is_enabled' => false,
                 'event_name' => BusinessEventName::ArticleCompleted->value,

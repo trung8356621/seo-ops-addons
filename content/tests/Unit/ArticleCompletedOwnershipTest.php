@@ -9,12 +9,12 @@ use Tests\Support\ProjectRoot;
 use PHPUnit\Framework\TestCase;
 
 /**
- * article.completed ownership: one production linear WP rule; sample graph disabled;
+ * article.completed runs nothing: its WordPress rule is detached; sample graph disabled;
  * dispatch-publish-request listens to article.publish_requested only.
  */
 final class ArticleCompletedOwnershipTest extends TestCase
 {
-    public function test_seeder_production_sync_rule_enabled_on_article_completed(): void
+    public function test_seeder_keeps_the_article_completed_rule_detached(): void
     {
         $source = (string) file_get_contents(
             ProjectRoot::addonsPath().'/agent/src/Automation/BusinessHook/Seed/AutomationDefaultRulesSeeder.php',
@@ -23,7 +23,7 @@ final class ArticleCompletedOwnershipTest extends TestCase
         self::assertStringContainsString("'name' => 'article > wordpress'", $source);
         self::assertStringContainsString('promoteArticleOwnershipRules', $source);
         self::assertMatchesRegularExpression(
-            "/sync-article-to-wordpress[\\s\\S]{0,500}'is_enabled'\\s*=>\\s*true/",
+            "/code: 'sync-article-to-wordpress'[\\s\\S]{0,700}'is_enabled' => false[\\s\\S]{0,200}actions: \\[\\]/",
             $source,
         );
         self::assertStringContainsString('ArticleCompleted->value', $source);

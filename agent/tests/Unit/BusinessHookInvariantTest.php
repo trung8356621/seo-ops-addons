@@ -46,7 +46,7 @@ final class BusinessHookInvariantTest extends TestCase
             ProjectRoot::addonsPath().'/agent/src/Automation/BusinessHook/Seed/AutomationDefaultRulesSeeder.php',
         );
 
-        foreach (['sync-article-to-wordpress', 'dispatch-publish-request'] as $code) {
+        foreach (['dispatch-publish-request'] as $code) {
             self::assertMatchesRegularExpression(
                 "/code:\\s*'{$code}'[\\s\\S]{0,800}'is_enabled'\\s*=>\\s*true/",
                 $seeder,

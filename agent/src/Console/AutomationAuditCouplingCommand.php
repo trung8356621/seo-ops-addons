@@ -25,13 +25,6 @@ final class AutomationAuditCouplingCommand extends Command
         'execute-wordpress-comment-review-publish',
     ];
 
-    /** @var list<string> */
-    private const REQUIRED_SYNC_ACTIONS = [
-        'wordpress.article.sync',
-        'product-review.create',
-        'product-review.sync-wp',
-    ];
-
     public function handle(): int
     {
         $strict = (bool) $this->option('strict');
@@ -129,25 +122,19 @@ final class AutomationAuditCouplingCommand extends Command
                     AutomationRuleClassification::Deprecated->value,
                 ])
                 ->pluck('code');
-            if ($completedOwners->count() !== 1 || $completedOwners->first() !== 'sync-article-to-wordpress') {
-                $this->error('article.completed ownership expected sync-article-to-wordpress only, got: '.$completedOwners->implode(', '));
+            if ($completedOwners->isNotEmpty()) {
+                $this->error('article.completed must not run anything (a person decides what goes to WordPress), got: '.$completedOwners->implode(', '));
                 $fail = true;
             } else {
-                $this->line('ok: article.completed ownership count=1 (sync-article-to-wordpress)');
+                $this->line('ok: article.completed runs nothing');
             }
 
-            $sync = AutomationRule::query()->where('code', 'sync-article-to-wordpress')->with('actions')->first();
-            if (! $sync instanceof AutomationRule || ! $sync->is_enabled || $sync->published_version_id === null) {
-                $this->error('sync-article-to-wordpress must be enabled+published');
+            $sync = AutomationRule::query()->where('code', 'sync-article-to-wordpress')->withCount('actions')->first();
+            if ($sync instanceof AutomationRule && ($sync->is_enabled || (int) $sync->actions_count > 0)) {
+                $this->error('sync-article-to-wordpress must be disabled and without actions');
                 $fail = true;
             } else {
-                $codes = $sync->actions->sortBy('position')->pluck('action_code')->map(static fn ($c) => (string) $c)->values()->all();
-                if ($codes !== self::REQUIRED_SYNC_ACTIONS) {
-                    $this->error('sync-article-to-wordpress actions expected ['.implode(', ', self::REQUIRED_SYNC_ACTIONS).'], got ['.implode(', ', $codes).']');
-                    $fail = true;
-                } else {
-                    $this->line('ok: sync-article-to-wordpress has 3 fixed actions');
-                }
+                $this->line('ok: sync-article-to-wordpress is detached');
             }
 
             foreach (self::DEPRECATED_PRODUCT_REVIEW_RULES as $code) {

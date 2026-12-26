@@ -194,6 +194,19 @@ final class BusinessHookEngineTest extends TestCase
         self::assertSame('content_project.task.completed', $keyMap['project.task_completed']);
     }
 
+    public function test_no_source_turns_a_finished_task_into_a_completed_article(): void
+    {
+        $class = new ReflectionClass(BridgingAutomationEventDispatcher::class);
+        $dispatcher = $class->newInstanceWithoutConstructor();
+        $asks = $class->getMethod('shouldBridgeArticleCompleted');
+        $envelope = new ReflectionClass($asks->getParameters()[0]->getType()->getName());
+        foreach ([[], ['origin' => ''], ['origin' => 'content_project_run'], ['origin' => 'something_new'], ['suppress_article_completed_bridge' => true]] as $context) {
+            $event = $envelope->newInstanceWithoutConstructor();
+            $envelope->getProperty('context')->setValue($event, $context);
+            self::assertFalse($asks->invoke($dispatcher, $event), json_encode($context) ?: '');
+        }
+    }
+
     public function test_sync_article_hook_action_implements_handler(): void
     {
         self::assertTrue(class_exists(SyncArticleToWordPressHookAction::class));
@@ -216,7 +229,7 @@ final class BusinessHookEngineTest extends TestCase
         self::assertStringContainsString('article > wordpress', $source);
         self::assertStringContainsString('article.publish.request > wordpress', $source);
 
-        foreach (['sync-article-to-wordpress', 'dispatch-publish-request'] as $code) {
+        foreach (['dispatch-publish-request'] as $code) {
             self::assertMatchesRegularExpression(
                 "/code:\\s*'{$code}'[\\s\\S]{0,800}'is_enabled'\\s*=>\\s*true/",
                 $source,

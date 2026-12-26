@@ -106,15 +106,18 @@ final class BridgingAutomationEventDispatcher implements AutomationEventDispatch
         }
     }
 
+    /** @var list<string> */
+    private const ARTICLE_COMPLETED_SOURCES = [];
+
     private function shouldBridgeArticleCompleted(EventEnvelope $event): bool
     {
         if (filter_var($event->context['suppress_article_completed_bridge'] ?? false, FILTER_VALIDATE_BOOL)) {
             return false;
         }
 
-        $origin = (string) ($event->context['origin'] ?? '');
-
-        return $origin !== 'content_project_run';
+        // Only a source that says so turns "task done" into "article completed". content_project_run never does, and an
+        // unknown or missing source is not a yes.
+        return in_array((string) ($event->context['origin'] ?? ''), self::ARTICLE_COMPLETED_SOURCES, true);
     }
 
     private function resolveSubject(EventEnvelope $event): Model|string|null

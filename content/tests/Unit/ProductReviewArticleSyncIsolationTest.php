@@ -73,13 +73,13 @@ final class ProductReviewArticleSyncIsolationTest extends TestCase
         self::assertTrue(ArticleProductReviewStatus::Reviewed->isReviewed());
     }
 
-    public function test_seeder_defines_three_actions(): void
+    public function test_seeder_gives_the_article_completed_rule_no_actions(): void
     {
         $source = (string) file_get_contents(
             ProjectRoot::addonsPath().'/agent/src/Automation/BusinessHook/Seed/AutomationDefaultRulesSeeder.php',
         );
-        self::assertStringContainsString('ProductReviewCreate', $source);
-        self::assertStringContainsString('ProductReviewSyncWp', $source);
-        self::assertStringContainsString('desiredActions', $source);
+        self::assertStringNotContainsString('ProductReviewCreate', $source);
+        self::assertStringNotContainsString('ProductReviewSyncWp', $source);
+        self::assertStringContainsString('detachArticleCompletedSync', $source);
     }
 }
