@@ -4,6 +4,8 @@ declare(strict_types=1);
 
 namespace Omnichannel\Addons\WordPress\Services;
 
+use Omnichannel\Addons\WordPress\Services\SideEffect\WordPressGateway;
+use Omnichannel\Addons\WordPress\Services\PublishingGate\PublishingGateBlockedException;
 use Omnichannel\Addons\Content\Models\SeoArticle;
 use Omnichannel\Addons\Media\Models\SeoImageOptimizationSetting;
 use Omnichannel\Addons\Media\Models\SeoMedia;
@@ -94,6 +96,8 @@ final class WordPressLocalMediaSyncService
                 if ($originalUrl !== '') {
                     $updatedHtml = str_replace($originalUrl, $wpUrl, $updatedHtml);
                 }
+            } catch (PublishingGateBlockedException $e) {
+                throw $e;
             } catch (Throwable $exception) {
                 Log::warning('WordPress syncHtml URL replace failed', [
                     'article_id' => $article->id,
@@ -251,6 +255,8 @@ final class WordPressLocalMediaSyncService
                 }
 
                 $synced++;
+            } catch (PublishingGateBlockedException $e) {
+                throw $e;
             } catch (Throwable $exception) {
                 $errors[] = "Ảnh #{$media->id}: {$exception->getMessage()}";
             }
@@ -373,6 +379,8 @@ final class WordPressLocalMediaSyncService
                 ) {
                     $errors[] = "Ảnh #{$mediaId}: WordPress vẫn trả URL không phải WebP ({$newUrl}) — kiểm tra plugin ≥ 1.0.50 và Imagick/GD hỗ trợ WebP.";
                 }
+            } catch (PublishingGateBlockedException $e) {
+                throw $e;
             } catch (Throwable $exception) {
                 $errors[] = "Ảnh #{$mediaId}: {$exception->getMessage()}";
             }
@@ -544,13 +552,17 @@ final class WordPressLocalMediaSyncService
 
         if ($existingAttachmentId > 0) {
             try {
-                $replaceResponse = Http::timeout(120)
-                    ->acceptJson()
-                    ->withToken($writeToken)
-                    ->attach('file', $binary, basename($uploadPath), [
-                        'Content-Type' => $uploadMime,
-                    ])
-                    ->post($base.'/wp-json/omi-seo-ai/v1/attachments/'.$existingAttachmentId.'/replace-binary');
+                // Refused when another approved article shows this image: then the import below makes a new one.
+                $replaceResponse = app(WordPressGateway::class)->write(
+                    'media.replace',
+                    $site,
+                    $base.'/wp-json/omi-seo-ai/v1/attachments/'.$existingAttachmentId.'/replace-binary',
+                    $writeToken,
+                    120,
+                    file: ['name' => basename($uploadPath), 'bytes' => $binary, 'mime' => $uploadMime],
+                    article: $article,
+                    attachments: [$existingAttachmentId => $existingWpUrl],
+                );
 
                 if ($replaceResponse->successful()) {
                     $replaceBody = $replaceResponse->json();
@@ -581,7 +593,9 @@ final class WordPressLocalMediaSyncService
                                 ]);
                             }
 
-                            $reimported = $this->reimportRetiringOldAttachment(
+                            $reimported = $this->reimportKeepingOldAttachment(
+                                $site,
+                                $article,
                                 $media,
                                 $writeToken,
                                 $base,
@@ -629,17 +643,22 @@ final class WordPressLocalMediaSyncService
         }
 
         try {
-            $response = Http::timeout(120)
-                ->acceptJson()
-                ->withToken($writeToken)
-                ->attach('file', $binary, basename($uploadPath), [
-                    'Content-Type' => $uploadMime,
-                ])
-                ->post($base.'/wp-json/omi-seo-ai/v1/attachments/import', [
+            $response = app(WordPressGateway::class)->write(
+                'media.import',
+                $site,
+                $base.'/wp-json/omi-seo-ai/v1/attachments/import',
+                $writeToken,
+                120,
+                [
                     'slug' => $slug,
                     'title' => $altText !== '' ? $altText : $slug,
                     'alt_text' => $altText !== '' ? $altText : $slug,
-                ]);
+                ],
+                ['name' => basename($uploadPath), 'bytes' => $binary, 'mime' => $uploadMime],
+                $article,
+            );
+        } catch (PublishingGateBlockedException $e) {
+            throw $e;
         } catch (Throwable $exception) {
             Log::warning('WordPress local media import failed', [
                 'article_id' => $article->id,
@@ -780,12 +799,14 @@ final class WordPressLocalMediaSyncService
     }
 
     /**
-     * Import attachment mới rồi xóa bản cũ — khi replace giữ sai extension/mime
+     * Import attachment mới và để nguyên file cũ trên WordPress (SEO-OPS không xóa media) — khi replace giữ sai extension/mime
      * (vd. JPEG ghi vào path .webp → ảnh trắng trên browser).
      *
      * @return array{success: bool, attachment_id: int, wp_url: string, seo_media_id: int|null, message: string}|null
      */
-    private function reimportRetiringOldAttachment(
+    private function reimportKeepingOldAttachment(
+        Site $site,
+        SeoArticle $article,
         SeoMedia $media,
         string $writeToken,
         string $base,
@@ -801,17 +822,22 @@ final class WordPressLocalMediaSyncService
         }
 
         try {
-            $importResponse = Http::timeout(120)
-                ->acceptJson()
-                ->withToken($writeToken)
-                ->attach('file', $binary, $uploadFilename, [
-                    'Content-Type' => $uploadMime !== '' ? $uploadMime : 'application/octet-stream',
-                ])
-                ->post($base.'/wp-json/omi-seo-ai/v1/attachments/import', [
+            $importResponse = app(WordPressGateway::class)->write(
+                'media.import',
+                $site,
+                $base.'/wp-json/omi-seo-ai/v1/attachments/import',
+                $writeToken,
+                120,
+                [
                     'slug' => $slug !== '' ? $slug : pathinfo($uploadFilename, PATHINFO_FILENAME),
                     'title' => $altText !== '' ? $altText : ($slug !== '' ? $slug : $uploadFilename),
                     'alt_text' => $altText !== '' ? $altText : ($slug !== '' ? $slug : $uploadFilename),
-                ]);
+                ],
+                ['name' => $uploadFilename, 'bytes' => $binary, 'mime' => $uploadMime !== '' ? $uploadMime : 'application/octet-stream'],
+                $article,
+            );
+        } catch (PublishingGateBlockedException $e) {
+            throw $e;
         } catch (Throwable $exception) {
             Log::warning('WordPress attachment reimport failed', [
                 'seo_media_id' => (int) $media->id,
@@ -847,8 +873,6 @@ final class WordPressLocalMediaSyncService
 
             return null;
         }
-
-        $this->deleteWordPressAttachment($writeToken, $base, $oldAttachmentId);
 
         $media->update([
             'wp_attachment_id' => $newAttachmentId,
@@ -895,25 +919,6 @@ final class WordPressLocalMediaSyncService
         }
 
         return $expected !== $extension;
-    }
-
-    private function deleteWordPressAttachment(string $writeToken, string $base, int $attachmentId): void
-    {
-        if ($attachmentId <= 0) {
-            return;
-        }
-
-        try {
-            Http::timeout(30)
-                ->acceptJson()
-                ->withToken($writeToken)
-                ->post($base.'/wp-json/omi-seo-ai/v1/attachments/'.$attachmentId.'/delete');
-        } catch (Throwable $exception) {
-            Log::warning('WordPress delete attachment failed after reimport', [
-                'attachment_id' => $attachmentId,
-                'error' => $exception->getMessage(),
-            ]);
-        }
     }
 
     /**
@@ -1079,6 +1084,8 @@ final class WordPressLocalMediaSyncService
                 if ($newTag !== $tag) {
                     $replacements[$offset] = ['length' => strlen($tag), 'tag' => $newTag];
                 }
+            } catch (PublishingGateBlockedException $e) {
+                throw $e;
             } catch (Throwable $exception) {
                 Log::warning('WordPress syncHtml data-seo-media-id failed', [
                     'article_id' => $article->id,

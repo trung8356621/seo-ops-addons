@@ -4,6 +4,8 @@ declare(strict_types=1);
 
 namespace Omnichannel\Addons\WordPress\Services;
 
+use Omnichannel\Addons\WordPress\Services\SideEffect\WordPressGateway;
+use Omnichannel\Addons\WordPress\Services\PublishingGate\PublishingGateBlockedException;
 use Omnichannel\Addons\Content\Models\SeoArticle;
 use Omnichannel\Addons\Content\Support\ArticlePostTypeResolver;
 use Omnichannel\Addons\Seo\Support\CommentReviewRatingAssigner;
@@ -389,18 +391,15 @@ final class VirtualCommentService
         }
 
         try {
-            $response = Http::timeout(60)
-                ->acceptJson()
-                ->withToken($writeToken)
-                ->post($url, [
-                    'virtual_comments' => $payloadComments,
-                    'meta_input' => [
-                        self::WP_META_KEY => json_encode(
-                            $payloadComments,
-                            JSON_UNESCAPED_UNICODE | (defined('JSON_INVALID_UTF8_SUBSTITUTE') ? JSON_INVALID_UTF8_SUBSTITUTE : 0),
-                        ),
-                    ],
-                ]);
+            $response = app(WordPressGateway::class)->write('reviews.virtual_comments', $site, $url, $writeToken, 60, [
+                'virtual_comments' => $payloadComments,
+                'meta_input' => [
+                    self::WP_META_KEY => json_encode(
+                        $payloadComments,
+                        JSON_UNESCAPED_UNICODE | (defined('JSON_INVALID_UTF8_SUBSTITUTE') ? JSON_INVALID_UTF8_SUBSTITUTE : 0),
+                    ),
+                ],
+            ], article: SeoArticle::query()->find($articleId));
 
             if (! $response->successful()) {
                 return [

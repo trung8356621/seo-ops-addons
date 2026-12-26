@@ -85,6 +85,8 @@ final class PublishingQueuePublishSyncBeforePublishedContractTest extends TestCa
             \Omnichannel\Addons\WordPress\Services\WordPressArticleSyncService::class,
             'updatePublishedArticleOnly',
         );
+        self::assertStringContainsString('updateLockedArticle', $updateOnly);
+        $updateOnly .= $this->methodBody(\Omnichannel\Addons\WordPress\Services\WordPressArticleSyncService::class, 'updateLockedArticle');
         self::assertStringContainsString("'force_editor_sync' => true", $updateOnly);
         self::assertStringContainsString("'create_post_called' => false", $updateOnly);
     }

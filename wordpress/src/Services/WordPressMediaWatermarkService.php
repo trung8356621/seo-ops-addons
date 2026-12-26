@@ -4,6 +4,8 @@ declare(strict_types=1);
 
 namespace Omnichannel\Addons\WordPress\Services;
 
+use Omnichannel\Addons\WordPress\Services\SideEffect\WordPressGateway;
+use Omnichannel\Addons\WordPress\Services\PublishingGate\PublishingGateBlockedException;
 use Omnichannel\Addons\Media\Models\SeoImageOptimizationSetting;
 use Omnichannel\Addons\Media\Models\SeoMediaProcessingHistory;
 use Omnichannel\Addons\Media\Models\SeoWatermarkSetting;
@@ -237,7 +239,11 @@ final class WordPressMediaWatermarkService
         $mime = filled($history->mime_type) ? (string) $history->mime_type : $this->guessMimeFromUrl($url);
         $replaceUrl = str_replace('{id}', (string) $attachmentId, $replaceUrlTemplate);
 
-        $upload = $this->postReplacementBinary($site, $writeToken, $replaceUrl, $backupAbsolute, $mime);
+        try {
+            $upload = $this->postReplacementBinary($site, $attachmentId, $writeToken, $replaceUrl, $backupAbsolute, $mime);
+        } catch (PublishingGateBlockedException $e) {
+            return $e->toResult() + ['url' => $url];
+        }
 
         if (! $upload->successful() || ! ($upload->json('success') ?? false)) {
             return [
@@ -303,7 +309,11 @@ final class WordPressMediaWatermarkService
         $mime = $mime !== '' ? $mime : $this->guessMimeFromUrl($absolutePath);
         $replaceUrl = str_replace('{id}', (string) $attachmentId, $replaceUrlTemplate);
 
-        $upload = $this->postReplacementBinary($site, $writeToken, $replaceUrl, $absolutePath, $mime);
+        try {
+            $upload = $this->postReplacementBinary($site, $attachmentId, $writeToken, $replaceUrl, $absolutePath, $mime);
+        } catch (PublishingGateBlockedException $e) {
+            return $e->toResult() + ['url' => ''];
+        }
 
         if (! $upload->successful() || ! ($upload->json('success') ?? false)) {
             return [
@@ -416,7 +426,7 @@ final class WordPressMediaWatermarkService
             $mime = $this->optimization->mimeFromPath($workingPath);
             $replaceUrl = str_replace('{id}', (string) $attachmentId, $replaceUrlTemplate);
 
-            $upload = $this->postReplacementBinary($site, $writeToken, $replaceUrl, $workingPath, $mime);
+            $upload = $this->postReplacementBinary($site, $attachmentId, $writeToken, $replaceUrl, $workingPath, $mime);
 
             if ($upload->successful() && ($upload->json('success') ?? false)) {
                 $newUrl = (string) ($upload->json('url') ?? $url);
@@ -452,6 +462,8 @@ final class WordPressMediaWatermarkService
                 $result['error'] = true;
                 $result['message'] = $this->parseWordPressUploadError($upload);
             }
+        } catch (PublishingGateBlockedException $e) {
+            $result = ['watermark' => false, 'optimize' => false, 'error' => true, 'message' => $e->getMessage()] + $result;
         } catch (Throwable $e) {
             Log::warning('WP media batch exception', [
                 'site_id' => $site->id,
@@ -474,6 +486,7 @@ final class WordPressMediaWatermarkService
 
     private function postReplacementBinary(
         Site $site,
+        int $attachmentId,
         string $writeToken,
         string $replaceUrl,
         string $path,
@@ -484,12 +497,15 @@ final class WordPressMediaWatermarkService
         $mime = $mime !== '' ? $mime : 'image/jpeg';
         $binary = (string) file_get_contents($path);
 
-        return Http::timeout(120)
-            ->acceptJson()
-            ->withToken($writeToken)
-            ->withHeaders(['Content-Type' => $mime])
-            ->withBody($binary, $mime)
-            ->post($replaceUrl);
+        return app(WordPressGateway::class)->write(
+            'media.replace',
+            $site,
+            $replaceUrl,
+            $writeToken,
+            120,
+            file: ['name' => basename($path), 'bytes' => $binary, 'mime' => $mime, 'raw' => true],
+            attachments: [$attachmentId => null],
+        );
     }
 
     private function parseWordPressUploadError(\Illuminate\Http\Client\Response $response): string

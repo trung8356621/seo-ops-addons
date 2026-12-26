@@ -22,6 +22,8 @@ final class WordPressServiceProvider extends ServiceProvider
         $this->app->singleton(PublishingTaxonomyCatalog::class, WordPressPublishingTaxonomyCatalog::class);
         // Per request / per queue job cache of WP Sync Exclusions.
         $this->app->scoped(\Omnichannel\Addons\WordPress\Services\SyncExclusion\WordPressSyncExclusionRegistry::class);
+        // One delivery at a time per request / queue job.
+        $this->app->scoped(\Omnichannel\Addons\WordPress\Services\PublishingGate\PublishingGate::class);
         $this->registerCapabilities();
     }
 

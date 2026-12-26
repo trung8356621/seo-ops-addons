@@ -4,12 +4,13 @@ declare(strict_types=1);
 
 namespace Omnichannel\Addons\WordPress\Services;
 
+use Omnichannel\Addons\WordPress\Services\SideEffect\WordPressGateway;
+use Omnichannel\Addons\WordPress\Services\PublishingGate\PublishingGateBlockedException;
 use Omnichannel\Addons\Content\Models\SeoArticle;
 use Omnichannel\Addons\WordPress\Services\WordPressSlugFixRequiredException;
 use Omnichannel\Addons\WordPress\Services\WordPressWriteReadinessGuard;
 use App\Models\Site;
 use App\Support\RuntimeLogger;
-use Illuminate\Support\Facades\Http;
 use Throwable;
 
 final class WordPressAttachmentRenameService
@@ -72,15 +73,12 @@ final class WordPressAttachmentRenameService
         }
 
         try {
-            $response = Http::timeout(120)
-                ->acceptJson()
-                ->withToken($writeToken)
-                ->post($url, [
-                    'mode' => 'explicit_single',
-                    'acknowledge_url_change' => true,
-                    'confirmation_phrase' => 'RENAME',
-                    'items' => $normalized,
-                ]);
+            $response = app(WordPressGateway::class)->write('media.rename', $site, $url, $writeToken, 120, [
+                'mode' => 'explicit_single',
+                'acknowledge_url_change' => true,
+                'confirmation_phrase' => 'RENAME',
+                'items' => $normalized,
+            ], attachments: array_column($normalized, 'old_url', 'attachment_id'));
 
             if (! $response->successful()) {
                 $message = (string) ($response->json('message') ?? $response->body());
@@ -130,6 +128,8 @@ final class WordPressAttachmentRenameService
                 'renamed' => $renamed,
                 'errors' => $errors,
             ];
+        } catch (PublishingGateBlockedException $e) {
+            return $e->toResult();
         } catch (Throwable $e) {
             RuntimeLogger::warning('wordpress_attachment_explicit_rename_failed', [
                 'site_id' => (int) $site->id,
@@ -180,10 +180,7 @@ final class WordPressAttachmentRenameService
         }
 
         try {
-            $response = Http::timeout(120)
-                ->acceptJson()
-                ->withToken($writeToken)
-                ->post($url, ['items' => $normalized]);
+            $response = app(WordPressGateway::class)->write('media.rename', $site, $url, $writeToken, 120, ['items' => $normalized], attachments: array_column($normalized, 'old_url', 'attachment_id'));
 
             if (! $response->successful()) {
                 $message = (string) ($response->json('message') ?? $response->body());
@@ -230,6 +227,8 @@ final class WordPressAttachmentRenameService
                 'renamed' => is_array($payload['renamed'] ?? null) ? $payload['renamed'] : [],
                 'errors' => is_array($payload['errors'] ?? null) ? $payload['errors'] : [],
             ];
+        } catch (PublishingGateBlockedException $e) {
+            return $e->toResult();
         } catch (Throwable $e) {
             RuntimeLogger::warning('wordpress_attachment_rename_failed', [
                 'site_id' => $site->id,

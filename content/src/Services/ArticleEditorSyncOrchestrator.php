@@ -5,6 +5,8 @@ declare(strict_types=1);
 namespace Omnichannel\Addons\Content\Services;
 
 use Omnichannel\Addons\Content\Models\SeoArticle;
+use Omnichannel\Addons\WordPress\Services\PublishingGate\PublishingGate;
+use Omnichannel\Addons\WordPress\Services\PublishingGate\PublishingGateBlockedException;
 use Omnichannel\Addons\WordPress\Services\SideEffect\UnauthorizedWordPressSideEffectException;
 use Omnichannel\Addons\WordPress\Services\SideEffect\WordPressExecutionContext;
 use Omnichannel\Addons\Content\Support\ArticleEditorSaveContext;
@@ -109,6 +111,21 @@ final class ArticleEditorSyncOrchestrator
         }
 
         $article = $article->fresh() ?? $article;
+        $result = app(PublishingGate::class)->deliver($article, $sideEffect, 'article.editor_bundle', fn (): array => $this->send($article, $sideEffect, $seoOverride, $steps, $warnings));
+
+        return PublishingGateBlockedException::isGateCode($result['error_code'] ?? null)
+            ? $this->failureResponse((string) $result['message'], $steps) + ['error_code' => $result['error_code']]
+            : $result;
+    }
+
+    /**
+     * @param  array{seo_title: string, meta_description: string, focus_keyword: string}  $seoOverride
+     * @param  list<array<string, mixed>>  $steps
+     * @param  list<string>  $warnings
+     * @return array<string, mixed>
+     */
+    private function send(SeoArticle $article, WordPressExecutionContext $sideEffect, array $seoOverride, array $steps, array $warnings): array
+    {
         $syncOptions = $this->resolveEditorSyncOptions($article);
         $ensure = $this->syncService->ensureWordPressPostForArticle($article, $sideEffect, $seoOverride, $syncOptions);
         if (! ($ensure['success'] ?? false)) {

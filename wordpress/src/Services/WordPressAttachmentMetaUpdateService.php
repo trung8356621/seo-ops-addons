@@ -4,12 +4,13 @@ declare(strict_types=1);
 
 namespace Omnichannel\Addons\WordPress\Services;
 
+use Omnichannel\Addons\WordPress\Services\SideEffect\WordPressGateway;
+use Omnichannel\Addons\WordPress\Services\PublishingGate\PublishingGateBlockedException;
 use Omnichannel\Addons\Content\Models\SeoArticle;
 use Omnichannel\Addons\WordPress\Support\MediaAltOwnership;
 use Omnichannel\Addons\WordPress\Services\WordPressSlugFixRequiredException;
 use Omnichannel\Addons\WordPress\Services\WordPressWriteReadinessGuard;
 use App\Models\Site;
-use Illuminate\Support\Facades\Http;
 use Illuminate\Support\Facades\Log;
 use Throwable;
 
@@ -31,7 +32,7 @@ final class WordPressAttachmentMetaUpdateService
             ];
         }
 
-        return $this->updateForSite($site, $items, $options);
+        return $this->updateForSite($site, $items, $options, $article);
     }
 
     /**
@@ -39,7 +40,7 @@ final class WordPressAttachmentMetaUpdateService
      * @param  array{require_media_role?: bool}  $options
      * @return array{success: bool, message: string, updated_count?: int, updated?: array<int, mixed>, errors?: array<int, mixed>}
      */
-    public function updateForSite(Site $site, array $items, array $options = []): array
+    public function updateForSite(Site $site, array $items, array $options = [], ?SeoArticle $article = null): array
     {
         if ($blocked = $this->blockWhenSlugFixRequired($site, 'attachment.update_meta')) {
             return $blocked;
@@ -74,10 +75,7 @@ final class WordPressAttachmentMetaUpdateService
         }
 
         try {
-            $response = Http::timeout(120)
-                ->acceptJson()
-                ->withToken($writeToken)
-                ->post($url, ['items' => $normalized]);
+            $response = app(WordPressGateway::class)->write('media.alt', $site, $url, $writeToken, 120, ['items' => $normalized], article: $article, attachments: array_fill_keys(array_column($normalized, 'attachment_id'), null));
 
             if (! $response->successful()) {
                 $message = (string) ($response->json('message') ?? $response->body());
@@ -118,6 +116,8 @@ final class WordPressAttachmentMetaUpdateService
                 'updated' => is_array($payload['updated'] ?? null) ? $payload['updated'] : [],
                 'errors' => is_array($payload['errors'] ?? null) ? $payload['errors'] : [],
             ];
+        } catch (PublishingGateBlockedException $e) {
+            return $e->toResult();
         } catch (Throwable $e) {
             Log::error('WordPress attachment meta update failed', [
                 'site_id' => $site->id,

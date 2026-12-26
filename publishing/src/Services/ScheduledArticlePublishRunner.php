@@ -179,6 +179,11 @@ final class ScheduledArticlePublishRunner
             $stats['processed']++;
 
             try {
+                if (app(\Omnichannel\Addons\WordPress\Services\PublishingGate\PublishingGate::class)->plannedRefusal($article) !== null) {
+                    $stats['skipped'] = ($stats['skipped'] ?? 0) + 1;
+
+                    return;
+                }
                 $this->emitter->emit(BusinessEventName::ArticlePublishRequested, $article, [
                     'article_id' => (int) $article->id,
                     'site_id' => (int) ($article->site_id ?? 0) ?: null,

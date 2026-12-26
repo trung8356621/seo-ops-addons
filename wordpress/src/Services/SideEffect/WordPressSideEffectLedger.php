@@ -161,7 +161,7 @@ final class WordPressSideEffectLedger
             'automation_node_execution_id' => $context instanceof AutomationWordPressContext
                 ? $context->automationNodeExecutionId
                 : null,
-            'user_id' => $context instanceof ManualWordPressContext ? $context->userId : null,
+            'user_id' => $context->actorId(),
             'article_id' => $context->articleId(),
             'site_id' => $context->siteId(),
             'idempotency_key' => $context instanceof AutomationWordPressContext

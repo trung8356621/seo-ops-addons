@@ -19,6 +19,8 @@ use Omnichannel\Addons\Media\Models\SeoMedia;
 use Omnichannel\Addons\ContentProjects\Models\SeoProjectTask;
 use Omnichannel\Addons\AiPrompt\Models\SeoPromptResultLink;
 use Omnichannel\Addons\WordPress\Services\SideEffect\UnauthorizedWordPressSideEffectException;
+use Omnichannel\Addons\WordPress\Services\PublishingGate\PublishingGate;
+use Omnichannel\Addons\WordPress\Services\PublishingGate\PublishingGateBlockedException;
 use Omnichannel\Addons\WordPress\Services\SideEffect\WordPressExecutionContext;
 use Omnichannel\Addons\WordPress\Services\SideEffect\WordPressGateway;
 use Omnichannel\Addons\WordPress\Services\WordPressSlugFixRequiredException;
@@ -116,6 +118,10 @@ final class WordPressArticleSyncService
             (int) ($article->site_id ?? 0),
             (int) $article->id,
         );
+        $releases = app(\Omnichannel\Addons\Content\Services\Releases\ArticleReleaseRecorder::class);
+        $releaseId = $releases->ensureCurrent($article, 'wordpress_create')?->id;
+        // The address and the post type come back from WordPress: the article is still the version that was sent.
+        $sameVersion = static fn () => $releases->synced($article, $releaseId, (string) ($article->fresh()?->body ?? ''), complete: false);
         $linked = $this->linkExistingWordPressPostByArticleMeta(
             $article,
             $sideEffect,
@@ -124,6 +130,8 @@ final class WordPressArticleSyncService
             $syncKey,
         );
         if ($linked !== null) {
+            $sameVersion();
+
             return $linked;
         }
 
@@ -206,12 +214,16 @@ final class WordPressArticleSyncService
                 // Pending Internal Link deferred resolve retired — Ideas go to Idea Manager.
             }
 
+            $sameVersion();
+
             return [
                 'success' => true,
                 'message' => (string) ($decoded['message'] ?? 'Đã tạo bài viết mới trên WordPress.'),
                 'wp_post_id' => $wpPostId,
                 'permalink' => $permalink,
             ];
+        } catch (PublishingGateBlockedException $e) {
+            throw $e;
         } catch (WordPressSlugFixRequiredException $e) {
             return $this->slugFixRequiredResponse();
         } catch (Throwable $e) {
@@ -423,6 +435,19 @@ final class WordPressArticleSyncService
         }
 
         try {
+            return $this->gate()->deliver($article, $sideEffect, 'article.publish', fn (): array => $this->createAndSync($article, $sideEffect, $seoOverride));
+        } finally {
+            $lock->release();
+        }
+    }
+
+    /**
+     * @param  array{seo_title?: string, meta_description?: string, focus_keyword?: string}|null  $seoOverride
+     * @return array<string, mixed>
+     */
+    private function createAndSync(SeoArticle $article, WordPressExecutionContext $sideEffect, ?array $seoOverride): array
+    {
+        try {
             $article = $article->fresh() ?? $article;
 
             if ((int) ($article->wordpressLink?->wp_post_id ?? 0) <= 0) {
@@ -440,9 +465,12 @@ final class WordPressArticleSyncService
             return $this->syncForArticle($article, $sideEffect, $seoOverride);
         } catch (WordPressSlugFixRequiredException $e) {
             return $this->slugFixRequiredResponse();
-        } finally {
-            $lock->release();
         }
+    }
+
+    private function gate(): PublishingGate
+    {
+        return app(PublishingGate::class);
     }
 
     /**
@@ -477,63 +505,67 @@ final class WordPressArticleSyncService
             ];
         }
 
-        try {
-            $response = $this->gateway->postJson(
-                $sideEffect,
-                'article.sync_slug',
-                (string) $context['url'],
-                (string) $context['write_token'],
-                ['slug' => $slug],
-                30,
-                (int) $article->id,
-                (int) ($article->site_id ?? 0),
-            );
-
-            if (! $response->successful()) {
-                $message = WordPressRestResponseParser::formatHttpErrorMessage(
-                    $response->status(),
-                    $response,
+        return $this->gate()->deliver($article, $sideEffect, 'article.sync_slug', function () use ($article, $sideEffect, $slug, $context): array {
+            try {
+                $response = $this->gateway->postJson(
+                    $sideEffect,
+                    'article.sync_slug',
+                    (string) $context['url'],
+                    (string) $context['write_token'],
+                    ['slug' => $slug],
+                    30,
+                    (int) $article->id,
+                    (int) ($article->site_id ?? 0),
                 );
 
-                Log::warning('WordPress slug sync failed', [
+                if (! $response->successful()) {
+                    $message = WordPressRestResponseParser::formatHttpErrorMessage(
+                        $response->status(),
+                        $response,
+                    );
+
+                    Log::warning('WordPress slug sync failed', [
+                        'article_id' => $article->id,
+                        'wp_post_id' => $context['wp_post_id'] ?? null,
+                        'status' => $response->status(),
+                        'body' => $response->body(),
+                    ]);
+
+                    return [
+                        'success' => false,
+                        'message' => $message,
+                    ];
+                }
+
+                $decoded = $response->json();
+                if (! is_array($decoded) || ! ($decoded['success'] ?? false)) {
+                    return [
+                        'success' => false,
+                        'message' => (string) ($decoded['message'] ?? 'WordPress từ chối cập nhật slug.'),
+                    ];
+                }
+
+                return [
+                    'success' => true,
+                    'message' => (string) ($decoded['message'] ?? 'Đã cập nhật slug trên WordPress.'),
+                ];
+            } catch (PublishingGateBlockedException $e) {
+                throw $e;
+            } catch (WordPressSlugFixRequiredException $e) {
+                return $this->slugFixRequiredResponse();
+            } catch (Throwable $e) {
+                Log::warning('WordPress slug sync exception', [
                     'article_id' => $article->id,
                     'wp_post_id' => $context['wp_post_id'] ?? null,
-                    'status' => $response->status(),
-                    'body' => $response->body(),
+                    'error' => $e->getMessage(),
                 ]);
 
                 return [
                     'success' => false,
-                    'message' => $message,
+                    'message' => 'Không kết nối được WordPress: '.$e->getMessage(),
                 ];
             }
-
-            $decoded = $response->json();
-            if (! is_array($decoded) || ! ($decoded['success'] ?? false)) {
-                return [
-                    'success' => false,
-                    'message' => (string) ($decoded['message'] ?? 'WordPress từ chối cập nhật slug.'),
-                ];
-            }
-
-            return [
-                'success' => true,
-                'message' => (string) ($decoded['message'] ?? 'Đã cập nhật slug trên WordPress.'),
-            ];
-        } catch (WordPressSlugFixRequiredException $e) {
-            return $this->slugFixRequiredResponse();
-        } catch (Throwable $e) {
-            Log::warning('WordPress slug sync exception', [
-                'article_id' => $article->id,
-                'wp_post_id' => $context['wp_post_id'] ?? null,
-                'error' => $e->getMessage(),
-            ]);
-
-            return [
-                'success' => false,
-                'message' => 'Không kết nối được WordPress: '.$e->getMessage(),
-            ];
-        }
+        });
     }
 
     /**
@@ -580,78 +612,82 @@ final class WordPressArticleSyncService
             ];
         }
 
-        try {
-            $response = $this->gateway->postJson(
-                $sideEffect,
-                'article.sync_seo_meta',
-                (string) $context['url'],
-                (string) $context['write_token'],
-                ['seo' => $seo],
-                30,
-                (int) $article->id,
-                (int) ($article->site_id ?? 0),
-            );
-
-            if (! $response->successful()) {
-                $message = WordPressRestResponseParser::formatHttpErrorMessage(
-                    $response->status(),
-                    $response,
+        return $this->gate()->deliver($article, $sideEffect, 'article.sync_seo_meta', function () use ($article, $sideEffect, $seo, $context): array {
+            try {
+                $response = $this->gateway->postJson(
+                    $sideEffect,
+                    'article.sync_seo_meta',
+                    (string) $context['url'],
+                    (string) $context['write_token'],
+                    ['seo' => $seo],
+                    30,
+                    (int) $article->id,
+                    (int) ($article->site_id ?? 0),
                 );
 
-                Log::warning('WordPress SEO meta sync failed', [
+                if (! $response->successful()) {
+                    $message = WordPressRestResponseParser::formatHttpErrorMessage(
+                        $response->status(),
+                        $response,
+                    );
+
+                    Log::warning('WordPress SEO meta sync failed', [
+                        'article_id' => $article->id,
+                        'wp_post_id' => $context['wp_post_id'] ?? null,
+                        'status' => $response->status(),
+                        'body' => $response->body(),
+                    ]);
+
+                    return [
+                        'success' => false,
+                        'message' => $message,
+                    ];
+                }
+
+                $decoded = $response->json();
+                if (! is_array($decoded) || ! ($decoded['success'] ?? false)) {
+                    return [
+                        'success' => false,
+                        'message' => (string) ($decoded['message'] ?? 'WordPress từ chối cập nhật SEO meta.'),
+                    ];
+                }
+
+                if (($decoded['seo_error'] ?? '') !== '') {
+                    return [
+                        'success' => false,
+                        'message' => (string) $decoded['seo_error'],
+                    ];
+                }
+
+                if (($decoded['seo_applied'] ?? false) !== true) {
+                    return [
+                        'success' => false,
+                        'message' => 'WordPress không ghi được SEO meta (Rank Math/Yoast có thể chưa bật).',
+                    ];
+                }
+
+                return [
+                    'success' => true,
+                    'message' => (string) ($decoded['message'] ?? 'Đã đồng bộ SEO meta lên WordPress.'),
+                    'seo_applied' => true,
+                ];
+            } catch (PublishingGateBlockedException $e) {
+                throw $e;
+            } catch (WordPressSlugFixRequiredException $e) {
+                return $this->slugFixRequiredResponse();
+            } catch (Throwable $e) {
+                Log::warning('WordPress SEO meta sync exception', [
                     'article_id' => $article->id,
                     'wp_post_id' => $context['wp_post_id'] ?? null,
-                    'status' => $response->status(),
-                    'body' => $response->body(),
+                    'error' => $e->getMessage(),
                 ]);
 
                 return [
                     'success' => false,
-                    'message' => $message,
+                    'message' => 'Không kết nối được WordPress: '.$e->getMessage(),
                 ];
             }
-
-            $decoded = $response->json();
-            if (! is_array($decoded) || ! ($decoded['success'] ?? false)) {
-                return [
-                    'success' => false,
-                    'message' => (string) ($decoded['message'] ?? 'WordPress từ chối cập nhật SEO meta.'),
-                ];
-            }
-
-            if (($decoded['seo_error'] ?? '') !== '') {
-                return [
-                    'success' => false,
-                    'message' => (string) $decoded['seo_error'],
-                ];
-            }
-
-            if (($decoded['seo_applied'] ?? false) !== true) {
-                return [
-                    'success' => false,
-                    'message' => 'WordPress không ghi được SEO meta (Rank Math/Yoast có thể chưa bật).',
-                ];
-            }
-
-            return [
-                'success' => true,
-                'message' => (string) ($decoded['message'] ?? 'Đã đồng bộ SEO meta lên WordPress.'),
-                'seo_applied' => true,
-            ];
-        } catch (WordPressSlugFixRequiredException $e) {
-            return $this->slugFixRequiredResponse();
-        } catch (Throwable $e) {
-            Log::warning('WordPress SEO meta sync exception', [
-                'article_id' => $article->id,
-                'wp_post_id' => $context['wp_post_id'] ?? null,
-                'error' => $e->getMessage(),
-            ]);
-
-            return [
-                'success' => false,
-                'message' => 'Không kết nối được WordPress: '.$e->getMessage(),
-            ];
-        }
+        });
     }
 
     /**
@@ -686,6 +722,16 @@ final class WordPressArticleSyncService
             ];
         }
 
+        return $this->gate()->deliver($article, $sideEffect, 'article.sync', fn (): array => $this->prepareAndSync($article, $sideEffect, $context, $seoOverride));
+    }
+
+    /**
+     * @param  array<string, mixed>  $context
+     * @param  array{seo_title?: string, meta_description?: string, focus_keyword?: string}|null  $seoOverride
+     * @return array<string, mixed>
+     */
+    private function prepareAndSync(SeoArticle $article, WordPressExecutionContext $sideEffect, array $context, ?array $seoOverride): array
+    {
         $prepared = $this->prepareEditorSyncPayload($article, $seoOverride);
         if (($prepared['request_payload'] ?? []) === [] && ($prepared['local_media_sync_errors'] ?? []) !== []) {
             return [
@@ -769,63 +815,73 @@ final class WordPressArticleSyncService
                 ];
             }
 
-            $prepared = $this->prepareEditorSyncPayload($article, $seoOverride, [
-                'omit_publication_fields' => true,
-                'force_editor_sync' => true,
-            ]);
-            if (($prepared['request_payload'] ?? []) === [] && ($prepared['local_media_sync_errors'] ?? []) !== []) {
-                return [
-                    'success' => false,
-                    'message' => implode(' | ', $prepared['local_media_sync_errors']),
-                    'create_post_called' => false,
-                ];
-            }
-
-            $outgoingContent = (string) ($prepared['post_content'] ?? '');
-            try {
-                $httpResult = $this->executeEditorSyncRequest($article, $sideEffect, $context, $prepared);
-            } catch (WordPressSlugFixRequiredException) {
-                return array_merge($this->slugFixRequiredResponse(), [
-                    'create_post_called' => false,
-                    'outgoing_post_content' => $outgoingContent,
-                    'canonical_wp_post_id' => $canonicalWpPostId,
-                ]);
-            }
-            if (! ($httpResult['success'] ?? false)) {
-                return array_merge($httpResult, [
-                    'create_post_called' => false,
-                    'outgoing_post_content' => $outgoingContent,
-                    'canonical_wp_post_id' => $canonicalWpPostId,
-                ]);
-            }
-
-            $completed = $this->completeEditorSyncResponse(
-                $article,
-                $prepared,
-                is_array($httpResult['decoded'] ?? null) ? $httpResult['decoded'] : [],
-            );
-
-            $returnedWp = (int) ($completed['wp_post_id'] ?? $article->fresh()?->wordpressLink?->wp_post_id ?? 0);
-            if ($returnedWp > 0 && $returnedWp !== $canonicalWpPostId) {
-                return [
-                    'success' => false,
-                    'message' => 'WordPress trả về wp_post_id khác canonical — không chấp nhận.',
-                    'error_code' => 'wp_post_id_mismatch',
-                    'create_post_called' => false,
-                    'canonical_wp_post_id' => $canonicalWpPostId,
-                    'returned_wp_post_id' => $returnedWp,
-                ];
-            }
-
-            return array_merge($completed, [
-                'create_post_called' => false,
-                'outgoing_post_content' => $outgoingContent,
-                'canonical_wp_post_id' => $canonicalWpPostId,
-                'returned_wp_post_id' => $returnedWp > 0 ? $returnedWp : $canonicalWpPostId,
-            ]);
+            return $this->gate()->deliver($article, $sideEffect, 'article.update_existing', fn (): array => $this->updateLockedArticle($article, $sideEffect, $context, $canonicalWpPostId, $seoOverride));
         } finally {
             $lock->release();
         }
+    }
+
+    /**
+     * @param  array<string, mixed>  $context
+     * @param  array{seo_title?: string, meta_description?: string, focus_keyword?: string}|null  $seoOverride
+     * @return array<string, mixed>
+     */
+    private function updateLockedArticle(SeoArticle $article, WordPressExecutionContext $sideEffect, array $context, int $canonicalWpPostId, ?array $seoOverride): array
+    {
+        $prepared = $this->prepareEditorSyncPayload($article, $seoOverride, [
+            'omit_publication_fields' => true,
+            'force_editor_sync' => true,
+        ]);
+        if (($prepared['request_payload'] ?? []) === [] && ($prepared['local_media_sync_errors'] ?? []) !== []) {
+            return [
+                'success' => false,
+                'message' => implode(' | ', $prepared['local_media_sync_errors']),
+                'create_post_called' => false,
+            ];
+        }
+
+        $outgoingContent = (string) ($prepared['post_content'] ?? '');
+        try {
+            $httpResult = $this->executeEditorSyncRequest($article, $sideEffect, $context, $prepared);
+        } catch (WordPressSlugFixRequiredException) {
+            return array_merge($this->slugFixRequiredResponse(), [
+                'create_post_called' => false,
+                'outgoing_post_content' => $outgoingContent,
+                'canonical_wp_post_id' => $canonicalWpPostId,
+            ]);
+        }
+        if (! ($httpResult['success'] ?? false)) {
+            return array_merge($httpResult, [
+                'create_post_called' => false,
+                'outgoing_post_content' => $outgoingContent,
+                'canonical_wp_post_id' => $canonicalWpPostId,
+            ]);
+        }
+
+        $completed = $this->completeEditorSyncResponse(
+            $article,
+            $prepared,
+            is_array($httpResult['decoded'] ?? null) ? $httpResult['decoded'] : [],
+        );
+
+        $returnedWp = (int) ($completed['wp_post_id'] ?? $article->fresh()?->wordpressLink?->wp_post_id ?? 0);
+        if ($returnedWp > 0 && $returnedWp !== $canonicalWpPostId) {
+            return [
+                'success' => false,
+                'message' => 'WordPress trả về wp_post_id khác canonical — không chấp nhận.',
+                'error_code' => 'wp_post_id_mismatch',
+                'create_post_called' => false,
+                'canonical_wp_post_id' => $canonicalWpPostId,
+                'returned_wp_post_id' => $returnedWp,
+            ];
+        }
+
+        return array_merge($completed, [
+            'create_post_called' => false,
+            'outgoing_post_content' => $outgoingContent,
+            'canonical_wp_post_id' => $canonicalWpPostId,
+            'returned_wp_post_id' => $returnedWp > 0 ? $returnedWp : $canonicalWpPostId,
+        ]);
     }
 
     /**
@@ -960,6 +1016,8 @@ final class WordPressArticleSyncService
                 'decoded' => $decoded,
                 'step_detail' => 'wp_post_id='.$wpPostId,
             ];
+        } catch (PublishingGateBlockedException $e) {
+            throw $e;
         } catch (Throwable $e) {
             Log::warning('WordPress article sync exception', [
                 'article_id' => $article->id,
@@ -1005,6 +1063,8 @@ final class WordPressArticleSyncService
         // The release that was sent: from here on the text gets the image addresses of WordPress.
         $releases = app(\Omnichannel\Addons\Content\Services\Releases\ArticleReleaseRecorder::class);
         $releaseId = $releases->ensureCurrent($article, 'wordpress_sync')?->id;
+        // Changed while it was being sent? Then nothing more goes out, and the new text stays in the article.
+        $this->gate()->landed($article);
         $editorSyncSkipped = (bool) ($prepared['skip_editor_sync'] ?? false);
         $faqs = is_array($prepared['faqs'] ?? null) ? $prepared['faqs'] : [];
         $faqExtractDebug = $prepared['faq_extract_debug'] ?? null;
@@ -1552,6 +1612,8 @@ final class WordPressArticleSyncService
                 'decoded' => $decoded,
                 'step_detail' => 'status_only=1, reason='.$skipReason,
             ];
+        } catch (PublishingGateBlockedException $e) {
+            throw $e;
         } catch (Throwable $e) {
             return [
                 'success' => false,
@@ -1667,6 +1729,8 @@ final class WordPressArticleSyncService
             if (! $deferInlineMedia) {
                 try {
                     $localMediaSync = app(WordPressLocalMediaSyncService::class)->syncHtml($article, $postContent);
+                } catch (PublishingGateBlockedException $e) {
+                    throw $e;
                 } catch (Throwable $mediaException) {
                     Log::warning('WordPress local media sync exception', [
                         'article_id' => $article->id,
@@ -2169,55 +2233,59 @@ final class WordPressArticleSyncService
             'post_date' => $this->formatPostDateForWordPress($article),
         ];
 
-        try {
-            $response = $this->gateway->postJson(
-                $sideEffect,
-                'article.publish_scheduled',
-                (string) $context['url'],
-                (string) $context['write_token'],
-                array_filter(
-                    $payload,
-                    static fn (mixed $value): bool => $value !== null && $value !== '',
-                ),
-                30,
-                (int) $article->id,
-                (int) ($article->site_id ?? 0),
-            );
+        return $this->gate()->deliver($article, $sideEffect, 'article.publish_scheduled', function () use ($article, $sideEffect, $payload, $context): array {
+            try {
+                $response = $this->gateway->postJson(
+                    $sideEffect,
+                    'article.publish_scheduled',
+                    (string) $context['url'],
+                    (string) $context['write_token'],
+                    array_filter(
+                        $payload,
+                        static fn (mixed $value): bool => $value !== null && $value !== '',
+                    ),
+                    30,
+                    (int) $article->id,
+                    (int) ($article->site_id ?? 0),
+                );
 
-            if (! $response->successful()) {
+                if (! $response->successful()) {
+                    return [
+                        'success' => false,
+                        'message' => WordPressRestResponseParser::formatHttpErrorMessage($response->status(), $response),
+                    ];
+                }
+
+                $decoded = $response->json();
+                if (! is_array($decoded) || ! ($decoded['success'] ?? false)) {
+                    return [
+                        'success' => false,
+                        'message' => (string) ($decoded['message'] ?? 'WordPress từ chối đăng bài.'),
+                    ];
+                }
+
+                $article->update(['status' => 'published']);
+                $this->timestampService->sync($article->fresh(), $decoded);
+
+                return [
+                    'success' => true,
+                    'message' => (string) ($decoded['message'] ?? 'Đã đăng bài lên WordPress.'),
+                ];
+            } catch (PublishingGateBlockedException $e) {
+                throw $e;
+            } catch (Throwable $e) {
+                Log::warning('WordPress scheduled publish exception', [
+                    'article_id' => $article->id,
+                    'wp_post_id' => $context['wp_post_id'] ?? null,
+                    'error' => $e->getMessage(),
+                ]);
+
                 return [
                     'success' => false,
-                    'message' => WordPressRestResponseParser::formatHttpErrorMessage($response->status(), $response),
+                    'message' => 'Không kết nối được WordPress: '.$e->getMessage(),
                 ];
             }
-
-            $decoded = $response->json();
-            if (! is_array($decoded) || ! ($decoded['success'] ?? false)) {
-                return [
-                    'success' => false,
-                    'message' => (string) ($decoded['message'] ?? 'WordPress từ chối đăng bài.'),
-                ];
-            }
-
-            $article->update(['status' => 'published']);
-            $this->timestampService->sync($article->fresh(), $decoded);
-
-            return [
-                'success' => true,
-                'message' => (string) ($decoded['message'] ?? 'Đã đăng bài lên WordPress.'),
-            ];
-        } catch (Throwable $e) {
-            Log::warning('WordPress scheduled publish exception', [
-                'article_id' => $article->id,
-                'wp_post_id' => $context['wp_post_id'] ?? null,
-                'error' => $e->getMessage(),
-            ]);
-
-            return [
-                'success' => false,
-                'message' => 'Không kết nối được WordPress: '.$e->getMessage(),
-            ];
-        }
+        });
     }
 
     /**

@@ -4,11 +4,12 @@ declare(strict_types=1);
 
 namespace Omnichannel\Addons\WordPress\Services;
 
+use Omnichannel\Addons\WordPress\Services\SideEffect\WordPressGateway;
+use Omnichannel\Addons\WordPress\Services\PublishingGate\PublishingGateBlockedException;
 use Omnichannel\Addons\Content\Models\SeoArticle;
 use Omnichannel\Addons\WordPress\Services\WordPressSlugFixRequiredException;
 use Omnichannel\Addons\WordPress\Services\WordPressWriteReadinessGuard;
 use App\Models\Site;
-use Illuminate\Support\Facades\Http;
 use Illuminate\Support\Facades\Log;
 use Throwable;
 use Omnichannel\Addons\WordPress\Services\WordPressArticleContentService;
@@ -126,10 +127,7 @@ final class WordPressArticleMediaService
         }
 
         try {
-            $response = Http::timeout(45)
-                ->acceptJson()
-                ->withToken($writeToken)
-                ->post($url, $payload);
+            $response = app(WordPressGateway::class)->write('media.article_images', $site, $url, $writeToken, 45, $payload, article: $article);
 
             if (! $response->successful()) {
                 $message = (string) ($response->json('message') ?? $response->body());
@@ -158,6 +156,8 @@ final class WordPressArticleMediaService
                     ? $this->wpContent->normalizeProductGallery($body['product_gallery'])
                     : [],
             ];
+        } catch (PublishingGateBlockedException $e) {
+            return $e->toResult();
         } catch (Throwable $e) {
             Log::warning('WordPress article media update failed', [
                 'article_id' => $article->id,

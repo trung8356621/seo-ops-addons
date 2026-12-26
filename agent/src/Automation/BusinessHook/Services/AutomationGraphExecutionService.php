@@ -747,6 +747,11 @@ final class AutomationGraphExecutionService
         $maxAttempts = max(1, (int) ($retry['max_attempts'] ?? 1));
         $backoffs = is_array($retry['backoff_seconds'] ?? null) ? $retry['backoff_seconds'] : [];
 
+        // Refused by the publishing gate: a person has to act first.
+        if (\Omnichannel\Addons\WordPress\Services\PublishingGate\PublishingGateBlockedException::isGateCode($result->errorCode)) {
+            return false;
+        }
+
         if ((int) $nodeExec->attempt >= $maxAttempts) {
             return false;
         }

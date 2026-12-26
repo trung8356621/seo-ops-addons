@@ -4,10 +4,11 @@ declare(strict_types=1);
 
 namespace Omnichannel\Addons\WordPress\Services;
 
+use Omnichannel\Addons\WordPress\Services\SideEffect\WordPressGateway;
+use Omnichannel\Addons\WordPress\Services\PublishingGate\PublishingGateBlockedException;
 use App\Models\Site;
 use App\Support\RuntimeLogger;
 use Illuminate\Http\Client\ConnectionException;
-use Illuminate\Support\Facades\Http;
 use Illuminate\Support\Str;
 use Throwable;
 
@@ -34,15 +35,12 @@ final class WordPressKeywordDictionaryClient
             : (string) Str::uuid();
 
         try {
-            $response = Http::timeout(25)
-                ->acceptJson()
-                ->withToken($token)
-                ->post($base.'/wp-json/omi-seo-ai/v1/keyword-dictionary/apply', [
-                    'operation_id' => $operationId,
-                    'dictionary_version' => $dictionary['version'],
-                    'dictionary_hash' => $dictionary['hash'],
-                    'clusters' => $dictionary['clusters'],
-                ]);
+            $response = app(WordPressGateway::class)->write('site.keyword_dictionary', $site, $base.'/wp-json/omi-seo-ai/v1/keyword-dictionary/apply', $token, 25, [
+                'operation_id' => $operationId,
+                'dictionary_version' => $dictionary['version'],
+                'dictionary_hash' => $dictionary['hash'],
+                'clusters' => $dictionary['clusters'],
+            ]);
         } catch (ConnectionException|Throwable $e) {
             RuntimeLogger::warning('wordpress.keyword_dictionary_apply_failed', [
                 'site_id' => $site->getKey(),

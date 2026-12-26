@@ -4,6 +4,10 @@ declare(strict_types=1);
 
 namespace Omnichannel\Addons\WordPress\Services\SideEffect;
 
+use App\Models\Site;
+use Closure;
+use Omnichannel\Addons\WordPress\Services\PublishingGate\PublishingGate;
+use Omnichannel\Addons\WordPress\Services\PublishingGate\PublishingGateBlockedException;
 use Omnichannel\Addons\WordPress\Services\WpSyncLeaseHeartbeat;
 use Omnichannel\Addons\WordPress\Services\WordPressWriteReadinessGuard;
 use Omnichannel\Addons\Content\Models\SeoArticle;
@@ -11,8 +15,8 @@ use Illuminate\Http\Client\Response;
 use Illuminate\Support\Facades\Http;
 
 /**
- * Sole WordPress mutating HTTP boundary for article/post side effects.
- * Every POST/PUT/PATCH/DELETE to WP must pass through here with an explicit context.
+ * Sole WordPress mutating HTTP boundary: every POST/PUT/PATCH/DELETE that changes something on WordPress passes
+ * through here, where the publishing gate has the last word and the ledger keeps the trace.
  */
 final class WordPressGateway
 {
@@ -92,20 +96,79 @@ final class WordPressGateway
 
         assert($context instanceof WordPressExecutionContext);
         $articleIdForGuard = (int) ($articleId ?? $context->articleId() ?? 0);
-        if ($articleIdForGuard > 0) {
-            $articleForGuard = SeoArticle::query()->find($articleIdForGuard);
-            if ($articleForGuard instanceof SeoArticle) {
-                $this->writeReadiness->assertCanWriteToWordPress($articleForGuard, $operation);
-            }
+        $articleForGuard = $articleIdForGuard > 0 ? SeoArticle::query()->find($articleIdForGuard) : null;
+        if ($articleForGuard instanceof SeoArticle) {
+            $this->writeReadiness->assertCanWriteToWordPress($articleForGuard, $operation);
         }
+        $this->allowed($operation, $context, (int) ($siteId ?? $context->siteId() ?? $articleForGuard?->site_id) ?: null, $articleForGuard, $body);
 
+        return $this->request($operation, $context, $body, static fn (): Response => Http::timeout($timeoutSeconds)
+            ->acceptJson()
+            ->withToken($bearerToken)
+            ->post($url, $body));
+    }
+
+    /**
+     * A write that comes without a context of its own: images, reviews, site data. Inside a delivery it belongs to it.
+     *
+     * @param  array<string, mixed>  $json
+     * @param  array{name: string, bytes: string, mime: string, raw?: bool}|null  $file
+     * @param  array<int, string|null>  $attachments  existing images this changes: id => address, when known
+     */
+    public function write(
+        string $operation,
+        Site $site,
+        string $url,
+        string $bearerToken,
+        int $timeoutSeconds,
+        array $json = [],
+        ?array $file = null,
+        ?SeoArticle $article = null,
+        array $attachments = [],
+        string $method = 'post',
+    ): Response {
+        $context = app(PublishingGate::class)->delivery()?->context ?? new DirectWordPressContext((int) $site->id, $article !== null ? (int) $article->id : null);
+        $this->allowed($operation, $context, (int) $site->id, $article, $json, $attachments);
+
+        return $this->request($operation, $context, $json, static function () use ($url, $bearerToken, $timeoutSeconds, $json, $file, $method): Response {
+            $http = Http::timeout($timeoutSeconds)->acceptJson()->withToken($bearerToken);
+            if ($file !== null && ($file['raw'] ?? false)) {
+                return $http->withHeaders(['Content-Type' => $file['mime']])->withBody($file['bytes'], $file['mime'])->post($url);
+            }
+            if ($file !== null) {
+                $http = $http->attach('file', $file['bytes'], $file['name'], ['Content-Type' => $file['mime']]);
+            }
+
+            return $method === 'delete' ? $http->delete($url) : $http->post($url, $json);
+        });
+    }
+
+    /**
+     * @param  array<string, mixed>  $body
+     * @param  array<int, string|null>  $attachments
+     *
+     * @throws PublishingGateBlockedException
+     */
+    private function allowed(string $operation, WordPressExecutionContext $context, ?int $siteId, ?SeoArticle $article, array $body, array $attachments = []): void
+    {
+        try {
+            app(PublishingGate::class)->assertWrite($operation, $context, $siteId, $article, $body, $attachments);
+        } catch (PublishingGateBlockedException $e) {
+            $this->ledger->recordBlocked($operation, $context, $e->errorCode(), $context->correlationId());
+            throw $e;
+        }
+    }
+
+    /**
+     * @param  array<string, mixed>  $body  what is sent, for the ledger
+     * @param  Closure(): Response  $send
+     */
+    private function request(string $operation, WordPressExecutionContext $context, array $body, Closure $send): Response
+    {
         $attemptId = $this->ledger->begin($operation, $context);
 
         try {
-            $response = Http::timeout($timeoutSeconds)
-                ->acceptJson()
-                ->withToken($bearerToken)
-                ->post($url, $body);
+            $response = $send();
 
             \Omnichannel\Addons\WordPress\Services\WpSyncLeaseHeartbeat::touch();
 

@@ -12,7 +12,9 @@ use Omnichannel\Addons\Publishing\Application\Publishing\PublishingWordPressReco
 use Omnichannel\Addons\ContentProjects\Services\ContentProject\ContentProjectPublishingQueueService;
 use Omnichannel\Addons\WordPress\Services\SideEffect\SystemWordPressContext;
 use Omnichannel\Addons\WordPress\Services\WordPressArticleSyncService;
+use Omnichannel\Addons\WordPress\Services\PublishingGate\PublishingGate;
 use App\Support\RuntimeLogger;
+use Illuminate\Support\Facades\DB;
 use Throwable;
 
 /**
@@ -168,12 +170,11 @@ final class PublishingQueueRemoteReconcileService
             ];
         }
 
-        $prepared = $this->syncService->prepareEditorSyncPayload($article);
-        $outgoing = (string) ($prepared['post_content'] ?? '');
-        $rawBody = (string) ($article->body ?? '');
-        $contentChanged = $outgoing !== '' && $outgoing !== $rawBody;
-
         if ($dryRun) {
+            $rawBody = (string) ($article->body ?? '');
+            $outgoing = $this->payloadWithoutWriting($article);
+            $contentChanged = $outgoing !== '' && $outgoing !== $rawBody;
+
             return [
                 'task_id' => $taskId,
                 'article_id' => (int) $article->id,
@@ -216,6 +217,29 @@ final class PublishingQueueRemoteReconcileService
                 'message' => $e->getMessage(),
                 'dry_run' => false,
             ];
+        }
+    }
+
+    /**
+     * What a resync would send, leaving nothing behind: the gateway refuses every write, and what preparing changes in
+     * SEO-OPS is undone. Images that WordPress does not have yet keep their address in SEO-OPS.
+     */
+    private function payloadWithoutWriting(SeoArticle $article): string
+    {
+        $connections = array_unique([(string) config('database.default'), 'omi_seo_ai']);
+        foreach ($connections as $connection) {
+            DB::connection($connection)->beginTransaction();
+        }
+        try {
+            $prepared = app(PublishingGate::class)->withoutWriting(fn (): array => $this->syncService->prepareEditorSyncPayload($article, null, ['defer_inline_media_sync' => true]));
+
+            return (string) ($prepared['post_content'] ?? '');
+        } catch (Throwable) {
+            return '';
+        } finally {
+            foreach (array_reverse($connections) as $connection) {
+                DB::connection($connection)->rollBack();
+            }
         }
     }
 

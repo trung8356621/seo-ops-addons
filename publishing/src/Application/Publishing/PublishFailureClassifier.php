@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace Omnichannel\Addons\Publishing\Application\Publishing;
 
 use Carbon\Carbon;
+use Omnichannel\Addons\WordPress\Services\PublishingGate\PublishingGateBlockedException;
 use Throwable;
 
 /**
@@ -50,6 +51,13 @@ final class PublishFailureClassifier
         }
         $rawCode = trim((string) ($context['code'] ?? ''));
         $sanitized = $this->sanitizeMessage($rawMessage !== '' ? $rawMessage : ($rawCode !== '' ? $rawCode : 'Publish failed.'));
+
+        // Refused by the publishing gate: a person has to approve or confirm first, trying again cannot help.
+        if (PublishingGateBlockedException::isGateCode($rawCode)) {
+            return $rawCode === PublishingGateBlockedException::CODE_PREFIX.PublishingGateBlockedException::ALREADY_SENDING
+                ? new PublishFailureClassification(retryable: true, code: $rawCode, message: $sanitized, httpStatus: $http)
+                : $this->permanent($rawCode, $sanitized, $http);
+        }
 
         $hay = strtolower($sanitized.' '.$rawCode);
 

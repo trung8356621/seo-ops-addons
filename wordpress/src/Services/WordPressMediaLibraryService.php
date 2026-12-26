@@ -4,6 +4,8 @@ declare(strict_types=1);
 
 namespace Omnichannel\Addons\WordPress\Services;
 
+use Omnichannel\Addons\WordPress\Services\SideEffect\WordPressGateway;
+use Omnichannel\Addons\WordPress\Services\PublishingGate\PublishingGateBlockedException;
 use Omnichannel\Addons\Media\Services\SeoWpMediaEditedPendingService;
 use Omnichannel\Addons\WordPress\Support\WordPressImageUrl;
 use Omnichannel\Addons\WordPress\Services\WordPressSlugFixRequiredException;
@@ -354,7 +356,7 @@ final class WordPressMediaLibraryService
         }
 
         try {
-            $response = $this->requestDeleteAttachment($base, $writeToken, $attachmentId);
+            $response = $this->requestDeleteAttachment($site, $base, $writeToken, $attachmentId);
 
             if (! $response->successful()) {
                 $message = (string) ($response->json('message') ?? $response->body());
@@ -387,6 +389,8 @@ final class WordPressMediaLibraryService
                 'message' => (string) ($body['message'] ?? 'Đã xóa ảnh trên WordPress.'),
                 'scope' => 'wordpress',
             ];
+        } catch (PublishingGateBlockedException $e) {
+            return $e->toResult();
         } catch (Throwable $e) {
             Log::warning('WordPress media attachment delete failed', [
                 'site_id' => $site->id,
@@ -633,18 +637,15 @@ final class WordPressMediaLibraryService
         return 'image';
     }
 
-    private function requestDeleteAttachment(string $base, string $writeToken, int $attachmentId): \Illuminate\Http\Client\Response
+    private function requestDeleteAttachment(Site $site, string $base, string $writeToken, int $attachmentId): \Illuminate\Http\Client\Response
     {
-        $client = Http::timeout(45)
-            ->acceptJson()
-            ->withToken($writeToken);
-
+        $send = static fn (string $path, array $json = [], string $method = 'post'): \Illuminate\Http\Client\Response => app(WordPressGateway::class)->write(
+            'media.delete', $site, $base.'/wp-json/omi-seo-ai/v1/attachments/'.$path, $writeToken, 45, $json, attachments: [$attachmentId => null], method: $method,
+        );
         $attempts = [
-            fn () => $client->post($base.'/wp-json/omi-seo-ai/v1/attachments/'.$attachmentId.'/delete'),
-            fn () => $client->post($base.'/wp-json/omi-seo-ai/v1/attachments/delete', [
-                'attachment_id' => $attachmentId,
-            ]),
-            fn () => $client->delete($base.'/wp-json/omi-seo-ai/v1/attachments/'.$attachmentId),
+            fn () => $send($attachmentId.'/delete'),
+            fn () => $send('delete', ['attachment_id' => $attachmentId]),
+            fn () => $send((string) $attachmentId, method: 'delete'),
         ];
 
         $lastResponse = null;
@@ -661,7 +662,7 @@ final class WordPressMediaLibraryService
             }
         }
 
-        return $lastResponse ?? $client->delete($base.'/wp-json/omi-seo-ai/v1/attachments/'.$attachmentId);
+        return $lastResponse;
     }
 
     /**
