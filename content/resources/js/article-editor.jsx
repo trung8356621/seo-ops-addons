@@ -15,7 +15,7 @@ import {
     isArticleMediaPickerCacheableTab,
 } from '@media-addon/utils/articleMediaPickerCache.js';
 import { clearArticleLocalState } from './utils/articleLocalState';
-import { loadFaqDraft, saveOutline, clearDraft } from './utils/articleEditorStorage';
+import { loadFaqDraft, saveOutline, clearDraft, resolveArticleSiteId } from './utils/articleEditorStorage';
 import { isUsableEditorDocumentEnvelope } from './utils/articleEditorDocument';
 import { registerFilamentHeaderActionsPersistence } from './utils/articleEditorHeaderActions';
 import { installArticleEditorStickyHeaderBridge } from './utils/articleEditorStickyHeader';
@@ -171,15 +171,7 @@ window.addEventListener('seo-article-pipeline-rerun-completed', (event) => {
         return;
     }
 
-    let siteId = 0;
-    try {
-        const meta = document.getElementById('seo-article-meta')?.textContent;
-        siteId = Number(meta ? JSON.parse(meta)?.site_id : 0) || 0;
-    } catch (_error) {
-        siteId = 0;
-    }
-
-    clearArticleLocalState(articleId, siteId);
+    clearArticleLocalState(articleId, resolveArticleSiteId());
     window.setTimeout(() => {
         window.location.reload();
     }, 150);
@@ -316,11 +308,7 @@ window.__seoExecuteHeavyArticleAction = async function executeHeavyArticleAction
             throw new Error(t('article_editor_missing_article_id'));
         }
 
-        const siteId = Number(
-            document.getElementById('seo-article-meta')?.textContent
-                ? JSON.parse(document.getElementById('seo-article-meta').textContent)?.site_id
-                : 0,
-        );
+        const siteId = resolveArticleSiteId();
 
         if (normalizedAction === 'sync') {
             if (window.__SEO_EDITOR_READ_ONLY__ || window.__SEO_EDITOR_SESSION_STATE__?.writable === false) {
@@ -506,14 +494,7 @@ async function runArticleEditorApiAction(action, wire, editorDetail = {}) {
         throw new Error(t('article_editor_missing_article_id'));
     }
 
-    let siteId = 0;
-    try {
-        const metaEl = document.getElementById('seo-article-meta');
-        const meta = metaEl?.textContent?.trim() ? JSON.parse(metaEl.textContent) : {};
-        siteId = Number(meta?.site_id ?? 0);
-    } catch {
-        siteId = 0;
-    }
+    const siteId = resolveArticleSiteId();
 
     let editorBundle = {
         articleId,

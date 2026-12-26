@@ -57,6 +57,7 @@ async function bundle(entry) {
             '@seo-addon': join(addonsRoot, 'seo/resources/js'),
             '@content-addon': join(addonsRoot, 'content/resources/js'),
             '@wordpress-addon': join(addonsRoot, 'wordpress/resources/js'),
+            '@client-core': join(clientRoot, 'resources/js/client-core'),
         },
     });
     const mod = await import(pathToFileURL(outfile).href);
@@ -220,5 +221,53 @@ test('ack-only conflict receives the server body instead of adopting the version
     } finally {
         cleanup();
         storage.cleanup();
+    }
+});
+
+test('a manual save marks the draft of the article\'s site as saved, also when the caller has no site', async () => {
+    const store = installBrowserGlobals();
+    globalThis.document = { querySelector: () => null, getElementById: () => null, addEventListener() {} };
+    globalThis.CustomEvent = class { constructor(type, init) { this.type = type; this.detail = init?.detail; } };
+    globalThis.dispatchEvent = () => true;
+    window.__SEO_ARTICLE_SITE_ID__ = 3;
+    const { mod, cleanup } = await bundle('../utils/articleEditorApi.js');
+    const { mod: storage, cleanup: cleanup2 } = await bundle('../utils/articleEditorStorage.js');
+    try {
+        const edited = `${BASE_HTML}<p>Câu vừa gõ rồi bấm Lưu.</p>`;
+        for (const siteId of [0, NaN, undefined, 3]) {
+            store.clear();
+            storage.saveDraft(77, 'conn', { content: edited, site_id: 3, base_content: BASE_HTML, base_content_hash: 'h10', base_document_version: 10, dirty_fields: ['content'], synced: false });
+            window.__seoExportEditorHtml = () => edited;
+            mod.finishArticleSaveFromApi({ document_version: 11, content_hash: 'h11' }, { articleId: 77, connectionHash: 'conn', siteId, savedHtml: edited, keepOverlay: true });
+            const kept = storage.loadDraft(77, 'conn', { siteId: 3 });
+            assert.equal(kept.synced, true, `site ${siteId}`);
+            assert.deepEqual([...store.keys()].filter((k) => k.includes(':0:')), [], 'nothing is written under site 0');
+            assert.equal(storage.classifyBootstrapDraftRecovery(kept, server(storage, `${edited}<p>Máy khác lưu thêm.</p>`, 12)), 'use_server');
+        }
+    } finally {
+        delete window.__SEO_ARTICLE_SITE_ID__;
+        delete window.__seoExportEditorHtml;
+        cleanup();
+        cleanup2();
+    }
+});
+
+test('a dirty draft left by the old save is recognised as saved; one with newer edits still asks', async () => {
+    const store = installBrowserGlobals();
+    const { mod, cleanup } = await bundle('../utils/articleEditorStorage.js');
+    try {
+        const saved = `${BASE_HTML}<p>Đã lưu lên server.</p>`;
+        const newer = server(mod, `${saved}<p>Máy khác lưu thêm.</p>`, 12);
+        const dirty = (content) => {
+            store.clear();
+            mod.writeSyncedLocalSnapshot(77, 'conn', { content: saved, site_id: 0, base_content_hash: 'h11' });
+            mod.saveDraft(77, 'conn', { content, site_id: 3, base_content: BASE_HTML, base_content_hash: 'h11', base_document_version: 11, dirty_fields: ['content'], synced: false });
+            return mod.classifyBootstrapDraftRecovery(mod.loadDraft(77, 'conn', { siteId: 3 }), newer);
+        };
+        assert.equal(dirty(saved), 'use_server');
+        assert.equal(dirty(`${saved}<p>Gõ tiếp, chưa lưu.</p>`), 'block');
+        assert.equal(dirty(saved.replace('Đã lưu', '<strong>Đã lưu</strong>')), 'block');
+    } finally {
+        cleanup();
     }
 });

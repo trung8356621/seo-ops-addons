@@ -34,6 +34,30 @@ function legacyScopedDraftKey(articleId, connectionHash) {
     return `${DRAFT_KEY_PREFIX}${hash}:${articleId}`;
 }
 
+/** Site of the article: an unknown site (0, NaN) falls back to the page, or a save would mark the draft of site 0. */
+export function resolveArticleSiteId(explicitSiteId = null) {
+    return Math.max(0, Number(explicitSiteId) || Number(window.__SEO_ARTICLE_SITE_ID__) || 0);
+}
+
+/**
+ * Until 2026-12-26 a manual save recorded its acknowledgement under site 0, so the real draft stayed dirty.
+ * A dirty draft with the same content as that acknowledged copy is already on the server.
+ */
+function wasSavedUnderSiteZero(draft, articleId, connectionHash, siteId, userId) {
+    if (siteId <= 0 || draft.synced === true) {
+        return false;
+    }
+    try {
+        const saved = JSON.parse(localStorage.getItem(draftKey(articleId, connectionHash, 0, userId)) ?? 'null');
+
+        return saved?.synced === true
+            && String(saved.content ?? '').trim() !== ''
+            && contentsMeaningfullyEqual(draft.content, saved.content);
+    } catch {
+        return false;
+    }
+}
+
 function resolveDraftUserId(explicitUserId = null) {
     if (explicitUserId != null && Number(explicitUserId) > 0) {
         return Math.max(0, Number(explicitUserId) || 0);
@@ -426,6 +450,9 @@ export function loadDraft(articleId, connectionHash, options = {}) {
 
                 return {
                     ...data,
+                    ...(wasSavedUnderSiteZero(data, articleId, connectionHash, siteId, userId)
+                        ? { synced: true, dirty_fields: [], dirty: false }
+                        : {}),
                     schema_version: ARTICLE_EDITOR_DRAFT_VERSION,
                     user_id: draftUserId || userId || null,
                 };

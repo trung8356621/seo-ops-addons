@@ -3,6 +3,7 @@ import { shouldClearLocalRecoveryAfterSave } from './articleEditorSaveGuard.js';
 import {
     clearDraft,
     hashContent,
+    resolveArticleSiteId,
     setDraftPersistenceEnabled,
     writeSyncedLocalSnapshot,
 } from './articleEditorStorage.js';
@@ -1193,7 +1194,7 @@ export function finishArticleSaveFromApi(result, context = {}) {
 
         if (articleId) {
             window.__seoCancelArticleDraftAutosave?.();
-            const siteId = Number(context.siteId ?? window.__SEO_ARTICLE_SITE_ID__ ?? 0) || 0;
+            const siteId = resolveArticleSiteId(context.siteId);
             const currentHtml = typeof window.__seoExportEditorHtml === 'function'
                 ? String(window.__seoExportEditorHtml() ?? '')
                 : String(savedHtml);
@@ -1397,7 +1398,7 @@ export function prepareEditorExitAfterSyncEnqueue(articleId, siteId) {
         : (typeof window.__SEO_CONNECTION_HASH__ === 'string' ? window.__SEO_CONNECTION_HASH__ : '');
     // Cancel trước clear — tránh debounce autosave ghi lại draft cũ sau khi sync.
     window.__seoCancelArticleDraftAutosave?.();
-    clearDraft(articleId, connectionHash, { siteId });
+    clearDraft(articleId, connectionHash, { siteId: resolveArticleSiteId(siteId) });
 }
 
 /**
