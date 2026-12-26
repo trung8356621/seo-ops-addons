@@ -365,7 +365,12 @@ final class ArticleEditorMediaAiService
             $loaiSanPhamCustom,
         );
 
-        $config = $this->resolveEditorMediaConfig($target);
+        try {
+            $config = $this->resolveEditorMediaConfig($target);
+        } catch (\InvalidArgumentException $exception) {
+            // Opening the dialog asks for a preview; a missing setting is an answer to show, not a server error.
+            return $this->unavailablePromptPreview($target, $userBrief, $exception);
+        }
         $prompt = $config['prompt'];
 
         $mergeLoai = $this->shouldMergeLoaiSanPham(
@@ -401,6 +406,33 @@ final class ArticleEditorMediaAiService
         }
 
         return $this->finalizeEditorMediaPromptPreviewPayload($rendered, $prompt, $config, trim($userBrief));
+    }
+
+    /**
+     * The gallery prompt is left unset on purpose while the paid Image API is off, so the message must not ask staff to set it.
+     *
+     * @return array<string, mixed>
+     */
+    private function unavailablePromptPreview(string $target, string $userBrief, \InvalidArgumentException $exception): array
+    {
+        $galleryOff = $target === 'product-gallery'
+            && $this->workflowSettings->getCreateProductGallerySource() !== SeoCreateArticleSettingsService::SOURCE_WORKFLOW
+            && $this->workflowSettings->getCreateProductGalleryImagePromptId() === null;
+
+        return [
+            'rendered' => '',
+            'prompt_id' => 0,
+            'prompt_name' => '',
+            'source' => SeoCreateArticleSettingsService::SOURCE_PROMPT,
+            'media_target' => $target !== '' ? $target : 'editor',
+            'task_id' => null,
+            'context_length' => mb_strlen(trim($userBrief)),
+            'rendered_length' => 0,
+            'post_processing' => PromptPostProcessing::defaults(),
+            'error' => $galleryOff
+                ? 'Tạo album bằng Image API đang tắt. Ảnh sản phẩm được tạo trong Native Manager.'
+                : $exception->getMessage(),
+        ];
     }
 
     /**
