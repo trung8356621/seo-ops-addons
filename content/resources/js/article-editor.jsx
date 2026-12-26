@@ -30,6 +30,7 @@ import {
     handleArticleSaveConflict,
     patchPermalinkDisplay,
     prepareEditorExitAfterSyncEnqueue,
+    confirmWordPressSend,
     syncArticleToWordPressViaApi,
 } from './utils/articleEditorApi';
 import { loadArticleEditorSeoSettings } from './utils/articleEditorSeoLazy';
@@ -314,10 +315,15 @@ window.__seoExecuteHeavyArticleAction = async function executeHeavyArticleAction
             if (window.__SEO_EDITOR_READ_ONLY__ || window.__SEO_EDITOR_SESSION_STATE__?.writable === false) {
                 throw new Error(t('article_editor_read_only_sync'));
             }
+            const said = confirmWordPressSend();
+            if (said === null) {
+                window.__seoEndArticleHeavyActionClient?.();
+                return;
+            }
             window.__seoArticleHeavyActionOverlay?.setStatusMessage?.(
                 t('article_editor_queueing'),
             );
-            const apiPayload = await buildCoordinatedArticleSavePayload(editorBundle, wire);
+            const apiPayload = { ...await buildCoordinatedArticleSavePayload(editorBundle, wire), ...said };
             const result = await syncArticleToWordPressViaApi(articleId, apiPayload);
             finishArticleEditorApiAction(result, articleId, siteId, 'sync');
             return;
@@ -496,6 +502,12 @@ async function runArticleEditorApiAction(action, wire, editorDetail = {}) {
 
     const siteId = resolveArticleSiteId();
 
+    const said = normalizedAction === 'sync' ? confirmWordPressSend() : {};
+    if (said === null) {
+        window.__seoEndArticleHeavyActionClient?.();
+        return;
+    }
+
     let editorBundle = {
         articleId,
         html,
@@ -513,7 +525,7 @@ async function runArticleEditorApiAction(action, wire, editorDetail = {}) {
         await flushMediaSnapshotMutations(articleId);
     }
 
-    const apiPayload = await buildCoordinatedArticleSavePayload(editorBundle, wire);
+    const apiPayload = { ...await buildCoordinatedArticleSavePayload(editorBundle, wire), ...said };
 
     try {
         if (normalizedAction === 'sync') {

@@ -24,6 +24,8 @@ use App\Support\RuntimeLogger;
 use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Str;
 use InvalidArgumentException;
+use Omnichannel\Addons\WordPress\Services\PublishingGate\PublishingGate;
+use Omnichannel\Addons\WordPress\Services\PublishingGate\PublishingGateBlockedException;
 use Throwable;
 
 final class SyncPublishedArticleToWordPressHandler implements ContentProjectCommandHandler
@@ -178,7 +180,9 @@ final class SyncPublishedArticleToWordPressHandler implements ContentProjectComm
                 );
             }
 
-            $syncResult = $this->articleSync->updatePublishedArticleOnly(
+            $person = $actor->actorType === 'user' ? \App\Models\User::query()->find($actorUserId) : null;
+            $syncResult = ($person !== null ? app(PublishingGate::class)->click($article, $person, $command->initiatedFrom) : null)
+                ?? $this->articleSync->updatePublishedArticleOnly(
                 $article,
                 $sideEffect,
                 $command->seoOverride,
@@ -188,12 +192,15 @@ final class SyncPublishedArticleToWordPressHandler implements ContentProjectComm
                 $this->storePostPublishError($article, (string) ($syncResult['message'] ?? 'sync failed'), $attemptId);
                 $this->notifySyncFailure($actorUserId, $article, $attemptId, (string) ($syncResult['message'] ?? ''));
 
+                $refusedByGate = PublishingGateBlockedException::isGateCode($syncResult['error_code'] ?? null);
+
                 return ContentProjectActionResult::fail(
-                    ContentProjectActionCodes::PUBLISHED_ARTICLE_WP_SYNC_FAILED,
-                    'Không thể đồng bộ thay đổi lên WordPress. Bài đã xuất bản vẫn được giữ nguyên.',
+                    $refusedByGate ? ContentProjectActionCodes::PUBLISHED_ARTICLE_WP_SYNC_BLOCKED : ContentProjectActionCodes::PUBLISHED_ARTICLE_WP_SYNC_FAILED,
+                    $refusedByGate ? (string) $syncResult['message'] : 'Không thể đồng bộ thay đổi lên WordPress. Bài đã xuất bản vẫn được giữ nguyên.',
                     projectId: $projectId,
                     affectedItemIds: $itemId > 0 ? [$itemId] : [],
                     metadata: [
+                        'block_code' => $refusedByGate ? $syncResult['error_code'] : null,
                         'article_id' => (int) $article->id,
                         'wp_post_id' => $wpPostId,
                         'create_post_called' => (bool) ($syncResult['create_post_called'] ?? false),

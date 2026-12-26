@@ -276,6 +276,9 @@ final class ArticleReviewService
 
                     $article->setRawAttributes($locked->getAttributes());
                     $article->syncOriginal();
+                    if ($transition['to'] !== ArticleReviewStatus::Approved) {
+                        app(\Omnichannel\Addons\WordPress\Services\PublishingGate\PublishingGate::class)->cancelConfirmations([(int) $locked->getKey()], $action->value);
+                    }
 
                     return $review;
                 },

@@ -46,6 +46,7 @@ final class ArticleEditorActionRequest extends FormRequest
             'content_base_version' => ['nullable', 'integer', 'min:1'],
             'editor_session_id' => ['nullable', 'uuid'],
             'save_mode' => ['nullable', 'string', 'in:autosave,explicit'],
+            'approve_and_send' => ['nullable', 'boolean'],
             'close_reason' => ['nullable', 'string', 'max:64'],
             'document' => ['nullable'],
             'featured_image' => ['nullable', 'array'],

@@ -167,6 +167,13 @@ final class SendToPublishingQueueHandler extends AbstractPublishingHandler
                         }
                     }
 
+                    // An update of an existing post goes out at once, so this click is the confirmation.
+                    [$immediateUpdateIds, $refused] = $this->sendable($actor, $immediateUpdateIds);
+                    if ($refused !== [] && $immediateUpdateIds === [] && $scheduledCreateIds === [] && $missingRemoteIds === []) {
+                        return $this->allRefused($projectId, $refused);
+                    }
+                    $this->confirmSending($actor, $immediateUpdateIds, 'content_project.send_to_queue');
+
                     $actorId = $actor->actorId !== null ? (int) $actor->actorId : null;
                     $affected = 0;
                     $affected += $this->queueService->acceptHandoff($project, $scheduledCreateIds, $actorId);
@@ -184,7 +191,7 @@ final class SendToPublishingQueueHandler extends AbstractPublishingHandler
                             count($scheduledCreateIds),
                             count($immediateUpdateIds),
                             count($missingRemoteIds),
-                        ),
+                        ).$this->refusedMessage($refused),
                         $projectId,
                         $eligible,
                         $warnings,

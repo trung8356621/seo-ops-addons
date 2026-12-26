@@ -43,14 +43,28 @@ final class NativeAgentImage
         if (self::publishAllowed() || preg_match_all('#/storage/(uploads/seo_media/[^"\'\s>?]+)#i', $html, $m) < 1) {
             return $html;
         }
-        $paths = array_values(array_unique(array_merge($m[1], array_map(static fn (string $p): string => rawurldecode(html_entity_decode($p, ENT_QUOTES | ENT_HTML5, 'UTF-8')), $m[1]))));
-        foreach (SeoMedia::query()->whereIn('path', $paths)->get() as $media) {
-            if (self::isHeld($media)) {
-                $html = self::removeImage($html, $media->publicUrl());
-            }
+        foreach (self::heldAt($m[1]) as $media) {
+            $html = self::removeImage($html, $media->publicUrl());
         }
 
         return $html;
+    }
+
+    /** How many images {@see withoutHeld()} would take out. */
+    public static function heldCount(string $html): int
+    {
+        return self::publishAllowed() || preg_match_all('#/storage/(uploads/seo_media/[^"\'\s>?]+)#i', $html, $m) < 1 ? 0 : count(self::heldAt($m[1]));
+    }
+
+    /**
+     * @param  list<string>  $paths  as they stand in the text
+     * @return list<SeoMedia>
+     */
+    private static function heldAt(array $paths): array
+    {
+        $paths = array_values(array_unique(array_merge($paths, array_map(static fn (string $p): string => rawurldecode(html_entity_decode($p, ENT_QUOTES | ENT_HTML5, 'UTF-8')), $paths))));
+
+        return SeoMedia::query()->whereIn('path', $paths)->get()->filter(self::isHeld(...))->values()->all();
     }
 
     /** Takes one image out of the text together with the figure, or the paragraph that holds nothing else. */

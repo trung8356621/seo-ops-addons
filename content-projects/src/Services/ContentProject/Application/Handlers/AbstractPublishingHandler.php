@@ -4,7 +4,10 @@ declare(strict_types=1);
 
 namespace Omnichannel\Addons\ContentProjects\Services\ContentProject\Application\Handlers;
 
+use App\Models\User;
+use Omnichannel\Addons\Content\Models\SeoArticle;
 use Omnichannel\Addons\ContentProjects\Models\SeoProject;
+use Omnichannel\Addons\ContentProjects\Models\SeoProjectTask;
 use Omnichannel\Addons\ContentProjects\Services\ContentProject\Application\ActorContext;
 use Omnichannel\Addons\ContentProjects\Services\ContentProject\Application\ContentProjectActionCodes;
 use Omnichannel\Addons\ContentProjects\Services\ContentProject\Application\ContentProjectActionResult;
@@ -13,6 +16,8 @@ use Omnichannel\Addons\ContentProjects\Services\ContentProject\Application\Contr
 use Omnichannel\Addons\ContentProjects\Services\ContentProject\Application\Support\ContentProjectBusinessLock;
 use Omnichannel\Addons\ContentProjects\Services\ContentProject\Application\Support\ContentProjectPreviewToken;
 use Omnichannel\Addons\ContentProjects\Services\ContentProject\Application\Support\ContentProjectTenantGuard;
+use Omnichannel\Addons\WordPress\Services\PublishingGate\PublishingGate;
+use Omnichannel\Addons\WordPress\Services\PublishingGate\PublishingGateBlockedException;
 use InvalidArgumentException;
 use RuntimeException;
 
@@ -173,6 +178,82 @@ abstract class AbstractPublishingHandler implements ContentProjectCommandHandler
             'action' => $action,
             'project_id' => $projectId,
         ], $extra);
+    }
+
+    /**
+     * Which items may go to WordPress, and why the others may not. Everything passes unless the website blocks.
+     *
+     * @param  list<int>  $itemIds
+     * @return array{0: list<int>, 1: array<int, string>} [ready ids, item id => reason]
+     */
+    protected function sendable(ActorContext $actor, array $itemIds): array
+    {
+        $gate = app(PublishingGate::class);
+        $refused = [];
+        foreach ($this->articlesOf($itemIds) as $itemId => $article) {
+            if (in_array($actor->actorType, ['system', 'queue'], true) || ! PublishingGate::blocks((int) $article->site_id)) {
+                continue;
+            }
+            $reason = $actor->actorType === 'user' ? $gate->look($article)['message'] : PublishingGateBlockedException::MESSAGES[PublishingGateBlockedException::ACTOR];
+            if ($reason !== null) {
+                $refused[$itemId] = $reason;
+            }
+        }
+
+        return [array_values(array_diff($itemIds, array_keys($refused))), $refused];
+    }
+
+    /**
+     * A person asked to send these items: writes down which version they mean, and for when if it is planned.
+     * Agents, the API and the queue never confirm.
+     *
+     * @param  list<int>  $itemIds
+     */
+    protected function confirmSending(ActorContext $actor, array $itemIds, string $via, bool $planned = false): void
+    {
+        $user = $actor->actorType === 'user' ? User::query()->find((int) $actor->actorId) : null;
+        if ($user === null || $itemIds === []) {
+            return;
+        }
+        $times = $planned ? SeoProjectTask::query()->whereIn('id', $itemIds)->whereNotNull('scheduled_publish_at')->pluck('scheduled_publish_at', 'id') : null;
+        foreach ($this->articlesOf($itemIds) as $itemId => $article) {
+            if ($times === null || $times->has($itemId)) {
+                app(PublishingGate::class)->click($article, $user, $via, scheduledAt: $times?->get($itemId));
+            }
+        }
+    }
+
+    /** @param  list<int>  $itemIds */
+    protected function cancelSending(array $itemIds, string $reason): void
+    {
+        app(PublishingGate::class)->cancelConfirmations(array_map(static fn (SeoArticle $a): int => (int) $a->id, array_values($this->articlesOf($itemIds))), $reason);
+    }
+
+    /** @param  array<int, string>  $refused */
+    protected function refusedMessage(array $refused): string
+    {
+        return $refused === [] ? '' : sprintf(' %d bài chưa gửi được: %s', count($refused), implode(' ', array_unique($refused)));
+    }
+
+    /** @param  array<int, string>  $refused */
+    protected function allRefused(int $projectId, array $refused): ContentProjectActionResult
+    {
+        return ContentProjectActionResult::fail(ContentProjectActionCodes::VALIDATION_FAILED, trim($this->refusedMessage($refused)), $projectId, metadata: ['refused' => $refused], affectedItemIds: array_keys($refused));
+    }
+
+    /**
+     * @param  list<int>  $itemIds
+     * @return array<int, SeoArticle> item id => article
+     */
+    private function articlesOf(array $itemIds): array
+    {
+        if ($itemIds === [] || (PublishingGate::mode() === PublishingGate::OFF && trim((string) config('seo-content-ai.publishing_gate.block_sites', '')) === '')) {
+            return [];
+        }
+
+        return SeoProjectTask::query()->with('article')->whereIn('id', $itemIds)->get()
+            ->filter(static fn (SeoProjectTask $t): bool => $t->article instanceof SeoArticle)
+            ->mapWithKeys(static fn (SeoProjectTask $t): array => [(int) $t->id => $t->article])->all();
     }
 
     protected function isDryRun(bool $commandDryRun, bool $actorDryRun): bool

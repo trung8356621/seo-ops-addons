@@ -48,14 +48,20 @@ final class MoveProjectItemScheduleHandler extends AbstractPublishingHandler
 
             $this->tenantGuard->assertTasksBelongToProject($project, $itemIds);
 
+            [$itemIds, $refused] = $this->sendable($actor, $itemIds);
+            if ($itemIds === []) {
+                return $this->allRefused($projectId, $refused);
+            }
+
             return $this->businessLock->withLock(
                 $this->businessLock->projectSchedule($projectId),
-                function () use ($project, $projectId, $itemIds, $command): ContentProjectActionResult {
+                function () use ($project, $projectId, $itemIds, $command, $actor, $refused): ContentProjectActionResult {
                     $affected = $this->queueService->moveTime($project, $itemIds, $command->scheduledAt);
+                    $this->confirmSending($actor, $itemIds, 'content_project.move_schedule', planned: true);
 
                     return ContentProjectActionResult::ok(
                         ContentProjectActionCodes::ITEMS_SCHEDULED,
-                        "{$affected} item(s) rescheduled.",
+                        "{$affected} item(s) rescheduled.".$this->refusedMessage($refused),
                         $projectId,
                         $itemIds,
                         metadata: [

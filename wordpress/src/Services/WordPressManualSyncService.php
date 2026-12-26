@@ -23,6 +23,7 @@ use Omnichannel\Addons\ContentProjects\Services\ContentProject\Application\Conte
 use Omnichannel\Addons\ContentProjects\Services\ContentProject\ContentProjectArticleMembership;
 use Omnichannel\Addons\ContentProjects\Support\SeoQueueContext;
 use Omnichannel\Addons\Publishing\Services\Publishing\PostPublishWordPressSyncEligibility;
+use Omnichannel\Addons\WordPress\Services\PublishingGate\PublishingGate;
 use Omnichannel\Addons\WordPress\Services\SideEffect\ManualWordPressContext;
 use Omnichannel\Addons\WordPress\Services\SideEffect\WordPressExecutionContext;
 use Omnichannel\Addons\WordPress\Services\WordPressArticleSyncService;
@@ -139,6 +140,7 @@ final class WordPressManualSyncService
                 'mode' => $this->standalonePipelineMode($article),
                 'seo_override' => $context->seoPayloadForWordPress(),
             ],
+            approve: (bool) ($bundle['approve_and_send'] ?? false),
         );
     }
 
@@ -304,6 +306,7 @@ final class WordPressManualSyncService
         User $actor,
         string $initiatedFrom,
         array $settings,
+        bool $approve = false,
     ): array {
         $siteId = (int) ($article->site_id ?? 0);
         if ($siteId <= 0) {
@@ -311,6 +314,10 @@ final class WordPressManualSyncService
                 'CONNECTION_MISSING',
                 __('seo-content-ai::filament.automation.manual_sync_no_site'),
             );
+        }
+        $refusal = app(PublishingGate::class)->click($article, $actor, $initiatedFrom !== '' ? $initiatedFrom : 'editor', $approve);
+        if ($refusal !== null) {
+            return $this->blocked((string) $refusal['error_code'], (string) $refusal['message']);
         }
 
         $lockKey = 'manual-wp-sync:'.(int) $article->id;
@@ -569,6 +576,12 @@ final class WordPressManualSyncService
         }
 
         $article = $fresh->fresh() ?? $fresh;
+        if ($bundle['approve_and_send'] ?? false) {
+            $refusal = app(PublishingGate::class)->click($article, $actor, $initiatedFrom !== '' ? $initiatedFrom : 'article_editor.post_publish_sync', true);
+            if ($refusal !== null) {
+                return $this->blocked((string) $refusal['error_code'], (string) $refusal['message']);
+            }
+        }
         $task = $eligibility['task'] ?? null;
         $result = $this->contentProjectCommandBus->dispatch(
             new SyncPublishedArticleToWordPressCommand(
@@ -661,7 +674,7 @@ final class WordPressManualSyncService
             correlationId: $operationId,
         );
 
-        $syncResult = $this->articleSync->updatePublishedArticleOnly(
+        $syncResult = app(PublishingGate::class)->click($article, $actor, $sideEffect->reason, (bool) ($bundle['approve_and_send'] ?? false)) ?? $this->articleSync->updatePublishedArticleOnly(
             $article,
             $sideEffect,
             $context->seoPayloadForWordPress(),

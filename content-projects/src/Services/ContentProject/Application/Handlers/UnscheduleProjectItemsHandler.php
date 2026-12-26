@@ -52,6 +52,7 @@ final class UnscheduleProjectItemsHandler extends AbstractPublishingHandler
                 $this->businessLock->projectSchedule($projectId),
                 function () use ($project, $projectId, $itemIds): ContentProjectActionResult {
                     $affected = $this->queueService->unschedule($project, $itemIds);
+                    $this->cancelSending($itemIds, 'unschedule');
 
                     return ContentProjectActionResult::ok(
                         ContentProjectActionCodes::ITEMS_UNSCHEDULED,

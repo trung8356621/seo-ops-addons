@@ -86,6 +86,12 @@ final class PublishProjectItemsNowHandler extends AbstractPublishingHandler
                 return $confirmationFailure;
             }
 
+            [$itemIds, $refused] = $this->sendable($actor, $itemIds);
+            if ($itemIds === []) {
+                return $this->allRefused($projectId, $refused);
+            }
+            $this->confirmSending($actor, $itemIds, 'content_project.publish_now');
+
             $outcomes = [];
             foreach ($itemIds as $itemId) {
                 $outcomes[] = $this->businessLock->withLock(
@@ -99,6 +105,8 @@ final class PublishProjectItemsNowHandler extends AbstractPublishingHandler
 
             $this->consumeConfirmationToken($command->confirmationToken ?? $actor->confirmationToken);
             $summary = $this->summarize($outcomes);
+            $summary['message'] .= $this->refusedMessage($refused);
+            $summary['refused'] = $refused;
 
             return ContentProjectActionResult::ok(
                 ContentProjectActionCodes::ITEMS_PUBLISH_QUEUED,

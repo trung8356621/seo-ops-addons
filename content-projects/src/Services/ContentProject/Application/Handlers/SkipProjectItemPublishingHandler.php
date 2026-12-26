@@ -52,6 +52,7 @@ final class SkipProjectItemPublishingHandler extends AbstractPublishingHandler
                 $this->businessLock->projectSchedule($projectId),
                 function () use ($project, $projectId, $itemIds): ContentProjectActionResult {
                     $affected = $this->queueService->skip($project, $itemIds);
+                    $this->cancelSending($itemIds, 'skip');
 
                     return ContentProjectActionResult::ok(
                         ContentProjectActionCodes::ITEMS_PUBLISH_SKIPPED,

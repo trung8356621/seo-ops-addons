@@ -78,10 +78,16 @@ final class ScheduleProjectItemsHandler extends AbstractPublishingHandler
                 );
             }
 
+            [$itemIds, $refused] = $this->sendable($actor, $itemIds);
+            if ($itemIds === []) {
+                return $this->allRefused($projectId, $refused);
+            }
+
             return $this->businessLock->withLock(
                 $this->businessLock->projectSchedule($projectId),
-                function () use ($project, $projectId, $itemIds, $command): ContentProjectActionResult {
+                function () use ($project, $projectId, $itemIds, $command, $actor, $refused): ContentProjectActionResult {
                     $report = $this->queueService->scheduleWithReport($project, $itemIds, $command->scheduledAt);
+                    $this->confirmSending($actor, array_values(array_diff($itemIds, $report['skipped_active_ids'])), 'content_project.schedule', planned: true);
                     $message = sprintf(
                         'Đã đổi lịch %d bài. Bỏ qua %d bài đang xuất bản.',
                         (int) $report['scheduled'],
@@ -93,6 +99,8 @@ final class ScheduleProjectItemsHandler extends AbstractPublishingHandler
                     if ((int) $report['failed'] > 0) {
                         $message .= sprintf(' %d không đổi được.', (int) $report['failed']);
                     }
+
+                    $message .= $this->refusedMessage($refused);
 
                     return ContentProjectActionResult::ok(
                         ContentProjectActionCodes::ITEMS_SCHEDULED,

@@ -49,11 +49,18 @@ final class RetryProjectItemPublishingHandler extends AbstractPublishingHandler
 
             $this->tenantGuard->assertTasksBelongToProject($project, $itemIds);
 
+            [$itemIds, $refused] = $this->sendable($actor, $itemIds);
+            if ($itemIds === []) {
+                return $this->allRefused($projectId, $refused);
+            }
+            $this->confirmSending($actor, $itemIds, 'content_project.retry');
+
             return $this->businessLock->withLock(
                 $this->businessLock->projectSchedule($projectId),
-                function () use ($projectId, $itemIds): ContentProjectActionResult {
+                function () use ($projectId, $itemIds, $refused): ContentProjectActionResult {
                     $outcomes = $this->dueItemService->executeMany($itemIds, PublishDueItemService::TRIGGER_RETRY_NOW);
                     $summary = $this->summarize($outcomes);
+                    $summary['message'] .= $this->refusedMessage($refused);
 
                     return ContentProjectActionResult::ok(
                         ContentProjectActionCodes::ITEMS_PUBLISH_RETRIED,

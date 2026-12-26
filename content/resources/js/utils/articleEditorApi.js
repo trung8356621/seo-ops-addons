@@ -984,6 +984,28 @@ export function applyArticleSeoMetaSaveResult(result) {
 }
 
 /**
+ * On a website whose publishing gate blocks, sending is a decision: the person sees what goes where and says yes.
+ * Returns what to add to the payload, or null when they changed their mind. Elsewhere nothing changes.
+ *
+ * @returns {{ approve_and_send?: true } | null}
+ */
+export function confirmWordPressSend() {
+    const gate = window.__SEO_PUBLISH_GATE__;
+    if (!gate?.blocks) {
+        return {};
+    }
+    const lines = [
+        `Duyệt và gửi bài này lên ${gate.site}?`,
+        gate.title,
+        gate.live ? 'Bài đã có trên WordPress sẽ được cập nhật.' : 'Bài sẽ được tạo mới trên WordPress.',
+        gate.held > 0 ? `${gate.held} ảnh AI đang giữ lại, không gửi lên WordPress.` : '',
+        'Bản đang mở được lưu và tính là bản đã duyệt.',
+    ];
+
+    return window.confirm(lines.filter(Boolean).join('\n\n')) ? { approve_and_send: true } : null;
+}
+
+/**
  * @param {number} articleId
  * @param {Record<string, unknown>} payload
  */

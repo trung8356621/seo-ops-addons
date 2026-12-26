@@ -45,6 +45,14 @@
     $saveCloseTitle = __('seo-content-ai::filament.article_list.page_action_save_close_help');
     $syncLabel = __('seo-content-ai::filament.article_list.page_action_sync_label');
     $syncTitle = __('seo-content-ai::filament.article_list.sync_to_wordpress');
+    // Set only where the publishing gate blocks: there the button approves and sends in one go, after a question.
+    $publishGate = ! $isContentManager && \Omnichannel\Addons\WordPress\Services\PublishingGate\PublishingGate::blocks((int) $record->site_id)
+        ? ['blocks' => true, 'site' => (string) ($record->site?->domain ?? ''), 'title' => (string) $record->title, 'live' => (int) ($record->wordpressLink?->wp_post_id ?? 0) > 0, 'held' => \Omnichannel\Addons\Media\Support\NativeAgentImage::heldCount((string) $record->body)]
+        : null;
+    if ($publishGate !== null) {
+        $syncLabel = 'Duyệt và gửi';
+        $syncTitle = 'Duyệt và gửi WordPress';
+    }
     $previewLabel = __('seo-content-ai::filament.article_list.page_action_preview_label');
     $historyUrl = route('seo.articles.revisions.compare', ['article' => $record->getKey()]);
     $promptsUrl = \Omnichannel\Addons\Content\Filament\Resources\ArticleResource::getUrl('prompts', ['record' => $record]);
@@ -58,6 +66,9 @@
         }
     }
 @endphp
+@if ($publishGate !== null)
+    <script>window.__SEO_PUBLISH_GATE__ = @js($publishGate);</script>
+@endif
 
 @once
     <script>

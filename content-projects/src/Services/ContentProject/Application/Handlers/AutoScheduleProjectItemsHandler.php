@@ -141,6 +141,11 @@ final class AutoScheduleProjectItemsHandler extends AbstractPublishingHandler
                 );
             }
 
+            [$resolvedItemIds, $refused] = $this->sendable($actor, $resolvedItemIds);
+            if ($resolvedItemIds === []) {
+                return $this->allRefused($projectId, $refused);
+            }
+
             $mode = (string) ($command->options['mode'] ?? '');
             $siteId = (int) ($project->site_id ?? 0);
             $monthYm = $project->month instanceof \Carbon\Carbon
@@ -162,8 +167,9 @@ final class AutoScheduleProjectItemsHandler extends AbstractPublishingHandler
 
             return $this->withScheduleLocks(
                 $lockKeys,
-                function () use ($project, $projectId, $resolvedItemIds, $command, $preview, $distributionMeta, $preservedCount, $newlyScheduledCount): ContentProjectActionResult {
+                function () use ($project, $projectId, $resolvedItemIds, $command, $preview, $distributionMeta, $preservedCount, $newlyScheduledCount, $actor, $refused): ContentProjectActionResult {
                     $result = $this->autoScheduleService->schedule($project, $resolvedItemIds, $command->options);
+                    $this->confirmSending($actor, $resolvedItemIds, 'content_project.auto_schedule', planned: true);
                     $cadenceMode = (string) ($command->options['mode'] ?? '');
                     $message = PublishingCadencePolicy::isCadenceMode($cadenceMode)
                         ? sprintf(
@@ -173,6 +179,7 @@ final class AutoScheduleProjectItemsHandler extends AbstractPublishingHandler
                             $result['last_publish_at'] ? (string) SystemDateTime::formatDateTime($result['last_publish_at']) : '—',
                         )
                         : "{$result['scheduled']} item(s) auto-scheduled.";
+                    $message .= $this->refusedMessage($refused);
 
                     return ContentProjectActionResult::ok(
                         ContentProjectActionCodes::ITEMS_SCHEDULED,

@@ -81,6 +81,7 @@ final class CancelProjectItemPublishingHandler extends AbstractPublishingHandler
                 $this->businessLock->projectSchedule($projectId),
                 function () use ($project, $projectId, $itemIds): ContentProjectActionResult {
                     $affected = $this->queueService->cancelPublish($project, $itemIds);
+                    $this->cancelSending($itemIds, 'cancelPublish');
 
                     return ContentProjectActionResult::ok(
                         ContentProjectActionCodes::ITEMS_PUBLISH_CANCELLED,

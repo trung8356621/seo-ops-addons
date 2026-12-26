@@ -42,6 +42,7 @@ use Omnichannel\Addons\WordPress\Services\WordPressWriteReadinessGuard;
 use App\Support\RuntimeLogger;
 use Illuminate\Support\Facades\Schema;
 use InvalidArgumentException;
+use Omnichannel\Addons\WordPress\Services\PublishingGate\PublishingGate;
 
 final class ProcessScheduledProjectItemPublishHandler extends AbstractPublishingHandler
 {
@@ -180,6 +181,20 @@ final class ProcessScheduledProjectItemPublishHandler extends AbstractPublishing
                     'blocked_prerequisite' => true,
                     'publisher_invoked' => false,
                 ],
+            );
+        }
+
+        // Before anything is claimed or prepared: what a person has to clear first must not come back every minute.
+        $refusal = app(PublishingGate::class)->plannedRefusal($article);
+        if ($refusal !== null) {
+            $this->persistPublishFailure($task, $refusal->getMessage(), $refusal->errorCode());
+
+            return ContentProjectActionResult::fail(
+                $refusal->errorCode(),
+                $refusal->getMessage(),
+                $projectId,
+                affectedItemIds: [$itemId],
+                metadata: ['blocked_prerequisite' => true, 'publisher_invoked' => false],
             );
         }
 
