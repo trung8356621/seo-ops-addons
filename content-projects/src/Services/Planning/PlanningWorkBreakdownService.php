@@ -62,7 +62,9 @@ final class PlanningWorkBreakdownService
      * @param  list<array<string, mixed>>  $items  ref, plan_ref, site_id, domain, kind, title, keyword, topic, search_volume, seo_score, urgency
      * @param  list<array<string, mixed>>  $writers capacity snapshot writers (id, name, remaining, counted)
      * @param  array<string, mixed>  $options month (YYYY-MM), today (Y-m-d), decisions, assessments (verified Agent
-     *                                         duplicate assessments by exception key), review_days
+     *                                         duplicate assessments by exception key), review_days, pinned (item key →
+     *                                         writer id already shown to the Owner), held_by (item key → key of the
+     *                                         same topic already handed over on another website)
      * @return array<string, mixed>
      */
     public function build(array $items, array $writers, array $options): array
@@ -100,6 +102,21 @@ final class PlanningWorkBreakdownService
             }
         }
 
+        // The same topic was handed over for another website: this one stays on hold.
+        $heldBy = array_intersect_key((array) ($options['held_by'] ?? []), $rows);
+        if ($heldBy !== []) {
+            $exceptions[] = [
+                'key' => 'handoff:held', 'type' => 'handed_over_elsewhere', 'severity' => 'warning',
+                'message' => count($heldBy).' mục tạm giữ vì cùng chủ đề đã giao ở website khác.',
+                'items' => array_keys($heldBy), 'recommendation' => 'Giữ trong kế hoạch, không giao trùng.',
+                'decision' => null, 'decision_required' => false,
+            ];
+            foreach (array_keys($heldBy) as $k) {
+                $rows[$k]['exception_keys'][] = 'handoff:held';
+                $rows[$k]['status'] = 'held';
+            }
+        }
+
         // 3. Priority inside each website and kind.
         $rows = $this->prioritize($rows);
 
@@ -121,8 +138,20 @@ final class PlanningWorkBreakdownService
         $startCapacity = $capacity;
         $writerSites = [];
         $groups = [];
+        // Part of the month was handed over: the other items keep the writer the Owner saw, while that writer has room.
+        foreach ((array) ($options['pinned'] ?? []) as $key => $writerId) {
+            $row = $rows[$key] ?? null;
+            $writerId = (int) $writerId;
+            if ($row === null || $row['status'] !== 'planned' || min($capacity[$writerId] ?? 0, $kindCapacity[$row['kind']][$writerId] ?? 0) <= 0) {
+                continue;
+            }
+            $rows[$key]['writer_id'] = $writerId;
+            $capacity[$writerId]--;
+            $kindCapacity[$row['kind']][$writerId]--;
+            $writerSites[$writerId][$row['site_id']] = ($writerSites[$writerId][$row['site_id']] ?? 0) + 1;
+        }
         foreach ($rows as $key => $row) {
-            if ($row['status'] === 'planned') {
+            if ($row['status'] === 'planned' && $row['writer_id'] === null) {
                 $groups[$row['cluster_key'].'|'.$row['kind']][] = $key;
             }
         }

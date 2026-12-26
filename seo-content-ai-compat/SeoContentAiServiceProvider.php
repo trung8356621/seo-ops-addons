@@ -438,6 +438,7 @@ class SeoContentAiServiceProvider extends ServiceProvider implements DeclaresDat
                 \Omnichannel\Addons\SearchFoundation\Console\RepairCrossSiteRelationsCommand::class,
                 \Omnichannel\Addons\SearchFoundation\Console\RepairArticleBackedKeywordTargetUrlsCommand::class,
                 \Omnichannel\Addons\ContentProjects\Console\AuditPlanningDraftsCommand::class,
+                \Omnichannel\Addons\ContentProjects\Console\PlanningCountPlansCommand::class,
                 \Omnichannel\Addons\ContentProjects\Console\MergeLegacyPlanningDraftsCommand::class,
                 \Omnichannel\Addons\SiteSync\Console\RunSiteSyncCommand::class,
                 \Omnichannel\Addons\SiteSync\Console\AuditFocusKeywordCoverageCommand::class,

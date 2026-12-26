@@ -97,6 +97,9 @@ final class PlanningWorkflow
             // Desktop Agent tool planning_context (Native Agent Core): one recorded read per call.
             'session-context-read' => true,
             'session-work-plan-assess' => true,
+            // Part of a month (per employee, website or item); both take lists, so both are POST.
+            'session-handoff-preview' => true,
+            'session-handoff' => true,
             'schedule' => false,
             'schedule-deploy' => true,
             'standalone-deploy' => true,
@@ -221,6 +224,8 @@ final class PlanningWorkflow
                 'session-context-read' => $this->automation()->readContext($ownerId, $siteIds, (string) ($input['session_ref'] ?? ''), isset($input['site_id']) && is_numeric($input['site_id']) ? (int) $input['site_id'] : 0, isset($input['topic']) && is_string($input['topic']) ? $input['topic'] : null, (string) ($input['run_id'] ?? '')),
                 'session-work-plan-assess' => $this->automation()->assessDuplicates($ownerId, $siteIds, (string) ($input['session_ref'] ?? ''), isset($input['month']) ? (string) $input['month'] : null, (string) ($input['context_ref'] ?? ''), (string) ($input['run_id'] ?? ''), array_values(array_filter((array) ($input['assessments'] ?? []), 'is_array')), $uid),
                 'session-work-plan-decide' => $this->automation()->decideWorkPlan($ownerId, $siteIds, (string) ($input['session_ref'] ?? ''), isset($input['month']) ? (string) $input['month'] : null, (array) ($input['decisions'] ?? []), $uid),
+                'session-handoff-preview' => $this->automation()->handoffPreview($ownerId, $siteIds, (string) ($input['session_ref'] ?? ''), $month, $this->handoffSelection($input)),
+                'session-handoff' => $this->automation()->handoff($ownerId, $siteIds, (string) ($input['session_ref'] ?? ''), $month, $this->handoffSelection($input), (string) ($input['batch_hash'] ?? ''), $uid),
                 'schedule' => $this->automation()->schedule($ownerId, $siteIds, $month),
                 'schedule-deploy' => $this->automation()->deployMonth($ownerId, $siteIds, (string) ($input['session_ref'] ?? ''), $month, $uid, (string) ($input['work_plan_hash'] ?? '')),
                 'standalone-deploy' => $this->automation()->deployStandalone($ownerId, $siteIds, (string) ($input['plan_ref'] ?? ''), $uid),
@@ -251,6 +256,23 @@ final class PlanningWorkflow
         }
 
         return ['status' => 200, 'body' => $body];
+    }
+
+    /**
+     * @param  array<string, mixed>  $input
+     * @return array{staff_ids: list<mixed>, site_ids: list<mixed>, item_keys: list<mixed>}
+     */
+    private function handoffSelection(array $input): array
+    {
+        $selection = [];
+        foreach (['staff_ids', 'site_ids', 'item_keys'] as $key) {
+            $selection[$key] = array_values(array_filter((array) ($input[$key] ?? []), 'is_scalar'));
+        }
+        if (array_filter($selection) === []) {
+            throw new \InvalidArgumentException('Chọn nhân viên, website hoặc mục cần giao.');
+        }
+
+        return $selection;
     }
 
     /** Planning writes that grow, approve or execute an existing content plan, standalone or from a session. */

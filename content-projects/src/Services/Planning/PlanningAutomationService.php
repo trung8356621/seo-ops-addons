@@ -1406,6 +1406,7 @@ final class PlanningAutomationService
      *   unplaced or new candidates are never added; there is no round-robin fallback.
      * - Any change since approval (revision, Prepare context, Settings mix, item state, employee eligibility or
      *   website scope, capacity, month need) is a conflict: nothing is assigned (one transaction).
+     * - Every Idea must already be approved: this action never approves one.
      * - The session row is locked for the whole call: two concurrent deploys run one after the other and the second
      *   finds the items already assigned (no duplicate task).
      *
@@ -1454,31 +1455,16 @@ final class PlanningAutomationService
             }
 
             [$pending, $done, $conflicts] = $this->frozenWorkPlanCheck($ownerId, $siteIds, $locked, $show, $month, $frozen);
+            $unapproved = array_filter($conflicts, static fn (array $c): bool => $c['reason'] === 'not_approved');
+            if ($unapproved !== [] && count($unapproved) === count($conflicts)) {
+                throw new \RuntimeException('IDEA_NOT_APPROVED: Còn '.count($unapproved).' Idea chưa được duyệt trong bảng phân công tháng '.$month.'. Duyệt trước, hoặc giao riêng phần đã duyệt.');
+            }
             if ($conflicts !== []) {
                 $lines = array_map(static fn (array $c): string => $c['ref'].' ('.$c['reason'].')', array_slice($conflicts, 0, 8));
                 throw new \RuntimeException('WORK_PLAN_CONFLICT: '.count($conflicts).' mục của bảng phân công đã duyệt không còn giao được như đã duyệt: '.implode(', ', $lines).(count($conflicts) > 8 ? ', …' : '').'. Không giao mục nào. Tải lại bảng phân công và duyệt lại.');
             }
 
-            $created = [];
-            $projects = [];
-            foreach ($pending as $planRef => $byStaff) {
-                $plan = $this->plans->requirePlan($ownerId, (string) $planRef, $siteIds);
-                ksort($byStaff);
-                foreach ($byStaff as $staffId => $refs) {
-                    $toApprove = $plan->items()->get()->filter(static fn (SeoContentPlanItem $i): bool => in_array($i->ref(), $refs, true) && empty($i->approved_at))->map(static fn (SeoContentPlanItem $i): string => $i->ref())->values()->all();
-                    if ($toApprove !== []) {
-                        $this->plans->approveBulk($ownerId, (string) $planRef, $siteIds, $toApprove, $actorId);
-                    }
-                    $preview = $this->execution->preview($ownerId, (string) $planRef, $siteIds, $month, [(int) $staffId], $refs);
-                    if (count($preview['assigned']) !== count($refs)) {
-                        $why = array_values(array_unique(array_map(static fn (array $r): string => (string) $r['reason'], $preview['rejected'])));
-                        throw new \RuntimeException('WORK_PLAN_CONFLICT: Không giao được đủ '.count($refs).' mục cho nhân viên #'.$staffId.' ('.implode(', ', $why).'). Không giao mục nào.');
-                    }
-                    $confirm = $this->execution->confirm($ownerId, (string) $planRef, $siteIds, $month, [(int) $staffId], (string) $preview['preview_hash'], $actorId, $refs);
-                    $created = array_merge($created, (array) ($confirm['created'] ?? []));
-                    $projects = array_merge($projects, (array) ($confirm['project_ids'] ?? []));
-                }
-            }
+            [$created, $projects] = $this->assignPending($ownerId, $siteIds, $month, $pending, $actorId);
             $result = [
                 'month' => $month,
                 'at' => now()->toIso8601String(),
@@ -1506,6 +1492,259 @@ final class PlanningAutomationService
 
             return $result + ['assigned_total' => $result['assigned'] + $result['already_assigned']];
         });
+    }
+
+    /**
+     * Turns plan items into tasks, one execution per plan and employee. Runs inside the caller's transaction.
+     *
+     * @param  list<int>  $siteIds
+     * @param  array<string, array<int, list<string>>>  $pending  plan_ref → staff → item refs
+     * @return array{0: list<array<string, mixed>>, 1: list<int>} created items, project ids
+     */
+    private function assignPending(int $ownerId, array $siteIds, string $month, array $pending, int $actorId): array
+    {
+        $created = [];
+        $projects = [];
+        foreach ($pending as $planRef => $byStaff) {
+            ksort($byStaff);
+            foreach ($byStaff as $staffId => $refs) {
+                $preview = $this->execution->preview($ownerId, (string) $planRef, $siteIds, $month, [(int) $staffId], $refs);
+                if (count($preview['assigned']) !== count($refs)) {
+                    $why = array_values(array_unique(array_map(static fn (array $r): string => PlanningExecutionService::refusalLabel((string) $r['reason']), $preview['rejected'])));
+                    throw new \RuntimeException('WORK_PLAN_CONFLICT: Không giao được đủ '.count($refs).' mục cho nhân viên #'.$staffId.' ('.implode(', ', $why).'). Không giao mục nào.');
+                }
+                $confirm = $this->execution->confirm($ownerId, (string) $planRef, $siteIds, $month, [(int) $staffId], (string) $preview['preview_hash'], $actorId, $refs);
+                $created = array_merge($created, (array) ($confirm['created'] ?? []));
+                $projects = array_merge($projects, (array) ($confirm['project_ids'] ?? []));
+            }
+        }
+
+        return [$created, array_values(array_unique(array_map('intval', $projects)))];
+    }
+
+    // ---------------------------------------------------------------- part of a month
+
+    /**
+     * What handing over a part of the month would do: the planned items of the chosen employees, websites or items,
+     * split into ready and not ready, and the hash that `handoff` must be called with. Assigns nothing.
+     *
+     * The month plan itself never changes: the part is taken from the current staff plan (same source, website,
+     * employee, kind and month), and everything else stays there for the next part or for "Giao bài tháng".
+     *
+     * @param  list<int>  $siteIds
+     * @param  array<string, mixed>  $selection  staff_ids, site_ids, item_keys ("<site_id>:<ref>"); empty lists = no filter
+     * @return array<string, mixed>
+     */
+    public function handoffPreview(int $ownerId, array $siteIds, string $sessionRef, string $month, array $selection): array
+    {
+        $session = $this->guardMutation($ownerId, $siteIds, $sessionRef, 'session-handoff-preview');
+        [$siteIds, $month] = $this->handoffScope($ownerId, $siteIds, $session, $sessionRef, $month);
+
+        return $this->handoffBatch($ownerId, $siteIds, $session, $sessionRef, $month, $selection)['view'];
+    }
+
+    /**
+     * Hands over the previewed part of the month (one transaction). The same hash again returns the recorded result
+     * and creates nothing, so a retry after a lost answer is safe. Any change since the preview refuses everything.
+     *
+     * @param  list<int>  $siteIds
+     * @param  array<string, mixed>  $selection
+     * @return array<string, mixed>
+     */
+    public function handoff(int $ownerId, array $siteIds, string $sessionRef, string $month, array $selection, string $batchHash, int $actorId): array
+    {
+        $session = $this->guardMutation($ownerId, $siteIds, $sessionRef, 'session-handoff');
+        [$siteIds, $month] = $this->handoffScope($ownerId, $siteIds, $session, $sessionRef, $month);
+        if ($batchHash === '') {
+            throw new \InvalidArgumentException('Thiếu mã xác nhận của phần giao. Xem trước rồi xác nhận.');
+        }
+
+        return DB::connection('omi_seo_ai')->transaction(function () use ($ownerId, $siteIds, $sessionRef, $month, $selection, $batchHash, $actorId, $session): array {
+            $locked = DB::connection('omi_seo_ai')->table('seo_planning_sessions')->where('id', $session->id)->lockForUpdate()->first();
+            foreach ((array) ($this->sessionMeta($locked)['handoffs'][$month] ?? []) as $batch) {
+                if (hash_equals((string) ($batch['hash'] ?? ''), $batchHash)) {
+                    return $batch + ['replayed' => true];
+                }
+            }
+            $batch = $this->handoffBatch($ownerId, $siteIds, $locked, $sessionRef, $month, $selection);
+            $view = $batch['view'];
+            if ($view['blockers'] !== []) {
+                throw new \RuntimeException('HANDOFF_BLOCKED: '.implode(' ', array_column($view['blockers'], 'message')));
+            }
+            if (! hash_equals((string) $view['hash'], $batchHash)) {
+                throw new \RuntimeException('HANDOFF_CHANGED: Phần giao đã thay đổi sau khi xem trước (duyệt Idea, năng lực, từ khóa hoặc bảng phân công). Không giao mục nào. Xem trước lại.');
+            }
+            if ($view['items'] === []) {
+                throw new \InvalidArgumentException('Không có mục nào đủ điều kiện để giao.');
+            }
+            $pending = [];
+            foreach ($view['items'] as $item) {
+                $pending[$item['plan_ref']][$item['staff_id']][] = $item['ref'];
+            }
+            [$created, $projects] = $this->assignPending($ownerId, $siteIds, $month, $pending, $actorId);
+            $record = [
+                'hash' => $batchHash,
+                'month' => $month,
+                'revision' => $view['revision'],
+                'at' => now()->toIso8601String(),
+                'by' => $actorId,
+                'assigned' => count($created),
+                'items' => array_map(static fn (array $i): array => ['key' => $i['key'], 'plan_ref' => $i['plan_ref'], 'staff_id' => $i['staff_id'], 'kind' => $i['kind']], $view['items']),
+                'task_ids' => array_values(array_map(static fn (array $c): int => (int) $c['task_id'], $created)),
+                'project_ids' => $projects,
+                'by_staff' => $view['by_staff'],
+                'by_site' => $view['by_site'],
+                'holds' => $batch['holds'],
+            ];
+            $this->updateMeta((int) $locked->id, function (array $m) use ($month, $record, $batch): array {
+                $m['handoffs'][$month][] = $record;
+                $m['work_plan_rosters'][$month] = $batch['roster'];
+
+                return $m;
+            });
+
+            return $record + ['remaining' => $view['remaining']];
+        });
+    }
+
+    /**
+     * @param  list<int>  $siteIds
+     * @return array{0: list<int>, 1: string}
+     */
+    private function handoffScope(int $ownerId, array $siteIds, object $session, string $sessionRef, string $month): array
+    {
+        if ((string) $session->status !== 'approved') {
+            throw new \RuntimeException('PLAN_NOT_APPROVED: Chỉ giao bài từ kế hoạch đã duyệt.');
+        }
+        $siteIds = $this->sessionSites($ownerId, $siteIds, $session);
+        $show = $this->sessions->show($ownerId, $sessionRef, $siteIds);
+        $month = $this->workPlanMonth($show, $month);
+        if ($month > substr($this->today(), 0, 7)) {
+            throw new \InvalidArgumentException('Tháng tương lai chỉ có lịch dự kiến, chưa giao bài.');
+        }
+        $this->assertContextCurrent($ownerId, $siteIds, $show);
+
+        return [$siteIds, $month];
+    }
+
+    /**
+     * @param  list<int>  $siteIds
+     * @param  array<string, mixed>  $selection
+     * @return array{view: array<string, mixed>, holds: array<string, string>, roster: array<string, mixed>}
+     */
+    private function handoffBatch(int $ownerId, array $siteIds, object $session, string $sessionRef, string $month, array $selection): array
+    {
+        $show = $this->sessions->show($ownerId, $sessionRef, $siteIds);
+        $plan = $this->buildWorkPlan($ownerId, $siteIds, $session, $show, $month);
+        $staffIds = array_map('intval', array_values((array) ($selection['staff_ids'] ?? [])));
+        $onlySites = array_map('intval', array_values((array) ($selection['site_ids'] ?? [])));
+        $keys = array_map('strval', array_values((array) ($selection['item_keys'] ?? [])));
+        $names = array_column((array) $plan['writers'], 'name', 'id');
+        $known = array_column((array) $plan['items'], null, 'key');
+        $unknown = array_diff($keys, array_keys($known));
+        if ($unknown !== []) {
+            throw new \RuntimeException('HANDOFF_CHANGED: '.count($unknown).' mục đã chọn không còn trong bảng phân công ('.implode(', ', array_slice($unknown, 0, 5)).'). Tải lại bảng phân công.');
+        }
+        // An undecided cross-website duplicate holds back its own items only; a problem of the whole plan stops everything.
+        $undecided = [];
+        $blockers = [];
+        foreach ((array) $plan['exceptions'] as $e) {
+            if (($e['severity'] ?? null) === 'blocking' && ($e['items'] ?? []) !== []) {
+                if (($e['decision'] ?? null) === null) {
+                    $undecided[(string) $e['key']] = true;
+                }
+            } elseif (($e['severity'] ?? null) === 'blocking' || ($e['blocking'] ?? false) === true) {
+                $blockers[] = ['key' => (string) $e['key'], 'message' => (string) $e['message']];
+            }
+        }
+        $ready = [];
+        $notReady = [];
+        $roster = [];
+        $total = 0;
+        $holds = [];
+        $exceptionsHandedOver = [];
+        foreach ((array) $plan['items'] as $r) {
+            $staff = (int) ($r['staff_id'] ?? $r['writer_id'] ?? 0);
+            if (($r['status'] ?? null) === 'planned' && $staff > 0) {
+                $total++;
+                $roster[(string) $r['key']] = $staff;
+            }
+            if (($staffIds !== [] && ! in_array($staff, $staffIds, true)) || ($onlySites !== [] && ! in_array((int) $r['site_id'], $onlySites, true))
+                || ($keys !== [] && ! in_array((string) $r['key'], $keys, true))) {
+                continue;
+            }
+            $row = ['key' => (string) $r['key'], 'ref' => (string) $r['ref'], 'plan_ref' => (string) $r['plan_ref'], 'site_id' => (int) $r['site_id'], 'domain' => $r['domain'] ?? null,
+                'kind' => (string) $r['kind'], 'title' => (string) $r['title'], 'keyword' => (string) $r['keyword'], 'staff_id' => $staff ?: null, 'staff_name' => $names[$staff] ?? null];
+            $reason = match (true) {
+                ($r['status'] ?? null) !== 'planned' => (string) $r['status'],
+                $staff <= 0 => 'unplaced',
+                array_intersect((array) $r['exception_keys'], array_map('strval', array_keys($undecided))) !== [] => 'decision_open',
+                default => $r['refusal'] ?? null,
+            };
+            if ($reason !== null) {
+                $notReady[] = $row + ['reason' => $reason, 'message' => match ($reason) {
+                    'held' => 'Đang tạm giữ vì trùng chủ đề với website khác',
+                    'unplaced' => 'Chưa có nhân viên còn năng lực',
+                    'decision_open' => 'Trùng chủ đề giữa các website, chờ quyết định',
+                    default => PlanningExecutionService::refusalLabel($reason),
+                }];
+                continue;
+            }
+            $ready[] = $row;
+            foreach ((array) $r['exception_keys'] as $key) {
+                $exceptionsHandedOver[(string) $key] = (string) $r['key'];
+            }
+        }
+        foreach ((array) $plan['items'] as $r) {
+            foreach ((array) $r['exception_keys'] as $key) {
+                if (($r['status'] ?? null) === 'held' && isset($exceptionsHandedOver[(string) $key])) {
+                    $holds[(string) $r['key']] = $exceptionsHandedOver[(string) $key];
+                }
+            }
+        }
+        usort($ready, static fn (array $a, array $b): int => [$a['staff_id'], $a['site_id'], $a['ref']] <=> [$b['staff_id'], $b['site_id'], $b['ref']]);
+        $sum = static function (string $by, string $label) use ($ready): array {
+            $out = [];
+            foreach ($ready as $i) {
+                $out[$i[$by]] ??= [$by => $i[$by], $label => $i[$label], 'new' => 0, 'rewrite' => 0];
+                $out[$i[$by]][$i['kind']]++;
+            }
+
+            return array_values($out);
+        };
+        // How often one of these items was handed over before: items returned to the plan are a new part, not a replay.
+        // Parts of other employees do not change it, so two Managers can hand over different parts at the same time.
+        $batches = (array) ($this->sessionMeta($session)['handoffs'][$month] ?? []);
+        $readyKeys = array_column($ready, 'key');
+        $core = [
+            'month' => $month,
+            'revision' => (int) $show['current_revision'],
+            'context_ref' => $plan['approval']['context_ref'] ?? null,
+            'new_percent' => $plan['approval']['new_percent'] ?? null,
+            'round' => count(array_filter($batches, static fn ($b): bool => array_intersect(array_column((array) ($b['items'] ?? []), 'key'), $readyKeys) !== [])),
+            'items' => array_map(static fn (array $i): array => [$i['plan_ref'], $i['key'], $i['kind'], $i['staff_id']], $ready),
+        ];
+
+        return [
+            'view' => [
+                'session_ref' => $sessionRef,
+                'month' => $month,
+                'revision' => $core['revision'],
+                'part' => count($batches) + 1,
+                'items' => $ready,
+                'not_ready' => $notReady,
+                'by_staff' => $sum('staff_id', 'staff_name'),
+                'by_site' => $sum('site_id', 'domain'),
+                'blockers' => $blockers,
+                'planned_total' => $total,
+                'remaining' => $total - count($ready),
+                'hash' => hash('sha256', (string) json_encode($core)),
+                'creates_draft' => false,
+                'publishes_wordpress' => false,
+            ],
+            'holds' => $holds,
+            'roster' => ['revision' => $core['revision'], 'staff' => $roster],
+        ];
     }
 
     /**
@@ -1540,6 +1779,7 @@ final class PlanningAutomationService
         }
         $eligible = $this->capacity->writerIdsForOwner($ownerId);
         $itemsByPlan = [];
+        $refusals = [];
         $pending = [];
         $done = 0;
         $load = [];
@@ -1555,7 +1795,10 @@ final class PlanningAutomationService
                 $conflicts[] = ['ref' => $ref, 'reason' => 'plan_not_in_approved_revision'];
                 continue;
             }
-            $itemsByPlan[$planRef] ??= $plan->items()->get()->keyBy(static fn (SeoContentPlanItem $i): string => $i->ref());
+            if (! isset($itemsByPlan[$planRef])) {
+                $itemsByPlan[$planRef] = $plan->items()->get()->keyBy(static fn (SeoContentPlanItem $i): string => $i->ref());
+                $refusals += $this->execution->refusals($itemsByPlan[$planRef]->whereNull('task_id'));
+            }
             $item = $itemsByPlan[$planRef][$ref] ?? null;
             if (! $item instanceof SeoContentPlanItem || (int) $item->site_id !== $siteId || (string) $item->kind !== $kind) {
                 $conflicts[] = ['ref' => $ref, 'reason' => 'item_changed'];
@@ -1579,7 +1822,7 @@ final class PlanningAutomationService
                 $conflicts[] = ['ref' => $ref, 'reason' => 'site_out_of_scope'];
                 continue;
             }
-            $refusal = $this->capacity->staffRefusal($ownerId, $staffId, $siteId, $eligible);
+            $refusal = $refusals[(int) $item->id] ?? $this->capacity->staffRefusal($ownerId, $staffId, $siteId, $eligible);
             if ($refusal !== null) {
                 $conflicts[] = ['ref' => $ref, 'reason' => $refusal];
                 continue;
@@ -2003,9 +2246,21 @@ final class PlanningAutomationService
         $domains = $this->siteDomains($siteIds);
         $rows = [];
         $keywordIds = [];
+        $refusals = [];
+        $openTasks = [];
         foreach ($plans as $plan) {
             $items = [];
-            foreach ($plan->items()->orderBy('id')->get() as $item) {
+            $planItems = $plan->items()->orderBy('id')->get();
+            $refused = $this->execution->refusals($planItems->filter(static fn (SeoContentPlanItem $i): bool => ! $i->task_id && in_array($i->state, [SeoContentPlanItem::STATE_CANDIDATE, SeoContentPlanItem::STATE_IDEA], true)));
+            foreach ($planItems as $item) {
+                $key = (int) $item->site_id.':'.$item->ref();
+                $refusal = $refused[(int) $item->id] ?? null;
+                if (in_array($refusal, ['keyword_open_task', 'article_open_task'], true)) {
+                    // Another live task already does this work: the item stays in the plan but is not planned again.
+                    $openTasks[] = $key;
+                    continue;
+                }
+                $refusals[$key] = $refusal;
                 $items[] = [
                     'site_id' => (int) $item->site_id,
                     'kind' => (string) $item->kind,
@@ -2052,12 +2307,37 @@ final class PlanningAutomationService
                 $assessmentStale = true;
             }
         }
+        // Parts of this month already handed over: the rest keeps its employee, and a topic handed over for one website
+        // stays on hold on the others (until that item returns to the plan).
+        $roster = (array) ($this->sessionMeta($session)['work_plan_rosters'][$month] ?? []);
+        $openKeys = array_flip(array_map(static fn (array $s): string => $s['site_id'].':'.$s['ref'], $selected));
+        $heldBy = [];
+        foreach ((array) ($this->sessionMeta($session)['handoffs'][$month] ?? []) as $batch) {
+            foreach ((array) ($batch['holds'] ?? []) as $held => $by) {
+                if (! isset($openKeys[(string) $by])) {
+                    $heldBy[(string) $held] = (string) $by;
+                }
+            }
+        }
         $built = $service->build($selected, (array) $snap['writers'], [
+            'pinned' => (int) ($roster['revision'] ?? -1) === (int) $show['current_revision'] ? (array) ($roster['staff'] ?? []) : [],
+            'held_by' => $heldBy,
             'month' => $month,
             'today' => $this->today(),
             'decisions' => $decisions,
             'assessments' => $assessments,
         ]);
+        foreach ($built['items'] as $i => $r) {
+            $built['items'][$i]['refusal'] = $refusals[(string) $r['key']] ?? null;
+        }
+        if ($openTasks !== []) {
+            $built['exceptions'][] = [
+                'key' => 'open_task:items', 'type' => 'open_task_duplicate', 'severity' => 'warning', 'decision_required' => false, 'decision' => null, 'items' => $openTasks,
+                'message' => count($openTasks).' mục không đưa vào bảng phân công vì từ khóa đã có bài viết mới, hoặc bài viết đang được làm ở mục khác.',
+                'recommendation' => 'Kiểm tra mục đó trong Content Project hoặc kho lưu trữ; bỏ mục trùng khỏi kế hoạch nếu không cần.',
+            ];
+            $built['owner_review']['warnings']++;
+        }
         if ($assessmentStale) {
             $built['exceptions'][] = [
                 'key' => 'assessment:stale', 'type' => 'agent_assessment_stale', 'severity' => 'warning', 'decision_required' => false, 'decision' => null, 'items' => [],
@@ -2249,7 +2529,8 @@ final class PlanningAutomationService
         }
         $plans = $this->childPlans((int) $session->id, (int) $show['current_revision']);
         $planIds = array_map(static fn (SeoContentPlan $p): int => (int) $p->id, $plans);
-        foreach ($this->assignedCounts($planIds, $month) as $siteId => $byKind) {
+        $counted = PlanningCountedPlanService::idsFor($this->sessionMeta($session), $month);
+        foreach ($this->assignedCounts(array_values(array_unique(array_merge($planIds, $counted))), $month) as $siteId => $byKind) {
             foreach ($byKind as $kind => $n) {
                 $need[$siteId][$kind] = max(0, (int) ($need[$siteId][$kind] ?? 0) - $n);
             }
@@ -2309,10 +2590,15 @@ final class PlanningAutomationService
         $reserved = $this->reservedForSessions($ownerId, $month);
         $free = max(0, (int) $snap['team_remaining'] - $reserved);
         $refs = [];
-        foreach ($plan->items()->orderBy('id')->get() as $item) {
-            if (! $item->task_id && $item->state === SeoContentPlanItem::STATE_IDEA) {
+        $open = $plan->items()->orderBy('id')->get()->filter(static fn (SeoContentPlanItem $i): bool => ! $i->task_id && $i->state === SeoContentPlanItem::STATE_IDEA);
+        $refusals = $this->execution->refusals($open);
+        foreach ($open as $item) {
+            if (! isset($refusals[(int) $item->id])) {
                 $refs[] = $item->ref();
             }
+        }
+        if ($refs === [] && $refusals !== []) {
+            throw new \InvalidArgumentException('Không có mục nào chuyển được: '.implode('; ', array_map(PlanningExecutionService::refusalLabel(...), array_values(array_unique($refusals)))).'.');
         }
         if ($refs === []) {
             throw new \InvalidArgumentException('Chưa có mục đã duyệt để chuyển sang Content Project.');
@@ -2352,6 +2638,7 @@ final class PlanningAutomationService
                 }
             }
             $planIds = DB::connection('omi_seo_ai')->table('seo_content_plans')->where('planning_session_id', $session->id)->pluck('id')->map(static fn ($id): int => (int) $id)->all();
+            $planIds = array_values(array_unique(array_merge($planIds, PlanningCountedPlanService::idsFor($session->meta, $month))));
             $assigned = 0;
             foreach ($this->assignedCounts($planIds, $month) as $byKind) {
                 $assigned += array_sum($byKind);
@@ -2506,6 +2793,7 @@ final class PlanningAutomationService
             'child_plans' => $childPlans,
             'schedule' => $meta['schedule'] ?? [],
             'deployments' => $meta['deployments'] ?? [],
+            'handoffs' => array_map(static fn (array $parts): array => array_map(static fn (array $p): array => array_diff_key($p, ['items' => 1, 'holds' => 1, 'hash' => 1]), $parts), (array) ($meta['handoffs'] ?? [])),
             'progress' => in_array($phase, ['deploying', 'completed'], true) ? $this->deploymentProgress($ownerId, $siteIds, (int) $session->id, $show, $childPlans) : null,
         ];
     }
@@ -2713,6 +3001,7 @@ final class PlanningAutomationService
     private function deploymentProgress(int $ownerId, array $siteIds, int $sessionId, array $show, array $childPlans): array
     {
         $planIds = DB::connection('omi_seo_ai')->table('seo_content_plans')->where('planning_session_id', $sessionId)->pluck('id')->map(static fn ($id): int => (int) $id)->all();
+        $planIds = array_values(array_unique(array_merge($planIds, PlanningCountedPlanService::idsFor(DB::connection('omi_seo_ai')->table('seo_planning_sessions')->where('id', $sessionId)->value('meta')))));
         $records = $planIds === [] ? collect() : DB::connection('omi_seo_ai')->table('seo_planning_execution_records')->whereIn('plan_id', $planIds)->get();
         $assigned = $records->whereIn('status', ['assigned', 'completed', 'archived_incomplete'])->count();
         $completed = $records->where('status', 'completed')->count();

@@ -57,8 +57,9 @@ final class PlanningArchiveService
         }
         $q = DB::connection('omi_seo_ai')->table('seo_planning_execution_records')->where('owner_user_id', $ownerId);
         if ($sessionId) {
-            $planIds = DB::connection('omi_seo_ai')->table('seo_content_plans')->where('planning_session_id', $sessionId)->pluck('id');
-            $q->whereIn('plan_id', $planIds);
+            $planIds = DB::connection('omi_seo_ai')->table('seo_content_plans')->where('planning_session_id', $sessionId)->pluck('id')->all();
+            $counted = PlanningCountedPlanService::idsFor(DB::connection('omi_seo_ai')->table('seo_planning_sessions')->where('id', $sessionId)->value('meta'));
+            $q->whereIn('plan_id', array_merge($planIds, $counted));
         }
         $rows = $q->get();
         $completed = $rows->where('status', 'completed')->count();
