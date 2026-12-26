@@ -74,7 +74,7 @@ final class PostPublishWordPressSyncContractTest extends TestCase
     {
         $source = $this->methodSource(
             new ReflectionMethod(WordPressArticleSyncService::class, 'updatePublishedArticleOnly'),
-        );
+        ).$this->methodSource(new ReflectionMethod(WordPressArticleSyncService::class, 'updateLockedArticle'));
         self::assertStringContainsString('omit_publication_fields', $source);
         self::assertStringContainsString('force_editor_sync', $source);
         self::assertStringContainsString("'create_post_called' => false", $source);
