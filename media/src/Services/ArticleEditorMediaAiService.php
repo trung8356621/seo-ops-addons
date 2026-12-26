@@ -34,6 +34,10 @@ use Omnichannel\Addons\Media\Services\ArticleMediaLocalService;
 
 final class ArticleEditorMediaAiService
 {
+    private const GALLERY_API_OFF = 'Tạo album bằng Image API đang tắt. Ảnh sản phẩm được tạo trong Native Manager.';
+
+    private const IMAGE_API_OFF = 'Tạo ảnh bằng Image API đang tắt. Ảnh của bài được tạo trong Native Manager.';
+
     public const PRODUCT_GALLERY_EDITOR_BLOCK_ID = 'product-gallery';
 
     public function __construct(
@@ -430,7 +434,7 @@ final class ArticleEditorMediaAiService
             'rendered_length' => 0,
             'post_processing' => PromptPostProcessing::defaults(),
             'error' => $galleryOff
-                ? 'Tạo album bằng Image API đang tắt. Ảnh sản phẩm được tạo trong Native Manager.'
+                ? self::GALLERY_API_OFF
                 : $exception->getMessage(),
         ];
     }
@@ -1271,6 +1275,12 @@ final class ArticleEditorMediaAiService
         string $label,
         bool $imagePipeline,
     ): SeoPrompt {
+        // Unset on purpose while the paid Image API is off: never tell staff to set it.
+        if ($imagePipeline && ($source === SeoCreateArticleSettingsService::SOURCE_NONE || $source === ''
+            || ($source === SeoCreateArticleSettingsService::SOURCE_WORKFLOW ? $taskId : $promptId) === null)) {
+            throw new \InvalidArgumentException(self::IMAGE_API_OFF);
+        }
+
         if ($source === SeoCreateArticleSettingsService::SOURCE_NONE || $source === '') {
             throw new \InvalidArgumentException(
                 "«{$label}» chưa được cấu hình. Vào SEO → Settings → Workflows → chọn Prompt hoặc Workflow (hoặc để «Không dùng»).",

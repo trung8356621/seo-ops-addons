@@ -85,6 +85,25 @@ final class GalleryPromptPreviewDatabaseLaneTest extends TestCase
         Queue::assertNothingPushed();
     }
 
+    public function test_no_image_dialog_tells_staff_to_set_a_prompt(): void
+    {
+        $service = app(ArticleEditorMediaAiService::class);
+        $article = $this->article();
+        foreach (['editor', 'typography', ''] as $target) {
+            $out = $service->previewRenderedImagePrompt($article, 'Balo xanh', $target);
+            $this->assertStringContainsString('Image API đang tắt', $out['error'], $target);
+            $this->assertStringNotContainsString('Settings', $out['error'], $target);
+            try {
+                $service->generateImage($article, '', '', 'Balo xanh', '', $target);
+                $this->fail('not refused');
+            } catch (\InvalidArgumentException $e) {
+                $this->assertStringNotContainsString('Settings', $e->getMessage(), $target);
+            }
+        }
+        Http::assertNothingSent();
+        Queue::assertNothingPushed();
+    }
+
     public function test_generating_without_a_gallery_prompt_is_still_refused(): void
     {
         $article = $this->article();
