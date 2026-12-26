@@ -175,6 +175,7 @@ export function mountArticleTitlePromptHook() {
             }
 
             input.value = value;
+            input.dispatchEvent(new Event('input', { bubbles: true })); // counts as typed: the save sends only a typed title
             const wire = resolveLivewire();
             if (wire) {
                 // false = skip re-render — tránh morph xóa toast / remount nút.

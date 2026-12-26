@@ -157,11 +157,28 @@ export function readArticleMetaFromWire(wire) {
     };
 }
 
+const TITLE_INPUT = '.seo-article-edit-page input[wire\\:model\\.blur="articleTitle"]';
+
+// Only a title somebody typed goes out: the one on screen can differ from the stored one in HTML entities alone.
+let titleTyped = false;
+if (typeof document !== 'undefined') {
+    document.addEventListener('input', (event) => {
+        titleTyped = titleTyped || event.target?.matches?.(TITLE_INPUT) === true;
+    }, true);
+}
+
+/** @returns {{ article_meta?: { title: string } }} the title box belongs to no save owner, so its text is added here */
+function typedTitle() {
+    const title = titleTyped ? String(document.querySelector(TITLE_INPUT)?.value ?? '').trim() : '';
+
+    return title !== '' ? { article_meta: { title } } : {};
+}
+
 /**
  * Đọc meta từ DOM/Livewire snapshot mà không gọi $wire method.
  */
 export function readArticleMetaFromDom() {
-    const titleInput = document.querySelector('.seo-article-edit-page input[wire\\:model\\.blur="articleTitle"]');
+    const titleInput = document.querySelector(TITLE_INPUT);
     const slugInput = document.querySelector('.seo-article-edit-page input[data-seo-article-slug-input]');
 
     let focusKeyword = '';
@@ -331,7 +348,7 @@ export async function buildCoordinatedArticleSavePayload(editorBundle, wire) {
             flushPublishing: false,
             flushFaqs: false,
         });
-        return { ...base, ...owned };
+        return { ...base, ...owned, ...(owned.article_meta ? {} : typedTitle()) };
     } catch {
         return buildArticleEditorApiPayload(editorBundle, wire);
     }
@@ -996,7 +1013,7 @@ export function confirmWordPressSend() {
     }
     const lines = [
         `Duyệt và gửi bài này lên ${gate.site}?`,
-        gate.title,
+        readArticleMetaFromDom().title || gate.title,
         gate.live ? 'Bài đã có trên WordPress sẽ được cập nhật.' : 'Bài sẽ được tạo mới trên WordPress.',
         gate.held > 0 ? `${gate.held} ảnh AI đang giữ lại, không gửi lên WordPress.` : '',
         'Bản đang mở được lưu và tính là bản đã duyệt.',
