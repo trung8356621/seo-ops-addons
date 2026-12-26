@@ -57,7 +57,7 @@ final class TopicReclusterSafetyAndManualFreezeTest extends TestCase
             dirname(__DIR__, 3).'/src/Filament/Resources/KeywordResource/Pages/Concerns/ReclustersSiteTopics.php'
         );
         self::assertStringContainsString('TopicReclusterUiState::put(', $concern);
-        self::assertStringContainsString('RebuildTopicsFromKeywordGroupsJob::dispatch($siteId, $rebuildMode)', $concern);
+        self::assertStringContainsString('RebuildTopicsFromKeywordGroupsJob::dispatch($siteId, $rebuildMode, $foundationResetBy)', $concern);
         self::assertStringContainsString('TopicFromKeywordGroupMaterializer::ALGORITHM', $concern);
         self::assertStringContainsString('isTopicMutationLocked()', $concern);
         self::assertStringContainsString('topic_recluster_already_running', $concern);

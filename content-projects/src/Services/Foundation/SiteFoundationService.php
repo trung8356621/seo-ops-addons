@@ -220,6 +220,8 @@ final class SiteFoundationService
             'gate' => self::gateEnabled(),
             'unlocked_at' => $row->unlocked_at ?? null,
             'verified_at' => $row->verified_at ?? null,
+            // The prompt version the current run is surveyed with (null = not recorded: a run older than this field).
+            'survey_prompt' => $legacyExecution ? null : self::promptVersion($row->survey_prompt ?? null),
             // Business completion and the Master Strategy expansion condition, independent of the gate.
             'keyword_foundation_verified' => $this->keywordFoundationVerified($row),
             'strategy_expansion' => $this->strategyExpansionState($siteId, $row),
@@ -391,10 +393,52 @@ final class SiteFoundationService
                 'started_by' => $actorId,
                 'apply_report' => null,
                 'updated_at' => now(),
-            ]);
+            ] + (property_exists($row, 'survey_prompt') ? ['survey_prompt' => self::promptVersion($surveyPrompt)] : []));
         });
 
         return $this->status($siteId);
+    }
+
+    /** A survey prompt version as stored on the run ("kf-survey.v5.2"), or null when nothing usable was sent. */
+    private static function promptVersion(mixed $version): ?string
+    {
+        $v = is_string($version) ? trim($version) : '';
+
+        return preg_match('/^[A-Za-z0-9][A-Za-z0-9._-]{0,39}$/', $v) === 1 ? $v : null;
+    }
+
+    /**
+     * One run is surveyed by one prompt version, on whichever machine it continues. A run started before the version
+     * was recorded takes the version of the first batch sent; from then on it is fixed like any other.
+     *
+     * @return string|null the version of the run (null = not recorded and the client did not say)
+     */
+    private function assertSurveyPrompt(int $siteId, mixed $sent): ?string
+    {
+        $sent = self::promptVersion($sent);
+
+        return DB::connection(self::C)->transaction(function () use ($siteId, $sent): ?string {
+            $db = DB::connection(self::C);
+            $row = $db->table('seo_site_foundations')->where('site_id', $siteId)->lockForUpdate()->first();
+            if ($row === null || ! property_exists($row, 'survey_prompt')) {
+                return $sent;
+            }
+            $pinned = self::promptVersion($row->survey_prompt);
+            if ($pinned === null) {
+                if ($sent !== null) {
+                    $db->table('seo_site_foundations')->where('id', $row->id)->update(['survey_prompt' => $sent, 'updated_at' => now()]);
+                }
+
+                return $sent;
+            }
+            if ($sent !== $pinned) {
+                throw new \RuntimeException('KF_PROMPT_MISMATCH: lượt khảo sát này dùng prompt '.$pinned.', '.($sent === null
+                    ? 'nhưng ứng dụng không gửi phiên bản prompt. Hãy cập nhật Desktop rồi tiếp tục.'
+                    : 'không nhận kết quả của '.$sent.'. Tiếp tục bằng '.$pinned.' hoặc bắt đầu lượt mới.'), 409);
+            }
+
+            return $pinned;
+        });
     }
 
     /**
@@ -542,6 +586,9 @@ final class SiteFoundationService
     {
         $this->assertRun($siteId, $runRef);
         $db = DB::connection(self::C);
+        // Answers to the semantic check are not a survey: they do not depend on the survey prompt.
+        $survey = array_filter($items, static fn ($it): bool => is_array($it) && ! array_key_exists('semantic_review', $it)) !== [];
+        $surveyPrompt = $survey ? $this->assertSurveyPrompt($siteId, $meta['survey_prompt'] ?? null) : null;
         $results = [];
         $topicIds = [];
         $topicFromTags = 0;
@@ -553,8 +600,9 @@ final class SiteFoundationService
         }
         $validTopics = $topicIds === [] ? [] : array_fill_keys($db->table('seo_topics')->where('site_id', $siteId)->whereIn('id', array_unique($topicIds))->pluck('id')->map(static fn ($v): int => (int) $v)->all(), true);
         $directionKeys = $this->directionKeys($siteId);
-        $catalogTopicNode = $this->catalogTopicNodeMap($siteId, $items);
+        [$catalogTopicNode, $catalogNodes] = $this->catalogMaps($siteId, $items);
         $catalogTopicRejected = 0;
+        $skillNodeRejected = 0;
         $itemKids = [];
         foreach (array_slice($items, 0, self::MAX_BATCH) as $it) {
             if (is_array($it) && preg_match('/^keyword:([1-9]\d*)$/', (string) ($it['ref'] ?? ''), $mm) === 1) {
@@ -635,7 +683,7 @@ final class SiteFoundationService
             $qualityTags = array_values(array_unique(array_filter(array_map('strval', (array) ($it['quality_tags'] ?? [])), static fn ($c) => KeywordQualityCode::isKnown($c))));
             $semantic = array_values(array_slice(array_unique(array_filter(array_map(static fn ($t) => mb_substr(trim((string) $t), 0, 60), (array) ($it['semantic_tags'] ?? [])))), 0, 8));
             $dirs = array_values(array_unique(array_filter(array_map('strval', (array) ($it['directions'] ?? [])), static fn ($d) => $directionKeys === null || isset($directionKeys[$d]))));
-            $skillMapping = $review !== null ? ($oldProposal['skill_mapping'] ?? null) : $this->normalizeSkillMapping(is_array($it) ? $it : [], $catalogTopicNode, $catalogTopicRejected);
+            $skillMapping = $review !== null ? ($oldProposal['skill_mapping'] ?? null) : $this->normalizeSkillMapping(is_array($it) ? $it : [], $catalogTopicNode, $catalogTopicRejected, $catalogNodes, $skillNodeRejected);
             $opportunity = $this->normalizeOpportunity(is_array($it) ? $it : []);
             $rawDoubtReason = ! empty($it['doubt']) ? mb_substr((string) ($it['doubt_reason'] ?? 'unclear_meaning'), 0, 40) : null;
             $isMultipleNodesDoubt = in_array($rawDoubtReason, ['multiple_nodes', 'multiple_skill_nodes'], true);
@@ -707,6 +755,7 @@ final class SiteFoundationService
                 'confidence' => $confidence,
                 'provider' => isset($meta['provider']) ? mb_substr((string) $meta['provider'], 0, 60) : null,
                 'skill' => isset($meta['skill']) ? mb_substr((string) $meta['skill'], 0, 120) : null,
+                'survey_prompt' => $review !== null ? ($oldProposal['survey_prompt'] ?? null) : $surveyPrompt,
                 'catalog_revision' => isset($meta['catalog_revision']) && is_numeric($meta['catalog_revision']) ? (int) $meta['catalog_revision'] : null,
                 'strategy_version' => isset($meta['strategy_version']) && is_numeric($meta['strategy_version']) ? (int) $meta['strategy_version'] : null,
                 'classification_policy' => isset($meta['classification_policy']) ? mb_substr((string) $meta['classification_policy'], 0, 80) : self::CLASSIFICATION_POLICY,
@@ -835,7 +884,7 @@ final class SiteFoundationService
         $db->table('seo_site_foundations')->where('site_id', $siteId)->where('state', 'surveying')
             ->update(['state' => $this->coverage($siteId, $runRef)['pending'] === 0 ? 'review' : 'surveying', 'updated_at' => now()]);
 
-        return ['run_ref' => $runRef, 'results' => $results, 'counts' => array_count_values(array_column($results, 'state')) + ['topic_from_tags' => $topicFromTags, 'catalog_topic_rejected' => $catalogTopicRejected, 'auto_approved' => $autoApproved, 'agent_review' => $semanticCounts['agent'], 'corrected' => $semanticCounts['corrected'], 'parked' => $semanticCounts['parked'], 'inherited' => $inherited, 'case_study_auto_approved' => $caseStudyAutoApproved], 'coverage' => $this->coverage($siteId, $runRef)];
+        return ['run_ref' => $runRef, 'results' => $results, 'counts' => array_count_values(array_column($results, 'state')) + ['topic_from_tags' => $topicFromTags, 'catalog_topic_rejected' => $catalogTopicRejected, 'skill_node_rejected' => $skillNodeRejected, 'auto_approved' => $autoApproved, 'agent_review' => $semanticCounts['agent'], 'corrected' => $semanticCounts['corrected'], 'parked' => $semanticCounts['parked'], 'inherited' => $inherited, 'case_study_auto_approved' => $caseStudyAutoApproved], 'coverage' => $this->coverage($siteId, $runRef)];
     }
 
     /**
@@ -1216,25 +1265,27 @@ final class SiteFoundationService
     }
 
     /**
-     * kf-survey.v6: Catalog Topic id → Skill Node id of the active catalog, read only when a record carries a
-     * `catalog_topic_id` (V5.2 batches never pay for it). null = catalog unavailable ⇒ every catalog_topic_id is dropped.
+     * The active Skill Catalog as two lookups: Catalog Topic id → Skill Node id, and the set of Skill Node ids. Read
+     * only when a record names a node or a Catalog Topic. null = catalog unavailable ⇒ nothing named can be confirmed.
      *
      * @param  array<int, mixed>  $items
-     * @return array<string, string>|null
+     * @return array{0: array<string, string>|null, 1: array<string, true>|null}
      */
-    private function catalogTopicNodeMap(int $siteId, array $items): ?array
+    private function catalogMaps(int $siteId, array $items): array
     {
         $needed = false;
         foreach ($items as $it) {
             $sm = is_array($it) && is_array($it['skill_mapping'] ?? null) ? $it['skill_mapping'] : $it;
-            if (is_array($sm) && isset($sm['catalog_topic_id']) && $sm['catalog_topic_id'] !== null && $sm['catalog_topic_id'] !== '') {
-                $needed = true;
+            foreach (['catalog_topic_id', 'skill_node_id', 'primary_node_id'] as $key) {
+                if (is_array($sm) && isset($sm[$key]) && $sm[$key] !== '') {
+                    $needed = true;
 
-                break;
+                    break 2;
+                }
             }
         }
         if (! $needed) {
-            return [];
+            return [[], []];
         }
         try {
             $scope = app(RangeTagService::class)->scopeForSite($siteId);
@@ -1242,13 +1293,17 @@ final class SiteFoundationService
         } catch (Throwable $e) {
             report($e);
 
-            return null;
+            return [null, null];
         }
         if (! is_array($catalog)) {
-            return null;
+            return [null, null];
         }
         $map = [];
+        $nodes = [];
         foreach ((array) ($catalog['nodes'] ?? []) as $n) {
+            if (is_array($n) && isset($n['id'])) {
+                $nodes[(string) $n['id']] = true;
+            }
             foreach ((array) (is_array($n) ? ($n['topics'] ?? []) : []) as $t) {
                 if (is_array($t) && isset($t['id'], $n['id'])) {
                     $map[(string) $t['id']] = (string) $n['id'];
@@ -1256,7 +1311,7 @@ final class SiteFoundationService
             }
         }
 
-        return $map;
+        return [$map, $nodes];
     }
 
     /**
@@ -2289,15 +2344,15 @@ final class SiteFoundationService
 
     /**
      * WP5 reverse-mapping fields stored inside ledger proposal JSON.
-     * Agent must not invent catalog nodes here — unknown node ids become expansion candidates.
+     * A Skill Node the active catalog does not hold is never recorded as the Keyword's node: the Keyword becomes
+     * unclassified and keeps the id it was given in `rejected_skill_node_id` (counted, never moved to a near node).
      *
      * @param  array<string, mixed>  $it
+     * @param  array<string, string>|null  $catalogTopicNode  Catalog Topic → Skill Node of the active catalog (null = unavailable)
+     * @param  array<string, true>|null  $catalogNodes  Skill Node ids of the active catalog (null = unavailable)
      * @return array<string, mixed>|null
      */
-    /**
-     * @param  array<string, string>|null  $catalogTopicNode  Catalog Topic → Skill Node of the active catalog (null = unavailable)
-     */
-    private function normalizeSkillMapping(array $it, ?array $catalogTopicNode = [], int &$catalogTopicRejected = 0): ?array
+    private function normalizeSkillMapping(array $it, ?array $catalogTopicNode, int &$catalogTopicRejected, ?array $catalogNodes, int &$skillNodeRejected): ?array
     {
         $raw = is_array($it['skill_mapping'] ?? null) ? $it['skill_mapping'] : $it;
         $zone = strtolower(trim((string) ($raw['industry_zone'] ?? $raw['zone'] ?? '')));
@@ -2314,11 +2369,17 @@ final class SiteFoundationService
         if (in_array($zone, ['other', 'outside', 'unclassified'], true)) {
             $primary = null;
         }
+        $rejectedNode = null;
+        if ($primary !== null && ! isset($catalogNodes[$primary])) {
+            $rejectedNode = $primary;
+            $primary = null;
+            $skillNodeRejected++;
+        }
         $secondary = [];
         if ($primary !== null) {
             foreach (array_slice((array) ($raw['secondary_node_ids'] ?? $raw['skill_node_ids_secondary'] ?? []), 0, 8) as $nid) {
                 $s = mb_substr(trim((string) $nid), 0, 80);
-                if ($s !== '' && $s !== $primary) {
+                if ($s !== '' && $s !== $primary && isset($catalogNodes[$s])) {
                     $secondary[] = $s;
                 }
             }
@@ -2364,6 +2425,7 @@ final class SiteFoundationService
             'industry_zone' => $zone !== '' ? $zone : null,
             'classification' => $classification,
             'skill_node_id' => $primary,
+            'rejected_skill_node_id' => $rejectedNode,
             'catalog_topic_id' => $catalogTopic,
             'secondary_node_ids' => $secondary !== [] ? array_values(array_unique($secondary)) : null,
             'topic_idea_ref' => ($r = trim((string) ($raw['topic_idea_ref'] ?? ''))) !== '' ? mb_substr($r, 0, 120) : null,

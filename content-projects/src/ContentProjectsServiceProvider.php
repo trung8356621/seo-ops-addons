@@ -44,6 +44,10 @@ final class ContentProjectsServiceProvider extends ServiceProvider
             // Not a singleton: queue workers are long-lived and the per-instance memo must not outlive one operation.
             $this->app->bind(\Omnichannel\Addons\SearchFoundation\Contracts\GrowthScopeProvider::class, \Omnichannel\Addons\ContentProjects\Services\Foundation\GrowthScopeService::class);
         }
+        if (interface_exists(\Omnichannel\Addons\SearchFoundation\Contracts\FoundationStructureGuard::class)) {
+            // A Full Reset of the Topic structure asks here first: a confirmed Keyword Foundation is never reset silently.
+            $this->app->bind(\Omnichannel\Addons\SearchFoundation\Contracts\FoundationStructureGuard::class, \Omnichannel\Addons\ContentProjects\Services\Foundation\FoundationStructureGuardService::class);
+        }
         if (interface_exists(\Omnichannel\Addons\SearchFoundation\Contracts\TopicTagProtection::class)) {
             // KF P3 / QĐ-6: Website Topics that carry Canonical Tags are protected from dissolve/merge/recluster.
             $this->app->bind(\Omnichannel\Addons\SearchFoundation\Contracts\TopicTagProtection::class, \Omnichannel\Addons\ContentProjects\Services\Foundation\RangeTagService::class);

@@ -64,9 +64,9 @@ final class TopicFromKeywordGroupsRebuildTest extends TestCase
 
         // Idle configure opens client-side — toolbar must not use wire:click openReclusterModal.
         self::assertStringContainsString('rebuildModalOpen = true', $blade);
-        self::assertGreaterThanOrEqual(2, substr_count($blade, 'x-on:click="rebuildModalOpen = true; fullReset = false"'));
+        self::assertGreaterThanOrEqual(2, substr_count($blade, 'x-on:click="rebuildModalOpen = true; fullReset = false; acceptReset = false"'));
         self::assertStringNotContainsString('wire:click="startTopicAnalysis"', $blade);
-        self::assertStringContainsString('$wire.startTopicRebuildFromGroups(fullReset)', $blade);
+        self::assertStringContainsString('$wire.startTopicRebuildFromGroups(fullReset, false, acceptReset)', $blade);
         self::assertStringNotContainsString(
             'startTopicRebuildFromGroups(fullReset); rebuildModalOpen = false',
             $blade,

@@ -12,6 +12,7 @@ use Omnichannel\Addons\SearchIntelligence\Services\Topic\TopicFromKeywordGroupMa
 use Omnichannel\Addons\SearchIntelligence\Services\Topic\TopicGroupingProviderMode;
 use Omnichannel\Addons\SearchIntelligence\Services\Topic\TopicReclusterService;
 use Omnichannel\Addons\SearchIntelligence\Services\Topic\TopicReclusterUiState;
+use Omnichannel\Addons\SearchIntelligence\Support\Topic\FoundationStructureGate;
 use Omnichannel\Addons\Seo\Support\SeoAccessControl;
 
 /**
@@ -66,6 +67,18 @@ trait ReclustersSiteTopics
     public function canUseFullResetRebuildMode(): bool
     {
         return true;
+    }
+
+    /** The website has a confirmed Keyword Foundation: a Full Reset takes that confirmation back. */
+    public function isKeywordFoundationConfirmed(): bool
+    {
+        return FoundationStructureGate::isConfirmed((int) ($this->resolveKeywordWorkspaceSiteId() ?? 0));
+    }
+
+    /** Only an Owner or a Manager may reset the Topic structure of a confirmed Keyword Foundation. */
+    public function canResetConfirmedFoundation(): bool
+    {
+        return SeoAccessControl::canAccessManagerFeatures();
     }
 
     public function selectedRebuildMode(): string
@@ -248,8 +261,9 @@ trait ReclustersSiteTopics
     /**
      * Sole Livewire entry for user-facing Topic rebuild confirm.
      * fullReset is passed explicitly from Alpine — do not rely on wire:model sync.
+     * acceptFoundationReset: the person ticked the warning that Prepare has to be confirmed again.
      */
-    public function startTopicRebuildFromGroups(bool $fullReset = false, bool $sync = false): void
+    public function startTopicRebuildFromGroups(bool $fullReset = false, bool $sync = false, bool $acceptFoundationReset = false): void
     {
         $siteId = (int) $this->resolveKeywordWorkspaceSiteId();
         if (! $this->canReclusterTopics() || $siteId <= 0) {
@@ -283,6 +297,21 @@ trait ReclustersSiteTopics
             return;
         }
 
+        $foundationResetBy = null;
+        if ($fullReset && $this->isKeywordFoundationConfirmed()) {
+            $allowed = $this->canResetConfirmedFoundation();
+            if (! $allowed || ! $acceptFoundationReset) {
+                Notification::make()
+                    ->title(__('seo-content-ai::filament.keyword.topic_foundation_reset_blocked_title'))
+                    ->body(__('seo-content-ai::filament.keyword.'.($allowed ? 'topic_foundation_reset_accept_required' : 'topic_foundation_reset_role_required')))
+                    ->danger()
+                    ->send();
+
+                return;
+            }
+            $foundationResetBy = (int) auth()->id();
+        }
+
         $this->fullResetTopicStructure = $fullReset;
         $rebuildMode = $fullReset
             ? TopicGroupingRebuildMode::FULL_RESET
@@ -308,7 +337,7 @@ trait ReclustersSiteTopics
         $this->reclusterModalStep = self::RECLUSTER_STEP_ANALYZING;
 
         if ($sync) {
-            RebuildTopicsFromKeywordGroupsJob::dispatchSync($siteId, $rebuildMode);
+            RebuildTopicsFromKeywordGroupsJob::dispatchSync($siteId, $rebuildMode, $foundationResetBy);
             $this->syncReclusterStateFromCache();
             $this->hydrateReclusterModalStepFromState();
             $status = is_array($this->reclusterResult)
@@ -341,7 +370,7 @@ trait ReclustersSiteTopics
             return;
         }
 
-        RebuildTopicsFromKeywordGroupsJob::dispatch($siteId, $rebuildMode);
+        RebuildTopicsFromKeywordGroupsJob::dispatch($siteId, $rebuildMode, $foundationResetBy);
         Notification::make()
             ->title(__('seo-content-ai::filament.keyword.topic_recluster_action_running'))
             ->body(TopicGroupingRebuildMode::isFullReset($rebuildMode)

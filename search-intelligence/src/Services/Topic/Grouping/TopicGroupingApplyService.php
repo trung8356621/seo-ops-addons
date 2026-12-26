@@ -17,6 +17,7 @@ use Omnichannel\Addons\SearchIntelligence\Services\Topic\TopicMcpExclusionServic
 use Omnichannel\Addons\SearchIntelligence\Services\Topic\TopicReclusterService;
 use Omnichannel\Addons\SearchIntelligence\Services\Topic\TopicReclusterUiState;
 use Omnichannel\Addons\SearchIntelligence\Services\Topic\TopicUserTagService;
+use Omnichannel\Addons\SearchIntelligence\Support\Topic\FoundationStructureGate;
 
 /**
  * Preview + Apply for persisted Topic grouping proposals.
@@ -172,6 +173,16 @@ final class TopicGroupingApplyService
                     );
                 }
 
+                $fullReset = TopicGroupingRebuildMode::isFullReset($run->rebuildMode());
+                if ($fullReset && FoundationStructureGate::isConfirmed((int) $run->site_id)) {
+                    // This path has no one to accept the reset; the Topic page does (RebuildTopicsFromKeywordGroupsJob).
+                    $run->apply_error_code = 'foundation_confirmed';
+                    $run->apply_error_message = FoundationStructureGate::blockedMessage();
+                    $run->save();
+
+                    return TopicGroupingApplyResult::failed('foundation_confirmed', FoundationStructureGate::blockedMessage(), $plan);
+                }
+
                 $run->status = TopicGroupingRunStatus::APPLYING;
                 $run->plan_hash = $plan->planHash;
                 $run->apply_plan_payload = $this->compactPlanPayload($plan);
@@ -181,7 +192,6 @@ final class TopicGroupingApplyService
 
                 TopicReclusterUiState::markApplying((int) $run->site_id, $run);
 
-                $fullReset = TopicGroupingRebuildMode::isFullReset($run->rebuildMode());
                 if ($fullReset) {
                     // Inside the same Apply transaction: clear Topic-owned protections so
                     // persistResolvedClusters can dissolve historical manual/locked structure.

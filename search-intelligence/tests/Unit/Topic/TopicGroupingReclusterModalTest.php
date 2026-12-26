@@ -29,7 +29,7 @@ final class TopicGroupingReclusterModalTest extends TestCase
         self::assertStringContainsString('topic-rebuild-modal-title', $blade);
         self::assertStringContainsString('topic_rebuild_full_reset_label', $blade);
         self::assertStringContainsString('fullReset', $blade);
-        self::assertStringContainsString('$wire.startTopicRebuildFromGroups(fullReset)', $blade);
+        self::assertStringContainsString('$wire.startTopicRebuildFromGroups(fullReset, false, acceptReset)', $blade);
         self::assertStringNotContainsString(
             'startTopicRebuildFromGroups(fullReset); rebuildModalOpen = false',
             $blade,
@@ -111,11 +111,11 @@ final class TopicGroupingReclusterModalTest extends TestCase
             dirname(__DIR__, 3).'/src/Filament/Resources/KeywordResource/Pages/Concerns/ReclustersSiteTopics.php'
         );
         self::assertStringContainsString(
-            'RebuildTopicsFromKeywordGroupsJob::dispatch($siteId, $rebuildMode)',
+            'RebuildTopicsFromKeywordGroupsJob::dispatch($siteId, $rebuildMode, $foundationResetBy)',
             $concernSrc,
         );
         self::assertStringContainsString(
-            'RebuildTopicsFromKeywordGroupsJob::dispatchSync($siteId, $rebuildMode)',
+            'RebuildTopicsFromKeywordGroupsJob::dispatchSync($siteId, $rebuildMode, $foundationResetBy)',
             $concernSrc,
         );
     }

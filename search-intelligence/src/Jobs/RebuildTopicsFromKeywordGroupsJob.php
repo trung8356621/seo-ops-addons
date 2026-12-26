@@ -35,6 +35,7 @@ final class RebuildTopicsFromKeywordGroupsJob implements ShouldBeUnique, ShouldQ
     public function __construct(
         public readonly int $siteId,
         public readonly string $rebuildMode = TopicGroupingRebuildMode::PRESERVE_EXISTING,
+        public readonly ?int $foundationResetBy = null,
     ) {
         $this->onQueue('seo');
     }
@@ -75,7 +76,7 @@ final class RebuildTopicsFromKeywordGroupsJob implements ShouldBeUnique, ShouldQ
 
         TopicReclusterUiState::markRunning($this->siteId, TopicFromKeywordGroupMaterializer::ALGORITHM);
 
-        $result = $materializer->materialize($this->siteId, $rebuildMode);
+        $result = $materializer->materialize($this->siteId, $rebuildMode, $this->foundationResetBy ?? null); // ?? : a job queued before this field existed
         if ($result->ok) {
             TopicReclusterUiState::markSucceeded(
                 $this->siteId,
