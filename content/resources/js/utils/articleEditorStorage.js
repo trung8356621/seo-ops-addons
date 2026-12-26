@@ -530,6 +530,14 @@ export function clearDraft(articleId, connectionHash, options = {}) {
  *   synced?: boolean,
  * }} payload
  */
+/**
+ * The base this tab last wrote, per draft key. All tabs of one browser share one draft slot: another tab
+ * replaces the stored base, and without it an untouched tab looks as if it had unsaved changes.
+ *
+ * @type {Map<string, { hash: string, content: string }>}
+ */
+const ownBase = new Map();
+
 export function saveDraft(articleId, connectionHash, payload) {
     if (!articleId) return;
     if (!isDraftPersistenceEnabled()) return;
@@ -580,6 +588,11 @@ export function saveDraft(articleId, connectionHash, payload) {
         && String(existing?.base_content_hash ?? '').trim() === baseHash
     ) {
         baseContent = existing.base_content;
+    } else if (baseHash !== '' && ownBase.get(key)?.hash === baseHash) {
+        baseContent = ownBase.get(key).content;
+    }
+    if (baseContent !== null) {
+        ownBase.set(key, { hash: baseHash, content: baseContent });
     }
     const contentUnchangedFromExisting = Boolean(
         existing && contentsMeaningfullyEqual(content, existing.content),
@@ -774,7 +787,8 @@ export function conflictSnapshotKey(articleId) {
  *
  * @param {number|string} articleId
  * @param {string} connectionHash
- * @param {{ siteId?: number, userId?: number|null, serverDocumentVersion?: number|null, reason?: string|null }} [options]
+ * @param {{ siteId?: number, userId?: number|null, serverDocumentVersion?: number|null, reason?: string|null, draft?: ReturnType<typeof loadDraft> }} [options]
+ *   draft: the draft this tab held when it was blocked; the stored one may belong to another tab by now.
  * @returns {Record<string, unknown>|null}
  */
 export function writeConflictSnapshot(articleId, connectionHash, options = {}) {
@@ -783,7 +797,7 @@ export function writeConflictSnapshot(articleId, connectionHash, options = {}) {
     }
     const siteId = Math.max(0, Number(options?.siteId ?? 0) || 0);
     const userId = resolveDraftUserId(options?.userId ?? null);
-    const draft = loadDraft(articleId, connectionHash, { siteId, userId });
+    const draft = options?.draft ?? loadDraft(articleId, connectionHash, { siteId, userId });
     if (!draft || String(draft.content ?? '').trim() === '') {
         return null;
     }

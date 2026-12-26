@@ -35,6 +35,8 @@ export const DOCUMENT_CONFLICT_EVENT = 'seo-article-document-conflict-state';
 let conflictState = DOCUMENT_CONFLICT_STATE.IDLE;
 /** @type {Record<string, unknown>} */
 let blockedDetail = {};
+/** Unsaved work of this tab when it was blocked. The stored draft is shared by all tabs of the browser. */
+let blockedDraft = null;
 /** @type {Promise<{ recovered: boolean, blocked: boolean }>|null} */
 let inFlightRecovery = null;
 let silentRetryUsed = false;
@@ -78,6 +80,7 @@ function setConflictState(next, detail = {}) {
         blockedDetail = { ...detail };
     } else if (next === DOCUMENT_CONFLICT_STATE.IDLE) {
         blockedDetail = {};
+        blockedDraft = null;
     }
     if (typeof window !== 'undefined') {
         // Only BLOCKED freezes the editor. RECOVERING must stay silent/writable for retry.
@@ -269,6 +272,12 @@ export function rebaseDocumentConflictTokens(meta, options = {}) {
  * @param {Record<string, unknown>} [detail]
  */
 export function enterDocumentConflictBlocked(detail = {}) {
+    // Callers write the draft just before this, in the same turn: it is still this tab's own.
+    const scope = typeof window !== 'undefined' ? editorDraftScope() : { articleId: 0 };
+    const draft = scope.articleId > 0
+        ? loadDraft(scope.articleId, scope.connectionHash, { siteId: scope.siteId, userId: scope.userId })
+        : null;
+    blockedDraft = draft?.synced === true ? null : draft;
     setConflictState(DOCUMENT_CONFLICT_STATE.BLOCKED, detail);
     logEditorDocumentRevision('document_conflict_blocked', detail);
     if (typeof window !== 'undefined') {
@@ -703,6 +712,7 @@ export async function openConflictCompare() {
         userId: scope.userId,
         serverDocumentVersion: Number(detail?.server_document_version ?? 0) || null,
         reason: String(detail?.reason ?? '') || null,
+        draft: blockedDraft,
     });
     if (!snapshot) {
         return false;
@@ -729,6 +739,7 @@ export async function openConflictCompare() {
 export function resetDocumentConflictRecoveryForTests() {
     conflictState = DOCUMENT_CONFLICT_STATE.IDLE;
     blockedDetail = {};
+    blockedDraft = null;
     inFlightRecovery = null;
     silentRetryUsed = false;
     serverReloadScheduled = false;

@@ -271,3 +271,56 @@ test('a dirty draft left by the old save is recognised as saved; one with newer 
         cleanup();
     }
 });
+
+// Two tabs of one browser share one draft slot (article 12441 on production, 2026-12-26).
+test('the unsaved text of a blocked tab reaches the compare page also when another tab saved meanwhile', async () => {
+    const store = installBrowserGlobals();
+    globalThis.CustomEvent = class { constructor(type, init) { this.type = type; this.detail = init?.detail; } };
+    globalThis.dispatchEvent = () => true;
+    let opened = '';
+    globalThis.location = { assign: (url) => { opened = url; }, reload() {} };
+    window.__SEO_ARTICLE_ID__ = 77;
+    window.__SEO_ARTICLE_SITE_ID__ = 3;
+    window.__SEO_EDITOR_CONNECTION_HASH__ = 'conn';
+    window.__SEO_EDITOR_REVISIONS_COMPARE_URL__ = '/revisions';
+    const { mod: tabX, cleanup } = await bundle('../utils/editorDocumentConflictRecovery.js');
+    const { mod: tabY, cleanup: cleanup2 } = await bundle('../utils/articleEditorStorage.js');
+    try {
+        const unsaved = `${BASE_HTML}<p>Chữ chưa lưu của tab X.</p>`;
+        tabY.saveDraft(77, 'conn', { content: unsaved, site_id: 3, base_content: BASE_HTML, base_content_hash: 'h10', base_document_version: 10, dirty_fields: ['content'], synced: false });
+        tabX.enterDocumentConflictBlocked({ reason: 'server_advanced_local_dirty', server_document_version: 11 });
+        tabY.writeSyncedLocalSnapshot(77, 'conn', { content: `${BASE_HTML}<p>Tab Y tự lưu.</p>`, site_id: 3, base_content_hash: 'h12' });
+        assert.equal(await tabX.openConflictCompare(), true);
+        const handed = JSON.parse(store.get('seo-article-conflict:77'));
+        assert.match(handed.content, /tab X/);
+        assert.doesNotMatch(handed.content, /Tab Y/);
+        assert.equal(handed.base_document_version, 10);
+        assert.match(opened, /conflict=1/);
+    } finally {
+        for (const k of ['__SEO_ARTICLE_ID__', '__SEO_ARTICLE_SITE_ID__', '__SEO_EDITOR_CONNECTION_HASH__', '__SEO_EDITOR_REVISIONS_COMPARE_URL__']) delete window[k];
+        window.__SEO_EDITOR_EXITING__ = false;
+        cleanup();
+        cleanup2();
+    }
+});
+
+test('an untouched tab is not taken for unsaved work after another tab replaced the stored base', async () => {
+    const store = installBrowserGlobals();
+    const { mod: tabX, cleanup } = await bundle('../utils/articleEditorStorage.js');
+    const { mod: tabY, cleanup: cleanup2 } = await bundle('../utils/articleEditorStorage.js');
+    try {
+        const newer = `${BASE_HTML}<p>Tab Y tự lưu.</p>`;
+        const flush = (content) => {
+            store.clear();
+            tabX.writeSyncedLocalSnapshot(77, 'conn', { content: BASE_HTML, site_id: 3, base_content_hash: 'h10' });
+            tabY.writeSyncedLocalSnapshot(77, 'conn', { content: newer, site_id: 3, base_content_hash: 'h11' });
+            tabX.saveDraft(77, 'conn', { content, site_id: 3, base_content_hash: 'h10', base_document_version: 10, dirty_fields: ['content'], synced: false });
+            return tabY.classifyBootstrapDraftRecovery(tabY.loadDraft(77, 'conn', { siteId: 3 }), server(tabY, newer, 11));
+        };
+        assert.equal(flush(BASE_HTML), 'use_server');
+        assert.equal(flush(`${BASE_HTML}<p>Gõ thật, chưa lưu.</p>`), 'block');
+    } finally {
+        cleanup();
+        cleanup2();
+    }
+});
