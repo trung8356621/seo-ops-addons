@@ -137,7 +137,7 @@ final class ArticleReviewService
                         'note' => $normalizedNote !== null
                             ? $normalizedNote
                             : 'ensureApproved:'.$source,
-                    ]);
+                    ] + $this->approvedRelease($locked));
 
                     $article->setRawAttributes($locked->getAttributes());
                     $article->syncOriginal();
@@ -168,7 +168,7 @@ final class ArticleReviewService
                     'note' => $normalizedNote !== null
                         ? $normalizedNote
                         : 'ensureApproved:'.$source,
-                ]);
+                ] + $this->approvedRelease($locked));
 
                 $article->setRawAttributes($locked->getAttributes());
                 $article->syncOriginal();
@@ -272,7 +272,7 @@ final class ArticleReviewService
                         'reviewer_id' => (int) $user->id,
                         'reviewer_role' => SeoAccessControl::effectiveRole(),
                         'note' => $normalizedNote,
-                    ]);
+                    ] + ($action === ArticleReviewActionType::Approve ? $this->approvedRelease($locked) : []));
 
                     $article->setRawAttributes($locked->getAttributes());
                     $article->syncOriginal();
@@ -392,6 +392,11 @@ final class ArticleReviewService
                 ->all(),
         ];
 
+        $release = app(Releases\ArticleReleaseState::class)->of($article);
+        if ($release !== null) {
+            $data['release'] = $release;
+        }
+
         if (isset($this->lastSideEffectMeta['content_project'])) {
             $data['content_project'] = $this->lastSideEffectMeta['content_project'];
         }
@@ -510,22 +515,29 @@ final class ArticleReviewService
         }
     }
 
+    /** The exact release this approval is for. @return array{release_id?: ?int} */
+    private function approvedRelease(SeoArticle $article): array
+    {
+        return SeoArticleReview::hasCycles()
+            ? ['release_id' => app(Releases\ArticleReleaseRecorder::class)->ensureCurrent($article, 'approve')?->id]
+            : [];
+    }
+
     /**
-     * Archive / Restore: xóa toàn bộ dữ liệu nghiệp vụ duyệt (lịch sử, góp ý, người duyệt,
-     * reviewed_at). Chạy trong transaction + lock của performAction. Không đụng
+     * Archive / Restore: đóng chu kỳ duyệt (lịch sử, góp ý, người duyệt vẫn giữ làm bằng chứng nhưng
+     * không còn hiện trong chu kỳ mới) và xóa reviewed_at. Chạy trong transaction + lock của performAction. Không đụng
      * seo_article_revisions hay nội dung bài.
      */
     private function resetReviewCycle(SeoArticle $article): void
     {
-        $deleted = SeoArticleReview::query()
-            ->where('article_id', (int) $article->getKey())
-            ->delete();
+        $cycle = SeoArticleReview::query()->where('article_id', (int) $article->getKey());
+        $closed = SeoArticleReview::hasCycles() ? $cycle->update(['cycle_closed_at' => now()]) : $cycle->delete();
 
         $article->forceFill(['reviewed_at' => null])->save();
 
         RuntimeLogger::info('seo.article_review.cycle_reset', [
             'article_id' => (int) $article->getKey(),
-            'deleted_reviews' => (int) $deleted,
+            'closed_reviews' => (int) $closed,
         ]);
     }
 

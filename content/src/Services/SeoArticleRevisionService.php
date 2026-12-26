@@ -168,6 +168,7 @@ final class SeoArticleRevisionService
         app(ArticleEditorSessionService::class)
             ->assertNoActiveEditorSession($article, 'revision_restore');
 
+        app(\Omnichannel\Addons\Content\Services\Releases\ArticleReleaseRecorder::class)->ensureCurrent($article, 'revision_restore');
         $seoMeta = is_array($revision->seo_meta) ? $revision->seo_meta : [];
         $title = trim((string) ($revision->title ?? ''));
         $content = (string) ($revision->content ?? '');
@@ -202,6 +203,7 @@ final class SeoArticleRevisionService
 
         $article->update($updates);
         $this->persistSeoMetaFromRevision($article, $seoMeta);
+        app(\Omnichannel\Addons\Content\Services\Releases\ArticleReleaseRecorder::class)->record($article, \Omnichannel\Addons\Content\Models\SeoArticleRelease::RESTORE, (int) (auth()->id() ?? 0) ?: null, ['channel' => 'revision_restore', 'revision_id' => (int) $revision->id]);
 
         return $article->fresh();
     }

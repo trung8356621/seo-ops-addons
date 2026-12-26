@@ -151,6 +151,7 @@ final class NativeArticleImageService
                 'kind' => 'article_'.$slot, 'request_id' => $requestId, 'task_id' => (int) $task->id, 'actor_id' => $userId,
                 'provider' => self::line($input['provider'] ?? '', 80), 'model' => self::line($input['model'] ?? '', 120),
             ], static fn ($v): bool => $v !== null && $v !== '');
+            app(\Omnichannel\Addons\Content\Services\Releases\ArticleReleaseRecorder::class)->ensureCurrent($article, 'native_agent.image');
             $image = $this->store($article, $item, $binary, $extension, $mark);
             try {
                 $article->getConnection()->transaction(function () use ($article, $state, $slot, $item, $image, $old, $input, $requestId, $userId): void {
@@ -177,6 +178,9 @@ final class NativeArticleImageService
                 Storage::disk('public')->delete($path);
                 throw $e;
             }
+            app(\Omnichannel\Addons\Content\Services\Releases\ArticleReleaseRecorder::class)->record($article, \Omnichannel\Addons\Content\Models\SeoArticleRelease::AI_IMAGE, $userId, [
+                'channel' => 'native', 'request_id' => $requestId, 'slot' => $slot, 'media_id' => (int) $image->id,
+            ] + \Omnichannel\Addons\Content\Services\Releases\ArticleReleaseRecorder::origin($input));
 
             return ['replayed' => false] + $this->view($article);
         });
@@ -205,7 +209,9 @@ final class NativeArticleImageService
             } elseif ($decision === 'drop') {
                 $image = isset($item['media_id']) ? SeoMedia::query()->find((int) $item['media_id']) : null;
                 if ($placed && $image instanceof SeoMedia) {
+                    app(\Omnichannel\Addons\Content\Services\Releases\ArticleReleaseRecorder::class)->ensureCurrent($article, 'native_agent.image');
                     $this->remove($article, $slot, $image, $userId);
+                    app(\Omnichannel\Addons\Content\Services\Releases\ArticleReleaseRecorder::class)->record($article, \Omnichannel\Addons\Content\Models\SeoArticleRelease::STAFF_EDIT, $userId, ['channel' => 'native', 'dropped_image' => $slot]);
                 }
                 $item = ['state' => 'dropped'] + array_diff_key($item, array_flip(['media_id', 'request_id', 'accepted_at', 'check', 'check_ok', 'comment']));
             } else {

@@ -147,6 +147,7 @@ final class QuickFixLinkService
             return $this->error(409, (string) ($written['reason'] ?? 'not_written'), 'Không ghi được nội dung (bài vừa thay đổi hoặc đang được sửa).');
         }
         $fresh = SeoArticle::query()->findOrFail((int) $article->id);
+        app(\Omnichannel\Addons\Content\Services\Releases\ArticleReleaseRecorder::class)->record($fresh, \Omnichannel\Addons\Content\Models\SeoArticleRelease::STAFF_EDIT, $actorId, ['channel' => 'quick_fix_link', 'run_ref' => $ref]);
         $runId = $db->table('seo_quick_fix_runs')->insertGetId(['run_ref' => $ref, 'site_id' => $siteId, 'plan_ref' => isset($input['plan_ref']) ? mb_substr((string) $input['plan_ref'], 0, 80) : null,
             'group_key' => 'quick_fix.link', 'status' => 'completed', 'operations' => json_encode(['link']), 'total' => 1, 'created_by' => $actorId,
             'started_at' => now(), 'finished_at' => now(), 'created_at' => now(), 'updated_at' => now()]);
@@ -357,6 +358,7 @@ final class QuickFixLinkService
             if (! hash_equals(hash('sha256', $expectedBody), hash('sha256', (string) $row->body)) || (int) ($row->document_version ?? 1) !== $expectedVersion) {
                 return ['status' => 'deferred', 'reason' => 'concurrent_article_change'];
             }
+            app(\Omnichannel\Addons\Content\Services\Releases\ArticleReleaseRecorder::class)->ensureCurrent($row, 'quick_fix_link');
             $owner = $row->user_id;
             $title = trim((string) ($row->title ?? ''));
             $this->revisions->ensureBaselineBeforeAiApply($row, $expectedBody, $title, ['quick_fix_link_baseline' => true], null);

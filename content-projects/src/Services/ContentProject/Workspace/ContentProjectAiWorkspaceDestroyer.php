@@ -103,12 +103,26 @@ final class ContentProjectAiWorkspaceDestroyer
             ->values()
             ->all();
 
+        // Cleaning removes revisions, AI history and local pictures: the article must be in a release first, and where the
+        // releases have a hole, that history is the only evidence left and stays. Releases themselves are never cleaned.
+        // Results are also cleaned by task and run, so every article of the project is asked, not only the ones cleaned here.
+        $keepHistoryOf = [];
+        $projectArticleIds = $tasks->pluck('article_id')->map(static fn ($id): int => (int) $id)->filter(static fn (int $id): bool => $id > 0)->all();
+        foreach (array_unique([...$articleIds, ...$projectArticleIds]) as $articleId) {
+            app(\Omnichannel\Addons\Content\Services\Releases\ArticleReleaseRecorder::class)->ensureCurrent($articleId, 'workspace_clean');
+            if (! app(\Omnichannel\Addons\Content\Services\Releases\ArticleReleaseState::class)->historyIsRedundant($articleId)) {
+                $keepHistoryOf[] = $articleId;
+            }
+        }
+
         $context = new ContentProjectWorkspaceCleanupContext(
             project: $project,
             articleIds: $articleIds,
             taskIds: $taskIds,
             runIds: $runIds,
+            keepHistoryOf: $keepHistoryOf,
         );
+        $context->bumpStat('articles_history_kept', count($keepHistoryOf));
 
         foreach ($this->registry->all() as $cleaner) {
             $cleaner->clean($context);

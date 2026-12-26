@@ -124,6 +124,11 @@ final class UpdateArticleContentAction implements BusinessAction
             );
         }
 
+        // A workflow replaces the text: keep what is there. A person's own saves are recorded where they are made.
+        if (! $this->lastSavedTimestamps->shouldTouchManualFromOrigin($context->origin)) {
+            app(\Omnichannel\Addons\Content\Services\Releases\ArticleReleaseRecorder::class)->ensureCurrent($article, (string) $context->origin);
+        }
+
         $saveContext = ArticleEditorSaveContext::fromBundle($article, $this->buildEditorBundle($article, $title, $slugInput, $input));
 
         try {

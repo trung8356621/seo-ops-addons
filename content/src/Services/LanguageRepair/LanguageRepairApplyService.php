@@ -344,6 +344,7 @@ final class LanguageRepairApplyService
                 return ['status' => 'deferred', 'reason' => 'concurrent_article_change'];
             }
 
+            app(\Omnichannel\Addons\Content\Services\Releases\ArticleReleaseRecorder::class)->ensureCurrent($row, 'language_repair');
             $owner = $row->user_id;
             $title = trim((string) ($row->title ?? ''));
             $this->revisions->ensureBaselineBeforeAiApply($row, $expectedBody, $title, [
@@ -383,6 +384,8 @@ final class LanguageRepairApplyService
                 'error' => $exception->getMessage(),
             ]);
         }
+
+        app(\Omnichannel\Addons\Content\Services\Releases\ArticleReleaseRecorder::class)->record($articleId, \Omnichannel\Addons\Content\Models\SeoArticleRelease::SYSTEM_EDIT, null, ['channel' => 'language_repair', 'batch_id' => (int) $batch->getKey()]);
 
         return ['status' => 'written', 'article' => SeoArticle::query()->findOrFail($articleId)];
     }

@@ -438,6 +438,7 @@ final class ArticleAiHistoryApplyService
                 $prepared,
             ): array {
                 $revisionIds = [];
+                app(\Omnichannel\Addons\Content\Services\Releases\ArticleReleaseRecorder::class)->ensureCurrent($article, 'ai_history_apply');
 
                 if ($savedBody !== '') {
                     $baseline = $this->revisions->ensureBaselineBeforeAiApply(
@@ -521,6 +522,10 @@ final class ArticleAiHistoryApplyService
                         $revisionIds['ai_saved_revision_id'] = (int) $savedRevision->id;
                     }
                 }
+
+                app(\Omnichannel\Addons\Content\Services\Releases\ArticleReleaseRecorder::class)->record($fresh, \Omnichannel\Addons\Content\Models\SeoArticleRelease::AI_APPLY, $userId, [
+                    'channel' => 'ai_history', 'artifact_ref' => $artifactRef, 'prompt_result_id' => $artifact['result_id'] ?? null,
+                ]);
 
                 $applyProvenance = array_merge($provenance, $revisionIds, [
                     'committed_by' => $userId,

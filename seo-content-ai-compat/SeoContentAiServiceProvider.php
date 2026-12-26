@@ -920,6 +920,8 @@ class SeoContentAiServiceProvider extends ServiceProvider implements DeclaresDat
                 'seo_article_headings',
                 'seo_article_links',
                 'seo_article_reviews',
+                'seo_article_releases',
+                'seo_article_release_events',
                 'seo_article_revisions',
                 'seo_article_wp_sync_jobs',
                 'seo_content_archive_items',

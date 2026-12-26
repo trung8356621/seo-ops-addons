@@ -52,6 +52,8 @@ final class ArticleEditorSessionService
         $this->assertArticleEditable($article);
 
         $clientInstanceId = $this->normalizeUuid($clientInstanceId, 'client_instance_id');
+        // Before this person has a session: what is here now is not their work.
+        app(\Omnichannel\Addons\Content\Services\Releases\ArticleReleaseRecorder::class)->ensureCurrent($article, 'editor_open');
 
         return $this->withArticleWriteLock((int) $article->getKey(), function () use (
             $article,
@@ -449,6 +451,8 @@ final class ArticleEditorSessionService
 
         $this->assertArticleEditable($article);
         $clientInstanceId = $this->normalizeUuid($clientInstanceId, 'client_instance_id');
+        // Before this person has a session: what is here now is not their work.
+        app(\Omnichannel\Addons\Content\Services\Releases\ArticleReleaseRecorder::class)->ensureCurrent($article, 'editor_open');
 
         return $this->withArticleWriteLock((int) $article->getKey(), function () use (
             $article,

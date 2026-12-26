@@ -254,7 +254,7 @@ final class ContentProjectArchiveWorkspaceCleanupContractTest extends TestCase
             PendingArtifactsWorkspaceCleaner::class,
         ] as $class) {
             $source = $this->readMethodSource((new ReflectionClass($class))->getMethod('clean'));
-            self::assertStringContainsString('articleIds()', $source);
+            self::assertMatchesRegularExpression('/(articleIds|cleanableHistoryArticleIds)\(\)/', $source);
             self::assertStringNotContainsString('runIds()', $source);
             self::assertStringNotContainsString('taskIds()', $source);
         }

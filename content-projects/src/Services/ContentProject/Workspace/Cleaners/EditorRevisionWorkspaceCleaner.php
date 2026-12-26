@@ -25,7 +25,7 @@ final class EditorRevisionWorkspaceCleaner implements ContentProjectWorkspaceCle
         }
 
         $deleted = SeoArticleRevision::query()
-            ->whereIn('article_id', $context->articleIds())
+            ->whereIn('article_id', $context->cleanableHistoryArticleIds())
             ->delete();
         $context->bumpStat('editor_revisions_deleted', (int) $deleted);
     }

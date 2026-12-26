@@ -44,7 +44,7 @@ final class LocalMediaWorkspaceCleaner implements ContentProjectWorkspaceCleaner
             return;
         }
 
-        $articleIds = $context->articleIds();
+        $articleIds = $context->cleanableHistoryArticleIds();
         $articleIdSet = [];
         foreach ($articleIds as $articleId) {
             if ($articleId > 0) {

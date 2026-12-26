@@ -131,6 +131,8 @@ final class ContentProjectWorkspaceSaveService
                 ])->saveQuietly();
             });
 
+            app(\Omnichannel\Addons\Content\Services\Releases\ArticleReleaseRecorder::class)->record($reloaded, \Omnichannel\Addons\Content\Models\SeoArticleRelease::STAFF_EDIT, (int) $actor->id, ['channel' => 'project_workspace']);
+
             $task = $this->membership->activeTaskForArticle($reloaded);
 
             RuntimeLogger::info('content_project_workspace_saved', [

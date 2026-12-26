@@ -31,7 +31,7 @@ final class GalleryExecutionWorkspaceCleaner implements ContentProjectWorkspaceC
         }
 
         $executionIds = SeoProductGalleryExecution::query()
-            ->whereIn('article_id', $context->articleIds())
+            ->whereIn('article_id', $context->cleanableHistoryArticleIds())
             ->pluck('id')
             ->map(static fn ($id): int => (int) $id)
             ->all();

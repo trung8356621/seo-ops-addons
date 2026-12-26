@@ -876,6 +876,8 @@ final class SeoProjectWorkflowRunService
                 $this->storeArticleRunMeta((int) $task->article_id, $run, $task);
             }
 
+            app(\Omnichannel\Addons\Content\Services\Releases\ArticleReleaseRecorder::class)->ensureCurrent((int) ($task->article_id ?? 0), 'content_project_run');
+
             if ($fromStep instanceof \Omnichannel\Addons\ContentProjects\Enums\ContentProjectRerunFromStep) {
                 $result = $this->articleRunner->runRerunFromStepForContext(
                     $context,
@@ -1080,6 +1082,9 @@ final class SeoProjectWorkflowRunService
                             'article_id' => $articleId,
                             'error' => $sideEffectException->getMessage(),
                         ]);
+                    }
+                    if (! $isIgnoredStale) {
+                        $this->recordRelease($articleId, $run, $task);
                     }
                 }
 
@@ -1981,6 +1986,35 @@ final class SeoProjectWorkflowRunService
         ]);
 
         return 'Skipped: rewrite aborted — article changed by human while AI was running.';
+    }
+
+    /** What the API wrote, with its origin read back from the results of this run. */
+    private function recordRelease(int $articleId, SeoProjectRun $run, SeoProjectTask $task): void
+    {
+        $origin = [];
+        $raw = [];
+        try {
+            $ids = DB::connection('omi_seo_ai')->table('seo_prompt_result_links')
+                ->where('article_id', $articleId)->where('project_run_id', (int) $run->id)->pluck('prompt_result_id')->all();
+            foreach (\Omnichannel\Addons\AiPrompt\Models\PromptResult::query()->whereIn('id', $ids)->where('status', 'completed')->orderBy('id')->get() as $r) {
+                $route = \Omnichannel\Addons\AiPrompt\Models\PromptResultRoutingAttempt::query()->where('prompt_result_id', $r->id)->where('attempted', true)->orderByDesc('sequence')->first();
+                $step = (string) (($r->input_snapshot['hook_key'] ?? null) ?: ($r->stage ?: 'step'));
+                $origin['steps'][] = array_filter([
+                    'step' => $step, 'provider' => $route?->provider, 'model' => $route?->provider_model,
+                    'prompt_sha256' => $r->compiled_prompt_hash, 'prompt_result_id' => (int) $r->id,
+                ]);
+                $raw[] = ['step' => $step, 'prompt_result_id' => (int) $r->id, 'output' => (string) $r->output_text];
+            }
+            // The step that wrote the article speaks for the release.
+            $writing = collect($origin['steps'] ?? [])->last(static fn (array $s): bool => str_contains($s['step'], 'article.content'));
+            $origin += array_intersect_key($writing ?? [], array_flip(['provider', 'model', 'prompt_sha256']));
+        } catch (\Throwable $e) {
+            // The release then says that its origin is incomplete.
+            Log::warning('article_release.api_origin_unreadable', ['article_id' => $articleId, 'run_id' => (int) $run->id, 'error' => $e->getMessage()]);
+        }
+        app(\Omnichannel\Addons\Content\Services\Releases\ArticleReleaseRecorder::class)->record($articleId, \Omnichannel\Addons\Content\Models\SeoArticleRelease::AI_WRITE, null, [
+            'channel' => 'api', 'run_id' => (int) $run->id, 'task_id' => (int) $task->id,
+        ] + $origin, $raw ?: null);
     }
 
     private function storeArticleRunMeta(int $articleId, SeoProjectRun $run, SeoProjectTask $task): void

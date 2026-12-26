@@ -132,6 +132,11 @@ final class ArticleEditorSessionController extends Controller
         $fresh = $savedArticle->fresh(['articleMetas']) ?? $savedArticle;
         $patch = $this->savePatch->build($fresh, $context, $seoAnalysis);
 
+        // Also when nothing changed now: an autosave may already have kept what this person saves.
+        if ($saveMode === 'explicit') {
+            $this->recordRelease($article, $user);
+        }
+
         if (($payload['noop'] ?? false) === true && ! $metadataChanged) {
             // True whole-save noop: body identical AND independent metadata unchanged.
             return response()->json([
@@ -182,6 +187,7 @@ final class ArticleEditorSessionController extends Controller
         $savedArticle = $article->fresh() ?? $article;
         $context = ArticleEditorSaveContext::fromBundle($savedArticle, $bundle);
         $this->bundleApply->apply($savedArticle, $bundle, $context);
+        $this->recordRelease($article, $user);
 
         return response()->json($payload);
     }
@@ -334,6 +340,12 @@ final class ArticleEditorSessionController extends Controller
         $hash = $request->input('expected_content_hash', $bundle['expected_content_hash'] ?? null);
 
         return is_string($hash) && $hash !== '' ? $hash : null;
+    }
+
+    /** Autosave makes no release: what it kept is recorded by the next save, approval or sync. */
+    private function recordRelease(SeoArticle $article, User $user): void
+    {
+        app(\Omnichannel\Addons\Content\Services\Releases\ArticleReleaseRecorder::class)->record($article, \Omnichannel\Addons\Content\Models\SeoArticleRelease::STAFF_EDIT, (int) $user->id, ['channel' => 'web_editor']);
     }
 
     private function requireUser(Request $request): User

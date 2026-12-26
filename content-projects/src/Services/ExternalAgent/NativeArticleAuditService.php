@@ -103,6 +103,7 @@ final class NativeArticleAuditService
                 if ((int) ($fresh->document_version ?? 0) !== (int) ($input['document_version'] ?? -1)) {
                     throw new RuntimeException('AUDIT_STALE: bài đã được sửa sau lần kiểm tra này. Kiểm tra lại rồi áp dụng.', 409);
                 }
+                app(\Omnichannel\Addons\Content\Services\Releases\ArticleReleaseRecorder::class)->ensureCurrent($fresh, 'native_agent.audit');
                 $parts = $this->change($task, $fresh, $input, $userId);
                 if ($parts === []) {
                     throw new InvalidArgumentException('Không có thay đổi nào để lưu.');
@@ -120,6 +121,9 @@ final class NativeArticleAuditService
                 return $parts;
             });
             $now = $article->fresh() ?? $article;
+            app(\Omnichannel\Addons\Content\Services\Releases\ArticleReleaseRecorder::class)->record($now, \Omnichannel\Addons\Content\Models\SeoArticleRelease::AI_AUDIT, $userId, [
+                'channel' => 'native', 'request_id' => $requestId, 'mode' => $mode, 'parts' => $parts,
+            ] + \Omnichannel\Addons\Content\Services\Releases\ArticleReleaseRecorder::origin($input));
             $this->analyzer->analyzeSubmittedContent($now, (string) $now->body);
 
             return ['replayed' => false, 'applied' => $parts, 'score_before' => $before] + $this->read($task->fresh() ?? $task);

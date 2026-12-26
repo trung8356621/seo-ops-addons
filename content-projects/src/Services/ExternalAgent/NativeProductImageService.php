@@ -223,6 +223,7 @@ final class NativeProductImageService
                 'provider' => mb_substr(trim((string) ($input['provider'] ?? '')), 0, 80), 'model' => mb_substr(trim((string) ($input['model'] ?? '')), 0, 120),
             ], static fn ($v): bool => $v !== null && $v !== '');
             $prompt = $this->prompt($kind);
+            app(\Omnichannel\Addons\Content\Services\Releases\ArticleReleaseRecorder::class)->ensureCurrent($article, 'native_agent.image');
             $image = $this->store($article, $prompt, $binary, $extension, $mark);
             $entry = ['media_id' => (int) $image->id, 'request_id' => $requestId, 'prompt_id' => (int) $prompt->id, 'at' => now()->toIso8601String()];
             if ($kind === 'featured') {
@@ -232,6 +233,9 @@ final class NativeProductImageService
             } else {
                 $this->saveState($article, ['featured' => $state['featured'], 'sheet' => $entry + $this->cut($article, $image, $prompt, $mark, (int) $state['featured']['media_id'])]);
             }
+            app(\Omnichannel\Addons\Content\Services\Releases\ArticleReleaseRecorder::class)->record($article, \Omnichannel\Addons\Content\Models\SeoArticleRelease::AI_IMAGE, $userId, [
+                'channel' => 'native', 'request_id' => $requestId, 'slot' => $kind, 'media_id' => (int) $image->id, 'prompt_id' => (int) $prompt->id,
+            ] + \Omnichannel\Addons\Content\Services\Releases\ArticleReleaseRecorder::origin($input));
 
             return ['replayed' => false] + $this->view($article);
         });

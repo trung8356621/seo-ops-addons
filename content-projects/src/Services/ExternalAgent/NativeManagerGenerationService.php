@@ -121,6 +121,8 @@ final class NativeManagerGenerationService
                 'eligibility' => $el['state'],
                 'eligibility_reason' => $el['reason'],
                 'review_status' => $article instanceof SeoArticle ? (string) ($article->review_status ?? '') : null,
+                // Only an approved article can lose its approval; the check reads the whole article.
+                'approval' => $article instanceof SeoArticle && (string) $article->review_status === 'approved' ? (app(\Omnichannel\Addons\Content\Services\Releases\ArticleReleaseState::class)->of($article)['approval'] ?? null) : null,
                 'sync_status' => $article instanceof SeoArticle ? $this->syncStatus($article) : null,
                 // Apart from `state`: an article is written and reviewed whether or not it has images yet.
                 'images' => $types[(int) $r->id]['content_type'] === PlanItemContentType::PRODUCT ? ($images[(int) $r->article_id] ?? ['state' => 'none', 'count' => 0, 'reason' => null]) : null,
@@ -334,7 +336,7 @@ final class NativeManagerGenerationService
             // The Meta Description of a rewritten article belongs to the live page and stays protected.
             'replace_generated_meta' => $regenerate && ! in_array(SeoProjectTask::normalizeType((string) $task->type), SeoProjectTask::typesRequiringExistingArticle(), true),
         ];
-        foreach (['specialized', 'specialized_features_fingerprint', 'prompt_bundle_sha256', 'prompt_bundle_version', 'expected_document_version'] as $k) {
+        foreach (['specialized', 'specialized_features_fingerprint', 'prompt_bundle_sha256', 'prompt_bundle_version', 'expected_document_version', 'provider', 'model', 'prompt_sha256', 'steps'] as $k) {
             if (array_key_exists($k, $input)) {
                 $payload[$k] = $input[$k];
             }

@@ -24,12 +24,14 @@ final class ContentProjectWorkspaceCleanupContext
      * @param  list<int>  $articleIds
      * @param  list<int>  $taskIds
      * @param  list<int>  $runIds
+     * @param  list<int>  $keepHistoryOf  articles whose history is the only evidence left: it must not be cleaned
      */
     public function __construct(
         public readonly SeoProject $project,
         public readonly array $articleIds,
         public readonly array $taskIds,
         public readonly array $runIds,
+        public readonly array $keepHistoryOf = [],
     ) {}
 
     public function projectId(): int
@@ -43,6 +45,14 @@ final class ContentProjectWorkspaceCleanupContext
     public function articleIds(): array
     {
         return $this->articleIds;
+    }
+
+    /**
+     * @return list<int>
+     */
+    public function cleanableHistoryArticleIds(): array
+    {
+        return array_values(array_diff($this->articleIds, $this->keepHistoryOf));
     }
 
     /**

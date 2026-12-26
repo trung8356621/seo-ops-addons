@@ -1002,6 +1002,9 @@ final class WordPressArticleSyncService
         $skipFeaturedMediaPush = (bool) ($syncOptions['skip_featured_media_push'] ?? false);
         $postContent = (string) ($prepared['post_content'] ?? '');
         $hadLocalUnsyncedBody = trim((string) ($article->body ?? '')) !== '';
+        // The release that was sent: from here on the text gets the image addresses of WordPress.
+        $releases = app(\Omnichannel\Addons\Content\Services\Releases\ArticleReleaseRecorder::class);
+        $releaseId = $releases->ensureCurrent($article, 'wordpress_sync')?->id;
         $editorSyncSkipped = (bool) ($prepared['skip_editor_sync'] ?? false);
         $faqs = is_array($prepared['faqs'] ?? null) ? $prepared['faqs'] : [];
         $faqExtractDebug = $prepared['faq_extract_debug'] ?? null;
@@ -1156,6 +1159,8 @@ final class WordPressArticleSyncService
         }
 
         if ($mediaPush['attempted'] && ! $mediaPush['success']) {
+            $releases->synced($article, $releaseId, (string) ($article->fresh()?->body ?: $postContent), complete: false);
+
             return [
                 'success' => false,
                 'message' => $message,
@@ -1201,6 +1206,7 @@ final class WordPressArticleSyncService
             $stepDetails[] = 'media_synced='.count($syncedLocalMediaIds);
         }
 
+        $releases->synced($article, $releaseId, (string) ($article->fresh()?->body ?: $postContent));
         if ($wpTaxonomy === null && ! $editorSyncSkipped && ($hadLocalUnsyncedBody || trim($postContent) !== '')) {
             // Remember hash of pushed content BEFORE clearing body.
             $publishedHash = hash('sha256', trim($postContent !== '' ? $postContent : (string) ($article->body ?? '')));

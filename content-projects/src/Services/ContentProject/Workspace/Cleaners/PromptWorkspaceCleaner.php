@@ -6,6 +6,7 @@ namespace Omnichannel\Addons\ContentProjects\Services\ContentProject\Workspace\C
 
 use Omnichannel\Addons\Content\Models\SeoArticle;
 use Omnichannel\Addons\AiPrompt\Models\SeoPromptResultLink;
+use Omnichannel\Addons\ContentProjects\Models\SeoProjectTask;
 use Omnichannel\Addons\ContentProjects\Services\ContentProject\Workspace\ContentProjectWorkspaceCleanupContext;
 use Omnichannel\Addons\ContentProjects\Services\ContentProject\Workspace\Contracts\ContentProjectWorkspaceCleaner;
 use Illuminate\Support\Facades\DB;
@@ -57,6 +58,13 @@ final class PromptWorkspaceCleaner implements ContentProjectWorkspaceCleaner
             }
         });
 
+        if ($context->keepHistoryOf !== []) {
+            // Steps before the article existed are only linked to its task.
+            $keptTaskIds = SeoProjectTask::withTrashed()->whereIn('article_id', $context->keepHistoryOf)->pluck('id')->all();
+            $linkQuery->where(static fn ($q) => $q->whereNull('article_id')->orWhereNotIn('article_id', $context->keepHistoryOf))
+                ->where(static fn ($q) => $q->whereNull('project_task_id')->orWhereNotIn('project_task_id', $keptTaskIds));
+        }
+
         $links = $linkQuery->get(['id', 'prompt_result_id']);
         foreach ($links as $link) {
             $promptResultId = (int) ($link->prompt_result_id ?? 0);
@@ -74,7 +82,7 @@ final class PromptWorkspaceCleaner implements ContentProjectWorkspaceCleaner
 
         if ($context->hasArticles() && Schema::connection('omi_seo_ai')->hasColumn('articles', 'prompt_result_id')) {
             $legacyIds = SeoArticle::query()
-                ->whereIn('id', $context->articleIds())
+                ->whereIn('id', $context->cleanableHistoryArticleIds())
                 ->whereNotNull('prompt_result_id')
                 ->pluck('prompt_result_id')
                 ->map(static fn ($id): int => (int) $id)
@@ -83,7 +91,7 @@ final class PromptWorkspaceCleaner implements ContentProjectWorkspaceCleaner
             $promptResultIds = array_merge($promptResultIds, $legacyIds);
 
             $cleared = SeoArticle::query()
-                ->whereIn('id', $context->articleIds())
+                ->whereIn('id', $context->cleanableHistoryArticleIds())
                 ->update([
                     'prompt_result_id' => null,
                     'last_ai_content_at' => null,
@@ -91,10 +99,13 @@ final class PromptWorkspaceCleaner implements ContentProjectWorkspaceCleaner
             $context->bumpStat('articles_prompt_cleared', (int) $cleared);
         }
 
-        $promptResultIds = array_merge(
-            $promptResultIds,
-            $this->projectScopedPromptResultIds($context->projectId()),
-        );
+        // Results without a link cannot be told apart: while any history is kept here, they stay too.
+        if ($context->keepHistoryOf === []) {
+            $promptResultIds = array_merge(
+                $promptResultIds,
+                $this->projectScopedPromptResultIds($context->projectId()),
+            );
+        }
 
         $promptResultIds = array_values(array_unique(array_filter(
             $promptResultIds,

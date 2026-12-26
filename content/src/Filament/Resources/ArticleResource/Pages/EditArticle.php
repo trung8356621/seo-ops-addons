@@ -3029,6 +3029,7 @@ class EditArticle extends SeoEditRecord
             'available_actions' => $payload['data']['available_actions'],
             'latest_review' => $payload['data']['latest_review'],
             'reviews' => $payload['data']['reviews'] ?? [],
+            'release' => $payload['data']['release'] ?? null,
         ];
     }
 
@@ -3513,6 +3514,7 @@ class EditArticle extends SeoEditRecord
         app(ArticleLastSavedTimestampService::class)->touchManualSaved($this->record);
         // Only after successful body write. Force for WP-linked + AI pending (normal capture skips WP).
         $this->captureArticleRevisionAfterSave($writtenHtml, force: $forceAiRevision);
+        app(\Omnichannel\Addons\Content\Services\Releases\ArticleReleaseRecorder::class)->record($this->record, \Omnichannel\Addons\Content\Models\SeoArticleRelease::STAFF_EDIT, (int) (auth()->id() ?? 0) ?: null, ['channel' => 'web_editor']);
 
         app(ArticleAiHistoryApplicationService::class)->commitPendingOnSave(
             $this->record,

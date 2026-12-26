@@ -25,6 +25,7 @@
         'reviewActions' => $reviewBootstrap['available_actions'],
         'reviewLatest' => $reviewBootstrap['latest_review'],
         'reviewHistory' => $reviewBootstrap['reviews'] ?? [],
+        'reviewRelease' => $reviewBootstrap['release'] ?? null,
         'reviewEndpoint' => $reviewActionEndpoint,
         'reviewGenericError' => __('seo-content-ai::filament.article_review.errors.invalid_transition'),
     ];
@@ -70,6 +71,7 @@
                 reviewToggleLabels: config.reviewToggleLabels ?? {},
                 reviewActions: Array.isArray(config.reviewActions) ? config.reviewActions : [],
                 reviewLatest: config.reviewLatest ?? null,
+                reviewRelease: config.reviewRelease ?? null,
                 reviewHistory: Array.isArray(config.reviewHistory) ? config.reviewHistory : [],
                 reviewEndpoint: config.reviewEndpoint ?? '',
                 reviewLoading: false,
@@ -235,7 +237,9 @@
                 },
 
                 reviewBadgeLabelText() {
-                    return this.reviewBadgeMap[this.reviewStatus] ?? this.reviewStatus;
+                    const label = this.reviewBadgeMap[this.reviewStatus] ?? this.reviewStatus;
+
+                    return this.reviewApprovalStale() ? label + ' · cần duyệt lại' : label;
                 },
 
                 reviewShowsStatusBadge() {
@@ -244,6 +248,11 @@
 
                 reviewHasActions() {
                     return Array.isArray(this.reviewActions) && this.reviewActions.length > 0;
+                },
+
+                // As of opening the page or the last review action; it informs and blocks nothing.
+                reviewApprovalStale() {
+                    return this.reviewStatus === 'approved' && this.reviewRelease?.approval === 'expired';
                 },
 
                 reviewLatestTooltip() {
@@ -352,6 +361,7 @@
                             this.reviewStatus = payload.data.review_status;
                             this.reviewActions = payload.data.available_actions;
                             this.reviewLatest = payload.data.latest_review;
+                            this.reviewRelease = payload.data.release ?? null;
                             if (Array.isArray(payload.data.reviews)) {
                                 this.reviewHistory = payload.data.reviews;
                             }
@@ -498,7 +508,7 @@
                 >
                     <span
                         class="seo-editor-toolbar-btn seo-editor-toolbar-btn--labeled seo-editor-review-status-btn"
-                        x-bind:title="reviewLatestTooltip() || reviewBadgeLabelText()"
+                        x-bind:title="[reviewStatus === 'approved' ? reviewRelease?.label : '', reviewLatestTooltip()].filter(Boolean).join(' · ') || reviewBadgeLabelText()"
                         x-bind:aria-label="reviewBadgeLabelText()"
                     >
                         <span class="seo-editor-toolbar-btn__inner">

@@ -393,6 +393,15 @@ final class ExternalAgentResultWriteService implements ExternalAgentResultWriteP
             $this->markTaskCompleted((int) $task->id, (int) $freshArticle->id);
         }
 
+        // 7d. The release goes before the receipt: a retry without a receipt comes through here again, and the same
+        //     content makes no second release.
+        app(\Omnichannel\Addons\Content\Services\Releases\ArticleReleaseRecorder::class)->record($freshArticle, \Omnichannel\Addons\Content\Models\SeoArticleRelease::AI_WRITE, null, array_filter([
+            'channel' => 'native', 'request_id' => $requestId, 'payload_sha256' => $payloadHash, 'connection_id' => $context->connectionId(),
+            'prompt_bundle_sha256' => $promptBundleHash, 'prompt_bundle_version' => $promptBundleVersion, 'vocabulary_source' => $vocabularySource,
+        ], static fn (mixed $v): bool => $v !== null) + \Omnichannel\Addons\Content\Services\Releases\ArticleReleaseRecorder::origin($payload), [
+            'outline' => $payload['outline'], 'vocabulary' => $payload['vocabulary'], 'article_body' => $articleBody, 'specialized' => $specializedPayload,
+        ]);
+
         // 8. Record AI History (PromptResult) identifying External Agent. Shaped like the internal Paid
         //    Writing result (hook_key / generation_shape / output_text) so Article AI History, the Editor
         //    generation badge and "apply from history" read it like any content generation. The agent's
@@ -675,6 +684,7 @@ final class ExternalAgentResultWriteService implements ExternalAgentResultWriteP
     private function keepBodyBeforeOverwrite(SeoArticle $article): void
     {
         $current = $article->fresh() ?? $article;
+        app(\Omnichannel\Addons\Content\Services\Releases\ArticleReleaseRecorder::class)->ensureCurrent($current, 'external_agent.result_write');
         app(SeoArticleRevisionService::class)->ensureBaselineBeforeAiApply(
             $current,
             (string) ($current->body ?? ''),
