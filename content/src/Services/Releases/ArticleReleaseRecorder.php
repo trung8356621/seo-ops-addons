@@ -82,7 +82,7 @@ final class ArticleReleaseRecorder
             SeoArticleReleaseEvent::query()->create([
                 'article_id' => (int) $a->id, 'release_id' => $release?->id, 'type' => SeoArticleReleaseEvent::SYNCED,
                 'body_hash' => $now['body_hash'], 'rest_hash' => $now['rest_hash'],
-                'detail' => $complete ? null : ['complete' => false],
+                'detail' => ['meaning_hash' => ArticleReleaseSnapshot::meaning($now['body'], $now['snapshot']['images'])] + ($complete ? [] : ['complete' => false]),
             ]);
 
             return $release;
@@ -142,10 +142,33 @@ final class ArticleReleaseRecorder
         return SeoArticleReleaseEvent::query()->where('release_id', $release->id)->where('type', SeoArticleReleaseEvent::SYNCED)->orderByDesc('id')->first();
     }
 
-    /** @param  array{body_hash: string, rest_hash: string}  $snapshot */
+    /**
+     * The same article for a reader, also when the editor wrote the same text as other HTML.
+     *
+     * @param  array{body: string, body_hash: string, rest_hash: string, snapshot: array<string, mixed>}  $snapshot
+     */
     private static function same(SeoArticleRelease|SeoArticleReleaseEvent $kept, array $snapshot): bool
     {
-        return $kept->body_hash === $snapshot['body_hash'] && $kept->rest_hash === $snapshot['rest_hash'];
+        if ($kept->rest_hash !== $snapshot['rest_hash']) {
+            return false;
+        }
+        if ($kept->body_hash === $snapshot['body_hash']) {
+            return true;
+        }
+        $meaning = $kept instanceof SeoArticleRelease ? self::meaningOf($kept) : ($kept->detail['meaning_hash'] ?? null);
+
+        return $meaning !== null && $meaning === ArticleReleaseSnapshot::meaning($snapshot['body'], $snapshot['snapshot']['images']);
+    }
+
+    /** Do two releases say the same to a reader? */
+    public static function sameContent(SeoArticleRelease $a, SeoArticleRelease $b): bool
+    {
+        return $a->rest_hash === $b->rest_hash && ($a->body_hash === $b->body_hash || (self::meaningOf($a) !== null && self::meaningOf($a) === self::meaningOf($b)));
+    }
+
+    private static function meaningOf(SeoArticleRelease $release): ?string
+    {
+        return (string) $release->body !== '' ? ArticleReleaseSnapshot::meaning((string) $release->body, $release->snapshot['images'] ?? []) : null;
     }
 
     private function store(SeoArticle $article, string $kind, ?int $actorId, array $provenance, ?array $raw): SeoArticleRelease

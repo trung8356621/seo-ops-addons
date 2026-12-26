@@ -102,7 +102,8 @@ final class ArticleReleaseState
         }
         // Going back to an approved text does not bring the approval back.
         $changed = SeoArticleRelease::query()->where('article_id', (int) $article->id)->where('number', '>', $approved->number)
-            ->where(static fn ($q) => $q->where('body_hash', '!=', $approved->body_hash)->orWhere('rest_hash', '!=', $approved->rest_hash))->exists();
+            ->where(static fn ($q) => $q->where('body_hash', '!=', $approved->body_hash)->orWhere('rest_hash', '!=', $approved->rest_hash))
+            ->orderBy('number')->lazy(20)->contains(static fn (SeoArticleRelease $r): bool => ! ArticleReleaseRecorder::sameContent($approved, $r));
 
         return ['state' => $current && ! $changed ? self::VALID : self::EXPIRED, 'release_id' => $releaseId];
     }

@@ -74,6 +74,19 @@ final class ArticleReleaseSnapshot
     }
 
     /**
+     * Hash of what the text says, for the case where the HTML differs: {@see ArticleContentMeaning}.
+     *
+     * @param  list<array<string, mixed>>  $images  the images of the snapshot that belongs to this text
+     */
+    public static function meaning(string $body, array $images): string
+    {
+        return ArticleContentMeaning::hash($body, array_values(array_map(
+            static fn (array $i): string => (string) ($i['key'] ?? ''),
+            array_filter($images, static fn (array $i): bool => ($i['role'] ?? '') === 'body'),
+        )));
+    }
+
+    /**
      * @param  list<array{role: string, url: string, alt: string}>  $images
      * @return list<array<string, mixed>>
      */

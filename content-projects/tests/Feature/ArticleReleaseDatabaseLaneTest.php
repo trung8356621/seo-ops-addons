@@ -210,7 +210,9 @@ final class ArticleReleaseDatabaseLaneTest extends TestCase
         $this->approve($article->fresh(), $user);
         $article->articleMetas()->updateOrCreate(['meta_key' => 'seo_rule_violations'], ['meta_value' => '[]']);
         $article->fresh()->update(['document_version' => 99, 'body' => str_replace('<h2>', "\n <h2>", $body)]);
-        $this->assertSame('expired', $this->state($article)['approval'], 'a space between two blocks can be seen by a reader');
+        $this->assertSame('valid', $this->state($article)['approval'], 'no reader sees a line break between two blocks');
+        $article->fresh()->update(['body' => str_replace('Vải bố', 'Vảibố', $body)]);
+        $this->assertSame('expired', $this->state($article)['approval'], 'a space inside a sentence is seen');
         $article->fresh()->update(['body' => $body]);
         $this->assertSame('valid', $this->state($article)['approval']);
     }
@@ -496,6 +498,40 @@ final class ArticleReleaseDatabaseLaneTest extends TestCase
         $save('explicit', (string) $article->fresh()->body);
         $this->assertCount(2, $this->kinds($article));
         $this->assertSame(['web_editor', $user->id], [ArticleReleaseRecorder::latest($article->id)->provenance['channel'], ArticleReleaseRecorder::latest($article->id)->actor_id]);
+        $this->assertNoAutomation();
+    }
+
+    /** Article 12441 on production, 2026-12-26: "Lưu" without typing ended the approval. */
+    public function test_the_same_text_as_other_html_keeps_the_approval_and_any_real_change_ends_it(): void
+    {
+        [, , $article, $user] = $this->article('<p>Mở bài.</p><ul><li>Vải bố</li><li>Vải dù</li></ul>');
+        $this->recorder()->record($article, SeoArticleRelease::AI_WRITE, null, self::ORIGIN);
+        $review = $this->approve($article, $user);
+        $write = static function (string $body) use ($article): void {
+            $article->fresh()->update(['body' => $body]);
+        };
+        $rewritten = '<p>Mở bài.</p><ul><li><p>Vải bố</p></li><li><p>Vải dù</p></li></ul>';
+        $write($rewritten);
+        $this->recorder()->record($article->fresh(), SeoArticleRelease::STAFF_EDIT, $user->id, ['channel' => 'web_editor']);
+        $this->assertSame(['valid', true], [$this->state($article)['approval'], $this->state($article)['evidence']['complete']]);
+        $this->assertCount(1, $this->kinds($article), 'no milestone for a rewrite');
+
+        // A release of before this rule holds the rewrite as an edit: it does not end the approval either.
+        $first = ArticleReleaseRecorder::latest($article->id);
+        SeoArticleRelease::query()->create(['number' => 2, 'kind' => SeoArticleRelease::STAFF_EDIT, 'actor_type' => 'staff', 'actor_id' => $user->id, 'body' => $rewritten, 'body_hash' => str_repeat('b', 64), 'provenance' => null, 'raw_output' => null]
+            + collect($first->getAttributes())->only(['article_id', 'site_id', 'project_id', 'task_id', 'rest_hash', 'document_version', 'title'])->all() + ['snapshot' => $first->snapshot]);
+        $this->assertSame(['valid', (int) $review->release_id], [$this->state($article)['approval'], $this->state($article)['approved_release_id']]);
+
+        // What a sync sent is known by its meaning too.
+        $this->recorder()->synced($article->fresh(), ArticleReleaseRecorder::latest($article->id)->id, '<p>Mở bài.</p><ul><li>Vải bố</li><li>Vải dù</li></ul>');
+        $this->assertSame('valid', $this->state($article)['approval']);
+
+        $write(str_replace('Vải dù', 'Vải <strong>dù</strong>', $rewritten));
+        $this->assertSame('expired', $this->state($article)['approval']);
+        $this->recorder()->record($article->fresh(), SeoArticleRelease::STAFF_EDIT, $user->id, ['channel' => 'web_editor']);
+        $write($rewritten);
+        $this->recorder()->record($article->fresh(), SeoArticleRelease::STAFF_EDIT, $user->id, ['channel' => 'web_editor']);
+        $this->assertSame('expired', $this->state($article)['approval'], 'going back does not bring the approval back');
         $this->assertNoAutomation();
     }
 
