@@ -12,8 +12,7 @@ use Omnichannel\Addons\AiPrompt\Filament\Resources\PromptResource;
 use Omnichannel\Addons\Media\Jobs\GenerateMediaJob;
 use Omnichannel\Addons\Content\Models\SeoArticle;
 use Omnichannel\Addons\Media\Models\SeoMedia;
-use Omnichannel\Addons\ContentProjects\Models\SeoProjectRun;
-use Omnichannel\Addons\ContentProjects\Models\SeoProjectTask;
+use Omnichannel\Addons\ContentProjects\Services\ProductContextResolver;
 use Omnichannel\Addons\AiPrompt\Models\SeoPrompt;
 use Omnichannel\Addons\AiPrompt\Services\PromptLoaiSanPhamOptionsService;
 use Omnichannel\Addons\AiPrompt\Services\SeoPromptSettingsService;
@@ -47,6 +46,7 @@ final class ArticleEditorMediaAiService
         private readonly SeoAnalyzerService $seoAnalyzer,
         private readonly SiteDomainPromptContextService $sitePromptContext,
         private readonly SeoPromptSettingsService $promptSettings,
+        private readonly ProductContextResolver $productContext,
     ) {}
 
     /**
@@ -655,8 +655,9 @@ final class ArticleEditorMediaAiService
             ENT_QUOTES | ENT_HTML5,
             'UTF-8',
         );
-        $fromArticleGalleryDescription = $this->resolveGalleryDescription($article);
-        $loaiSanPham = $this->resolveLoaiSanPham($article);
+        $product = $this->productContext->forArticle($article);
+        $fromArticleGalleryDescription = $product['description'];
+        $loaiSanPham = $product['product_type'];
 
         $selectionText = trim($selectionText);
         $selectionHtml = trim($selectionHtml);
@@ -815,7 +816,7 @@ final class ArticleEditorMediaAiService
      *
      * Precedence:
      * - non-empty compacted userBrief → gallery_description = userBrief
-     * - empty userBrief → gallery_description = resolveGalleryDescription(article)
+     * - empty userBrief → gallery_description = ProductContextResolver description
      *
      * Keeps aliases: input + user_brief remain the compacted modal brief.
      *
@@ -828,7 +829,7 @@ final class ArticleEditorMediaAiService
     ): array {
         $fromArticle = $fromArticleGalleryDescription;
         if ($fromArticle === null) {
-            $fromArticle = $this->resolveGalleryDescription($article);
+            $fromArticle = $this->productContext->forArticle($article)['description'];
             if ($fromArticle !== '') {
                 $userBrief = str_replace('{{gallery_description}}', $fromArticle, $userBrief);
             }
@@ -844,180 +845,6 @@ final class ArticleEditorMediaAiService
             'user_brief' => $userBrief,
             'input' => $userBrief,
         ];
-    }
-
-    private function resolveGalleryDescription(SeoArticle $article): string
-    {
-        $article->loadMissing('articleMetas');
-
-        $fromMeta = trim((string) ($article->articleMetas
-            ->firstWhere('meta_key', 'gallery_description')?->meta_value ?? ''));
-        if ($fromMeta !== '') {
-            return $fromMeta;
-        }
-
-        $runMeta = $article->articleMetas->firstWhere('meta_key', 'content_project_run')?->meta_value;
-        $runPayload = is_string($runMeta) && $runMeta !== ''
-            ? json_decode($runMeta, true)
-            : null;
-        $taskId = is_array($runPayload) ? (int) ($runPayload['task_id'] ?? 0) : 0;
-        if ($taskId > 0) {
-            $task = SeoProjectTask::query()->find($taskId);
-            $fromTask = $this->galleryDescriptionFromTask($task);
-            if ($fromTask !== '') {
-                return $fromTask;
-            }
-        }
-
-        $articleId = (int) ($article->id ?? 0);
-        if ($articleId <= 0) {
-            return '';
-        }
-
-        $task = SeoProjectTask::query()
-            ->where('article_id', $articleId)
-            ->latest('id')
-            ->first();
-        $fromTask = $this->galleryDescriptionFromTask($task);
-        if ($fromTask !== '') {
-            return $fromTask;
-        }
-
-        $title = trim((string) ($article->title ?? ''));
-        if ($title !== '') {
-            $task = SeoProjectTask::query()
-                ->where('source_content', $title)
-                ->latest('id')
-                ->first();
-            $fromTask = $this->galleryDescriptionFromTask($task);
-            if ($fromTask !== '') {
-                return $fromTask;
-            }
-        }
-
-        $runs = SeoProjectRun::query()
-            ->latest('id')
-            ->limit(200)
-            ->get(['items']);
-        foreach ($runs as $run) {
-            $items = is_array($run->items) ? $run->items : [];
-            foreach ($items as $item) {
-                if (! is_array($item) || (int) ($item['article_id'] ?? 0) !== $articleId) {
-                    continue;
-                }
-
-                $fromItem = trim((string) ($item['gallery_description'] ?? ''));
-                if ($fromItem !== '') {
-                    return $fromItem;
-                }
-            }
-        }
-
-        return '';
-    }
-
-    private function resolveLoaiSanPham(SeoArticle $article): string
-    {
-        $article->loadMissing('articleMetas');
-
-        $fromMeta = trim((string) ($article->articleMetas
-            ->firstWhere('meta_key', 'loai_san_pham')?->meta_value ?? ''));
-        if ($fromMeta !== '') {
-            return $fromMeta;
-        }
-
-        $runMeta = $article->articleMetas->firstWhere('meta_key', 'content_project_run')?->meta_value;
-        $runPayload = is_string($runMeta) && $runMeta !== ''
-            ? json_decode($runMeta, true)
-            : null;
-        $taskId = is_array($runPayload) ? (int) ($runPayload['task_id'] ?? 0) : 0;
-        if ($taskId > 0) {
-            $task = SeoProjectTask::query()->find($taskId);
-            $fromTask = $this->loaiSanPhamFromTask($task);
-            if ($fromTask !== '') {
-                return $fromTask;
-            }
-        }
-
-        $articleId = (int) ($article->id ?? 0);
-        if ($articleId <= 0) {
-            return '';
-        }
-
-        $task = SeoProjectTask::query()
-            ->where('article_id', $articleId)
-            ->latest('id')
-            ->first();
-        $fromTask = $this->loaiSanPhamFromTask($task);
-        if ($fromTask !== '') {
-            return $fromTask;
-        }
-
-        $title = trim((string) ($article->title ?? ''));
-        if ($title !== '') {
-            $task = SeoProjectTask::query()
-                ->where('source_content', $title)
-                ->latest('id')
-                ->first();
-            $fromTask = $this->loaiSanPhamFromTask($task);
-            if ($fromTask !== '') {
-                return $fromTask;
-            }
-        }
-
-        $runs = SeoProjectRun::query()
-            ->latest('id')
-            ->limit(200)
-            ->get(['items']);
-        foreach ($runs as $run) {
-            $items = is_array($run->items) ? $run->items : [];
-            foreach ($items as $item) {
-                if (! is_array($item) || (int) ($item['article_id'] ?? 0) !== $articleId) {
-                    continue;
-                }
-
-                $fromItem = trim((string) ($item['loai_san_pham'] ?? ''));
-                if ($fromItem !== '') {
-                    return $fromItem;
-                }
-            }
-        }
-
-        return '';
-    }
-
-    private function loaiSanPhamFromTask(?SeoProjectTask $task): string
-    {
-        if (! $task instanceof SeoProjectTask) {
-            return '';
-        }
-
-        if (! SeoProjectTask::isNewArticleType($task->type)) {
-            return '';
-        }
-
-        if (SeoProjectTask::normalizePostType($task->post_type) !== SeoProjectTask::POST_TYPE_PRODUCT) {
-            return '';
-        }
-
-        return trim((string) ($task->loai_san_pham ?? ''));
-    }
-
-    private function galleryDescriptionFromTask(?SeoProjectTask $task): string
-    {
-        if (! $task instanceof SeoProjectTask) {
-            return '';
-        }
-
-        if (! SeoProjectTask::isNewArticleType($task->type)) {
-            return '';
-        }
-
-        if (SeoProjectTask::normalizePostType($task->post_type) !== SeoProjectTask::POST_TYPE_PRODUCT) {
-            return '';
-        }
-
-        return trim((string) ($task->description ?? ''));
     }
 
     private function shouldMergeLoaiSanPham(

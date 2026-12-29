@@ -17,6 +17,7 @@ use Omnichannel\Addons\Content\Models\SeoArticle;
 use Omnichannel\Addons\ContentProjects\Models\SeoContentProjectItemOrigin;
 use Omnichannel\Addons\ContentProjects\Models\SeoProject;
 use Omnichannel\Addons\ContentProjects\Models\SeoProjectTask;
+use Omnichannel\Addons\ContentProjects\Services\ProductContextResolver;
 use Omnichannel\Addons\ContentProjects\Support\ContentProject\ContentProjectLifecycle;
 use RuntimeException;
 
@@ -753,6 +754,9 @@ final class ExternalAgentObjectDataService implements ExternalAgentObjectDataPro
             'secondary_description' => $task->secondary_description !== null ? (string) $task->secondary_description : null,
             'gallery_description' => $task->description !== null ? (string) $task->description : null,
             'loai_san_pham' => $task->loai_san_pham !== null ? (string) $task->loai_san_pham : null,
+            // The two fields above stay raw for existing clients; this one tells the brief and the settled design apart.
+            'product' => SeoProjectTask::normalizePostType($task->post_type) === SeoProjectTask::POST_TYPE_PRODUCT
+                ? app(ProductContextResolver::class)->forTask($task) : null,
             'source_content' => $task->source_content !== null ? (string) $task->source_content : null,
             'rewrite_mode' => $task->rewrite_mode !== null ? (string) $task->rewrite_mode : null,
             'target_date' => $task->target_date?->toDateString(),

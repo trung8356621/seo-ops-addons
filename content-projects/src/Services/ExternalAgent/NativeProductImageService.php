@@ -18,6 +18,7 @@ use Omnichannel\Addons\Commerce\Services\ProductGallery\ProductGalleryPipelineSe
 use Omnichannel\Addons\Content\Models\SeoArticle;
 use Omnichannel\Addons\ContentProjects\Models\SeoProjectTask;
 use Omnichannel\Addons\ContentProjects\Services\ContentPlanning\PlanItemContentType;
+use Omnichannel\Addons\ContentProjects\Services\ProductContextResolver;
 use Omnichannel\Addons\Media\Models\SeoMedia;
 use Omnichannel\Addons\Media\Services\ArticleMediaLocalService;
 use Omnichannel\Addons\Media\Services\SeoMediaPathAllocator;
@@ -44,7 +45,7 @@ final class NativeProductImageService
 
     public const KINDS = ['featured', 'sheet'];
 
-    public const CONCEPT_MARK = 'Thiết kế đã chốt:';
+    public const CONCEPT_MARK = ProductContextResolver::DESIGN_MARK;
 
     private const MAX_BYTES = 8 * 1024 * 1024;
 
@@ -52,6 +53,7 @@ final class NativeProductImageService
 
     public function __construct(
         private readonly ArticleMediaLocalService $media,
+        private readonly ProductContextResolver $product,
     ) {}
 
     /**
@@ -84,15 +86,13 @@ final class NativeProductImageService
     /** The settled design, '' when there is none yet. */
     public static function concept(SeoProjectTask $task): string
     {
-        $parts = explode(self::CONCEPT_MARK, (string) $task->description, 2);
-
-        return trim($parts[1] ?? '');
+        return ProductContextResolver::design($task->description);
     }
 
     /** What the plan says about the product, without the settled design. */
     public static function brief(SeoProjectTask $task): string
     {
-        return trim(explode(self::CONCEPT_MARK, (string) $task->description, 2)[0]);
+        return ProductContextResolver::brief($task->description);
     }
 
     public static function needsConcept(SeoProjectTask $task): bool
@@ -174,8 +174,9 @@ final class NativeProductImageService
         }
         $prompt = $this->prompt($kind);
         $title = trim((string) ($article->title ?: $task->title ?: $task->keyword));
-        $type = trim((string) ($task->loai_san_pham ?: $task->keyword ?: $title));
-        $design = $this->design($task, $article);
+        $product = $this->product->forTask($task);
+        $type = $product['product_type'] ?: trim((string) $task->keyword) ?: $title;
+        $design = $this->design($product['description'], $article);
         $text = trim(app(PromptRunnerService::class)->compilePrompt($prompt, [
             'product_title' => $title, 'title' => $title, 'post_title' => $title, 'keyword' => (string) $task->keyword,
             'loai_san_pham' => $type, 'LOAI_SAN_PHAM' => $type, 'product_category' => $type,
@@ -388,9 +389,8 @@ final class NativeProductImageService
     }
 
     /** The design in words: the settled design, else the description of the task; a rewritten page describes its own product. */
-    private function design(SeoProjectTask $task, SeoArticle $article): string
+    private function design(string $text, SeoArticle $article): string
     {
-        $text = self::concept($task) ?: self::brief($task);
         if ($text === '') {
             $text = trim(html_entity_decode(preg_replace('/\s+/u', ' ', strip_tags((string) $article->body)) ?? '', ENT_QUOTES | ENT_HTML5, 'UTF-8'));
         }

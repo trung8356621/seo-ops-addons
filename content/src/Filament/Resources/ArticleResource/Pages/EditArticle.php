@@ -4602,6 +4602,10 @@ class EditArticle extends SeoEditRecord
             ? app(\Omnichannel\Addons\AiPrompt\Services\PromptLoaiSanPhamOptionsService::class)
                 ->productCategoryOptionsForSite($siteId)
             : [];
+        // Shown in the image dialog only; never saved back to the article meta.
+        $productContext = $this->supportsProductGallery()
+            ? app(\Omnichannel\Addons\ContentProjects\Services\ProductContextResolver::class)->forArticle($this->record)
+            : [];
 
         $payload = [
             'id' => (int) $this->record->id,
@@ -4638,12 +4642,8 @@ class EditArticle extends SeoEditRecord
             'preview_url' => $this->getArticlePreviewUrl(),
             'can_sync_wp' => app(\Omnichannel\Addons\WordPress\Services\ArticleWordPressSyncEligibility::class)
                 ->isAllowed($this->record),
-            'loai_san_pham' => $this->supportsProductGallery()
-                ? trim((string) $metaMap->get('loai_san_pham', ''))
-                : '',
-            'gallery_description' => $this->supportsProductGallery()
-                ? trim((string) $metaMap->get('gallery_description', ''))
-                : '',
+            'loai_san_pham' => $productContext['product_type'] ?? '',
+            'gallery_description' => $productContext['description'] ?? '',
             'ai_debug' => $this->getEditorAiDebugPayload(),
             'content_generation' => ArticleContentGenerationBadge::forArticleId((int) $this->record->id),
             'supplemental_images' => $this->getEditorSupplementalImagesPayload(),
