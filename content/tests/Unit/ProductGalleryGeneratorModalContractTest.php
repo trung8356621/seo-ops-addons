@@ -15,10 +15,12 @@ final class ProductGalleryGeneratorModalContractTest extends TestCase
             ProjectRoot::addonsPath().'/content/resources/js/components/SeoArticleEditor.jsx',
         );
 
-        self::assertStringContainsString('existingCustom || mainKeyword', $editor);
-        self::assertStringContainsString('restoreDraft', $editor);
-        self::assertStringContainsString('savedDescription !== keyword', $editor);
-        self::assertStringContainsString("setGenerateImageModalPrompt(explicitPrompt || (restoreDraft ? savedDescription : ''))", $editor);
+        self::assertStringContainsString('productDialogPrefill({ detail, draft: dialog.draft, context: dialog.context, keyword: mainKeyword })', $editor);
+
+        // Behaviour: resources/js/__tests__/productImageDialog.test.mjs
+        $dialog = (string) file_get_contents(ProjectRoot::addonsPath().'/content/resources/js/utils/productImageDialog.js');
+        self::assertStringContainsString('draft.custom ?? text(keyword)', $dialog);
+        self::assertStringContainsString("description === text(keyword) ? '' : description", $dialog);
     }
 
     public function test_completed_gallery_uses_split_outputs_not_source_sprite(): void
