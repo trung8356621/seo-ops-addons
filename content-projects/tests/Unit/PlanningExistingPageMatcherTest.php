@@ -26,6 +26,7 @@ final class PlanningExistingPageMatcherTest extends TestCase
             'focus keyword filled in wrongly' => ['túi đeo chéo', 'warn', 'similar_intent', ['title' => 'Cặp laptop và balo laptop, phụ kiện nào tối ưu', 'focus' => 'túi đeo chéo'] + $post],
             'draft: continue it' => ['cơ sở may balo xuất khẩu', 'warn', 'existing_draft', ['title' => 'Xưởng may balo xuất khẩu', 'type' => 'post', 'status' => 'draft']],
             'product page, its own name' => ['May túi nhựa trong PVC', 'block', 'product_page', ['title' => 'May Túi Nhựa Trong PVC', 'type' => 'product', 'status' => 'publish']],
+            'product page, only the same focus keyword' => ['túi quà tặng', 'warn', 'product_page', ['title' => 'Túi Quà Tặng Trà Sữa', 'focus' => 'túi quà tặng', 'type' => 'product', 'status' => 'publish']],
             'product page, close name' => ['Mẫu túi giữ nhiệt màu xanh lá tại Hợp Phát', 'warn', 'product_page', ['title' => 'Túi Giữ Nhiệt Màu Xanh Lá', 'type' => 'product', 'status' => 'publish']],
             'category page, close name' => ['may túi xách mỹ phẩm', 'warn', 'same_intent', ['title' => 'May Túi Đựng Mỹ Phẩm', 'type' => 'product_cat', 'status' => 'publish']],
             'tag archive never blocks' => ['xưởng may ba lô', 'warn', 'archive_page', ['title' => 'xưởng may ba lô', 'type' => 'post_tag', 'status' => 'publish']],

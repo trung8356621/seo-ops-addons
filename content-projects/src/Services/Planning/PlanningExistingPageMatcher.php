@@ -105,9 +105,9 @@ final class PlanningExistingPageMatcher
             foreach ($ids as $id) {
                 $page = $this->pages[$id];
                 $draft = ! in_array($page['status'], self::LIVE, true);
-                // A product page or a product category blocks its own name only; close wording is for a person to judge.
                 $archive = in_array($page['type'], self::ARCHIVES, true);
-                $close = $code !== 'same_keyword' && in_array($page['type'], ['product', 'product_cat'], true);
+                // A product or category page blocks its own name only: "Túi quà tặng trà sữa" does not answer "túi quà tặng".
+                $close = in_array($page['type'], ['product', 'product_cat'], true) && ! in_array($id, $sameTitle, true);
                 $is = $draft || $archive || $close ? self::WARN : $level;
                 if ($best !== null && ($best['level'] === self::BLOCK || $is === self::WARN)) {
                     continue;
