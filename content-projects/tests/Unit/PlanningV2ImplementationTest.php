@@ -1150,6 +1150,52 @@ class PlanningV2ImplementationTest extends TestCase // extended by the database 
     }
 
     /** Owner decision 26/12: the lot of 25/12 counts towards the month target; projects, tasks and KPI stay as they are. */
+    public function test_a_plan_replaced_while_the_hand_over_waits_for_its_lock_gives_out_nothing(): void
+    {
+        [$ownerId, , $auto] = $this->automationFixture();
+        $this->settingsMix($ownerId, 80);
+        $ref = $auto->start($ownerId, $this->sites, ['duration_months' => 1, 'new_percent' => 80], $ownerId)['session']['session_ref'];
+        $auto->advance($ownerId, $this->sites, $ref, $ownerId);
+        $auto->storeAgentResult($ownerId, $this->sites, $ref, $this->tracedProposal($auto, $ownerId, $ref, [20, 20, 15, 15, 15, 15]), $ownerId, 'test-provider');
+        $auto->approvePlan($ownerId, $this->sites, $ref, $ownerId);
+        $this->approveIdeas();
+        $month = now()->format('Y-m');
+        $selection = ['site_ids' => $this->sites];
+        $view = $auto->handoffPreview($ownerId, $this->sites, $ref, $month, $selection);
+        $plan = $auto->workPlan($ownerId, $this->sites, $ref);
+        $this->assertNotSame([], $view['items']);
+
+        // Another Manager replaces the plan after the first status check, before this call gets the row.
+        $db = DB::connection('omi_seo_ai');
+        $armed = false;
+        $db->beforeExecuting(static function (string $sql, array $b, $c) use (&$armed, $ref): void {
+            if ($armed && $c->transactionLevel() > 0 && preg_match('/^select \* from ["`]seo_planning_sessions["`] where ["`]id["`] = /', $sql) === 1) {
+                $armed = false;
+                $c->table('seo_planning_sessions')->where('session_ref', $ref)->update(['status' => 'superseded']);
+            }
+        });
+        $calls = [
+            'handoff' => fn () => $auto->handoff($ownerId, $this->sites, $ref, $month, $selection, $view['hash'], $ownerId),
+            'deployMonth' => fn () => $auto->deployMonth($ownerId, $this->sites, $ref, $month, $ownerId, $plan['approval']['hash']),
+        ];
+        foreach ($calls as $name => $call) {
+            $armed = true;
+            try {
+                $call();
+                $answer = 'handed over';
+            } catch (\RuntimeException $e) {
+                $answer = strtok($e->getMessage(), ':');
+            }
+            $this->assertFalse($armed, $name.': the plan was replaced at the lock');
+            $this->assertSame([$name, 'PLAN_NOT_APPROVED', 0], [$name, $answer, $db->table('seo_project_tasks')->count()]);
+        }
+
+        // The refused calls left nothing behind: a plan still approved is handed over as before, and a repeat is the same batch.
+        $done = $auto->handoff($ownerId, $this->sites, $ref, $month, $selection, $view['hash'], $ownerId);
+        $this->assertSame(count($view['items']), $done['assigned']);
+        $this->assertTrue($auto->handoff($ownerId, $this->sites, $ref, $month, $selection, $view['hash'], $ownerId)['replayed']);
+    }
+
     public function test_counting_a_standalone_lot_lowers_what_the_month_still_needs_and_changes_no_work_or_kpi(): void
     {
         [$ownerId, $writers, $auto] = $this->automationFixture();

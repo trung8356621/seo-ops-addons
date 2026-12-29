@@ -1427,6 +1427,9 @@ final class PlanningAutomationService
 
         return DB::connection('omi_seo_ai')->transaction(function () use ($ownerId, $siteIds, $sessionRef, $month, $actorId, $workPlanHash, $session): array {
             $locked = DB::connection('omi_seo_ai')->table('seo_planning_sessions')->where('id', $session->id)->lockForUpdate()->first();
+            if ((string) ($locked->status ?? '') !== 'approved') {
+                throw new \RuntimeException('PLAN_NOT_APPROVED: Kế hoạch vừa được đóng hoặc thay thế. Không giao mục nào.');
+            }
             $meta = $this->sessionMeta($locked);
             $show = $this->sessions->show($ownerId, $sessionRef, $siteIds);
             $month = $this->workPlanMonth($show, $month);
@@ -1565,6 +1568,9 @@ final class PlanningAutomationService
                 if (hash_equals((string) ($batch['hash'] ?? ''), $batchHash)) {
                     return $batch + ['replayed' => true];
                 }
+            }
+            if ((string) ($locked->status ?? '') !== 'approved') {
+                throw new \RuntimeException('PLAN_NOT_APPROVED: Kế hoạch vừa được đóng hoặc thay thế. Không giao mục nào.');
             }
             $batch = $this->handoffBatch($ownerId, $siteIds, $locked, $sessionRef, $month, $selection);
             $view = $batch['view'];
