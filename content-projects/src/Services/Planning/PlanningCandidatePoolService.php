@@ -82,7 +82,7 @@ final class PlanningCandidatePoolService
         'online', 'non', 'woven', 'silicone', 'silicon', 'rpet', 'reach', 'rohs', 'gsm', 'eco', 'friendly', 'bio', 'based', 'leather', 'simili', 'neoprene', 'felt', 'kraft',
         'kaki', 'jean', 'jeans', 'denim', 'teambuilding', 'team', 'building', 'event', 'agency', 'spunbond', 'flexo', 'offset', 'decal', 'organic', 'catalogue', 'style',
         'unisex', 'basic', 'sport', 'gym', 'yoga', 'picnic', 'trekking', 'smartphone', 'tablet', 'camera', 'gaming', 'shop', 'checklist', 'oem', 'odm', 'tpu', 'pvc', 'eva',
-        'kate', 'tyvek', 'ripstop', 'taslan', 'micro', 'mesh', 'airmesh', 'melange', 'carabiner', 'zipper', 'inox', 'combo', 'quiet', 'luxury', 'poster', 'trend',
+        'kate', 'tyvek', 'ripstop', 'taslan', 'micro', 'mesh', 'airmesh', 'melange', 'polartherm', 'carabiner', 'zipper', 'inox', 'combo', 'quiet', 'luxury', 'poster', 'trend',
         'streetwear', 'minimalist', 'maximalism', 'recycled', 'smart', 'roll',
         'tphcm', 'hcm', 'usb', 'esg', 'fob', 'cmt', 'moq', 'aql', 'iso', 'gsm', 'b2b', 'o2o', 'edc', 'dtf', 'dtg', 'led', 'body', 'crossbody', 'clutch', 'monotone', 'trolley',
     ];

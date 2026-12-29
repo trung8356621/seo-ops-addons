@@ -179,12 +179,15 @@ final class PlanningCandidatePoolTest extends TestCase
             ['ref' => 'article:7', 'object_type' => 'article', 'object_id' => 7, 'title' => 'Ngân hàng Eximbank-Đối tác thân thiết của Hợp Phát', 'focus_keyword' => 'Ngân hàng Eximbank', 'wp_post_type' => 'post', 'seo_score' => 60.0, 'updated_at' => '2025-01-01 00:00:00'],
             ['ref' => 'article:8', 'object_type' => 'article', 'object_id' => 8, 'title' => 'Hai mẫu Balo quảng cáo Crow Beer', 'focus_keyword' => 'Balo Quảng Cáo Crow Beer', 'wp_post_type' => 'post', 'seo_score' => 60.0, 'updated_at' => '2025-01-01 00:00:00'],
             ['ref' => 'article:9', 'object_type' => 'article', 'object_id' => 9, 'title' => 'Top 5 Mẫu Balo Michael Kors Hot Nhất', 'focus_keyword' => 'mẫu balo Michael Kors', 'wp_post_type' => 'post', 'seo_score' => 60.0, 'updated_at' => '2025-01-01 00:00:00'],
+            // A material nobody listed is no customer; the same words with a real name still are.
+            ['ref' => 'article:10', 'object_type' => 'article', 'object_id' => 10, 'title' => 'Túi Vải Không Dệt & Bông Polartherm: Giải Pháp Bao Bì Thông Minh', 'focus_keyword' => 'Túi Vải Không Dệt & Bông Polartherm', 'wp_post_type' => 'post', 'seo_score' => 60.0, 'updated_at' => '2025-01-01 00:00:00'],
+            ['ref' => 'article:11', 'object_type' => 'article', 'object_id' => 11, 'title' => 'Túi Vải Không Dệt & Bông Eximbank', 'focus_keyword' => 'Túi Vải Không Dệt & Bông Eximbank', 'wp_post_type' => 'post', 'seo_score' => 60.0, 'updated_at' => '2025-01-01 00:00:00'],
         ];
         $res = $this->pool()->rank(1, 'rewrite', $raw, ['strategy' => $this->strategy(), 'kf' => [2 => ['system_tags' => ['CASE_STUDY']], 3 => ['system_tags' => ['OUTDATED']]]]);
-        $this->assertSame(['case_study' => 2, 'outdated' => 1], $res['excluded']);
+        $this->assertSame(['case_study' => 3, 'outdated' => 1], $res['excluded']);
         $types = array_column($res['items'], 'content_type', 'object_id');
         ksort($types);
-        $this->assertSame([1 => 'product', 2 => 'article', 4 => 'product', 5 => 'article', 6 => 'article', 9 => 'article'], $types);
+        $this->assertSame([1 => 'product', 2 => 'article', 4 => 'product', 5 => 'article', 6 => 'article', 9 => 'article', 10 => 'article'], $types);
     }
 
     public function test_the_agent_mix_picks_the_items_and_never_changes_how_many(): void
