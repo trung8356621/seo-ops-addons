@@ -11,6 +11,7 @@ use Illuminate\Support\Str;
 use Omnichannel\Addons\ContentProjects\Services\ContentProject\AuditNotes\AuditNoteDnaNormalizer;
 use Omnichannel\Addons\ContentProjects\Services\ContentProject\AuditNotes\AuditNoteTargetAllocator;
 use Omnichannel\Addons\ContentProjects\Services\ContentProject\IdeaManager\IdeaManagerDistributionService;
+use Omnichannel\Addons\ContentProjects\Services\ContentProject\IdeaManager\IdeaWorkspacePersistenceService;
 
 /**
  * Connect Idea warehouse to Planning. Source Ideas stay reusable.
@@ -86,6 +87,8 @@ final class PlanningIdeaBridge
         }
         $payload = [
             'note_items' => json_encode($notes),
+            // Required column: the Web compares it to tell a changed store from an unchanged one.
+            'content_hash' => IdeaWorkspacePersistenceService::contentHash($notes),
             'updated_by' => $actorId,
             'updated_at' => now(),
             'revision' => $row ? ((int) $row->revision + 1) : 1,

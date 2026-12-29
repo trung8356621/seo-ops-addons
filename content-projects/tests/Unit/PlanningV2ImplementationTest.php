@@ -830,6 +830,14 @@ class PlanningV2ImplementationTest extends TestCase // extended by the database 
 
         $ideas = app(\Omnichannel\Addons\ContentProjects\Services\Planning\PlanningIdeaBridge::class);
         $ideas->addManual($this->sites[0], [['seed_text' => 'balo chống nước', 'dna' => ['balo chống nước']]], $ownerId);
+        $store = fn (): object => DB::connection('omi_seo_ai')->table('seo_content_project_idea_workspaces')->where('site_id', $this->sites[0])->first();
+        $webHash = static fn (object $row): string => \Omnichannel\Addons\ContentProjects\Services\ContentProject\IdeaManager\IdeaWorkspacePersistenceService::contentHash(json_decode($row->note_items, true));
+        $firstHash = $store()->content_hash;
+        $this->assertSame($webHash($store()), $firstHash);
+        $ideas->addManual($this->sites[0], [['seed_text' => 'balo du lịch', 'dna' => ['balo du lịch']]], $ownerId);
+        $this->assertSame(2, (int) $store()->revision);
+        $this->assertSame($webHash($store()), $store()->content_hash);
+        $this->assertNotSame($firstHash, $store()->content_hash);
         $generated = $ideas->generatePlanProposals($ownerId, $this->sites[0], [['seed_text' => 'balo chống nước', 'dna' => ['balo chống nước']]], (int) $planA['id'], $ownerId);
         $this->assertFalse($generated['creates_shared_draft']);
         $this->assertFalse($generated['creates_private_draft']);
@@ -3216,14 +3224,7 @@ class PlanningV2ImplementationTest extends TestCase // extended by the database 
         (require dirname(__DIR__, 2).'/database/migrations/2026_12_17_210000_create_seo_planning_gsc_sync_batches_table.php')->up();
         (require dirname(__DIR__, 2).'/database/migrations/2026_12_26_100000_wave3_prepare_planning_guards.php')->up();
         if (! $s->hasTable('seo_content_project_idea_workspaces')) {
-            $s->create('seo_content_project_idea_workspaces', function (Blueprint $t): void {
-                $t->id();
-                $t->unsignedBigInteger('site_id')->unique();
-                $t->json('note_items')->nullable();
-                $t->unsignedInteger('revision')->default(1);
-                $t->unsignedBigInteger('updated_by')->nullable();
-                $t->timestamps();
-            });
+            (require dirname(__DIR__, 2).'/database/migrations/2026_11_27_100000_create_seo_content_project_idea_workspaces_table.php')->up();
         }
     }
 }
