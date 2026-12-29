@@ -61,22 +61,6 @@ final class PlanningCandidatePoolService
         'thoi', 'trang', 'ca', 'nhan', 'thuong', 'hieu', 'chu', 'de',
     ];
 
-    /** Folded phrases that praise, price or locate a product: the search stays the same without them. */
-    private const FILLER_PHRASES = [
-        'chat luong cao', 'cao cap', 'gia re', 'gia si', 'gia thap', 'gia tot', 'theo yeu cau', 'uy tin', 'chinh hang', 'hang dau', 'chuyen nghiep',
-        'so luong lon', 'hop phat', 'ho chi minh', 'tp hcm', 'viet nam', 'thoi thuong', 'hien nay', 'tai xuong', 'san pham', 'tuy chon', 'phuong an', 'vi du',
-        'nhu cau su dung', 'don vi', 'mau xanh duong', 'mau xanh la', 'mau xanh', 'mau den', 'mau do', 'mau hong',
-    ];
-
-    /** Folded words that do not make two phrases different searches. */
-    private const FILLER_WORDS = ['cac', 'loai', 'mau', 'kieu', 'dong', 'tai', 'o', 'tphcm', 'hcm', 'hp', 'cho', 'va', 'cua', 'mot', 'chiec', 'dep', 're', 'xach', 'dang', 'dung', 'de', 'ma', 'lua', 'chon', 'lam'];
-
-    /** Folded words for "a workshop that makes it": looking for one is one search whatever the wording. */
-    private const SUPPLIER_WORDS = ['xuong', 'cong', 'ty', 'co', 'so', 'nha', 'may', 'san', 'xuat', 'gia', 'dat', 'dich', 'vu'];
-
-    /** A how-to keeps its verb: "cách may balo" is not a search for a workshop. */
-    private const HOWTO = '/(^| )(cach|huong dan|goi y|bao quan|sua|ky thuat|quy trinh|meo|kinh nghiem|checklist|kiem tra|tieu chuan|bang gia|bao gia)( |$)/';
-
     /** Folded words that name something these websites make or explain. A phrase without any is too general to plan. */
     private const SUBJECT = '/ (balo|tui|cap|vali|vi|bop|vai|canvas|pp|pvc|eva|khoa keo|day khoa|sua khoa|soi|logo|theu|dem|mut|leu|nylon|oxford|polyester|cotton|kate|tote|bao bi|qua tang|khau trang|day keo|day rut|day deo) /';
 
@@ -150,7 +134,7 @@ final class PlanningCandidatePoolService
             'topics' => $kind === 'new' ? app(PlanningWorkBreakdownService::class)->topicsForKeywords($siteId, $ids) : [],
             'gsc' => $kind === 'new' ? $this->gscQueries($siteId) : [],
             'language' => $kind === 'rewrite' && $this->inventory === null ? $this->primaryLanguage($siteId) : null,
-            'pages' => $kind === 'new' && $this->inventory === null ? $this->existingPages($siteId) : [],
+            'pages' => $kind === 'new' && $this->inventory === null ? $this->existingPages($siteId) : null,
         ];
 
         return $this->rank($siteId, $kind, $raw, $context) + ['truncated' => $truncated];
@@ -160,7 +144,7 @@ final class PlanningCandidatePoolService
      * Pure ranking and filtering of already-read candidates (no database).
      *
      * @param  list<array<string, mixed>>  $raw
-     * @param  array{strategy?: array<string, mixed>, brand?: list<string>, kf?: array<int, array<string, mixed>>, cls?: array<int, array<string, mixed>>, topics?: array<int, string>, gsc?: array<string, array<string, mixed>>, pages?: array{own?: array<string, true>, product?: array<string, true>}}  $context
+     * @param  array{strategy?: array<string, mixed>, brand?: list<string>, kf?: array<int, array<string, mixed>>, cls?: array<int, array<string, mixed>>, topics?: array<int, string>, gsc?: array<string, array<string, mixed>>, pages?: ?PlanningExistingPageMatcher}  $context
      * @return array<string, mixed>
      */
     public function rank(int $siteId, string $kind, array $raw, array $context): array
@@ -172,7 +156,7 @@ final class PlanningCandidatePoolService
         $cls = $context['cls'] ?? [];
         $topics = $context['topics'] ?? [];
         $gsc = $context['gsc'] ?? [];
-        $pages = $context['pages'] ?? [];
+        $pages = $context['pages'] ?? null;
         $out = [];
         $excluded = [];
         $samples = [];
@@ -183,8 +167,11 @@ final class PlanningCandidatePoolService
                 $id = (int) $r['object_id'];
                 $phrase = trim((string) ($r['phrase'] ?? ''));
                 $reason = $this->newExclusion($phrase, $kf[$id] ?? [], $cls[$id] ?? [], $brand)
-                    ?? $this->customerPage($phrase, $kf[$id] ?? [], $detector)
-                    ?? $this->existingPage($phrase, $pages);
+                    ?? $this->customerPage($phrase, $kf[$id] ?? [], $detector);
+                $page = $reason === null ? $pages?->match($phrase) : null;
+                if ($page !== null && $page['level'] === PlanningExistingPageMatcher::BLOCK) {
+                    $reason = ['code' => $page['code'] === 'product_page' ? 'product_page' : 'existing_article', 'evidence' => 'Website đã có bài #'.$page['article_id'].' "'.$page['title'].'" ('.$page['reason'].')'];
+                }
                 if ($reason !== null) {
                     $excluded[$reason['code']] = ($excluded[$reason['code']] ?? 0) + 1;
                     if (count($samples) < 40) {
@@ -194,6 +181,11 @@ final class PlanningCandidatePoolService
                     continue;
                 }
                 $signals = $this->newSignals($phrase, $r, $kf[$id] ?? [], $cls[$id] ?? [], $gsc, $strategy, $topics[$id] ?? null);
+                if ($page !== null) {
+                    // Probably the same search: a person decides. It is taken only after everything without a doubt.
+                    $signals['existing_page'] = $page;
+                    array_unshift($signals['why'], 'Cần xem lại: gần với trang #'.$page['article_id'].' "'.$page['title'].'" ('.$page['reason'].')');
+                }
                 $out[] = $r + ['score' => $signals['score'], 'signals' => $signals, 'topic' => $topics[$id] ?? null, 'content_type' => self::productPhrase($phrase, $signals['seo_intent']) ? 'product' : 'article'];
             }
         } else {
@@ -427,48 +419,28 @@ final class PlanningCandidatePoolService
             : null;
     }
 
-    /**
-     * The phrase is already the exact title or focus keyword of a page: a new article would compete with it.
-     *
-     * @param  array{own?: array<string, true>, product?: array<string, true>}  $pages
-     * @return array{code: string, evidence: string}|null
-     */
-    private function existingPage(string $phrase, array $pages): ?array
+    /** The website's live and draft pages, for the duplicate check; null when they cannot be read. */
+    private function existingPages(int $siteId): ?PlanningExistingPageMatcher
     {
-        $folded = self::fold($phrase);
-
-        return match (true) {
-            isset($pages['product'][$folded]) => ['code' => 'product_page', 'evidence' => 'Trùng tên một trang sản phẩm đã có'],
-            isset($pages['own'][$folded]) => ['code' => 'existing_article', 'evidence' => 'Website đã có bài đúng tiêu đề / từ khóa chính này'],
-            default => null,
-        };
-    }
-
-    /** @return array{own: array<string, true>, product: array<string, true>} folded titles and focus keywords */
-    private function existingPages(int $siteId): array
-    {
-        $out = ['own' => [], 'product' => []];
         try {
             $db = DB::connection('omi_seo_ai');
-            $products = array_fill_keys($db->table('article_meta as m')->join('articles as a', 'a.id', '=', 'm.article_id')
-                ->where('a.site_id', $siteId)->where('m.meta_key', 'wp_post_type')->where('m.meta_value', 'product')
-                ->pluck('a.id')->map(static fn ($v): int => (int) $v)->all(), true);
-            foreach ($db->table('articles as a')->leftJoin('article_meta as f', static function ($j): void {
-                $j->on('f.article_id', '=', 'a.id')->where('f.meta_key', '=', 'focus_keyword');
-            })->where('a.site_id', $siteId)->get(['a.id', 'a.title', 'f.meta_value as focus']) as $row) {
-                $group = isset($products[(int) $row->id]) ? 'product' : 'own';
-                foreach ([$row->title, $row->focus] as $text) {
-                    $key = self::fold((string) $text);
-                    if ($key !== '') {
-                        $out[$group][$key] = true;
-                    }
-                }
+            $meta = [];
+            foreach ($db->table('article_meta as m')->join('articles as a', 'a.id', '=', 'm.article_id')
+                ->where('a.site_id', $siteId)->whereNull('a.deleted_at')->whereIn('m.meta_key', ['wp_post_type', ...ContentPlanCandidateService::FOCUS_KEYS])
+                ->get(['m.article_id', 'm.meta_key', 'm.meta_value']) as $row) {
+                $meta[(int) $row->article_id][(string) $row->meta_key] = $row->meta_value;
             }
+
+            return new PlanningExistingPageMatcher($db->table('articles')->where('site_id', $siteId)->whereNull('deleted_at')->orderBy('id')->get(['id', 'title', 'status'])
+                ->map(static fn ($row): array => [
+                    'id' => (int) $row->id, 'title' => (string) $row->title, 'status' => (string) $row->status,
+                    'focus' => ContentPlanCandidateService::focusKeyword($meta[(int) $row->id] ?? []), 'type' => $meta[(int) $row->id]['wp_post_type'] ?? null,
+                ])->all());
         } catch (\Throwable $e) {
             Log::warning('planning.candidate_pool.pages_failed', ['site_id' => $siteId, 'error' => $e->getMessage()]);
-        }
 
-        return $out;
+            return null;
+        }
     }
 
     /** The website's primary content language; null (no filter) when it is not configured. */
@@ -491,29 +463,7 @@ final class PlanningCandidatePoolService
      */
     public static function intentKey(string $phrase): string
     {
-        $text = ' '.str_replace('ba lo', 'balo', self::fold($phrase)).' ';
-        $text = (string) preg_replace('/ la gi .*$/', ' la gi ', $text); // "X là gì? Đặc điểm…" asks what X is
-        $text = (string) preg_replace('/ \d+ (mau|kieu) /', ' ', $text); // "500 mẫu túi…" is a list of the same thing
-        $text = str_replace(' vai bo ', ' canvas ', $text);
-        $howto = preg_match(self::HOWTO, $text) === 1;
-        foreach (self::FILLER_PHRASES as $filler) {
-            $text = str_replace(' '.$filler.' ', ' ', $text);
-        }
-        $words = array_values(array_unique(array_filter(explode(' ', trim($text)), static fn (string $w): bool => $w !== '')));
-        if (! $howto) {
-            $kept = array_values(array_diff($words, self::SUPPLIER_WORDS));
-            $words = $kept === $words ? $words : array_merge($kept, ['@xuong']);
-        }
-        if (array_intersect(['canvas', 'det'], $words) !== []) {
-            $words = array_diff($words, ['vai']);
-        }
-        $words = array_values(array_diff($words, self::FILLER_WORDS, $howto ? ['cach', 'huong', 'dan', 'goi', 'y'] : []));
-        if ($howto) {
-            $words[] = '@cach';
-        }
-        sort($words);
-
-        return implode(' ', $words);
+        return VietnamesePhrase::intent($phrase);
     }
 
     /** Not one article: no product, material or service named, or nothing left but the product word. */
@@ -550,7 +500,7 @@ final class PlanningCandidatePoolService
     /**
      * Ranked rows → the order they are taken in: the best row of the topic that is worth most after what the topic
      * already received, those of the approved Master Strategy (the website's role) first. Rows that repeat an intent
-     * already taken, that are too general or that name somebody come last and are marked `last`.
+     * already taken, that are too general, that name somebody or that may repeat an existing page come last and are marked `last`.
      *
      * @param  list<array<string, mixed>>  $rows
      * @return list<array<string, mixed>>
@@ -564,7 +514,7 @@ final class PlanningCandidatePoolService
             $text = (string) ($row['phrase'] ?? $row['title'] ?? '');
             $new = isset($row['phrase']);
             $sense = $new ? self::intentKey($text) : self::fold($text);
-            if (isset($seen[$sense]) || ($new && (self::tooGeneral($text, $sense) || self::namesSomebody($text)))) {
+            if (isset($seen[$sense]) || isset($row['signals']['existing_page']) || ($new && (self::tooGeneral($text, $sense) || self::namesSomebody($text)))) {
                 $repeats[] = $row + ['last' => true];
 
                 continue;

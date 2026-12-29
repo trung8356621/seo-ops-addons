@@ -1,0 +1,201 @@
+<?php
+
+declare(strict_types=1);
+
+namespace Omnichannel\Addons\ContentProjects\Services\Planning;
+
+/**
+ * Compares a keyword for a new article with the pages a website already has (no database, no AI).
+ *
+ *  - block: the same keyword, or the same search beyond doubt, on a live page;
+ *  - warn:  probably the same search, a product page, or an unfinished draft: a person decides;
+ *  - null:  the same subject at most. A shared Topic is never evidence here.
+ */
+final class PlanningExistingPageMatcher
+{
+    public const BLOCK = 'block';
+
+    public const WARN = 'warn';
+
+    private const LIVE = ['publish', 'published', 'scheduled', 'future'];
+
+    /** Words a title may add to its focus keyword before it is an article with an angle of its own. */
+    private const SAME_ANGLE = 2;
+
+    /** Archive pages of the blog: they list articles, they do not answer a search on their own. */
+    private const NO_CONTENT = ['post_tag', 'category'];
+
+    /** Words that change what the reader wants; a page and a phrase must agree on them. */
+    private const QUESTION = '/ (la gi|ly do|the nao|nhu the nao|tai sao|vi sao|co nen|loi ich|cong dung|cong dụng|uu diem|nhuoc diem|luu y|chu y|dieu can|dieu ban|so sanh|phan biet|danh gia|cac loai vai|xu huong|bi quyet|tieu chi|giai ma|vai tro|y nghia) /';
+
+    /** @var array<string, list<int>> */
+    private array $titles = [];
+
+    /** @var array<string, list<int>> */
+    private array $focus = [];
+
+    /** @var array<string, list<int>> */
+    private array $titleKeys = [];
+
+    /** @var array<string, list<int>> */
+    private array $focusKeys = [];
+
+    /** @var array<string, array<int, int>> word => page => number of words in the page's title key */
+    private array $words = [];
+
+    /** @var array<int, array{id: int, title: string, status: string, type: string, kind: string, text: string}> */
+    private array $pages = [];
+
+    /** @param iterable<array{id: int, title: ?string, focus?: ?string, status?: ?string, type?: ?string}> $pages */
+    public function __construct(iterable $pages)
+    {
+        foreach ($pages as $page) {
+            $type = (string) ($page['type'] ?? '');
+            $id = (int) $page['id'];
+            $title = html_entity_decode((string) ($page['title'] ?? ''), ENT_QUOTES | ENT_HTML5, 'UTF-8');
+            if (in_array($type, self::NO_CONTENT, true)) {
+                continue;
+            }
+            $focus = trim(explode(',', (string) ($page['focus'] ?? ''))[0]);
+            $this->pages[$id] = ['id' => $id, 'title' => $title, 'status' => (string) ($page['status'] ?? 'publish'), 'type' => $type, 'kind' => self::kind($title), 'text' => ' '.VietnamesePhrase::text($title).' '];
+            foreach ([[$title, 'titles', 'titleKeys'], [$focus, 'focus', 'focusKeys']] as [$text, $exact, $keys]) {
+                if (($same = VietnamesePhrase::text($text)) !== '') {
+                    $this->{$exact}[$same][] = $id;
+                    $this->{$keys}[self::key($text)][] = $id;
+                }
+            }
+            $words = explode(' ', self::key($title));
+            foreach ($words as $word) {
+                $this->words[$word][$id] = count($words);
+            }
+        }
+    }
+
+    /**
+     * @return array{level: string, code: string, reason: string, article_id: int, title: string, status: string, type: string}|null
+     */
+    public function match(string $phrase): ?array
+    {
+        $text = VietnamesePhrase::text($phrase);
+        $key = self::key($phrase);
+        if ($text === '' || $this->pages === []) {
+            return null;
+        }
+        $kind = self::kind($phrase);
+        // One word is a subject, not a search ("balo"); one word and a workshop is a search ("xưởng may balo").
+        $words = array_filter(explode(' ', $key), static fn (string $w): bool => $w !== '' && $w[0] !== '@');
+        $specific = count($words) >= 2 || ($words !== [] && str_contains($key, '@xuong'));
+        $sameTitle = $this->titles[$text] ?? [];
+        $sameFocus = $this->focus[$text] ?? [];
+        $searchTitle = $specific ? ($this->titleKeys[$key] ?? []) : [];
+        $searchFocus = $specific ? ($this->focusKeys[$key] ?? []) : [];
+        // A focus keyword only proves what the page is about when its title says the same: some are filled in wrongly.
+        $covers = fn (int $id): bool => $this->titleCovers($id, $key);
+        $agree = array_filter($searchFocus, fn (int $id): bool => $this->pages[$id]['kind'] === $kind && $covers($id) && $this->titleAdds($id, $key) <= self::SAME_ANGLE);
+        $definition = $kind === 'plain' && $specific && ! str_contains($key, '@xuong') ? self::key($phrase.' là gì') : null;
+
+        $best = null;
+        foreach ([
+            [$sameTitle, self::BLOCK, 'same_keyword', 'trùng tiêu đề'],
+            [array_filter($sameFocus, $covers), self::BLOCK, 'same_keyword', 'trùng từ khóa chính'],
+            [$searchTitle, self::BLOCK, 'same_intent', 'cùng ý định tìm kiếm'],
+            [$agree, self::BLOCK, 'same_intent', 'cùng ý định tìm kiếm'],
+            [$sameFocus, self::WARN, 'similar_intent', 'trùng từ khóa chính nhưng tiêu đề nói chuyện khác'],
+            [$searchFocus, self::WARN, 'similar_intent', 'từ khóa chính gần giống'],
+            [$definition === null ? [] : array_merge($this->titleKeys[$definition] ?? [], $this->focusKeys[$definition] ?? []), self::WARN, 'similar_intent', 'đã có bài giải thích khái niệm này'],
+            [$specific ? $this->contained($text, $key, $kind) : [], self::WARN, 'similar_intent', 'tiêu đề đã nêu đủ cụm từ này'],
+        ] as [$ids, $level, $code, $reason]) {
+            foreach ($ids as $id) {
+                $page = $this->pages[$id];
+                $draft = ! in_array($page['status'], self::LIVE, true);
+                // A product page or a product category blocks its own name only; close wording is for a person to judge.
+                $close = $code !== 'same_keyword' && in_array($page['type'], ['product', 'product_cat'], true);
+                $is = $draft || $close ? self::WARN : $level;
+                if ($best !== null && ($best['level'] === self::BLOCK || $is === self::WARN)) {
+                    continue;
+                }
+                $best = ['level' => $is, 'code' => $draft ? 'existing_draft' : ($page['type'] === 'product' ? 'product_page' : $code), 'reason' => $draft ? 'đang có bản nháp, nên viết tiếp bản nháp này' : $reason]
+                    + ['article_id' => $id, 'title' => $page['title'], 'status' => $page['status'], 'type' => $page['type']];
+            }
+            if (($best['level'] ?? null) === self::BLOCK) {
+                break;
+            }
+        }
+
+        return $best;
+    }
+
+    private function titleCovers(int $id, string $key): bool
+    {
+        foreach (explode(' ', $key) as $word) {
+            if ($word !== '' && $word[0] !== '@' && ! isset($this->words[$word][$id])) {
+                return false;
+            }
+        }
+
+        return true;
+    }
+
+    /** Pages whose title says everything the phrase says, and at most two words more. @return list<int> */
+    private function contained(string $text, string $key, string $kind): array
+    {
+        $words = explode(' ', $key);
+        $sets = array_map(fn (string $w): array => $this->words[$w] ?? [], $words);
+        usort($sets, static fn (array $a, array $b): int => count($a) <=> count($b));
+        $out = [];
+        foreach ($sets[0] ?? [] as $id => $size) {
+            $page = $this->pages[$id];
+            if ($page['type'] === 'product' || $page['kind'] !== $kind) {
+                continue; // a product named after the phrase plus a customer or a colour is another page
+            }
+            foreach ($sets as $set) {
+                if (! isset($set[$id])) {
+                    continue 2;
+                }
+            }
+            if ($this->otherWordSpeltAlike($id, $text)) {
+                continue; // "máy may túi" is about the machine
+            }
+            if ($size - count($words) <= 2 || (substr_count($text, ' ') >= 3 && str_contains($page['text'], ' '.$text.' '))) {
+                $out[] = $id;
+            }
+        }
+
+        return $out;
+    }
+
+    /** The phrase says "may", the title "máy". */
+    private function otherWordSpeltAlike(int $id, string $text): bool
+    {
+        $said = explode(' ', $text);
+        foreach (explode(' ', trim($this->pages[$id]['text'])) as $word) {
+            if (preg_match('/[^\x00-\x7f]/', $word) === 1 && ! in_array($word, $said, true) && in_array(PlanningCandidatePoolService::fold($word), $said, true)) {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    private function titleAdds(int $id, string $key): int
+    {
+        return count(array_diff(explode(' ', self::key($this->pages[$id]['title'])), explode(' ', $key)));
+    }
+
+    /** The search behind a phrase, stricter than intentKey: colour, price, fabric and order of words count. */
+    public static function key(string $phrase): string
+    {
+        return VietnamesePhrase::intent($phrase, true);
+    }
+
+    private static function kind(string $phrase): string
+    {
+        $text = ' '.VietnamesePhrase::text($phrase).' ';
+
+        return match (true) {
+            VietnamesePhrase::isHowTo($text) => 'howto',
+            preg_match(self::QUESTION, $text) === 1 => 'question',
+            default => 'plain',
+        };
+    }
+}

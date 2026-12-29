@@ -6,6 +6,7 @@ namespace Omnichannel\Addons\ContentProjects\Tests\Unit;
 
 use Omnichannel\Addons\ContentProjects\Services\Foundation\FoundationCaseStudyDetector;
 use Omnichannel\Addons\ContentProjects\Services\Planning\PlanningCandidatePoolService;
+use Omnichannel\Addons\ContentProjects\Services\Planning\PlanningExistingPageMatcher;
 use Omnichannel\Addons\ContentProjects\Services\Planning\PlanningWorkBreakdownService;
 use PHPUnit\Framework\TestCase;
 
@@ -119,7 +120,11 @@ final class PlanningCandidatePoolTest extends TestCase
             $this->kw(3, 'MAY TÚI NHỰA TRONG PVC'),
             $this->kw(4, 'May Túi Canvas Thời Trang'),
             $this->kw(5, 'may balo du lịch'),
-        ], ['pages' => ['product' => ['may tui nhua trong pvc' => true], 'own' => ['may tui canvas thoi trang' => true]]]);
+        ], ['pages' => new PlanningExistingPageMatcher([
+            ['id' => 1, 'title' => 'May Túi Nhựa Trong PVC', 'type' => 'product', 'status' => 'publish'],
+            ['id' => 2, 'title' => 'Bí quyết', 'focus' => 'may túi canvas thời trang', 'type' => 'post', 'status' => 'publish'],
+            ['id' => 3, 'title' => 'May túi canvas thời trang ở đâu', 'focus' => 'may túi canvas thời trang', 'type' => 'post', 'status' => 'published'],
+        ])]);
 
         $this->assertSame([5], array_column($res['items'], 'object_id'));
         $this->assertSame(['case_study' => 2, 'existing_article' => 1, 'product_page' => 1], $res['excluded']);

@@ -111,6 +111,17 @@ final class PlanningCandidatePoolDatabaseLaneTest extends TestCase
         $this->assertSame(['items' => [], 'next_after' => null], $candidates->newCandidatePage(self::SITE, null, 0, 500));
         $this->assertSame(['items' => [], 'next_after' => null], $candidates->rewriteCandidatePage(self::SITE, null, SeoContentPlan::SCOPE_OUTSIDE, 0, 500));
 
+        // The pages of the website: focus keyword from the current meta key, deleted pages ignored, drafts told apart.
+        foreach ([[880001, 'Bí quyết chọn balo laptop cao cấp', 'publish', null], [880002, 'Balo cũ đã thay', 'draft', null], [880003, 'Balo học sinh tiểu học', 'publish', $now]] as [$id, $title, $status, $deleted]) {
+            $db->table('articles')->insert(['id' => $id, 'site_id' => self::SITE, 'title' => $title, 'slug' => 'lane-'.$id, 'status' => $status, 'deleted_at' => $deleted, 'created_at' => $now, 'updated_at' => $now]);
+        }
+        $db->table('article_meta')->insert(['article_id' => 880001, 'meta_key' => 'seo_focus_keyword', 'meta_value' => 'balo laptop cao cấp']);
+        $pages = (new \ReflectionMethod(PlanningCandidatePoolService::class, 'existingPages'))->invoke(app(PlanningCandidatePoolService::class), self::SITE);
+        $live = $pages->match('balo laptop cao cấp');
+        $this->assertSame(['block', 'same_keyword', 880001], [$live['level'], $live['code'], $live['article_id']]);
+        $this->assertSame('existing_draft', $pages->match('balo cũ đã thay')['code']);
+        $this->assertNull($pages->match('balo học sinh tiểu học'));
+
         $context = app(PlanningAgentContextService::class)->cluster(1, [self::SITE]);
         $this->assertMatchesRegularExpression('/^ctx_[a-f0-9]{16}$/', $context['context_ref']);
         $this->assertSame(['industry_context', 'website_direction', 'master_strategy', 'market_research'], $context['sites'][0]['missing']);

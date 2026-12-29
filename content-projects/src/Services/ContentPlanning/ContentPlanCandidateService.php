@@ -155,7 +155,7 @@ final class ContentPlanCandidateService
         $rows = $q->orderBy('a.updated_at')->orderBy('a.id')->limit(max(1, min(500, $limit)))
             ->addSelect(['a.id', 'a.title', 'a.slug', 'a.language', 'a.updated_at'])->get();
         $ids = $rows->pluck('id')->map(static fn ($v): int => (int) $v)->all();
-        $meta = $this->articleMeta($ids, ['wp_permalink', 'focus_keyword', 'meta_description']);
+        $meta = $this->articleMeta($ids, ['wp_permalink', 'meta_description', ...self::FOCUS_KEYS]);
         $inside = $ids === [] ? [] : array_fill_keys($this->articlesWithProjectHistory($siteId)->whereIn('t.article_id', $ids)->pluck('t.article_id')->map(static fn ($v): int => (int) $v)->all(), true);
 
         return $rows->map(static fn ($r): array => [
@@ -164,7 +164,7 @@ final class ContentPlanCandidateService
             'object_id' => (int) $r->id,
             'title' => (string) $r->title,
             'url' => $meta[(int) $r->id]['wp_permalink'] ?? null,
-            'focus_keyword' => $meta[(int) $r->id]['focus_keyword'] ?? null,
+            'focus_keyword' => self::focusKeyword($meta[(int) $r->id] ?? []),
             'meta_description' => $meta[(int) $r->id]['meta_description'] ?? null,
             'language' => (string) $r->language,
             'seo_score' => isset($r->seo_score) && $r->seo_score !== null ? (float) $r->seo_score : null,
@@ -313,6 +313,22 @@ final class ContentPlanCandidateService
         }
 
         return 'in_open_content_project_work_or_covered';
+    }
+
+    /** Meta keys that hold a page's focus keyword, the current one first. */
+    public const FOCUS_KEYS = ['seo_focus_keyword', 'rank_math_focus_keyword', 'focus_keyword'];
+
+    /** @param  array<string, mixed>  $meta  meta_key => value; the first keyword of a comma list is the main one */
+    public static function focusKeyword(array $meta): ?string
+    {
+        foreach (self::FOCUS_KEYS as $key) {
+            $keyword = trim(explode(',', (string) ($meta[$key] ?? ''))[0]);
+            if ($keyword !== '') {
+                return $keyword;
+            }
+        }
+
+        return null;
     }
 
     public function scope(string $scope): string
