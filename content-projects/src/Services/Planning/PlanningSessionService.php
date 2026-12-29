@@ -91,9 +91,10 @@ final class PlanningSessionService
         $allocations = $this->buildAllocations($weights, $months, $monthSnapshots, $newPercent, $rewritePercent, $basis);
         $gsc = $this->gsc->immutableSnapshot($ownerId, $allowedSiteIds);
         $ref = 'ps_'.Str::lower(Str::ulid()->toBase32());
+        $expired = $this->expiredHolding($ownerId); // before the transaction, as in approve()
 
-        DB::connection('omi_seo_ai')->transaction(function () use ($ownerId, $actorId, $input, $start, $end, $newPercent, $rewritePercent, $totalCapacity, $basis, $overlap, $allocations, $monthSnapshots, $gsc, $ref): void {
-            $this->closeExpired($ownerId);
+        DB::connection('omi_seo_ai')->transaction(function () use ($ownerId, $actorId, $input, $start, $end, $newPercent, $rewritePercent, $totalCapacity, $basis, $overlap, $allocations, $monthSnapshots, $gsc, $ref, $expired): void {
+            $this->closeExpired($ownerId, $expired);
             $id = DB::connection('omi_seo_ai')->table('seo_planning_sessions')->insertGetId([
                 'session_ref' => $ref,
                 'owner_user_id' => $ownerId,
@@ -179,15 +180,14 @@ final class PlanningSessionService
         $allocations = json_decode((string) $revision->allocations, true) ?: [];
         $this->assertAllocations($allocations, $allowedSiteIds);
 
-        DB::connection('omi_seo_ai')->transaction(function () use ($session, $revision, $allocations, $actorId, $reason, $ownerId): void {
-            $replaceIds = [];
-            if ($session->previous_session_id) {
-                $replaceIds[] = (int) $session->previous_session_id;
-            }
-            foreach ($this->overlappingApproved($ownerId, (string) $session->period_start, (string) $session->period_end, (int) $session->id) as $overlapId) {
-                $replaceIds[] = $overlapId;
-            }
-            $replaceIds = array_values(array_unique(array_filter($replaceIds)));
+        // Read before the transaction: its first statement must be the lock. MySQL freezes what a transaction sees at
+        // its first plain read, and would miss the work of a hand-over it then waits for.
+        $replaceIds = array_values(array_unique(array_filter([
+            (int) $session->previous_session_id,
+            ...$this->overlappingApproved($ownerId, (string) $session->period_start, (string) $session->period_end, (int) $session->id),
+        ])));
+
+        DB::connection('omi_seo_ai')->transaction(function () use ($session, $revision, $allocations, $actorId, $reason, $ownerId, $replaceIds): void {
             // A hand-over holds its session row until it ends: its tasks exist before the counts are carried over.
             $locked = $this->lockSessions($ownerId, [...$replaceIds, (int) $session->id]);
             if (in_array($locked[(int) $session->id] ?? null, ['cancelled', 'superseded'], true)) {
@@ -242,17 +242,25 @@ final class PlanningSessionService
         return ['session_ref' => $sessionRef, 'status' => $status];
     }
 
-    /**
-     * Sessions of this Owner whose last month is over stop holding keywords. An approved one keeps its status and shows
-     * as completed; a draft that was never approved is cancelled.
-     */
-    private function closeExpired(int $ownerId): void
+    /** @return list<int> sessions of this Owner whose last month is over and whose plans still hold keywords */
+    private function expiredHolding(int $ownerId): array
     {
         $month = now()->setTimezone(SystemDateTime::timezone())->format('Y-m');
         $ids = DB::connection('omi_seo_ai')->table('seo_planning_sessions')->where('owner_user_id', $ownerId)
             ->where('period_end', '<', $month)->orderBy('id')->pluck('id')->map(static fn ($id): int => (int) $id)->all();
-        $holding = $ids === [] ? [] : SeoContentPlan::query()->whereIn('planning_session_id', $ids)->whereIn('status', SeoContentPlan::ACTIVE_STATUSES)
+
+        return $ids === [] ? [] : SeoContentPlan::query()->whereIn('planning_session_id', $ids)->whereIn('status', SeoContentPlan::ACTIVE_STATUSES)
             ->distinct()->pluck('planning_session_id')->map(static fn ($id): int => (int) $id)->all();
+    }
+
+    /**
+     * They stop holding keywords. An approved one keeps its status and shows as completed; a draft that was never
+     * approved is cancelled.
+     *
+     * @param  list<int>  $holding
+     */
+    private function closeExpired(int $ownerId, array $holding): void
+    {
         foreach ($this->lockSessions($ownerId, $holding) as $id => $status) {
             if ($status === 'draft') {
                 DB::connection('omi_seo_ai')->table('seo_planning_sessions')->where('id', $id)->update(['status' => 'cancelled', 'updated_at' => now()]);
