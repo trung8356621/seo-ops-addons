@@ -1173,6 +1173,92 @@ class MarketResearchTest extends TestCase
         $this->assertSame(409, $provider->handle('market-research', 'revise', 'POST', ['snapshot_ref' => $snapRow->ref], $actor)['status'], 'only the current snapshot can be revised');
     }
 
+    public function test_review_decisions_are_shared_belong_to_one_version_and_change_nothing_else(): void
+    {
+        $svc = $this->svc();
+        $scope = [9101, 9102];
+        $provider = $this->app->make(ContentPlanningWorkflowProvider::class);
+        $ref = $svc->start(self::OWNER, self::OWNER, $scope, 9101, null)['session']['session_ref'];
+        $review = $svc->submit($ref, self::OWNER, $scope, $this->agentOutput($ref, $this->claimProbed($svc, $ref, $scope)), self::OWNER);
+        $this->assertSame([[], true], [$review['review_decisions'], $review['actions']['can_record_decisions']]);
+        $send = fn (string $decision, array $items, array $more = [], ?array $sites = null): array => $provider->handle('market-research', 'review-decision', 'POST', ['session_ref' => $ref, 'decision' => $decision, 'items' => $items] + $more, $this->actor($sites ?? $scope));
+        $see = fn (): array => array_map(static fn (array $d): array => [$d['finding'], $d['decision'], $d['revision']], $svc->show($ref, self::OWNER, $scope)['review_decisions']);
+        $db = DB::connection('omi_seo_ai');
+        $events = static fn (): int => $db->table('seo_market_research_finding_revisions')->where('event', 'like', 'review_%')->count();
+        $gap = 'competitors/competitor-traffic-share';
+        $price = 'products_pricing/mid-price-band';
+
+        $done = $send('skip', [['finding' => $gap, 'expected_revision' => 1, 'reason' => 'Mẫu nhỏ', 'evidence_refs' => ['SERP-b', 'SERP-a']], ['finding' => $price, 'expected_revision' => 7], ['finding' => 'competitors/none', 'expected_revision' => 1]]);
+        $this->assertSame(200, $done['status']);
+        $this->assertSame([[true, null], [false, 'market_research_finding_stale'], [false, 'market_research_finding_not_found']], array_map(static fn (array $r): array => [$r['ok'], $r['code'] ?? null], $done['body']['results']));
+        $this->assertSame(200, $send('keep', [['finding' => $gap, 'expected_revision' => 1, 'audit_ref' => 'qa_1', 'reasons' => ['apply_failed']]])['status']);
+        $this->assertSame([[$gap, 'skip', 1], [$gap, 'keep', 1]], $see(), 'another computer reads the same decisions; skip and keep are separate');
+        $first = $svc->show($ref, self::OWNER, $scope)['review_decisions'][0];
+        $this->assertSame(['Mẫu nhỏ', ['SERP-a', 'SERP-b'], self::OWNER, false], [$first['reason'], $first['evidence_refs'], $first['actor_id'], $first['imported']]);
+
+        // Repeated: nothing new. An upload never replaces what was decided on the server.
+        $send('skip', [['finding' => $gap, 'expected_revision' => 1, 'evidence_refs' => ['SERP-a', 'SERP-b']]]);
+        $send('skip', [['finding' => $gap, 'expected_revision' => 1, 'evidence_refs' => ['SERP-old']]], ['source' => 'import']);
+        $this->assertSame(2, $events());
+        $send('reopen', [['finding' => $gap, 'expected_revision' => 1]]);
+        $send('skip', [['finding' => $gap, 'expected_revision' => 1]], ['source' => 'import']);
+        $this->assertSame([[$gap, 'reopen', 1], [$gap, 'keep', 1]], $see());
+        $send('skip', [['finding' => $price, 'expected_revision' => 1, 'decided_at' => '2026-12-20T03:00:00Z']], ['source' => 'import']);
+        $imported = collect($svc->show($ref, self::OWNER, $scope)['review_decisions'])->firstWhere('finding', $price);
+        $this->assertSame([true, '2026-12-20'], [$imported['imported'], substr($imported['at'], 0, 10)]);
+
+        // The report is untouched: same findings, same draft, the approval on screen stays valid.
+        $now = $svc->show($ref, self::OWNER, $scope);
+        $this->assertSame([$review['result'], $review['draft'], $review['actions']['draft_hash']], [$now['result'], $now['draft'], $now['actions']['draft_hash']]);
+        $history = $svc->findingHistory($ref, self::OWNER, $scope, $first['finding_id']);
+        $this->assertSame(['created', 'review_skipped', 'review_kept', 'review_reopened'], array_column($history['revisions'], 'event'));
+
+        // The finding changes: its old decisions no longer count, those of other findings do.
+        $svc->applyAudit($ref, self::OWNER, $scope, self::OWNER, ['finding' => $gap, 'expected_revision' => 1, 'verdict' => 'revised', 'revised' => ['statement' => 'Chưa đo được thị phần traffic của đối thủ.', 'claim_type' => 'missing_evidence', 'missing_what' => 'Traffic đối thủ']]);
+        $this->assertSame([[$price, 'skip', 1]], $see());
+        $this->assertSame('market_research_finding_stale', $send('keep', [['finding' => $gap, 'expected_revision' => 1]])['body']['results'][0]['code']);
+
+        // Refusals.
+        $this->assertSame(422, $send('later', [['finding' => $price, 'expected_revision' => 1]])['status']);
+        $this->assertSame(422, $send('skip', [])['status']);
+        $this->assertSame(422, $send('skip', [['finding' => $price, 'expected_revision' => 1, 'reason' => 'password: hunter2hunter2 sk-abcdefghijklmnopqrstuvwxyz123456']])['status']);
+        $this->assertSame(403, $send('skip', [['finding' => $price, 'expected_revision' => 1]], [], [9101])['status'], 'part of the cluster cannot decide for all of it');
+        $svc->approve($ref, self::OWNER, $scope, self::OWNER, [], null, $svc->show($ref, self::OWNER, $scope)['actions']['draft_hash']);
+        $this->assertSame(409, $send('skip', [['finding' => $price, 'expected_revision' => 1]])['status'], 'approved research is closed');
+        $this->assertFalse($svc->show($ref, self::OWNER, $scope)['actions']['can_record_decisions']);
+    }
+
+    public function test_numbers_the_cited_sources_do_not_carry_are_a_warning_and_never_a_refusal(): void
+    {
+        $svc = $this->svc();
+        $scope = [9101, 9102];
+        $ref = $svc->start(self::OWNER, self::OWNER, $scope, 9101, null)['session']['session_ref'];
+        $out = $this->agentOutput($ref, $this->claimProbed($svc, $ref, $scope));
+        $out['sections']['products_pricing']['findings'][] = ['key' => 'invented-price', 'claim_type' => 'verified_fact', 'confidence' => 'medium', 'evidence_refs' => ['S4'], 'statement' => 'Giá phổ biến 290.000 đ, mẫu cao cấp tới 1.250.000 đ và tăng 37% từ 2024 qua 3 mẫu.'];
+        $view = $svc->submit($ref, self::OWNER, $scope, $out, self::OWNER);
+        $this->assertSame('review', $view['session']['status'], 'the report is accepted');
+        $warned = array_column($view['number_warnings'], 'numbers', 'finding');
+        $this->assertSame(['1.250.000', '37%'], $warned['products_pricing/invented-price'], 'known price, year and small count are not reported');
+        $this->assertArrayNotHasKey('products_pricing/mid-price-band', $warned);
+        $this->assertTrue($view['actions']['can_approve']);
+
+        // A corrected finding loses its warning.
+        $view = $svc->applyAudit($ref, self::OWNER, $scope, self::OWNER, ['finding' => 'products_pricing/invented-price', 'expected_revision' => 1, 'verdict' => 'revised', 'revised' => ['statement' => 'Giá phổ biến từ 290.000 đ.', 'claim_type' => 'verified_fact', 'evidence_refs' => ['S4']]]);
+        $this->assertArrayNotHasKey('products_pricing/invented-price', array_column($view['number_warnings'], 'numbers', 'finding'));
+    }
+
+    public function test_number_trace_reads_collected_data_through_the_findings_it_builds_on(): void
+    {
+        $f = static fn (string $key, string $text, array $refs): array => ['key' => $key, 'claim_type' => 'inference', 'statement' => $text, 'evidence_refs' => $refs];
+        $sections = ['a' => ['findings' => [
+            $f('gsc', 'CTR 12,68% với 5.400 hiển thị.', ['SYS-GSC-1']),
+            $f('chain', 'Giữ mức 5.400 hiển thị.', ['a/gsc']),
+            $f('other', 'Đạt 5.400 hiển thị.', ['S1']),
+            $f('loop', 'Có 77 mẫu.', ['a/loop2']), $f('loop2', 'Không số.', ['a/loop']),
+        ]]];
+        $this->assertSame([['finding' => 'a/other', 'numbers' => ['5.400']], ['finding' => 'a/loop', 'numbers' => ['77']]], \Omnichannel\Addons\ContentProjects\Services\MarketResearch\MarketResearchNumberTrace::check($sections, ['SYS-GSC-1' => ['ctr' => 0.1268, 'impressions' => 5400], 'S1' => 'không có số']));
+    }
+
     public function test_a_summary_leaves_out_a_finding_the_agent_withdrew_before_the_owner_rules_on_it(): void
     {
         $svc = $this->svc();
