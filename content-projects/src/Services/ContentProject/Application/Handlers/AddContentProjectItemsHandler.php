@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Omnichannel\Addons\ContentProjects\Services\ContentProject\Application\Handlers;
 
+use Omnichannel\Addons\ContentProjects\Services\ContentProjectKeywordGuard;
 use Omnichannel\Addons\ContentProjects\Models\SeoProjectTask;
 use Omnichannel\Addons\ContentProjects\Services\ContentProject\Application\ActorContext;
 use Omnichannel\Addons\ContentProjects\Services\ContentProject\Application\Commands\AddContentProjectItemsCommand;
@@ -120,7 +121,8 @@ final class AddContentProjectItemsHandler extends AbstractPublishingHandler
             $createdIds = [];
             $allocations = [];
             $capacityFailure = null;
-            DB::connection('omi_seo_ai')->transaction(function () use ($project, $command, &$createdIds, &$allocations, &$capacityFailure): void {
+            $duplicates = [];
+            DB::connection('omi_seo_ai')->transaction(function () use ($project, $command, &$createdIds, &$allocations, &$capacityFailure, &$duplicates): void {
                 $incoming = count(array_filter($command->items, static fn (mixed $row): bool => is_array($row)));
                 $capacity = $this->capacityGate->assertProjectCanAccept($project, $incoming);
                 if (($capacity['ok'] ?? false) !== true) {
@@ -153,6 +155,12 @@ final class AddContentProjectItemsHandler extends AbstractPublishingHandler
                     $projectSiteId = $rowSiteId > 0
                         ? $rowSiteId
                         : (int) ($target->site_id ?? $project->site_id ?? 0);
+                    $dupKeyword = $type === SeoProjectTask::TYPE_CREATE ? ContentProjectKeywordGuard::keywordOf($keyword, (string) ($row['source_content'] ?? '')) : '';
+                    if ($dupKeyword !== '' && ($conflict = app(ContentProjectKeywordGuard::class)->claim($projectSiteId, $dupKeyword)) !== null) {
+                        $duplicates[] = ['keyword' => $dupKeyword, 'message' => ContentProjectKeywordGuard::message($conflict)] + $conflict;
+
+                        continue;
+                    }
                     $rawArticleId = isset($row['article_id']) ? (int) $row['article_id'] : 0;
                     $localArticleId = $rawArticleId > 0
                         ? LocalArticleAssociationGuard::resolveLocalArticleId(
@@ -183,6 +191,9 @@ final class AddContentProjectItemsHandler extends AbstractPublishingHandler
                         $target,
                     );
                     $task = SeoProjectTask::query()->create($taskAttrs);
+                    if ($dupKeyword !== '') {
+                        app(ContentProjectKeywordGuard::class)->bind($projectSiteId, $dupKeyword, (int) $task->getKey());
+                    }
                     $session->recordAdded($target);
                     $ids[] = (int) $task->getKey();
                 }
@@ -206,6 +217,15 @@ final class AddContentProjectItemsHandler extends AbstractPublishingHandler
                 );
             }
 
+            if ($createdIds === [] && $duplicates !== []) {
+                return ContentProjectActionResult::fail(
+                    ContentProjectActionCodes::VALIDATION_FAILED,
+                    implode(' ', array_column(array_slice($duplicates, 0, 5), 'message')),
+                    $projectId,
+                    metadata: ['duplicate_keywords' => $duplicates],
+                );
+            }
+
             return ContentProjectActionResult::ok(
                 ContentProjectActionCodes::ITEMS_ADDED,
                 count($createdIds).' item(s) added.',
@@ -214,6 +234,7 @@ final class AddContentProjectItemsHandler extends AbstractPublishingHandler
                 metadata: [
                     'affected_count' => count($createdIds),
                     'allocations' => $allocations,
+                    'duplicate_keywords' => $duplicates,
                 ],
             );
         });

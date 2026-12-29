@@ -948,6 +948,8 @@ final class NativeManagerFoundationWorkflowTest extends TestCase
         (require dirname(__DIR__, 2).'/database/migrations/2026_12_09_180000_industry_skill_catalog.php')->up();
         Schema::connection('omi_seo_ai')->dropIfExists('seo_website_direction_versions');
         (require dirname(__DIR__, 2).'/database/migrations/2026_12_20_090100_create_website_direction_versions.php')->up();
+        Schema::connection('omi_seo_ai')->dropIfExists('seo_task_keyword_claims');
+        (require dirname(__DIR__, 2).'/database/migrations/2026_12_26_100000_wave3_prepare_planning_guards.php')->up();
     }
 
     /** Step 0: bind + 4 branches + semantic Catalog active + Manager confirm before Strategy orientations. */
@@ -2467,7 +2469,7 @@ final class NativeManagerFoundationWorkflowTest extends TestCase
         $run = (string) $this->api($key)->postJson($this->url('foundation', 'start'), ['site_id' => self::SITE, 'survey_prompt' => 'kf-survey.v5.1'])->assertOk()->json('run_ref');
         self::assertNotSame('', $run);
         $this->api($key)->postJson($this->url('foundation', 'batch'), ['site_id' => self::SITE, 'run_ref' => $run])->assertOk();
-        $this->api($key)->postJson($this->url('foundation', 'propose'), ['site_id' => self::SITE, 'run_ref' => $run, 'items' => [
+        $this->api($key)->postJson($this->url('foundation', 'propose'), ['site_id' => self::SITE, 'run_ref' => $run, 'meta' => ['survey_prompt' => 'kf-survey.v5.1'], 'items' => [
             ['ref' => 'keyword:'.$kOther, 'decision' => 'keep', 'tag_ids' => [$tagId('Ngăn laptop')]],
         ]])->assertOk();
         $this->api($key)->postJson($this->url('foundation', 'apply'), ['site_id' => self::SITE, 'run_ref' => $run])->assertOk();
@@ -2935,7 +2937,7 @@ final class NativeManagerFoundationWorkflowTest extends TestCase
         $r = $this->bootV6Run(['may balo mầm non', 'Xưởng may balo mầm non', 'balo nylon đi học', 'balo lạ']);
         $ids = $r['ids'];
         $db = DB::connection('omi_seo_ai');
-        $propose = fn (array $items) => $this->api($r['key'])->postJson($this->url('foundation', 'propose'), ['site_id' => self::SITE, 'run_ref' => $r['run'], 'items' => $items, 'meta' => ['auto_retrieve' => true, 'batch_no' => 1]])->assertOk()->json();
+        $propose = fn (array $items) => $this->api($r['key'])->postJson($this->url('foundation', 'propose'), ['site_id' => self::SITE, 'run_ref' => $r['run'], 'items' => $items, 'meta' => ['survey_prompt' => 'kf-survey.v6', 'auto_retrieve' => true, 'batch_no' => 1]])->assertOk()->json();
         $out = $propose([
             ['ref' => 'keyword:'.$ids['may balo mầm non'], 'decision' => 'keep', 'industry_zone' => 'core', 'skill_node_id' => 'node_1', 'catalog_topic_id' => 't_use', 'tag_ids' => [($r['tag'])('May balo mầm non')], 'group_ref' => 'cg:0001', 'mapping_source' => 'group'],
             ['ref' => 'keyword:'.$ids['Xưởng may balo mầm non'], 'decision' => 'keep', 'industry_zone' => 'core', 'skill_node_id' => 'node_1', 'catalog_topic_id' => 'not-a-topic', 'group_ref' => 'cg:0001', 'mapping_source' => 'exception', 'exception_reason' => 'different_catalog_topic'],
@@ -3030,7 +3032,7 @@ final class NativeManagerFoundationWorkflowTest extends TestCase
         }, $fx['items']);
         $rejected = 0;
         foreach (array_chunk($items, 50) as $i => $chunk) {
-            $rejected += (int) ($this->api($key)->postJson($this->url('foundation', 'propose'), ['site_id' => self::SITE, 'run_ref' => $run, 'items' => $chunk, 'meta' => ['auto_retrieve' => true, 'batch_no' => $i + 1]])->assertOk()->json('counts.catalog_topic_rejected') ?? 0);
+            $rejected += (int) ($this->api($key)->postJson($this->url('foundation', 'propose'), ['site_id' => self::SITE, 'run_ref' => $run, 'items' => $chunk, 'meta' => ['survey_prompt' => 'kf-survey.v6', 'auto_retrieve' => true, 'batch_no' => $i + 1]])->assertOk()->json('counts.catalog_topic_rejected') ?? 0);
         }
         self::assertSame(0, $rejected, 'every Audit Catalog Topic belongs to its Node');
         $ledger = $db->table('seo_foundation_ledger')->where('run_ref', $run)->get(['id', 'keyword_id', 'state', 'decision', 'proposal']);
@@ -3196,7 +3198,7 @@ final class NativeManagerFoundationWorkflowTest extends TestCase
         $sm = app(\Omnichannel\Addons\ContentProjects\Services\Foundation\FoundationSkillMappingService::class);
         $keep = static fn (int $id, string $ct, array $tags = []): array => ['ref' => 'keyword:'.$id, 'decision' => 'keep', 'industry_zone' => 'core', 'skill_node_id' => 'node_1', 'catalog_topic_id' => $ct] + ($tags ? ['tag_ids' => $tags] : []);
         $doubt = static fn (int $id): array => ['ref' => 'keyword:'.$id, 'decision' => 'keep', 'doubt' => true, 'doubt_reason' => 'multiple_nodes'];
-        $this->api($key)->postJson($this->url('foundation', 'propose'), ['site_id' => self::SITE, 'run_ref' => $run, 'meta' => ['auto_retrieve' => true, 'batch_no' => 1], 'items' => [
+        $this->api($key)->postJson($this->url('foundation', 'propose'), ['site_id' => self::SITE, 'run_ref' => $run, 'meta' => ['survey_prompt' => 'kf-survey.v6', 'auto_retrieve' => true, 'batch_no' => 1], 'items' => [
             $keep($a, 't_use', [$may]), $doubt($b), $keep($c, 't_mat'), $keep($d, 't_use', [$may]),
         ]])->assertOk();
         // Manager's own mappings, written before Apply: manual Skill Mapping (c) and a Tag relation of another source (c).
@@ -3253,7 +3255,7 @@ final class NativeManagerFoundationWorkflowTest extends TestCase
         // 4) A later run that no longer confirms d (open Nghi vấn) withdraws run 1's mapping of d at its Apply.
         $run2 = (string) $this->api($key)->postJson($this->url('foundation', 'start'), ['site_id' => self::SITE, 'restart' => true, 'survey_prompt' => 'kf-survey.v6'])->assertOk()->json('run_ref');
         self::assertNotSame($run, $run2);
-        $this->api($key)->postJson($this->url('foundation', 'propose'), ['site_id' => self::SITE, 'run_ref' => $run2, 'meta' => ['auto_retrieve' => true, 'batch_no' => 1], 'items' => [
+        $this->api($key)->postJson($this->url('foundation', 'propose'), ['site_id' => self::SITE, 'run_ref' => $run2, 'meta' => ['survey_prompt' => 'kf-survey.v6', 'auto_retrieve' => true, 'batch_no' => 1], 'items' => [
             $keep($a, 't_use', [$may]), $keep($c, 't_mat'), $doubt($d),
         ]])->assertOk();
         $this->api($key)->postJson($this->url('foundation', 'decide'), ['site_id' => self::SITE, 'run_ref' => $run2, 'category' => 'topic', 'approve' => false])->assertOk();
@@ -3291,7 +3293,7 @@ final class NativeManagerFoundationWorkflowTest extends TestCase
         [$k1, $k2] = array_values($r['ids']);
         $key = $r['key'];
         $keep = static fn (int $id, ?string $ct): array => ['ref' => 'keyword:'.$id, 'decision' => 'keep', 'industry_zone' => 'core', 'skill_node_id' => 'node_1', 'catalog_topic_id' => $ct];
-        $this->api($key)->postJson($this->url('foundation', 'propose'), ['site_id' => self::SITE, 'run_ref' => $r['run'], 'meta' => ['auto_retrieve' => true, 'batch_no' => 1], 'items' => [$keep($k1, 't_use'), $keep($k2, null)]])->assertOk();
+        $this->api($key)->postJson($this->url('foundation', 'propose'), ['site_id' => self::SITE, 'run_ref' => $r['run'], 'meta' => ['survey_prompt' => 'kf-survey.v6', 'auto_retrieve' => true, 'batch_no' => 1], 'items' => [$keep($k1, 't_use'), $keep($k2, null)]])->assertOk();
         $this->api($key)->postJson($this->url('foundation', 'apply'), ['site_id' => self::SITE, 'run_ref' => $r['run']])->assertJsonPath('verification.ok', true)->assertJsonPath('verification.accepted_marked', 2);
         $sm = app(\Omnichannel\Addons\ContentProjects\Services\Foundation\FoundationSkillMappingService::class);
         self::assertSame([$k1, $k2], array_keys($sm->current(self::SITE)));
@@ -3299,7 +3301,7 @@ final class NativeManagerFoundationWorkflowTest extends TestCase
         $late = $this->keyword('balo mới');
         $waiting = $this->keyword('balo chờ duyệt');
         $prun = (string) $this->api($key)->postJson($this->url('foundation', 'start'), ['site_id' => self::SITE, 'scope' => 'pending', 'survey_prompt' => 'kf-survey.v6'])->assertOk()->json('run_ref');
-        $this->api($key)->postJson($this->url('foundation', 'propose'), ['site_id' => self::SITE, 'run_ref' => $prun, 'meta' => ['auto_retrieve' => true, 'batch_no' => 1], 'items' => [
+        $this->api($key)->postJson($this->url('foundation', 'propose'), ['site_id' => self::SITE, 'run_ref' => $prun, 'meta' => ['survey_prompt' => 'kf-survey.v6', 'auto_retrieve' => true, 'batch_no' => 1], 'items' => [
             $keep($late, 't_mat'), ['ref' => 'keyword:'.$waiting, 'decision' => 'quarantine', 'reason' => 'test'],
         ]])->assertOk();
         $this->api($key)->postJson($this->url('foundation', 'apply'), ['site_id' => self::SITE, 'run_ref' => $prun])->assertOk();
@@ -4238,5 +4240,81 @@ final class NativeManagerFoundationWorkflowTest extends TestCase
         self::assertSame('rejected', $policy::inheritedState('keep', $topic, $owner));
         self::assertNull($policy::inheritedState('quarantine', [], $owner), 'refusing a Topic is not refusing a quarantine');
         self::assertNull($policy::inheritedState('keep', $topic, ['proposal' => ['decision_source' => 'auto', 'topic_ref' => 'topic:1']] + $owner), 'only Owner decisions are inherited');
+    }
+
+    // ---------------------------------------------------------------- Wave 3: one prompt per run, catalog nodes only, Full Reset
+
+    public function test_a_run_keeps_its_survey_prompt_on_every_machine(): void
+    {
+        $r = $this->bootV6Run(['may balo mầm non', 'balo nylon đi học']);
+        [$a, $b] = array_values($r['ids']);
+        $propose = fn (int $kid, ?string $prompt) => $this->api($r['key'])->postJson($this->url('foundation', 'propose'), ['site_id' => self::SITE, 'run_ref' => $r['run'],
+            'items' => [['ref' => 'keyword:'.$kid, 'decision' => 'keep', 'semantic_tags' => ['balo']]], 'meta' => ['auto_retrieve' => true] + ($prompt !== null ? ['survey_prompt' => $prompt] : [])]);
+        $this->api($r['key'])->getJson($this->url('foundation', 'status', ['site_id' => self::SITE]))->assertJsonPath('survey_prompt', 'kf-survey.v6');
+        $propose($a, 'kf-survey.v6')->assertOk();
+        self::assertSame('kf-survey.v6', $this->ledgerRow($r['run'], $a)->p['survey_prompt'], 'the record names the prompt that produced it');
+
+        // Another machine resumes: the run answers with its own version, whatever that machine would use.
+        $this->api($r['key'])->postJson($this->url('foundation', 'start'), ['site_id' => self::SITE, 'survey_prompt' => 'kf-survey.v5.2'])
+            ->assertOk()->assertJsonPath('run_ref', $r['run'])->assertJsonPath('survey_prompt', 'kf-survey.v6');
+        self::assertStringContainsString('KF_PROMPT_MISMATCH', (string) $propose($b, 'kf-survey.v5.2')->assertStatus(409)->getContent());
+        self::assertStringContainsString('KF_PROMPT_MISMATCH', (string) $propose($b, null)->assertStatus(409)->getContent());
+        self::assertNull(DB::connection('omi_seo_ai')->table('seo_foundation_ledger')->where('run_ref', $r['run'])->where('keyword_id', $b)->value('proposal'), 'a refused batch writes nothing');
+        $propose($b, 'kf-survey.v6')->assertOk();
+    }
+
+    public function test_a_run_older_than_the_field_is_fixed_by_its_first_batch(): void
+    {
+        $r = $this->bootV6Run(['may balo mầm non']);
+        DB::connection('omi_seo_ai')->table('seo_site_foundations')->where('site_id', self::SITE)->update(['survey_prompt' => null]);
+        $propose = fn (string $prompt) => $this->api($r['key'])->postJson($this->url('foundation', 'propose'), ['site_id' => self::SITE, 'run_ref' => $r['run'],
+            'items' => [['ref' => 'keyword:'.array_values($r['ids'])[0], 'decision' => 'keep', 'semantic_tags' => ['balo']]], 'meta' => ['auto_retrieve' => true, 'survey_prompt' => $prompt]]);
+        $propose('kf-survey.v5.2')->assertOk();
+        $this->api($r['key'])->getJson($this->url('foundation', 'status', ['site_id' => self::SITE]))->assertJsonPath('survey_prompt', 'kf-survey.v5.2');
+        $propose('kf-survey.v6')->assertStatus(409);
+    }
+
+    public function test_only_skill_nodes_of_the_active_catalog_are_recorded(): void
+    {
+        $r = $this->bootV6Run(['may balo mầm non', 'balo nylon đi học']);
+        [$a, $b] = array_values($r['ids']);
+        $out = $this->api($r['key'])->postJson($this->url('foundation', 'propose'), ['site_id' => self::SITE, 'run_ref' => $r['run'], 'meta' => ['survey_prompt' => 'kf-survey.v6', 'auto_retrieve' => true], 'items' => [
+            ['ref' => 'keyword:'.$a, 'decision' => 'keep', 'industry_zone' => 'core', 'skill_node_id' => 'node_invented', 'catalog_topic_id' => 't_use'],
+            ['ref' => 'keyword:'.$b, 'decision' => 'keep', 'industry_zone' => 'core', 'skill_node_id' => 'node_1', 'secondary_node_ids' => ['node_invented']],
+        ]])->assertOk()->json();
+        self::assertSame([1, 1], [$out['counts']['skill_node_rejected'], $out['counts']['catalog_topic_rejected']]);
+        $bad = $this->ledgerRow($r['run'], $a)->p['skill_mapping'];
+        self::assertSame(['unclassified', 'node_invented'], [$bad['classification'], $bad['rejected_skill_node_id']]);
+        self::assertArrayNotHasKey('skill_node_id', $bad, 'never recorded, never moved to a near node');
+        $good = $this->ledgerRow($r['run'], $b)->p['skill_mapping'];
+        self::assertSame(['matched', 'node_1'], [$good['classification'], $good['skill_node_id']]);
+        self::assertArrayNotHasKey('secondary_node_ids', $good);
+    }
+
+    public function test_full_reset_takes_back_the_confirmation_and_prepare_waits_for_a_new_one(): void
+    {
+        $kid = $this->keyword('balo laptop');
+        [$key, $run] = $this->auditRun();
+        $this->api($key)->postJson($this->url('foundation', 'propose'), ['site_id' => self::SITE, 'run_ref' => $run, 'items' => [['ref' => 'keyword:'.$kid, 'decision' => 'keep', 'semantic_tags' => ['balo']]]])->assertOk();
+        $this->api($key)->postJson($this->url('foundation', 'apply'), ['site_id' => self::SITE, 'run_ref' => $run])->assertJsonPath('status.unlocked', true);
+        $guard = app(\Omnichannel\Addons\ContentProjects\Services\Foundation\FoundationStructureGuardService::class);
+        self::assertTrue($guard->isConfirmed(self::SITE));
+        self::assertFalse($guard->isConfirmed(self::OTHER_SITE));
+
+        $guard->markStructureReset(self::SITE, (int) $this->manager->id);
+        self::assertFalse($guard->isConfirmed(self::SITE));
+        $this->api($key)->getJson($this->url('foundation', 'status', ['site_id' => self::SITE]))
+            ->assertJsonPath('unlocked', false)->assertJsonPath('state', 'review')->assertJsonPath('keyword_foundation_verified', false)->assertJsonPath('run_ref', $run)->assertJsonPath('coverage.pending', 0);
+        $this->api($key)->getJson($this->url('plan-v2', 'context', ['site_id' => self::SITE]))->assertStatus(423)->assertJsonPath('error.code', 'foundation_required');
+        $row = DB::connection('omi_seo_ai')->table('seo_site_foundations')->where('site_id', self::SITE)->first();
+        $reset = json_decode((string) $row->apply_report, true)['structure_resets'][0];
+        self::assertSame((int) $this->manager->id, $reset['by']);
+        self::assertNotNull($reset['previous']['verified_at']);
+        self::assertSame('applied_or_evaluated', in_array($this->ledgerRow($run, $kid)->state, ['applied', 'evaluated'], true) ? 'applied_or_evaluated' : 'lost', 'the survey and its decisions stay');
+
+        // The same run is confirmed again without a new survey.
+        self::assertTrue(app(\Omnichannel\Addons\ContentProjects\Services\Foundation\SiteFoundationService::class)->verify(self::SITE, $run, (int) $this->manager->id)['ok']);
+        self::assertTrue($guard->isConfirmed(self::SITE));
+        $this->api($key)->getJson($this->url('plan-v2', 'context', ['site_id' => self::SITE]))->assertOk();
     }
 }

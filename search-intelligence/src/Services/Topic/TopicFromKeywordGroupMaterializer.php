@@ -18,6 +18,7 @@ use Omnichannel\Addons\SearchIntelligence\Models\SeoTopicKeyword;
 use Omnichannel\Addons\SearchIntelligence\Services\KeywordGroup\KeywordGroupTopicCandidatePolicy;
 use Omnichannel\Addons\SearchIntelligence\Support\KeywordGroupSchema;
 use Omnichannel\Addons\SearchIntelligence\Support\KeywordQuality\KeywordQualityTopicFilter;
+use Omnichannel\Addons\SearchIntelligence\Support\Topic\FoundationStructureGate;
 
 /**
  * Build Topics from persisted Keyword Groups — no semantic regrouping.
@@ -38,7 +39,10 @@ final class TopicFromKeywordGroupMaterializer
         private readonly ?GlobalMatchRuleProvider $globalRules = null,
     ) {}
 
-    public function materialize(int $siteId, string $rebuildMode = TopicGroupingRebuildMode::PRESERVE_EXISTING): TopicReclusterResult
+    /**
+     * @param  int|null  $foundationResetBy  the Owner/Manager who accepted that a Full Reset takes back the confirmed Keyword Foundation
+     */
+    public function materialize(int $siteId, string $rebuildMode = TopicGroupingRebuildMode::PRESERVE_EXISTING, ?int $foundationResetBy = null): TopicReclusterResult
     {
         if ($siteId <= 0) {
             return TopicReclusterResult::failed('site_required');
@@ -96,8 +100,9 @@ final class TopicFromKeywordGroupMaterializer
                 }
             }
 
-            $written = DB::connection('omi_seo_ai')->transaction(function () use ($siteId, $clusters, $fullReset): array {
+            $written = DB::connection('omi_seo_ai')->transaction(function () use ($siteId, $clusters, $fullReset, $foundationResetBy): array {
                 if ($fullReset) {
+                    FoundationStructureGate::beforeFullReset($siteId, $foundationResetBy);
                     $this->prepareFullResetTopicStructure($siteId);
                 }
 

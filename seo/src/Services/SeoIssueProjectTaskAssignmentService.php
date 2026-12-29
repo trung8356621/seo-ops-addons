@@ -138,6 +138,7 @@ final class SeoIssueProjectTaskAssignmentService
 
             $existingKeys = SeoProjectTask::query()
                 ->where('project_id', (int) $project->id)
+                ->where('status', '!=', SeoProjectTask::STATUS_CANCELLED)
                 ->get(['site_id', 'type', 'source_content'])
                 ->map(static fn (SeoProjectTask $task): string => (int) $task->site_id.'|'.(string) $task->type.'|'.mb_strtolower(trim((string) $task->source_content)))
                 ->all();
@@ -387,13 +388,14 @@ final class SeoIssueProjectTaskAssignmentService
     }
 
     /**
-     * Project of the article's ACTIVE task (archived tasks no longer hold the article).
+     * Project of the article's ACTIVE task (archived and cancelled tasks no longer hold the article).
      * Shared by Preview ("Rewrite theo Article ID") and persistence (assignArticles).
      */
     public function articleAssignedContentProjectId(SeoArticle $article): ?int
     {
         $directProjectId = SeoProjectTask::query()
             ->active()
+            ->where('status', '!=', SeoProjectTask::STATUS_CANCELLED)
             ->where('article_id', (int) $article->id)
             ->value('project_id');
         if ($directProjectId !== null) {
@@ -405,6 +407,7 @@ final class SeoIssueProjectTaskAssignmentService
 
         $query = SeoProjectTask::query()
             ->active()
+            ->where('status', '!=', SeoProjectTask::STATUS_CANCELLED)
             ->whereIn('type', [SeoProjectTask::TYPE_REWRITE, SeoProjectTask::TYPE_IMPROVE])
             ->whereRaw('LOWER(TRIM(source_content)) = ?', [$needle]);
 

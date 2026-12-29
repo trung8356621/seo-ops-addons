@@ -388,7 +388,7 @@ final class SeoProjectTaskSyncService
             ->lockForUpdate()
             ->get();
 
-        // Reactivate cancelled with same source_key (no article).
+        // Reactivate cancelled with same source_key: a new article without a result, or a rewrite of a page nobody else took.
         $cancelled = $byKey->filter(
             static fn (SeoProjectTask $task): bool => (string) $task->status === SeoProjectTask::STATUS_CANCELLED,
         );
@@ -399,8 +399,21 @@ final class SeoProjectTaskSyncService
         if ($activePeers->isEmpty() && $cancelled->count() === 1) {
             /** @var SeoProjectTask $only */
             $only = $cancelled->first();
-            if ((int) ($only->article_id ?? 0) <= 0) {
-                $only->forceFill(['status' => SeoProjectTask::STATUS_PENDING])->save();
+            $picksArticle = in_array($row->type, SeoProjectTask::articlePickerTypes(), true);
+            if ($picksArticle || (int) ($only->article_id ?? 0) <= 0) {
+                $reactivate = ['status' => SeoProjectTask::STATUS_PENDING];
+                if ($picksArticle && (int) ($only->article_id ?? 0) <= 0) {
+                    // Its page was released to another task meanwhile: take it back only when it is free again.
+                    $articleId = $this->resolveArticleIdByTitle($row->sourceContent, $row->siteId);
+                    if ($articleId !== null) {
+                        $this->uniqueWriter->releaseEndedArticleHolders($articleId);
+                        $reactivate += ['article_id' => $articleId, 'connected_at' => now()];
+                    }
+                }
+                if (! $picksArticle) {
+                    $this->assertKeywordFree((int) $row->siteId, $row->keyword, $row->sourceContent, (int) $only->id);
+                }
+                $only->forceFill($reactivate)->save();
                 $this->eventRecorder->record(
                     $only,
                     SeoProjectTaskEventType::TaskReactivated,
@@ -560,6 +573,15 @@ final class SeoProjectTaskSyncService
             return false;
         }
 
+        // The row now writes another keyword (or for another website): same rule as a new task.
+        if (SeoProjectTask::isNewArticleType($row->type) && array_intersect(['site_id', 'type', 'keyword', 'source_content'], $changedFields) !== []
+            && ((int) $task->getOriginal('site_id') !== (int) $row->siteId
+                || ! SeoProjectTask::isNewArticleType((string) $task->getOriginal('type'))
+                || ContentProjectKeywordGuard::key(ContentProjectKeywordGuard::keywordOf($task->getOriginal('keyword'), $task->getOriginal('source_content')))
+                    !== ContentProjectKeywordGuard::key(ContentProjectKeywordGuard::keywordOf($row->keyword, $row->sourceContent)))) {
+            $this->assertKeywordFree((int) $row->siteId, $row->keyword, $row->sourceContent, (int) $task->id);
+        }
+
         // Conflict: identity change onto another active task's source_key.
         if (in_array('source_key', $changedFields, true)) {
             $conflict = SeoProjectTask::query()
@@ -609,6 +631,16 @@ final class SeoProjectTaskSyncService
         return true;
     }
 
+    /** Refuses a keyword that another live task or an open plan of the website already has, with the reason in words. */
+    private function assertKeywordFree(int $siteId, ?string $keyword, string $sourceContent, ?int $exceptTaskId = null): void
+    {
+        $keyword = ContentProjectKeywordGuard::keywordOf($keyword, $sourceContent);
+        $conflict = app(ContentProjectKeywordGuard::class)->conflict($siteId, $keyword, null, $exceptTaskId);
+        if ($conflict !== null) {
+            throw ValidationException::withMessages(['tasks_data' => ContentProjectKeywordGuard::message($conflict)]);
+        }
+    }
+
     private function createTask(
         SeoProject $project,
         SeoProjectTaskSyncData $row,
@@ -618,6 +650,10 @@ final class SeoProjectTaskSyncService
         if (in_array($row->type, SeoProjectTask::articlePickerTypes(), true)) {
             // Rewrite/Improve: gắn bài có sẵn theo tiêu đề picker — không tạo bài mới.
             $articleId = $this->resolveArticleIdByTitle($row->sourceContent, $row->siteId);
+        }
+
+        if (SeoProjectTask::isNewArticleType($row->type)) {
+            $this->assertKeywordFree((int) $row->siteId, $row->keyword, $row->sourceContent);
         }
 
         $policy = $this->policyColumnsAvailable()
@@ -858,6 +894,7 @@ final class SeoProjectTaskSyncService
         $taken = SeoProjectTask::query()
             ->where('article_id', $articleId)
             ->whereNull('archived_at')
+            ->where('status', '!=', SeoProjectTask::STATUS_CANCELLED)
             ->exists();
 
         return $taken ? null : $articleId;

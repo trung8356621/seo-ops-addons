@@ -343,6 +343,19 @@ final class TopicGroupingFullResetTest extends TestCase
         );
         $preview = $service->preview((int) $run->id);
         self::assertTrue($preview->ok());
+
+        // A confirmed Keyword Foundation stops this path before anything is written.
+        $guard = $this->createMock(\Omnichannel\Addons\SearchFoundation\Contracts\FoundationStructureGuard::class);
+        $guard->method('isConfirmed')->willReturn(true);
+        $guard->expects(self::never())->method('markStructureReset');
+        $this->app->instance(\Omnichannel\Addons\SearchFoundation\Contracts\FoundationStructureGuard::class, $guard);
+        $blocked = $service->apply((int) $run->id, (string) $preview->plan?->planHash);
+        self::assertFalse($blocked->ok());
+        self::assertSame('foundation_confirmed', $run->fresh()->apply_error_code);
+        self::assertSame(TopicGroupingRunStatus::PROPOSAL_READY, $run->fresh()->status);
+        self::assertTrue((bool) $old->fresh()->is_locked);
+        $this->app->offsetUnset(\Omnichannel\Addons\SearchFoundation\Contracts\FoundationStructureGuard::class);
+
         $result = $service->apply((int) $run->id, (string) $preview->plan?->planHash);
         self::assertFalse($result->ok());
         $restored = SeoTopic::query()->whereKey($old->id)->first();

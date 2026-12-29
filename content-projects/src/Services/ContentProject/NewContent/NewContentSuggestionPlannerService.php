@@ -15,6 +15,7 @@ use Omnichannel\Addons\AiPrompt\PromptHooks\Runtime\PromptHookRuntimeResult;
 use Omnichannel\Addons\AiPrompt\PromptBudget\PromptChunkLedger;
 use Omnichannel\Addons\AiPrompt\Services\PromptExecutionProfileResolver;
 use Omnichannel\Addons\AiPrompt\Services\PromptRunnerService;
+use Omnichannel\Addons\ContentProjects\Services\ContentProjectKeywordGuard;
 use Omnichannel\Addons\ContentProjects\Models\SeoContentProjectItemOrigin;
 use Omnichannel\Addons\ContentProjects\Models\SeoContentProjectPlannerRun;
 use Omnichannel\Addons\ContentProjects\Models\SeoProject;
@@ -1453,6 +1454,10 @@ final class NewContentSuggestionPlannerService
                     continue;
                 }
 
+                if (app(ContentProjectKeywordGuard::class)->claim($workingSiteId, $sourceContent) !== null) {
+                    continue;
+                }
+
                 $reason = trim((string) ($candidate['suggestion_reason'] ?? ''));
                 if (mb_strlen($reason) > 200) {
                     $reason = mb_substr($reason, 0, 197).'…';
@@ -1504,6 +1509,7 @@ final class NewContentSuggestionPlannerService
                 $session->recordAdded($target);
                 $taskId = (int) $task->getKey();
                 $taskIds[] = $taskId;
+                app(ContentProjectKeywordGuard::class)->bind($workingSiteId, $sourceContent, $taskId);
 
                 /** @var SeoContentProjectItemOrigin $origin */
                 $origin = SeoContentProjectItemOrigin::query()->updateOrCreate(

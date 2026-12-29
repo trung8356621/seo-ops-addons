@@ -177,6 +177,69 @@ final class RewriteIntakeArticleUniqueIndexIntegrationTest extends TestCase
         self::assertSame((int) $new->id, $payload['replaced_by_task_id']);
     }
 
+    public function test_cancelled_and_deleted_holders_release_the_article_for_a_new_task(): void
+    {
+        $first = $this->persist(3089);
+        self::assertSame(SeoAuditRewriteBriefState::ITEM_READY, $first['status'], (string) $first['error']);
+        SeoProjectTask::query()->whereKey($first['task_id'])->update(['status' => SeoProjectTask::STATUS_CANCELLED]);
+
+        // Same project, same article: neither the article index nor the source_key index stops the new task.
+        $second = $this->persist(3089);
+        self::assertSame(SeoAuditRewriteBriefState::ITEM_READY, $second['status'], (string) $second['error']);
+        self::assertNotSame($first['task_id'], $second['task_id']);
+        self::assertSame(3089, (int) SeoProjectTask::query()->findOrFail((int) $second['task_id'])->article_id);
+        $old = DB::connection('omi_seo_ai')->table('seo_project_tasks')->find($first['task_id']);
+        self::assertSame([null, 'cancelled'], [$old->article_id, $old->status], 'released, history kept');
+
+        SeoProjectTask::query()->findOrFail((int) $second['task_id'])->delete();
+        $third = $this->persist(3089);
+        self::assertSame(SeoAuditRewriteBriefState::ITEM_READY, $third['status'], (string) $third['error']);
+        self::assertSame(1, SeoProjectTask::withTrashed()->where('article_id', 3089)->count());
+    }
+
+    public function test_one_keyword_makes_one_new_article_task_whatever_the_path(): void
+    {
+        $writer = app(SeoProjectTaskUniqueWriter::class);
+        $create = static fn (int $project, string $keyword, int $site = self::SITE): SeoProjectTask => $writer->createOrReturnExisting([
+            'project_id' => $project, 'site_id' => $site, 'type' => SeoProjectTask::TYPE_CREATE, 'keyword' => $keyword, 'source_content' => $keyword, 'status' => 'pending',
+        ]);
+        $task = $create(self::DRAFT, 'Balo Quà Tặng');
+        try {
+            $create(self::OLD_PROJECT, '  balo quà  tặng ');
+            self::fail('the same keyword made a second task');
+        } catch (ValidationException $e) {
+            self::assertArrayHasKey('keyword', $e->errors());
+        }
+        self::assertGreaterThan(0, (int) $create(self::OLD_PROJECT, 'balo quà tặng', self::SITE + 1)->id, 'another website may write it');
+
+        $task->update(['status' => SeoProjectTask::STATUS_CANCELLED]);
+        self::assertGreaterThan((int) $task->id, (int) $create(self::DRAFT, 'balo quà tặng')->id, 'cancelled: the keyword is free again');
+    }
+
+    /** A new way to create tasks has to go through the keyword check, or be listed here with its reason. */
+    public function test_every_direct_task_creation_is_known(): void
+    {
+        $root = dirname(__DIR__, 3);
+        $found = [];
+        foreach (glob($root.'/*/src', GLOB_ONLYDIR) ?: [] as $src) {
+            foreach (new \RecursiveIteratorIterator(new \RecursiveDirectoryIterator($src, \FilesystemIterator::SKIP_DOTS)) as $file) {
+                if ($file->getExtension() === 'php' && preg_match('/SeoProjectTask::query\(\)->create\(|new SeoProjectTask;|table\(\'seo_project_tasks\'\)->insert/', (string) file_get_contents($file->getPathname())) === 1) {
+                    $found[] = $file->getBasename('.php');
+                }
+            }
+        }
+        sort($found);
+        self::assertSame([
+            'AddContentProjectItemsHandler', // checked with the keyword guard
+            'CloneDraftCreateIdeaService', // clones without a website: checked when the website is set
+            'IdeaCandidateDraftPlannerService', // checked with the keyword guard
+            'ImportLegacyContentArchiveService', // imports finished work of the past
+            'NewContentSuggestionPlannerService', // checked with the keyword guard
+            'SeoProjectTaskSyncService', // checked with the keyword guard
+            'SeoProjectTaskUniqueWriter', // the check itself
+        ], $found);
+    }
+
     public function test_active_holder_still_blocks_and_is_a_legitimate_skip(): void
     {
         $active = $this->task(self::OLD_PROJECT + 1, 3114, archived: false);

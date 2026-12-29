@@ -196,7 +196,7 @@ final class ContentPlanPublisher
         $month = (string) (($plan->meta ?? [])['publish']['month'] ?? now()->format('Y-m'));
 
         return DB::connection('omi_seo_ai')->transaction(function () use ($attrs, $item, $draft, $plan, $actorId, $content, $context, $month): bool {
-            $task = $this->writer->createOrReturnExisting($attrs);
+            $task = $this->writer->createOrReturnExisting($attrs, (int) $item->id);
             $task->forceFill(['planning_reviewed_at' => now(), 'planning_reviewed_by' => $actorId > 0 ? $actorId : null])->save();
             if (! SeoContentProjectItemOrigin::query()->where('project_task_id', $task->id)->exists()) {
                 $origin = SeoContentProjectItemOrigin::query()->create([

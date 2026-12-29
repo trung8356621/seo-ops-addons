@@ -33,6 +33,8 @@
     $topicCandidateCount = (int) ($topicGroupSnapshot['topic_candidate_count'] ?? 0);
     $topicNoFocusCount = (int) ($topicGroupSnapshot['topic_no_focus_count'] ?? 0);
     $topicBlockedCount = (int) ($topicGroupSnapshot['topic_blocked_count'] ?? 0);
+    $foundationConfirmed = $this->isKeywordFoundationConfirmed();
+    $canResetFoundation = ! $foundationConfirmed || $this->canResetConfirmedFoundation();
     $showProgressModal = $showReclusterModal && $reclusterModalStep !== 'configure';
 
     $assignedCount = (int) ($summary['assigned'] ?? $summary['clustered'] ?? 0);
@@ -65,8 +67,8 @@
     <div
         class="keyword-workspace-shell max-w-full space-y-4"
         {!! $reclusterPollAttr !!}
-        x-data="{ rebuildModalOpen: false, fullReset: false, submitting: false }"
-        x-on:keydown.escape.window="if (rebuildModalOpen && !submitting && !@js($reclusterActive) && !@js($showProgressModal)) { rebuildModalOpen = false; fullReset = false }"
+        x-data="{ rebuildModalOpen: false, fullReset: false, acceptReset: false, submitting: false }"
+        x-on:keydown.escape.window="if (rebuildModalOpen && !submitting && !@js($reclusterActive) && !@js($showProgressModal)) { rebuildModalOpen = false; fullReset = false; acceptReset = false }"
     >
         @include('seo-content-ai::filament.resources.keywords.pages.partials.keyword-workspace-nav', [
             'activeKey' => $this->getActiveKeywordWorkspaceKey(),
@@ -180,7 +182,7 @@
                                 type="button"
                                 size="sm"
                                 color="warning"
-                                x-on:click="rebuildModalOpen = true; fullReset = false"
+                                x-on:click="rebuildModalOpen = true; fullReset = false; acceptReset = false"
                                 :disabled="$topicMutationsLocked && ! $pendingReclusterBanner"
                             >
                                 {{ __('seo-content-ai::filament.keyword.topic_recluster_action') }}
@@ -228,7 +230,7 @@
                             type="button"
                             size="sm"
                             color="gray"
-                            x-on:click="rebuildModalOpen = true; fullReset = false"
+                            x-on:click="rebuildModalOpen = true; fullReset = false; acceptReset = false"
                             :disabled="$topicMutationsLocked && ! $pendingReclusterBanner"
                         >
                             {{ __('seo-content-ai::filament.keyword.topic_recluster_action') }}
@@ -628,7 +630,7 @@
         >
             <div
                 class="topic-ai-audit-modal__backdrop"
-                x-on:click="if (!submitting) { rebuildModalOpen = false; fullReset = false }"
+                x-on:click="if (!submitting) { rebuildModalOpen = false; fullReset = false; acceptReset = false }"
             ></div>
             <div class="topic-ai-audit-modal__panel" style="max-width:36rem;max-height:85vh;overflow:auto;">
                 <h3 id="topic-rebuild-modal-title" class="topic-ai-audit-modal__title">
@@ -644,12 +646,25 @@
                     · {{ __('seo-content-ai::filament.keyword.topic_rebuild_summary_blocked', ['count' => number_format($topicBlockedCount)]) }}
                 </p>
                 <label class="mt-3 flex items-start gap-2 text-sm text-rose-800 dark:text-rose-200">
-                    <input type="checkbox" class="mt-1" x-model="fullReset" x-bind:disabled="submitting">
+                    <input type="checkbox" class="mt-1" x-model="fullReset" x-bind:disabled="submitting || !@js($canResetFoundation)">
                     <span class="font-medium">{{ __('seo-content-ai::filament.keyword.topic_rebuild_full_reset_label') }}</span>
                 </label>
                 <p class="mt-2 text-xs font-medium text-rose-700 dark:text-rose-200" x-show="fullReset" x-cloak>
                     {{ __('seo-content-ai::filament.keyword.topic_rebuild_mode_full_reset') }}
                 </p>
+                @if ($foundationConfirmed && ! $canResetFoundation)
+                    <p class="mt-2 text-xs text-gray-600 dark:text-gray-300">
+                        {{ __('seo-content-ai::filament.keyword.topic_foundation_reset_role_required') }}
+                    </p>
+                @elseif ($foundationConfirmed)
+                    <div class="mt-2 text-xs text-rose-800 dark:text-rose-200" x-show="fullReset" x-cloak>
+                        <p>{{ __('seo-content-ai::filament.keyword.topic_foundation_reset_warning') }}</p>
+                        <label class="mt-2 flex items-start gap-2 font-medium">
+                            <input type="checkbox" class="mt-0.5" x-model="acceptReset" x-bind:disabled="submitting">
+                            <span>{{ __('seo-content-ai::filament.keyword.topic_foundation_reset_accept') }}</span>
+                        </label>
+                    </div>
+                @endif
                 <ul class="mt-3 space-y-0.5 text-xs text-gray-600 dark:text-gray-300" x-show="!submitting">
                     <li>· {{ __('seo-content-ai::filament.keyword.topic_rebuild_bullet_from_groups') }}</li>
                     <li>· {{ __('seo-content-ai::filament.keyword.topic_rebuild_bullet_no_regroup') }}</li>
@@ -669,7 +684,7 @@
                         size="sm"
                         color="gray"
                         x-bind:disabled="submitting"
-                        x-on:click="if (!submitting) { rebuildModalOpen = false; fullReset = false }"
+                        x-on:click="if (!submitting) { rebuildModalOpen = false; fullReset = false; acceptReset = false }"
                     >
                         {{ __('seo-content-ai::filament.keyword.topic_recluster_cancel') }}
                     </x-filament::button>
@@ -678,13 +693,13 @@
                         size="sm"
                         color="warning"
                         x-bind:class="fullReset ? 'fi-color-danger' : ''"
-                        x-bind:disabled="submitting"
+                        x-bind:disabled="submitting || (fullReset && {{ $foundationConfirmed ? 'true' : 'false' }} && !acceptReset)"
                         wire:loading.attr="disabled"
                         wire:target="startTopicRebuildFromGroups"
                         x-on:click="
                             if (submitting) return;
                             submitting = true;
-                            $wire.startTopicRebuildFromGroups(fullReset)
+                            $wire.startTopicRebuildFromGroups(fullReset, false, acceptReset)
                                 .then(() => {
                                     submitting = false;
                                     if ($wire.showReclusterModal) {
@@ -756,7 +771,7 @@
                                 size="sm"
                                 color="warning"
                                 wire:click="retryReclusterConfigure"
-                                x-on:click="rebuildModalOpen = true; fullReset = false"
+                                x-on:click="rebuildModalOpen = true; fullReset = false; acceptReset = false"
                             >
                                 Thử lại
                             </x-filament::button>

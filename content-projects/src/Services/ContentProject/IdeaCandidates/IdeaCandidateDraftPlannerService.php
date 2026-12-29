@@ -7,6 +7,7 @@ namespace Omnichannel\Addons\ContentProjects\Services\ContentProject\IdeaCandida
 use Illuminate\Support\Facades\DB;
 use App\Models\Site;
 use Omnichannel\Addons\Content\Models\SeoArticle;
+use Omnichannel\Addons\ContentProjects\Services\ContentProjectKeywordGuard;
 use Omnichannel\Addons\ContentProjects\Models\SeoContentProjectItemOrigin;
 use Omnichannel\Addons\ContentProjects\Models\SeoProject;
 use Omnichannel\Addons\ContentProjects\Models\SeoProjectTask;
@@ -171,6 +172,13 @@ final class IdeaCandidateDraftPlannerService
                     continue;
                 }
 
+                // Same duplicate rule as every other path; the lock lasts until this transaction ends.
+                if (app(ContentProjectKeywordGuard::class)->claim($itemSiteId, $phrase) !== null) {
+                    $dup++;
+
+                    continue;
+                }
+
                 $claim = $this->consumption->claim(
                     $itemSiteId,
                     SeoContentProjectItemOrigin::SOURCE_VOCABULARY_SUGGEST,
@@ -205,6 +213,7 @@ final class IdeaCandidateDraftPlannerService
                 $task = SeoProjectTask::query()->create($taskPayload);
                 $session->recordAdded($target);
                 $taskId = (int) $task->getKey();
+                app(ContentProjectKeywordGuard::class)->bind($itemSiteId, $phrase, $taskId);
                 $taskIds[] = $taskId;
                 $added++;
 

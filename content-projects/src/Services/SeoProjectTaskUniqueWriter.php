@@ -15,10 +15,12 @@ use Illuminate\Validation\ValidationException;
 /**
  * Race-safe task create under UNIQUE(project_id, source_key) and the global UNIQUE(article_id).
  *
- * UNIQUE(article_id) also covers archived tasks. An archived task never blocks a new assignment:
+ * UNIQUE(article_id) also covers archived, cancelled and deleted tasks. Such a task never blocks a new assignment:
  * its article_id is released (set NULL) in the same transaction as the INSERT, and the release is
- * recorded as a task event (the TaskArchived event already keeps the original article_id).
+ * recorded as a task event (the TaskArchived / TaskCancelled event already keeps the original article_id).
  * An active task holding the article still blocks (ArticleAlreadyLinked).
+ *
+ * A new article is refused while another live task or an open plan has its keyword (ContentProjectKeywordGuard).
  */
 final class SeoProjectTaskUniqueWriter
 {
@@ -31,14 +33,16 @@ final class SeoProjectTaskUniqueWriter
     public function __construct(
         private readonly ProjectTaskSourceKeyGenerator $sourceKeys,
         private readonly ?SeoProjectTaskEventRecorder $events = null,
+        private readonly ?ContentProjectKeywordGuard $keywords = null,
     ) {}
 
     /**
      * @param  array<string, mixed>  $attributes
+     * @param  int|null  $planItemId  the plan item handed over: it holds the keyword itself
      */
-    public function createOrReturnExisting(array $attributes): SeoProjectTask
+    public function createOrReturnExisting(array $attributes, ?int $planItemId = null): SeoProjectTask
     {
-        return $this->write($attributes, onConflict: 'return');
+        return $this->write($attributes, onConflict: 'return', planItemId: $planItemId);
     }
 
     /**
@@ -53,7 +57,7 @@ final class SeoProjectTaskUniqueWriter
      * @param  array<string, mixed>  $attributes
      * @param  'return'|'fail'  $onConflict
      */
-    private function write(array $attributes, string $onConflict): SeoProjectTask
+    private function write(array $attributes, string $onConflict, ?int $planItemId = null): SeoProjectTask
     {
         $projectId = (int) ($attributes['project_id'] ?? 0);
         $type = (string) ($attributes['type'] ?? '');
@@ -91,7 +95,11 @@ final class SeoProjectTaskUniqueWriter
             ->where('source_key', $sourceKey)
             ->first();
 
-        if ($existing instanceof SeoProjectTask) {
+        // The same item was cancelled or removed in this project: it stays as history, its key goes to the new task.
+        $ended = $existing instanceof SeoProjectTask && $existing->archived_at === null
+            && ($existing->trashed() || (string) $existing->status === SeoProjectTask::STATUS_CANCELLED);
+
+        if ($existing instanceof SeoProjectTask && ! $ended) {
             if ($existing->trashed() || $onConflict === 'fail') {
                 throw ValidationException::withMessages([
                     'source_key' => ContentProjectErrorCode::TaskSourceKeyConflict->value,
@@ -102,13 +110,29 @@ final class SeoProjectTaskUniqueWriter
         }
 
         $articleId = (int) ($attributes['article_id'] ?? 0);
+        $siteId = (int) ($attributes['site_id'] ?? 0);
+        $keyword = $typeNormalized === SeoProjectTask::TYPE_CREATE
+            ? ContentProjectKeywordGuard::keywordOf($attributes['keyword'] ?? null, $sourceContent) : '';
 
         try {
-            // Savepoint when nested: a failed INSERT also rolls back the archived-holder release.
+            // Savepoint when nested: a failed INSERT also rolls back the release of the previous holder.
             return DB::connection((new SeoProjectTask)->getConnectionName())->transaction(
-                function () use ($attributes, $articleId): SeoProjectTask {
-                    $released = $articleId > 0 ? $this->releaseArchivedArticleHolders($articleId) : [];
+                function () use ($attributes, $articleId, $siteId, $keyword, $planItemId, $ended, $existing, $projectId, $sourceKey): SeoProjectTask {
+                    if ($keyword !== '' && $this->keywords()->claim($siteId, $keyword, $planItemId) !== null) {
+                        throw ValidationException::withMessages([
+                            'keyword' => ContentProjectErrorCode::KeywordAlreadyPlanned->value,
+                        ]);
+                    }
+                    $released = $articleId > 0 ? $this->releaseEndedArticleHolders($articleId) : [];
+                    if ($ended) {
+                        // Only while it still has the key: a parallel request may have taken it already.
+                        SeoProjectTask::withTrashed()->whereKey($existing->id)->where('project_id', $projectId)->where('source_key', $sourceKey)
+                            ->update(['source_key' => hash('sha256', $sourceKey.'|ended|'.$existing->id)]);
+                    }
                     $task = SeoProjectTask::query()->create($attributes);
+                    if ($keyword !== '') {
+                        $this->keywords()->bind($siteId, $keyword, (int) $task->id);
+                    }
                     foreach ($released as $releasedTask) {
                         $this->events()->record(
                             $releasedTask,
@@ -120,6 +144,7 @@ final class SeoProjectTaskUniqueWriter
                                 'task_id' => (int) $releasedTask->id,
                                 'article_id' => $articleId,
                                 'archived_at' => (string) $releasedTask->archived_at,
+                                'deleted_at' => (string) $releasedTask->deleted_at,
                                 'replaced_by_task_id' => (int) $task->id,
                                 'replaced_by_project_id' => (int) $task->project_id,
                             ],
@@ -132,7 +157,7 @@ final class SeoProjectTaskUniqueWriter
         } catch (QueryException $exception) {
             $constraint = self::violatedUniqueConstraint($exception);
             if ($constraint === self::CONSTRAINT_ARTICLE_ID && $articleId > 0
-                && SeoProjectTask::query()->active()->where('article_id', $articleId)->exists()
+                && SeoProjectTask::query()->active()->where('status', '!=', SeoProjectTask::STATUS_CANCELLED)->where('article_id', $articleId)->exists()
             ) {
                 // Legitimate duplicate: an active task already owns this article.
                 throw ValidationException::withMessages([
@@ -160,15 +185,18 @@ final class SeoProjectTaskUniqueWriter
     }
 
     /**
-     * Archived tasks holding $articleId (locked). Their article_id is set NULL; history stays in events.
+     * Archived, cancelled or deleted tasks holding $articleId (locked). Their article_id is set NULL; history stays
+     * in events.
      *
      * @return list<SeoProjectTask>
      */
-    private function releaseArchivedArticleHolders(int $articleId): array
+    public function releaseEndedArticleHolders(int $articleId): array
     {
         $holders = SeoProjectTask::withTrashed()
             ->where('article_id', $articleId)
-            ->whereNotNull('archived_at')
+            ->where(static function ($q): void {
+                $q->whereNotNull('archived_at')->orWhereNotNull('deleted_at')->orWhere('status', SeoProjectTask::STATUS_CANCELLED);
+            })
             ->lockForUpdate()
             ->get()
             ->all();
@@ -222,6 +250,11 @@ final class SeoProjectTaskUniqueWriter
             'seo_project_tasks_article_id_unique' => self::CONSTRAINT_ARTICLE_ID,
             default => null,
         };
+    }
+
+    private function keywords(): ContentProjectKeywordGuard
+    {
+        return $this->keywords ?? app(ContentProjectKeywordGuard::class);
     }
 
     private function events(): SeoProjectTaskEventRecorder
