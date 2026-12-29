@@ -11,6 +11,7 @@ use Omnichannel\Addons\Content\Services\InternalLink\SemanticTag\SemanticTagConf
 use Omnichannel\Addons\Content\Services\InternalLink\SemanticTag\SemanticTagDiscoveryService;
 use Omnichannel\Addons\Content\Services\InternalLink\SemanticTag\SemanticTagFeedbackGate;
 use Omnichannel\Addons\Content\Services\InternalLink\SemanticTag\SemanticTagTargetService;
+use Omnichannel\Addons\ContentProjects\Services\ProductContextResolver;
 use Omnichannel\Addons\Media\Services\ArticleEditorMediaAiService;
 use Omnichannel\Addons\Media\Services\ArticleEditorSupplementalImagesService;
 use Omnichannel\Addons\Content\Services\ArticleFaqEditorService;
@@ -134,6 +135,9 @@ final class ArticleEditorLazyPayloadController extends Controller
 
             $supplemental = app(ArticleEditorSupplementalImagesService::class)
                 ->forArticle($article, $featuredImageUrl, $productGallery);
+
+            // Suggested in the album image dialog; read only, never saved back to the article meta.
+            $product = $supportsProductGallery ? app(ProductContextResolver::class)->forArticle($article) : [];
         } catch (\Throwable $exception) {
             RuntimeLogger::report($exception, [
                 'action' => 'editor.meta',
@@ -169,6 +173,10 @@ final class ArticleEditorLazyPayloadController extends Controller
                     ->values()
                     ->all(),
                 'supplemental_images' => $supplemental,
+                'product_context' => [
+                    'product_type' => $product['product_type'] ?? '',
+                    'description' => $product['description'] ?? '',
+                ],
             ],
         ]);
     }

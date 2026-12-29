@@ -140,6 +140,7 @@ import {
 } from '@media-addon/utils/articleProductAlbumStorage.js';
 import { clearFeaturedImageStorage, saveFeaturedImage } from '@media-addon/utils/articleFeaturedImageStorage.js';
 import { clearArticleMediaPickerCache } from '@media-addon/utils/articleMediaPickerCache.js';
+import { productContextFromMeta, productDialogPrefill } from '../utils/productImageDialog.js';
 const GenerateImageModal = lazy(() => import('@media-addon/components/GenerateImageModal.jsx'));
 import EditorBusyOverlay from './EditorBusyOverlay';
 import {
@@ -787,6 +788,15 @@ export default function SeoArticleEditor({
         };
     }, [mainKeyword]);
 
+    const productDialogRef = useRef({
+        context: initialLoaiSanPham || initialGalleryDescription
+            ? { productType: initialLoaiSanPham, description: initialGalleryDescription }
+            : null,
+        draft: {},
+    });
+    const [dialogCategoryOptions, setDialogCategoryOptions] = useState(productCategoryOptions);
+    const keepProductDialogDraft = useCallback((typed) => Object.assign(productDialogRef.current.draft, typed), []);
+
     useEffect(() => {
         const onOpenGenerateImageModal = (event) => {
             const detail = event.detail != null && typeof event.detail === 'object' ? event.detail : {};
@@ -796,14 +806,29 @@ export default function SeoArticleEditor({
 
             const preset = String(detail.prompt ?? detail.userBrief ?? '').trim();
             if (target === 'product-gallery') {
-                const existingCustom = String(detail.loaiSanPhamCustom ?? '').trim() || String(initialLoaiSanPham ?? '').trim();
-                setGenerateImageModalInitialCustom(existingCustom || mainKeyword || '');
-
-                const explicitPrompt = String(detail.prompt ?? '').trim();
-                const savedDescription = String(initialGalleryDescription ?? '').trim();
-                const keyword = String(mainKeyword ?? '').trim();
-                const restoreDraft = savedDescription !== '' && savedDescription !== keyword;
-                setGenerateImageModalPrompt(explicitPrompt || (restoreDraft ? savedDescription : ''));
+                const dialog = productDialogRef.current;
+                const fill = () => {
+                    const values = productDialogPrefill({ detail, draft: dialog.draft, context: dialog.context, keyword: mainKeyword });
+                    setGenerateImageModalInitialCustom(values.custom);
+                    setGenerateImageModalPrompt(values.prompt);
+                };
+                fill();
+                // The page does not embed the product context: read it once, when the dialog is first needed.
+                if (!dialog.context && articleId) {
+                    const url = window.__SEO_EDITOR_LAZY_ENDPOINTS__?.meta || `/api/seo/articles/${articleId}/editor/meta`;
+                    seoArticleApiFetch(url, { headers: { Accept: 'application/json' } })
+                        .then(({ response, data }) => {
+                            if (!response.ok || data?.success === false || !data?.data?.product_context) {
+                                return;
+                            }
+                            dialog.context = productContextFromMeta(data.data);
+                            setDialogCategoryOptions(Array.isArray(data.data.product_category_options) ? data.data.product_category_options : []);
+                            if (generateImageTargetRef.current === 'product-gallery') {
+                                fill();
+                            }
+                        })
+                        .catch(() => {}); // the keyword stays as the suggestion; the next opening tries again
+                }
             } else {
                 setGenerateImageModalInitialCustom('');
                 setGenerateImageModalPrompt(preset || '');
@@ -816,7 +841,7 @@ export default function SeoArticleEditor({
         return () => {
             window.removeEventListener('seo-open-generate-image-modal', onOpenGenerateImageModal);
         };
-    }, [mainKeyword, initialLoaiSanPham, initialGalleryDescription]);
+    }, [articleId, mainKeyword]);
 
     useEffect(() => {
         setArticleAutosaveLock('generate-image-modal', generateImageModalOpen);
@@ -2628,7 +2653,8 @@ export default function SeoArticleEditor({
                         initialPrompt={generateImageModalPrompt}
                         initialLoaiSanPhamCustom={generateImageModalInitialCustom}
                         mode={generateImageModalTarget === 'product-gallery' ? 'product-gallery' : 'editor'}
-                        productCategoryOptions={productCategoryOptions}
+                        productCategoryOptions={dialogCategoryOptions}
+                        onDraftChange={generateImageModalTarget === 'product-gallery' ? keepProductDialogDraft : undefined}
                         articleId={articleId}
                         siteId={siteId}
                         productGalleryItems={productGalleryItems}

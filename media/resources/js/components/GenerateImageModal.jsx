@@ -146,6 +146,7 @@ function normalizePostProcessing(raw) {
  *     loaiSanPhamCustom?: string,
  *   }) => void,
  *   initialPrompt?: string,
+ *   onDraftChange?: (typed: { prompt?: string, custom?: string }) => void,
  *   mode?: 'editor' | 'product-gallery',
  *   productCategoryOptions?: Array<{ id: number, label: string }>,
  *   articleId?: number | string | null,
@@ -162,6 +163,7 @@ export default function GenerateImageModal({
     onSubmit,
     initialPrompt = '',
     initialLoaiSanPhamCustom = '',
+    onDraftChange = undefined,
     mode = 'editor',
     productCategoryOptions = [],
     articleId = null,
@@ -174,6 +176,7 @@ export default function GenerateImageModal({
     const [prompt, setPrompt] = useState(initialPrompt);
     const [productCategoryId, setProductCategoryId] = useState('');
     const [loaiSanPhamCustom, setLoaiSanPhamCustom] = useState(initialLoaiSanPhamCustom);
+    const typedRef = useRef({});
     const [submitting, setSubmitting] = useState(false);
     const [renderedPrompt, setRenderedPrompt] = useState('');
     const [renderedPromptMeta, setRenderedPromptMeta] = useState({ promptId: 0, promptName: '' });
@@ -244,9 +247,6 @@ export default function GenerateImageModal({
 
     useEffect(() => {
         if (open) {
-            setPrompt(initialPrompt);
-            setProductCategoryId('');
-            setLoaiSanPhamCustom(initialLoaiSanPhamCustom);
             setSubmitting(false);
             setRenderedPrompt('');
             setRenderedPromptMeta({ promptId: 0, promptName: '' });
@@ -280,7 +280,37 @@ export default function GenerateImageModal({
                     });
             }
         }
-    }, [open, initialPrompt, initialLoaiSanPhamCustom, refreshGalleryItems, mode]);
+    }, [open, refreshGalleryItems, mode]);
+
+    // The suggested values may arrive after the dialog opened: they fill only what the user has not typed in.
+    useEffect(() => {
+        if (!open) {
+            typedRef.current = {};
+            setProductCategoryId('');
+            return;
+        }
+        if (!typedRef.current.prompt) {
+            setPrompt(initialPrompt);
+        }
+        if (!typedRef.current.custom) {
+            setLoaiSanPhamCustom(initialLoaiSanPhamCustom);
+        }
+    }, [open, initialPrompt, initialLoaiSanPhamCustom]);
+
+    const typePrompt = (value) => {
+        typedRef.current.prompt = true;
+        setPrompt(value);
+        onDraftChange?.({ prompt: value });
+    };
+
+    const typeCustom = (value) => {
+        typedRef.current.custom = true;
+        setLoaiSanPhamCustom(value);
+        onDraftChange?.({ custom: value });
+    };
+
+    // A suggested description may be longer than what is accepted by hand: editing it must not cut it off.
+    const promptLimit = Math.max(500, initialPrompt.length);
 
     useEffect(() => {
         if (!parentChildAllowed && galleryGenerationMode === 'parent_child') {
@@ -835,7 +865,7 @@ export default function GenerateImageModal({
                             id="seo-generate-image-loai-custom"
                             type="text"
                             value={loaiSanPhamCustom}
-                            onChange={(event) => setLoaiSanPhamCustom(event.target.value)}
+                            onChange={(event) => typeCustom(event.target.value)}
                             className="seo-generate-image-modal__input"
                             placeholder={t('generate_image_loai_san_pham_custom_placeholder')}
                         />
@@ -856,7 +886,7 @@ export default function GenerateImageModal({
                 <textarea
                     id="seo-generate-image-prompt"
                     value={prompt}
-                    onChange={(event) => setPrompt(event.target.value.slice(0, 500))}
+                    onChange={(event) => typePrompt(event.target.value.slice(0, promptLimit))}
                     className="seo-generate-image-modal__textarea"
                     placeholder={
                         isProductGallery
@@ -864,11 +894,11 @@ export default function GenerateImageModal({
                             : t('compose_placeholder')
                     }
                     rows={isProductGallery ? 6 : 8}
-                    maxLength={500}
+                    maxLength={promptLimit}
                     autoFocus={!isProductGallery}
                 />
                 {isProductGallery ? (
-                    <p className="seo-generate-image-modal__char-count">{`${prompt.length}/500`}</p>
+                    <p className="seo-generate-image-modal__char-count">{`${prompt.length}/${promptLimit}`}</p>
                 ) : null}
             </section>
         </div>
