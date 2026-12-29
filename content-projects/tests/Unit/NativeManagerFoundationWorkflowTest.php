@@ -1158,6 +1158,44 @@ final class NativeManagerFoundationWorkflowTest extends TestCase
         ])->assertOk()->assertJsonPath('strategy_init.state', 'confirmed')->assertJsonPath('strategy_init.can_start_keyword_audit', true);
     }
 
+    public function test_missing_or_filler_content_ideas_are_reported_and_stored_as_sent(): void
+    {
+        $key = $this->desktopKey($this->manager);
+        $this->confirmIndustry($key, self::SITE);
+        $this->confirmClusterWebsiteDirections($key, 'bags');
+        $full = ['Cách chọn balo', 'Bảng size balo', 'Vệ sinh balo', 'Balo cho bé lớp 1', 'So sánh vải dù và polyester'];
+        $padded = ['Quy trình đặt sỉ', 'Ý tưởng bổ sung cho hướng B2B', 'Ý tưởng bổ sung cho hướng B2B', 'quy trình  đặt sỉ', 'B2B'];
+        $directions = [
+            ['name' => 'Sản phẩm', 'goal' => 'Traffic', 'content_ideas' => $full],
+            ['name' => 'B2B', 'goal' => 'Conversion', 'content_ideas' => $padded],
+            ['name' => 'Trống', 'goal' => 'GEO', 'content_ideas' => []],
+            ['name' => 'Không chọn', 'goal' => 'GEO', 'content_ideas' => [], 'selected' => false],
+        ];
+        $init = $this->api($key)->postJson($this->url('foundation', 'orientation-save'), ['site_id' => self::SITE, 'directions' => $directions])->assertOk()->json('strategy_init');
+        self::assertSame([$full, $padded, [], []], array_column($init['draft']['directions'], 'content_ideas'), 'stored as sent, nothing added or removed');
+        self::assertSame([['B2B', 1, ['ideas_missing', 'ideas_filler'], 4], ['Trống', 0, ['ideas_missing'], 0]], array_map(static fn (array $w): array => [$w['direction'], $w['usable'], $w['codes'], count($w['filler'])], $init['idea_warnings']));
+        self::assertStringContainsString('1/5', $init['idea_warnings'][0]['message']);
+        self::assertArrayNotHasKey('idea_warnings', $init['draft'], 'computed on read, never stored');
+
+        // A warning only: a padded topic can still be confirmed; one without any idea is refused as before.
+        $this->api($key)->postJson($this->url('foundation', 'orientation-confirm'), ['site_id' => self::SITE, 'directions' => $directions])->assertStatus(422);
+        $this->api($key)->postJson($this->url('foundation', 'orientation-confirm'), ['site_id' => self::SITE, 'directions' => array_slice($directions, 0, 2)])->assertOk();
+        $before = DB::connection('omi_seo_ai')->table('seo_master_strategies')->where('site_id', self::SITE)->orderBy('id')->get()->toJson();
+        $active = $this->api($key)->getJson($this->url('foundation', 'strategy', ['site_id' => self::SITE]))->assertOk()->json('active');
+        self::assertSame($padded, $active['body']['directions'][1]['content_ideas']);
+        self::assertSame(['B2B'], array_column($active['idea_warnings'], 'direction'));
+        self::assertSame($active['body']['directions'][1]['id'], $active['idea_warnings'][0]['direction_id']);
+        self::assertSame($before, DB::connection('omi_seo_ai')->table('seo_master_strategies')->where('site_id', self::SITE)->orderBy('id')->get()->toJson(), 'reading a strategy changes no stored data');
+    }
+
+    public function test_filler_ideas_are_told_from_real_ones(): void
+    {
+        $filler = ['Ý tưởng bổ sung cho hướng Balo học sinh', 'Ý TƯỞNG BỔ SUNG CHO HƯỚNG', 'Ý tưởng 3', 'Idea 2', '...', 'TBD'];
+        $real = ['Ý tưởng quà tặng 20/11', 'Ý tưởng phối đồ với balo', '10 mẫu balo quà tặng', 'Hướng dẫn bổ sung ngăn laptop'];
+        $w = \Omnichannel\Addons\ContentProjects\Services\Foundation\MasterStrategyService::ideaWarnings([['name' => 'X', 'content_ideas' => array_merge($filler, $real)]]);
+        self::assertSame([4, $filler], [$w[0]['usable'], $w[0]['filler']]);
+    }
+
     public function test_rc2_focus_only_keyword_without_link_maps_is_in_foundation_batch(): void
     {
         $this->app->instance(

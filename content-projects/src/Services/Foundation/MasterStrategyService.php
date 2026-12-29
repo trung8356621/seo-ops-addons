@@ -29,6 +29,63 @@ final class MasterStrategyService
 
     public const DIRECTION_FIELDS = ['name', 'goal', 'audience', 'content_scope', 'limits', 'keywords_hint', 'focus', 'objective', 'reason', 'content_ideas'];
 
+    /** Content Ideas a topic is asked for. Fewer is allowed and reported; the missing ones are never made up. */
+    public const IDEAS_PER_DIRECTION = 5;
+
+    /**
+     * Topics whose Content Ideas are too few or are filler (sentences that only fill a number, a repeat, the topic name
+     * itself). Read-only and a warning: the ideas are returned and stored as they were sent, nothing is replaced.
+     *
+     * @param  array<mixed>  $directions
+     * @return list<array{direction_id: ?string, direction: string, codes: list<string>, expected: int, usable: int, filler: list<string>, message: string}>
+     */
+    public static function ideaWarnings(array $directions): array
+    {
+        $out = [];
+        foreach ($directions as $d) {
+            if (! is_array($d) || ($d['status'] ?? 'active') !== 'active' || ($d['selected'] ?? true) === false) {
+                continue;
+            }
+            $name = trim((string) ($d['name'] ?? ''));
+            $seen = [];
+            $filler = [];
+            foreach (is_array($d['content_ideas'] ?? null) ? $d['content_ideas'] : [] as $idea) {
+                $text = is_scalar($idea) ? trim((string) $idea) : '';
+                if ($text === '') {
+                    continue;
+                }
+                $key = self::nameKey($text);
+                if (isset($seen[$key]) || $key === self::nameKey($name) || self::isFillerIdea($key)) {
+                    $filler[] = $text;
+                }
+                $seen[$key] = true;
+            }
+            $usable = count(array_filter(is_array($d['content_ideas'] ?? null) ? $d['content_ideas'] : [], static fn ($x): bool => is_scalar($x) && trim((string) $x) !== '')) - count($filler);
+            $codes = array_values(array_filter([$usable < self::IDEAS_PER_DIRECTION ? 'ideas_missing' : null, $filler !== [] ? 'ideas_filler' : null]));
+            if ($codes === []) {
+                continue;
+            }
+            $out[] = [
+                'direction_id' => isset($d['id']) && is_string($d['id']) ? $d['id'] : null,
+                'direction' => $name,
+                'codes' => $codes,
+                'expected' => self::IDEAS_PER_DIRECTION,
+                'usable' => $usable,
+                'filler' => $filler,
+                'message' => ($usable < self::IDEAS_PER_DIRECTION ? 'Thiếu ý tưởng: có '.$usable.'/'.self::IDEAS_PER_DIRECTION.' ý dùng được.' : '')
+                    .($filler !== [] ? ($usable < self::IDEAS_PER_DIRECTION ? ' ' : '').count($filler).' ý chỉ để cho đủ số lượng hoặc bị lặp.' : ''),
+            ];
+        }
+
+        return $out;
+    }
+
+    /** The sentence older Desktops added to reach five ideas, and bare placeholders. $key is a nameKey(). */
+    private static function isFillerIdea(string $key): bool
+    {
+        return preg_match('/^(ý tưởng bổ sung cho hướng(\s.*)?|(ý tưởng|content idea|idea)(\s*(số\s*)?\d+)?\s*[.:]?|n\/a|tbd|todo|[\s.…\-–—_]+)$/u', $key) === 1;
+    }
+
     /** @return array<string, mixed>|null */
     public function active(int $siteId): ?array
     {
@@ -352,10 +409,13 @@ final class MasterStrategyService
     /** @return array<string, mixed> */
     private function present(object $row): array
     {
+        $body = $this->normalizeBody(json_decode((string) $row->body, true) ?: [], $this->emptyBody());
+
         return [
             'version' => (int) $row->version,
             'status' => (string) $row->status,
-            'body' => $this->normalizeBody(json_decode((string) $row->body, true) ?: [], $this->emptyBody()),
+            'body' => $body,
+            'idea_warnings' => self::ideaWarnings($body['directions']),
             'new_article_ratio' => $row->new_article_ratio !== null ? (int) $row->new_article_ratio : null,
             'provenance' => $row->provenance ? (json_decode((string) $row->provenance, true) ?: null) : null,
             'change_note' => $row->change_note,

@@ -249,6 +249,7 @@ final class SiteFoundationService
                 'confirmed_at' => $row->strategy_confirmed_at ?? null,
                 'audit_strategy_version' => $auditVersion,
                 'draft' => $orientationDraft,
+                'idea_warnings' => MasterStrategyService::ideaWarnings((array) ($orientationDraft['directions'] ?? [])),
                 'proposed_additions' => $this->proposedAdditionsView($orientationDraft, $active),
                 'can_start_orientations' => (bool) ($industry['can_start_strategy'] ?? false),
                 'cluster_direction_ready' => $clusterDirectionReady,
@@ -3001,6 +3002,7 @@ final class SiteFoundationService
 
         return [
             'new' => array_values($split['new']),
+            'idea_warnings' => MasterStrategyService::ideaWarnings($split['new']),
             'already_in_registry' => $split['existing'],
             'gap_refs_rejected' => array_values((array) ($proposal['gap_refs_rejected'] ?? [])),
             'updated_at' => $proposal['updated_at'] ?? null,
