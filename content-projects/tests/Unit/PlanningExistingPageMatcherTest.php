@@ -28,7 +28,7 @@ final class PlanningExistingPageMatcherTest extends TestCase
             'product page, its own name' => ['May túi nhựa trong PVC', 'block', 'product_page', ['title' => 'May Túi Nhựa Trong PVC', 'type' => 'product', 'status' => 'publish']],
             'product page, close name' => ['Mẫu túi giữ nhiệt màu xanh lá tại Hợp Phát', 'warn', 'product_page', ['title' => 'Túi Giữ Nhiệt Màu Xanh Lá', 'type' => 'product', 'status' => 'publish']],
             'category page, close name' => ['may túi xách mỹ phẩm', 'warn', 'same_intent', ['title' => 'May Túi Đựng Mỹ Phẩm', 'type' => 'product_cat', 'status' => 'publish']],
-            'tag archive is no article' => ['xưởng may ba lô', null, null, ['title' => 'xưởng may ba lô', 'type' => 'post_tag', 'status' => 'publish']],
+            'tag archive never blocks' => ['xưởng may ba lô', 'warn', 'archive_page', ['title' => 'xưởng may ba lô', 'type' => 'post_tag', 'status' => 'publish']],
             '2108: sewing machine' => ['túi vải canvas tại xưởng may Hợp Phát', null, null, ['title' => 'Máy May Túi Canvas'] + $post],
             '2188: fabric for bags' => ['Công ty may túi vải Hợp Phát', null, null, ['title' => 'Top 8 Loại Vải May Túi Tốt Nhất', 'focus' => 'vải may túi'] + $post],
             '2221: uses of the bag' => ['may túi xách mỹ phẩm', null, null, ['title' => 'Những công dụng của túi đựng mỹ phẩm'] + $post],

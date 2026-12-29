@@ -22,8 +22,8 @@ final class PlanningExistingPageMatcher
     /** Words a title may add to its focus keyword before it is an article with an angle of its own. */
     private const SAME_ANGLE = 2;
 
-    /** Archive pages of the blog: they list articles, they do not answer a search on their own. */
-    private const NO_CONTENT = ['post_tag', 'category'];
+    /** Archive pages of the blog list articles: one never blocks, a person decides. */
+    private const ARCHIVES = ['post_tag', 'category'];
 
     /** Words that change what the reader wants; a page and a phrase must agree on them. */
     private const QUESTION = '/ (la gi|ly do|the nao|nhu the nao|tai sao|vi sao|co nen|loi ich|cong dung|cong dụng|uu diem|nhuoc diem|luu y|chu y|dieu can|dieu ban|so sanh|phan biet|danh gia|cac loai vai|xu huong|bi quyet|tieu chi|giai ma|vai tro|y nghia) /';
@@ -53,9 +53,6 @@ final class PlanningExistingPageMatcher
             $type = (string) ($page['type'] ?? '');
             $id = (int) $page['id'];
             $title = html_entity_decode((string) ($page['title'] ?? ''), ENT_QUOTES | ENT_HTML5, 'UTF-8');
-            if (in_array($type, self::NO_CONTENT, true)) {
-                continue;
-            }
             $focus = trim(explode(',', (string) ($page['focus'] ?? ''))[0]);
             $this->pages[$id] = ['id' => $id, 'title' => $title, 'status' => (string) ($page['status'] ?? 'publish'), 'type' => $type, 'kind' => self::kind($title), 'text' => ' '.VietnamesePhrase::text($title).' '];
             foreach ([[$title, 'titles', 'titleKeys'], [$focus, 'focus', 'focusKeys']] as [$text, $exact, $keys]) {
@@ -109,12 +106,18 @@ final class PlanningExistingPageMatcher
                 $page = $this->pages[$id];
                 $draft = ! in_array($page['status'], self::LIVE, true);
                 // A product page or a product category blocks its own name only; close wording is for a person to judge.
+                $archive = in_array($page['type'], self::ARCHIVES, true);
                 $close = $code !== 'same_keyword' && in_array($page['type'], ['product', 'product_cat'], true);
-                $is = $draft || $close ? self::WARN : $level;
+                $is = $draft || $archive || $close ? self::WARN : $level;
                 if ($best !== null && ($best['level'] === self::BLOCK || $is === self::WARN)) {
                     continue;
                 }
-                $best = ['level' => $is, 'code' => $draft ? 'existing_draft' : ($page['type'] === 'product' ? 'product_page' : $code), 'reason' => $draft ? 'đang có bản nháp, nên viết tiếp bản nháp này' : $reason]
+                $best = ['level' => $is, 'code' => match (true) {
+                    $draft => 'existing_draft',
+                    $archive => 'archive_page',
+                    $page['type'] === 'product' => 'product_page',
+                    default => $code,
+                }, 'reason' => $draft ? 'đang có bản nháp, nên viết tiếp bản nháp này' : $reason]
                     + ['article_id' => $id, 'title' => $page['title'], 'status' => $page['status'], 'type' => $page['type']];
             }
             if (($best['level'] ?? null) === self::BLOCK) {
@@ -145,7 +148,7 @@ final class PlanningExistingPageMatcher
         $out = [];
         foreach ($sets[0] ?? [] as $id => $size) {
             $page = $this->pages[$id];
-            if ($page['type'] === 'product' || $page['kind'] !== $kind) {
+            if ($page['type'] === 'product' || in_array($page['type'], self::ARCHIVES, true) || $page['kind'] !== $kind) {
                 continue; // a product named after the phrase plus a customer or a colour is another page
             }
             foreach ($sets as $set) {
