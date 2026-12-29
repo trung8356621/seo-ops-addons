@@ -20,6 +20,9 @@ class SeoContentProjectItemOrigin extends Model
     /** Native Manager Agent Content Plan (Step 3 transfer). Everything else is a Manual Plan. */
     public const SOURCE_AGENT_PLAN = 'agent_plan';
 
+    /** Planning V2 hand-over: the task is created from a Plan Item, without the Shared Draft. */
+    public const SOURCE_PLANNING_V2 = 'planning_v2';
+
     public $timestamps = false;
 
     protected $connection = 'omi_seo_ai';

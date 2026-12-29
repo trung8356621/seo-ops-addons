@@ -4,6 +4,8 @@ declare(strict_types=1);
 
 namespace Omnichannel\Addons\ContentProjects\Support\ContentProject;
 
+use Omnichannel\Addons\ContentProjects\Models\SeoContentPlanItem;
+use Omnichannel\Addons\ContentProjects\Models\SeoContentProjectItemOrigin;
 use Omnichannel\Addons\ContentProjects\Models\SeoProjectTask;
 use Omnichannel\Addons\ContentProjects\Services\ContentProject\SeoAudit\RewriteBrief\SeoAuditRewriteBriefState;
 use InvalidArgumentException;
@@ -14,10 +16,10 @@ use InvalidArgumentException;
  */
 final class ContentProjectTaskCanonicalInputBuilder
 {
-    /** Set by stamp() for SEO Audit AI Rewrite tasks whose brief/title/keyword were approved in Draft. */
+    /** Set by stamp() for rewrites whose brief/title/keyword were approved, whichever way the task was prepared. */
     public const VAR_REWRITE_BRIEF_APPROVED = 'rewrite_brief_approved';
 
-    /** Approved (Draft) title used for execution + publish. */
+    /** Approved title used for execution + publish. */
     public const VAR_REWRITE_APPROVED_TITLE = 'rewrite_approved_title';
 
     /** Current title of the existing article (reference only — never the target title). */
@@ -60,7 +62,7 @@ final class ContentProjectTaskCanonicalInputBuilder
     }
 
     /**
-     * Approved AI Rewrite (SEO Audit flow): same structured input as CREATE (approved title, focus keyword,
+     * Approved rewrite (SEO Audit, Agent Plan, Planning V2): same structured input as CREATE (approved title, focus keyword,
      * Content Brief, product type) + the existing article title as reference when it differs.
      * Never includes the SEO Audit reason (description / rewrite_notes).
      *
@@ -281,15 +283,56 @@ final class ContentProjectTaskCanonicalInputBuilder
 
     public static function isAgentPlanTask(SeoProjectTask $task): bool
     {
-        return \Omnichannel\Addons\ContentProjects\Models\SeoContentProjectItemOrigin::query()
+        return self::hasOrigin($task, SeoContentProjectItemOrigin::SOURCE_AGENT_PLAN);
+    }
+
+    private static function hasOrigin(SeoProjectTask $task, string $source): bool
+    {
+        return SeoContentProjectItemOrigin::query()
             ->where('project_task_id', (int) $task->getKey())
-            ->where('source_type', \Omnichannel\Addons\ContentProjects\Models\SeoContentProjectItemOrigin::SOURCE_AGENT_PLAN)
+            ->where('source_type', $source)
             ->exists();
     }
 
     /**
-     * SEO Audit AI Rewrite flow: fail closed when the brief is not approved; otherwise stamp the approved
-     * title / existing title / brief markers. Tasks outside the flow are returned unchanged.
+     * The Plan Item this rewrite was handed over from is approved. planning_reviewed_at of the task is no proof: the
+     * hand-over fills it in for every item, also before it refused items without approval.
+     */
+    private static function planItemApproved(SeoProjectTask $task): bool
+    {
+        return SeoContentPlanItem::query()
+            ->where('task_id', (int) $task->getKey())
+            ->where('kind', SeoContentPlanItem::KIND_REWRITE)
+            ->where('object_type', 'article')
+            ->where('object_id', (int) $task->article_id)
+            ->whereNotNull('approved_at')
+            ->exists();
+    }
+
+    /**
+     * A brief nobody approved is not writing input, and its title is not the title of the page.
+     *
+     * @param  array<string, mixed>  $variables
+     * @return array<string, mixed>
+     */
+    private static function withoutPlannedBrief(array $variables, SeoProjectTask $task): array
+    {
+        unset($variables['secondary_description'], $variables['description']);
+        $existingTitle = ContentProjectItemIdentity::normalize((string) ($task->article?->title ?? ''));
+        if ($existingTitle !== '') {
+            $variables['post_title'] = $existingTitle;
+            $variables['title'] = $existingTitle;
+            $variables['topic'] = $existingTitle;
+        }
+
+        return $variables;
+    }
+
+    /**
+     * Stamps the approved title / existing title / brief markers of a rewrite. Who approved it depends on how the task
+     * was prepared: SEO Audit brief flow (fails closed without approval), Agent Plan (Ideas kept by the Manager) or
+     * Planning V2 (approved Plan Item; without approval the task is written as before, from the page alone).
+     * Other tasks are returned unchanged.
      *
      * @param  array<string, mixed>  $variables
      * @return array<string, mixed>
@@ -302,8 +345,11 @@ final class ContentProjectTaskCanonicalInputBuilder
 
         $state ??= new SeoAuditRewriteBriefState;
         if (! $state->isFlowTask($task)) {
-            // Native Manager Agent Plan: title/keyword/brief were decided in Step 2 (Ideas kept by the Manager).
-            if (! self::isAgentPlanTask($task)) {
+            if (self::hasOrigin($task, SeoContentProjectItemOrigin::SOURCE_PLANNING_V2)) {
+                if (! self::planItemApproved($task)) {
+                    return self::withoutPlannedBrief($variables, $task);
+                }
+            } elseif (! self::isAgentPlanTask($task)) {
                 return $variables;
             }
         } elseif (! $state->isApproved($task)) {
