@@ -66,14 +66,38 @@ final class PlanningIdeaBridge
         if (! Schema::connection('omi_seo_ai')->hasTable('seo_content_project_idea_workspaces')) {
             throw new \InvalidArgumentException('Kho Idea chưa có trên backend này.');
         }
-        $row = DB::connection('omi_seo_ai')->table('seo_content_project_idea_workspaces')->where('site_id', $siteId)->first();
+
+        return DB::connection('omi_seo_ai')->transaction(fn (): array => $this->storeManual($siteId, $ideas, $actorId));
+    }
+
+    /**
+     * An idea already in the store of the website is not added again (same rule as the Web: the name, whatever its case
+     * or spacing). Nothing is written when nothing is new.
+     *
+     * @param  list<array<string, mixed>>  $ideas
+     * @return array{added: int, duplicate: int, total: int, site_id: int}
+     */
+    private function storeManual(int $siteId, array $ideas, int $actorId): array
+    {
+        $row = DB::connection('omi_seo_ai')->table('seo_content_project_idea_workspaces')->where('site_id', $siteId)->lockForUpdate()->first();
         $notes = $row ? (json_decode((string) ($row->note_items ?? '[]'), true) ?: []) : [];
-        $added = 0;
+        $known = [];
+        foreach ($notes as $note) {
+            $known[AuditNoteDnaNormalizer::normalizeKey((string) (($note['cluster_name_snapshot'] ?? '') ?: ($note['seed_text'] ?? '')))] = true;
+        }
+        $added = $duplicate = 0;
         foreach ($ideas as $idea) {
             $seed = trim((string) ($idea['seed_text'] ?? $idea['phrase'] ?? ''));
             if ($seed === '') {
                 continue;
             }
+            $key = AuditNoteDnaNormalizer::normalizeKey($seed);
+            if (isset($known[$key])) {
+                $duplicate++;
+
+                continue;
+            }
+            $known[$key] = true;
             $notes[] = [
                 'source_type' => 'manual_seed',
                 'cluster_ref' => 'manual:'.substr(sha1($siteId.'|'.$seed.'|'.microtime(true)), 0, 16),
@@ -84,6 +108,10 @@ final class PlanningIdeaBridge
                 'target_mode' => 'manual',
             ];
             $added++;
+        }
+        $result = ['added' => $added, 'duplicate' => $duplicate, 'total' => count($notes), 'site_id' => $siteId];
+        if ($added === 0) {
+            return $result;
         }
         $payload = [
             'note_items' => json_encode($notes),
@@ -102,7 +130,7 @@ final class PlanningIdeaBridge
             ]);
         }
 
-        return ['added' => $added, 'total' => count($notes), 'site_id' => $siteId];
+        return $result;
     }
 
     /**

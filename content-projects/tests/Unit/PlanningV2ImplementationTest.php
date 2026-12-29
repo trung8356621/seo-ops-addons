@@ -838,6 +838,17 @@ class PlanningV2ImplementationTest extends TestCase // extended by the database 
         $this->assertSame(2, (int) $store()->revision);
         $this->assertSame($webHash($store()), $store()->content_hash);
         $this->assertNotSame($firstHash, $store()->content_hash);
+        // The same idea again, in other case and spacing or twice in one request, is not added a second time.
+        $before = (array) $store();
+        $again = $ideas->addManual($this->sites[0], [['seed_text' => ' Balo  Chống nước ']], $ownerId);
+        $this->assertSame([0, 1, 2], [$again['added'], $again['duplicate'], $again['total']]);
+        $this->assertSame($before, (array) $store());
+        $mixed = $ideas->keywordIntake($this->sites[0], [['phrase' => 'balo du lịch'], ['phrase' => 'balo trẻ em'], ['phrase' => 'Balo trẻ em']], $ownerId);
+        $this->assertSame([1, 2, 3], [$mixed['added'], $mixed['duplicate'], $mixed['total']]);
+        $kept = json_decode($store()->note_items, true);
+        $this->assertSame(json_decode($before['note_items'], true), array_slice($kept, 0, 2));
+        // Another website keeps its own store.
+        $this->assertSame(1, $ideas->addManual($this->sites[1], [['seed_text' => 'balo du lịch']], $ownerId)['added']);
         $generated = $ideas->generatePlanProposals($ownerId, $this->sites[0], [['seed_text' => 'balo chống nước', 'dna' => ['balo chống nước']]], (int) $planA['id'], $ownerId);
         $this->assertFalse($generated['creates_shared_draft']);
         $this->assertFalse($generated['creates_private_draft']);
