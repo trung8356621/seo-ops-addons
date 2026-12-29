@@ -18,7 +18,7 @@ final class ProductImageInputMissing extends \RuntimeException
 
     public static function category(): self
     {
-        return new self(self::CATEGORY, 'Sản phẩm chưa có danh mục. Hãy chọn danh mục sản phẩm cho bài trên Web trước khi tạo ảnh.');
+        return new self(self::CATEGORY, 'Bài chưa có danh mục sản phẩm đã lưu. Trên Web, hãy chọn danh mục ở tab Publishing và lưu bài trước khi tạo ảnh.');
     }
 
     public static function description(): self

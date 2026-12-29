@@ -93,7 +93,7 @@ final class ProductContextResolver
      * What images of this product are made from, the same for the image dialog and for Native. Nothing is guessed and
      * nothing is saved: a category or a description that is missing has to come from a person.
      *
-     * @param  int  $categoryId  chosen by a person; 0 = the category of the page
+     * @param  int  $categoryId  one of the categories saved on the article, no other is accepted; 0 = its first
      * @param  string|null  $custom  typed by a person, may be empty; null = the focus keyword
      * @param  string  $description  typed by a person; '' = the stored one
      * @return array{category_id: int, product_type: string, description: string}
@@ -102,15 +102,10 @@ final class ProductContextResolver
     {
         $categories = app(PromptLoaiSanPhamOptionsService::class);
         $siteId = (int) $article->site_id;
-        if ($categoryId <= 0) {
-            $categoryId = (int) (array_key_first($categories->productCategoriesOfArticle($article)) ?? 0);
-        }
-        if ($categoryId <= 0) {
+        $saved = $categories->productCategoriesOfArticle($article);
+        $categoryId = $categoryId > 0 ? $categoryId : (int) array_key_first($saved);
+        if (! isset($saved[$categoryId])) {
             throw ProductImageInputMissing::category();
-        }
-        $valid = $categories->validateTestInputs($siteId, $categoryId);
-        if (! $valid['valid']) {
-            throw new ProductImageInputMissing(ProductImageInputMissing::CATEGORY, (string) $valid['message']);
         }
         $description = trim($description) ?: $this->forArticle($article)['description'];
         if ($description === '') {

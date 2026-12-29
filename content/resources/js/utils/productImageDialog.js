@@ -23,18 +23,10 @@ export function productDialogPrefill({ detail = {}, draft = {}, context = null, 
     };
 }
 
-/**
- * The categories to choose from: those of the page, else all of the website and nothing chosen. The Publish tab may hold
- * a choice that is not saved yet (WordPress term ids); it is newer than what the server knows.
- */
-export function productDialogCategories({ options = [], categoryIds = [], publishTermIds = [], draft = {} }) {
-    const terms = (Array.isArray(publishTermIds) ? publishTermIds : []).map(Number).filter((id) => id > 0);
-    let own = options.filter((option) => terms.includes(Number(option.wp_id)));
-    if (own.length === 0) {
-        own = options.filter((option) => categoryIds.includes(Number(option.id)));
-    }
-    const shown = own.length > 0 ? own : options;
-    const typed = shown.some((option) => String(option.id) === text(draft.category)) ? text(draft.category) : '';
+/** Only the categories saved on the article. None is offered when it has none: the article gets one in its publishing section. */
+export function productDialogCategories({ options = [], categoryIds = [], draft = {} }) {
+    const own = options.filter((option) => categoryIds.includes(Number(option.id)));
+    const typed = own.some((option) => String(option.id) === text(draft.category)) ? text(draft.category) : '';
 
-    return { options: shown, fromPage: own.length > 0, selected: typed || (own.length > 0 ? String(own[0].id) : '') };
+    return { options: own, fromPage: own.length > 0, selected: typed || (own.length > 0 ? String(own[0].id) : '') };
 }

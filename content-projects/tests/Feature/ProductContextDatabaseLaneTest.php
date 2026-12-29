@@ -227,10 +227,14 @@ final class ProductContextDatabaseLaneTest extends TestCase
         $this->assertSame('IMAGE_CATEGORY_REQUIRED', $this->missing(fn () => $for()));
         $this->assertSame('IMAGE_CATEGORY_REQUIRED', $this->missing(fn () => $for(0, 'balo', 'Balo da nâu')), 'typed words do not replace the category');
         $this->assertSame('IMAGE_CATEGORY_REQUIRED', $this->missing(fn () => $for($foreign->id, null, 'Balo da nâu')));
-        $this->assertSame('IMAGE_DESCRIPTION_REQUIRED', $this->missing(fn () => $for($bags->id)));
-        $this->assertSame('Balo — Balo canvas in logo', $for($bags->id, null, 'Balo da nâu')['product_type'], 'no focus keyword: the title');
+        $this->assertSame('IMAGE_CATEGORY_REQUIRED', $this->missing(fn () => $for($bags->id, null, 'Balo da nâu')), 'a category of the website that is not saved on the article');
 
-        $this->meta($article, 'category_ids', '[999,502]');
+        $this->meta($article, 'category_ids', '[501]');
+        $this->assertSame('IMAGE_DESCRIPTION_REQUIRED', $this->missing(fn () => $for()));
+        $this->assertSame('Balo — Balo canvas in logo', $for($bags->id, null, 'Balo da nâu')['product_type'], 'no focus keyword: the title');
+        $this->assertSame('IMAGE_CATEGORY_REQUIRED', $this->missing(fn () => $for($totes->id, null, 'Balo da nâu')), 'the article is filed under another one');
+
+        DB::connection(self::SEO)->table('article_meta')->where('article_id', $article->id)->update(['meta_value' => '[999,502]']);
         $this->assertSame(['category_id' => $totes->id, 'product_type' => 'Túi tote — túi của tôi', 'description' => 'Balo da nâu'], $for(0, 'túi của tôi', ' Balo da nâu '));
         $this->assertSame('Túi tote', $for(0, '', 'x')['product_type'], 'an emptied field stays empty');
         $this->task($project, ['article_id' => $article->id, 'description' => 'Thiết kế đã chốt: '.self::DESIGN]);
@@ -277,6 +281,8 @@ final class ProductContextDatabaseLaneTest extends TestCase
         app(SeoCreateArticleSettingsService::class)->savePromptHookBindings(['product.gallery.generate' => $prompt->id]);
         $bare = $this->article($project);
         $this->assertSame('IMAGE_CATEGORY_REQUIRED', $this->missing(fn () => $service->generateImage($bare, '', '', 'Mô tả', '', 'product-gallery', 0, 'balo')));
-        $this->assertSame('IMAGE_DESCRIPTION_REQUIRED', $this->missing(fn () => $service->generateImage($bare, '', '', '', '', 'product-gallery', $category->id, 'balo')));
+        $this->assertSame('IMAGE_CATEGORY_REQUIRED', $this->missing(fn () => $service->generateImage($bare, '', '', 'Mô tả', '', 'product-gallery', $category->id, 'balo')));
+        $this->meta($bare, 'category_ids', '[501]');
+        $this->assertSame('IMAGE_DESCRIPTION_REQUIRED', $this->missing(fn () => $service->generateImage($bare->fresh(), '', '', '', '', 'product-gallery', $category->id, 'balo')));
     }
 }

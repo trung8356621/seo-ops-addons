@@ -812,14 +812,13 @@ export default function SeoArticleEditor({
                         ? productDialogCategories({
                             options: dialog.options,
                             categoryIds: dialog.context.categoryIds,
-                            publishTermIds: window.__seoPublishCategoriesSnapshot?.(),
                             draft: dialog.draft,
                         })
                         : null);
                 };
                 fill();
-                // The page does not embed the product context: read it once, when the dialog is first needed.
-                if (!dialog.loaded && articleId) {
+                // The page does not embed the product context: read it at each opening, the article may have been saved since.
+                if (articleId) {
                     const url = window.__SEO_EDITOR_LAZY_ENDPOINTS__?.meta || `/api/seo/articles/${articleId}/editor/meta`;
                     seoArticleApiFetch(url, { headers: { Accept: 'application/json' } })
                         .then(({ response, data }) => {

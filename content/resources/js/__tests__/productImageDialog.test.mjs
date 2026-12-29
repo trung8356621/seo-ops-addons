@@ -41,14 +41,12 @@ test('the categories are those of the page, the first one chosen', () => {
     assert.deepEqual(productDialogCategories({ options, categoryIds: [12] }), { options: [options[1]], fromPage: true, selected: '12' });
 });
 
-test('a choice in the Publish tab that is not saved yet is newer than the server', () => {
-    assert.equal(productDialogCategories({ options, categoryIds: [12], publishTermIds: ['501'] }).selected, '11');
-    assert.equal(productDialogCategories({ options, categoryIds: [12], publishTermIds: [999, 0] }).selected, '12', 'an unknown term changes nothing');
+test('several saved categories: the user may pick another of them, nothing else', () => {
+    assert.equal(productDialogCategories({ options, categoryIds: [11, 12], draft: { category: '12' } }).selected, '12');
+    assert.equal(productDialogCategories({ options, categoryIds: [12], draft: { category: '13' } }).selected, '12');
 });
 
-test('without a category on the page all are offered and none is chosen for the user', () => {
-    assert.deepEqual(productDialogCategories({ options }), { options, fromPage: false, selected: '' });
-    assert.equal(productDialogCategories({ options, draft: { category: '13' } }).selected, '13', 'kept when the dialog opens again');
-    assert.equal(productDialogCategories({ options, categoryIds: [12], draft: { category: '13' } }).selected, '12', 'the page got its category meanwhile');
+test('without a saved category none is offered', () => {
+    assert.deepEqual(productDialogCategories({ options, draft: { category: '13' } }), { options: [], fromPage: false, selected: '' });
     assert.deepEqual(productDialogCategories({}), { options: [], fromPage: false, selected: '' });
 });
