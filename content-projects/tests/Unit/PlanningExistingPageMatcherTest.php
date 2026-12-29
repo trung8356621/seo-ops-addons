@@ -34,6 +34,13 @@ final class PlanningExistingPageMatcherTest extends TestCase
             '2188: fabric for bags' => ['Công ty may túi vải Hợp Phát', null, null, ['title' => 'Top 8 Loại Vải May Túi Tốt Nhất', 'focus' => 'vải may túi'] + $post],
             '2221: uses of the bag' => ['may túi xách mỹ phẩm', null, null, ['title' => 'Những công dụng của túi đựng mỹ phẩm'] + $post],
             '2230: how it works' => ['Mẫu túi giữ nhiệt màu xanh lá tại Hợp Phát', null, null, ['title' => 'Túi Giữ Nhiệt Hoạt Động Như Thế Nào?', 'focus' => 'túi giữ nhiệt'] + $post],
+            'a ranking of workshops is not a workshop' => ['xưởng may túi canvas tại tphcm', 'warn', 'similar_intent', ['title' => 'Top 5 xưởng may túi vải canvas uy tín tại tphcm', 'focus' => 'xưởng may túi vải canvas'] + $post],
+            'a page for one district' => ['xưởng gia công túi vải không dệt', 'warn', 'similar_intent', ['title' => 'Xưởng Sản Xuất Túi Vải Không Dệt Bình Tân', 'focus' => 'xưởng sản xuất túi vải không dệt uy tín'] + $post],
+            'two names of a fabric' => ['Vải canvas là gì', 'warn', 'similar_intent', ['title' => 'Vải bố là gì? Tổng quan về chất liệu vải bố'] + $post],
+            'one bag, not a workshop' => ['may một chiếc balo', 'warn', 'similar_intent', ['title' => 'May Ba Lô Túi Xách Giá Rẻ Tp HCM', 'focus' => 'may balo giá rẻ'] + $post],
+            'a page in English' => ['vải đũi', 'warn', 'similar_intent', ['title' => 'What Is Vải Đũi (Linen Fabric)? Origin, Characteristics & Production Process', 'focus' => 'vải đũi'] + $post],
+            'a question whose answer lists the best ones' => ['Vải nỉ là gì', 'block', 'same_intent', ['title' => 'Vải nỉ là gì ? Top loại vải nỉ phổ biến nhất nên mua'] + $post],
+            'a Vietnamese title with "thế"' => ['Vải bố là gì', 'block', 'same_intent', ['title' => 'Vải bố là gì? Vải bố may balo túi xách như thế nào?'] + $post],
             'how-to is not a workshop' => ['xưởng may balo mini', null, null, ['title' => 'Cách may balo mini', 'focus' => 'cách may balo mini'] + $post],
             'another attribute' => ['balo laptop chống nước', null, null, ['title' => 'Balo laptop da'] + $post],
         ];

@@ -28,6 +28,9 @@ final class PlanningExistingPageMatcher
     /** Words that change what the reader wants; a page and a phrase must agree on them. */
     private const QUESTION = '/ (la gi|ly do|the nao|nhu the nao|tai sao|vi sao|co nen|loi ich|cong dung|cong dụng|uu diem|nhuoc diem|luu y|chu y|dieu can|dieu ban|so sanh|phan biet|danh gia|cac loai vai|xu huong|bi quyet|tieu chi|giai ma|vai tro|y nghia) /';
 
+    /** Districts of the city the workshops name in a title. */
+    private const DISTRICT = '/ (quan \d+|binh tan|binh thanh|tan phu|tan binh|go vap|phu nhuan|thu duc|hoc mon|cu chi|nha be|binh chanh) /';
+
     /** @var array<string, list<int>> */
     private array $titles = [];
 
@@ -108,7 +111,8 @@ final class PlanningExistingPageMatcher
                 $archive = in_array($page['type'], self::ARCHIVES, true);
                 // A product or category page blocks its own name only: "Túi quà tặng trà sữa" does not answer "túi quà tặng".
                 $close = in_array($page['type'], ['product', 'product_cat'], true) && ! in_array($id, $sameTitle, true);
-                $is = $draft || $archive || $close ? self::WARN : $level;
+                $doubt = $level === self::BLOCK && ! in_array($id, $sameTitle, true) ? $this->doubt($text, $id, $code) : null;
+                $is = $draft || $archive || $close || $doubt !== null ? self::WARN : $level;
                 if ($best !== null && ($best['level'] === self::BLOCK || $is === self::WARN)) {
                     continue;
                 }
@@ -116,8 +120,9 @@ final class PlanningExistingPageMatcher
                     $draft => 'existing_draft',
                     $archive => 'archive_page',
                     $page['type'] === 'product' => 'product_page',
+                    $doubt !== null => 'similar_intent',
                     default => $code,
-                }, 'reason' => $draft ? 'đang có bản nháp, nên viết tiếp bản nháp này' : $reason]
+                }, 'reason' => $draft ? 'đang có bản nháp, nên viết tiếp bản nháp này' : ($doubt ?? $reason)]
                     + ['article_id' => $id, 'title' => $page['title'], 'status' => $page['status'], 'type' => $page['type']];
             }
             if (($best['level'] ?? null) === self::BLOCK) {
@@ -126,6 +131,27 @@ final class PlanningExistingPageMatcher
         }
 
         return $best;
+    }
+
+    /** Why a page that looks like the same search may still be another one: then a person decides. */
+    private function doubt(string $text, int $id, string $code): ?string
+    {
+        $said = ' '.$text.' ';
+        $title = $this->pages[$id]['text'];
+        if (preg_match('/ (what|of|and|how|with) /', $title) === 1 && preg_match('/ (what|of|and|how|with) /', $said) !== 1) {
+            return 'trang đã có viết bằng tiếng Anh';
+        }
+        if ($code !== 'same_intent') {
+            return null; // the same keyword: the wording of the title does not matter
+        }
+
+        return match (true) {
+            preg_match('/^ top \d+ /', $title) === 1 && ! str_contains($said, ' top ') && str_contains(self::key($text), '@xuong') => 'trang đã có là bài xếp hạng các xưởng, không phải trang của xưởng',
+            preg_match(self::DISTRICT, $title) === 1 && preg_match(self::DISTRICT, $said) !== 1 => 'trang đã có viết riêng cho một quận',
+            str_contains($said, ' vai bo ') !== str_contains($title, ' vai bo ') && str_contains($said, ' canvas ') !== str_contains($title, ' canvas ') => 'vải bố và vải canvas: hai tên gọi, có thể là hai lượt tìm',
+            preg_match('/ mot (chiec|cai) /', $said) === 1 => 'từ khóa hỏi về một chiếc, trang đã có nói về xưởng may',
+            default => null,
+        };
     }
 
     private function titleCovers(int $id, string $key): bool
