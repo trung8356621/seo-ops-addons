@@ -13,8 +13,15 @@ use Illuminate\Support\Facades\Queue;
 use Illuminate\Support\Facades\Schema;
 use Illuminate\Support\Facades\Storage;
 use Omnichannel\Addons\Agent\Automation\BusinessHook\Enums\BusinessEventName;
+use Omnichannel\Addons\Agent\Automation\BusinessHook\Models\AutomationExecution;
 use Omnichannel\Addons\Agent\Automation\BusinessHook\Models\AutomationRule;
+use Omnichannel\Addons\Agent\Automation\BusinessHook\Models\AutomationRuleVersionNode;
 use Omnichannel\Addons\Agent\Automation\BusinessHook\Seed\AutomationDefaultRulesSeeder;
+use Omnichannel\Addons\Agent\Automation\BusinessHook\Services\AutomationExecutionService;
+use Omnichannel\Addons\Agent\Automation\BusinessHook\Services\AutomationRuleMatcher;
+use Omnichannel\Addons\Agent\Automation\BusinessHook\Services\AutomationVersionService;
+use Omnichannel\Addons\Agent\Automation\BusinessHook\Services\BusinessEventDispatcher;
+use Omnichannel\Addons\Agent\Automation\Exceptions\AutomationException;
 use Omnichannel\Addons\Commerce\Models\ArticleProductReview;
 use Omnichannel\Addons\Content\Enums\ArticleReviewActionType;
 use Omnichannel\Addons\Content\Models\SeoArticle;
@@ -32,6 +39,7 @@ use Omnichannel\Addons\ContentProjects\Services\ExternalAgent\ExternalAgentResul
 use Omnichannel\Addons\Media\Models\SeoMedia;
 use Omnichannel\Addons\Publishing\Services\Publishing\PublishDueItemService;
 use Omnichannel\Addons\Publishing\Services\Publishing\PublishingQueueRemoteReconcileService;
+use Omnichannel\Addons\SearchFoundation\Services\SeoDatabaseConnectionService;
 use Omnichannel\Addons\WordPress\Models\SeoArticlePublishConfirmation;
 use Omnichannel\Addons\WordPress\Services\PublishingGate\PublishingGate;
 use Omnichannel\Addons\WordPress\Services\SideEffect\ManualWordPressContext;
@@ -529,7 +537,7 @@ final class PublishingGateDatabaseLaneTest extends TestCase
         $write(12345);
     }
 
-    public function test_the_article_completed_rule_stays_detached_however_often_the_seeder_runs(): void
+    private function automation(): void
     {
         $events = app(\Omnichannel\Addons\Agent\Automation\BusinessHook\Registry\BusinessEventRegistry::class);
         (new \Omnichannel\Addons\Agent\Automation\BusinessHook\Registry\BusinessEventBootstrap)->register($events);
@@ -537,6 +545,11 @@ final class PublishingGateDatabaseLaneTest extends TestCase
         $actions = app(\Omnichannel\Addons\Agent\Automation\BusinessHook\Registry\AutomationActionRegistry::class);
         (new \Omnichannel\Addons\Agent\Automation\BusinessHook\Registry\AutomationActionBootstrap)->register($actions);
         $this->app->instance($actions::class, $actions);
+    }
+
+    public function test_the_article_completed_rule_stays_detached_however_often_the_seeder_runs(): void
+    {
+        $this->automation();
         foreach ([1, 2] as $_) {
             app(AutomationDefaultRulesSeeder::class)->seed();
             $rule = AutomationRule::query()->where('code', 'sync-article-to-wordpress')->withCount('actions')->firstOrFail();
@@ -544,6 +557,101 @@ final class PublishingGateDatabaseLaneTest extends TestCase
         }
         $this->assertSame(0, AutomationRule::query()->where('event_name', BusinessEventName::ArticleCompleted->value)->where('is_enabled', true)->count());
         $this->assertTrue((bool) AutomationRule::query()->where('code', 'dispatch-publish-request')->value('is_enabled'));
+    }
+
+    /** As production had it until 2026-12-29: the sample rule, off, its draft and its published version both sending the article. */
+    public function test_the_sample_graph_loses_its_sync_step_from_the_draft_and_from_the_published_version(): void
+    {
+        $this->automation();
+        AutomationRule::query()->where('code', 'article-complete-pipeline-graph')->delete();
+        $rule = AutomationRule::query()->create(['code' => 'article-complete-pipeline-graph', 'name' => 'sample', 'classification' => 'sample', 'event_name' => 'article.completed', 'is_enabled' => false, 'priority' => 150, 'stop_on_failure' => true, 'run_mode' => 'queued', 'workflow_mode' => 'graph', 'trigger_type' => 'event', 'version' => 1]);
+        $nodes = [['node_key' => 'trigger', 'node_type' => 'trigger'], ['node_key' => 'wp_sync', 'node_type' => 'action', 'action_code' => 'wordpress.article.sync'], ['node_key' => 'end', 'node_type' => 'end']];
+        $versions = app(AutomationVersionService::class);
+        $versions->saveDraft($rule, $nodes, [['from_node_key' => 'trigger', 'to_node_key' => 'wp_sync', 'branch' => 'always'], ['from_node_key' => 'wp_sync', 'to_node_key' => 'end', 'branch' => 'success']]);
+        $old = $rule->fresh()->draft_version_id;
+        foreach ($nodes as $node) {
+            AutomationRuleVersionNode::query()->create($node + ['automation_rule_version_id' => $old, 'is_enabled' => true]);
+        }
+        $rule->forceFill(['published_version_id' => $old])->save();
+        $this->assertTrue($versions->sendsCompletedArticles($rule->fresh()));
+
+        foreach ([1, 2] as $_) {
+            app(AutomationDefaultRulesSeeder::class)->seed();
+            $now = $rule->fresh();
+            $this->assertSame([false, null, false], [(bool) $now->is_enabled, $now->published_version_id, $versions->sendsCompletedArticles($now)]);
+            $this->assertGreaterThan(3, $now->nodes()->count());
+        }
+        $this->assertSame([], $versions->validateDraft($now)['errors']);
+        // Publishing it again publishes the harmless graph.
+        $new = $versions->publish($now);
+        $this->assertNotContains('wordpress.article.sync', $new->nodes->pluck('action_code')->all());
+    }
+
+    public function test_a_fresh_seed_holds_no_sync_step_for_finished_articles_and_keeps_the_publish_request(): void
+    {
+        $this->automation();
+        AutomationRule::query()->get()->each(static fn (AutomationRule $r) => $r->delete());
+        app(AutomationDefaultRulesSeeder::class)->seed();
+        $completed = AutomationRule::query()->where('event_name', 'article.completed')->get();
+        $this->assertCount(2, $completed);
+        foreach ($completed as $rule) {
+            $this->assertFalse(app(AutomationVersionService::class)->sendsCompletedArticles($rule));
+            $this->assertFalse(AutomationRuleVersionNode::query()->where('automation_rule_version_id', (int) $rule->published_version_id)->where('action_code', 'wordpress.article.sync')->exists());
+        }
+        $request = AutomationRule::query()->where('code', 'dispatch-publish-request')->firstOrFail();
+        $this->assertTrue((bool) $request->is_enabled);
+        $this->assertSame(['wordpress.article.sync'], $request->actions()->pluck('action_code')->all());
+        $this->assertTrue(AutomationRuleVersionNode::query()->where('automation_rule_version_id', $request->published_version_id)->where('action_code', 'wordpress.article.sync')->exists());
+    }
+
+    /** Someone makes such a rule by hand. The article is approved and confirmed, so the gate alone would let it out. */
+    public function test_a_finished_article_is_never_sent_by_any_rule_while_a_publish_request_still_is(): void
+    {
+        $this->automation();
+        [$article, $user] = $this->article();
+        $this->approve($article, $user);
+        $this->assertNull($this->confirm($article, $user));
+        AutomationRule::query()->update(['is_enabled' => false]);
+        $rule = AutomationRule::query()->create(['code' => 'lane-hand-made', 'name' => 'x', 'classification' => 'business', 'event_name' => 'article.completed', 'is_enabled' => true, 'priority' => 1, 'stop_on_failure' => true, 'run_mode' => 'sync', 'workflow_mode' => 'linear', 'trigger_type' => 'event', 'version' => 1]);
+        $rule->actions()->create(['action_code' => 'wordpress.article.sync', 'position' => 0, 'is_enabled' => true, 'input_mapping' => ['article_id' => '{{ payload.article_id }}'], 'settings' => ['mode' => 'publish']]);
+        $versions = app(AutomationVersionService::class);
+        try {
+            $versions->publish($rule);
+            $this->fail('A rule that sends finished articles was published.');
+        } catch (AutomationException $e) {
+            $this->assertStringContainsString(AutomationVersionService::COMPLETED_SENDS, $e->getMessage());
+        }
+        $run = function (string $event) use ($rule, $article): AutomationExecution {
+            // The rule as it could still be found: enabled, with a version, whatever way it got there.
+            $version = DB::connection('mysql')->table('automation_rule_versions')->insertGetId(['automation_rule_id' => $rule->id, 'version' => random_int(10, 99999), 'status' => 'published', 'workflow_mode' => 'linear', 'trigger_type' => 'event', 'event_name' => $event, 'created_at' => now(), 'updated_at' => now()]);
+            $rule->forceFill(['event_name' => $event, 'is_enabled' => true, 'published_version_id' => $version])->save();
+            $sent = app(BusinessEventDispatcher::class)->dispatch($event, $article->fresh(), ['article_id' => (int) $article->id, 'site_id' => (int) $article->site_id], ['origin' => 'lane']);
+            $this->assertContains($rule->id, app(AutomationRuleMatcher::class)->match($sent)->modelKeys());
+            // The dispatcher does these two after the commit, and the lane never commits.
+            $runs = app(AutomationExecutionService::class);
+
+            return $runs->run((int) $runs->createPendingExecution($sent, $rule->fresh())->id);
+        };
+        $this->assertSame(AutomationVersionService::COMPLETED_SENDS, $run('article.completed')->error_message);
+        $this->assertSame([], $this->writes);
+        $this->assertNull(SeoArticlePublishConfirmation::query()->where('article_id', $article->id)->value('used_at'));
+
+        // After a send the action reloads the connection from the machine's own settings: away from the lane's database. It allows this to fail.
+        $this->app->bind(SeoDatabaseConnectionService::class, static fn () => throw new \RuntimeException('Lane: the connection stays.'));
+        $done = $run('article.publish_requested');
+        $this->assertSame((string) getenv(getenv('PG_LANE') === '1' ? 'PG_LANE_SEO_DB' : 'MYSQL_LANE_SEO_DB'), DB::connection(self::SEO)->getDatabaseName());
+        $this->assertSame('completed', $done->status, (string) $done->error_message);
+        $this->assertCount(1, $this->writes);
+    }
+
+    /** One bad rule must not keep the seeder from repairing the others. */
+    public function test_the_seeder_switches_off_an_enabled_rule_that_sends_finished_articles(): void
+    {
+        $this->automation();
+        $rule = AutomationRule::query()->create(['code' => 'lane-hand-made', 'name' => 'x', 'classification' => 'business', 'event_name' => 'article.completed', 'is_enabled' => true, 'priority' => 1, 'stop_on_failure' => true, 'run_mode' => 'queued', 'workflow_mode' => 'linear', 'trigger_type' => 'event', 'version' => 1]);
+        $rule->actions()->create(['action_code' => 'wordpress.article.sync', 'position' => 0, 'is_enabled' => true]);
+        app(AutomationDefaultRulesSeeder::class)->seed();
+        $this->assertSame([false, null], [(bool) $rule->fresh()->is_enabled, $rule->fresh()->published_version_id]);
     }
 
     public function test_sending_a_product_makes_no_reviews(): void

@@ -7,6 +7,7 @@ namespace Omnichannel\Addons\Agent\Console;
 use Omnichannel\Addons\Agent\Automation\BusinessHook\Enums\AutomationActionCode;
 use Omnichannel\Addons\Agent\Automation\BusinessHook\Enums\AutomationRuleClassification;
 use Omnichannel\Addons\Agent\Automation\BusinessHook\Models\AutomationRule;
+use Omnichannel\Addons\Agent\Automation\BusinessHook\Services\AutomationVersionService;
 use Illuminate\Console\Command;
 
 /**
@@ -135,6 +136,15 @@ final class AutomationAuditCouplingCommand extends Command
                 $fail = true;
             } else {
                 $this->line('ok: sync-article-to-wordpress is detached');
+            }
+
+            $versions = app(AutomationVersionService::class);
+            $senders = AutomationRule::query()->where('event_name', 'article.completed')->get()->filter(static fn (AutomationRule $r): bool => $versions->sendsCompletedArticles($r))->pluck('code');
+            if ($senders->isNotEmpty()) {
+                $this->error('article.completed must not hold a WordPress sync step, enabled or not: '.$senders->implode(', '));
+                $fail = true;
+            } else {
+                $this->line('ok: no article.completed rule holds a WordPress sync step');
             }
 
             foreach (self::DEPRECATED_PRODUCT_REVIEW_RULES as $code) {

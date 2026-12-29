@@ -13,6 +13,7 @@ use Omnichannel\Addons\Agent\Automation\BusinessHook\Enums\AutomationTriggerType
 use Omnichannel\Addons\Agent\Automation\BusinessHook\Enums\AutomationWorkflowMode;
 use Omnichannel\Addons\Agent\Automation\BusinessHook\Enums\BusinessEventName;
 use Omnichannel\Addons\Agent\Automation\BusinessHook\Models\AutomationRule;
+use Omnichannel\Addons\Agent\Automation\BusinessHook\Models\AutomationRuleVersionNode;
 use Omnichannel\Addons\Agent\Automation\BusinessHook\Services\AutomationGraphRuleService;
 use Omnichannel\Addons\Agent\Automation\BusinessHook\Services\AutomationRuleService;
 use Omnichannel\Addons\Agent\Automation\BusinessHook\Services\AutomationVersionService;
@@ -379,6 +380,12 @@ final class AutomationDefaultRulesSeeder
                 continue;
             }
 
+            if ($this->versionService->sendsCompletedArticles($rule)) {
+                $rule->forceFill(['is_enabled' => false])->save(); // It cannot be published, and must not stop the other rules.
+
+                continue;
+            }
+
             $this->versionService->publish($rule);
         }
 
@@ -417,6 +424,8 @@ final class AutomationDefaultRulesSeeder
      */
     public function detachArticleCompletedSync(): void
     {
+        $this->detachSampleGraph();
+
         $sync = AutomationRule::query()->where('code', 'sync-article-to-wordpress')->first();
         if (! $sync instanceof AutomationRule) {
             return;
@@ -428,6 +437,46 @@ final class AutomationDefaultRulesSeeder
             'is_enabled' => false,
             'published_version_id' => null, // An older version still holds the actions; enabling the rule must not bring them back.
         ])->save();
+    }
+
+    /** The graph sample used to send the article to WordPress. Its draft and its published version both held that step. */
+    private function detachSampleGraph(): void
+    {
+        $graph = AutomationRule::query()->where('code', 'article-complete-pipeline-graph')->first();
+        if (! $graph instanceof AutomationRule) {
+            return;
+        }
+        $sync = AutomationActionCode::WordpressArticleSync->value;
+        $draft = $graph->nodes()->where('action_code', $sync)->exists();
+        $published = $graph->published_version_id !== null
+            && AutomationRuleVersionNode::query()->where('automation_rule_version_id', $graph->published_version_id)->where('action_code', $sync)->exists();
+        if ($draft) {
+            $graph = $this->graphRuleService->syncGraph($graph, ...self::sampleGraph());
+        }
+        if ($draft || $published) {
+            $graph->forceFill(['is_enabled' => false, 'published_version_id' => null])->save();
+        }
+    }
+
+    /** @return array{0: list<array<string, mixed>>, 1: list<array<string, mixed>>} nodes and edges; nothing here writes to WordPress */
+    private static function sampleGraph(): array
+    {
+        return [[
+            ['node_key' => 'trigger', 'node_type' => AutomationNodeType::Trigger->value, 'name' => 'Trigger', 'position' => 0, 'is_enabled' => true],
+            ['node_key' => 'check_post_type', 'node_type' => AutomationNodeType::Condition->value, 'name' => 'post_type == post', 'position' => 1, 'is_enabled' => true, 'config' => ['conditions' => ['all' => [['field' => 'subject.post_type', 'operator' => 'equals', 'value' => 'post']]]]],
+            ['node_key' => 'delay_10s', 'node_type' => AutomationNodeType::Delay->value, 'name' => 'Delay 10s', 'position' => 2, 'is_enabled' => true, 'config' => ['seconds' => 10]],
+            ['node_key' => 'notify_done', 'node_type' => AutomationNodeType::Action->value, 'name' => 'Notify', 'action_code' => AutomationActionCode::NotificationSend->value, 'position' => 3, 'is_enabled' => true, 'input_mapping' => ['message' => 'Article {{ payload.article_id }} is written']],
+            ['node_key' => 'end_ok', 'node_type' => AutomationNodeType::End->value, 'name' => 'End OK', 'position' => 4, 'is_enabled' => true],
+            ['node_key' => 'end_fail', 'node_type' => AutomationNodeType::End->value, 'name' => 'End fail', 'position' => 5, 'is_enabled' => true],
+            ['node_key' => 'end_skip', 'node_type' => AutomationNodeType::End->value, 'name' => 'End skip', 'position' => 6, 'is_enabled' => true],
+        ], [
+            ['from_node_key' => 'trigger', 'to_node_key' => 'check_post_type', 'branch' => AutomationEdgeBranch::Always->value, 'priority' => 100],
+            ['from_node_key' => 'check_post_type', 'to_node_key' => 'delay_10s', 'branch' => AutomationEdgeBranch::True->value, 'priority' => 100],
+            ['from_node_key' => 'check_post_type', 'to_node_key' => 'end_skip', 'branch' => AutomationEdgeBranch::False->value, 'priority' => 100],
+            ['from_node_key' => 'delay_10s', 'to_node_key' => 'notify_done', 'branch' => AutomationEdgeBranch::Always->value, 'priority' => 100],
+            ['from_node_key' => 'notify_done', 'to_node_key' => 'end_ok', 'branch' => AutomationEdgeBranch::Success->value, 'priority' => 100],
+            ['from_node_key' => 'notify_done', 'to_node_key' => 'end_fail', 'branch' => AutomationEdgeBranch::Failure->value, 'priority' => 100],
+        ]];
     }
 
     /** Graph sample stays disabled. */
@@ -613,7 +662,7 @@ final class AutomationDefaultRulesSeeder
             : $this->ruleService->createRule([
                 'code' => $code,
                 'name' => 'sample: article complete pipeline (graph)',
-                'description' => 'SAMPLE graph: condition → delay → WP sync → branches. Always disabled.',
+                'description' => 'SAMPLE graph: condition → delay → notification → branches. Always disabled.',
                 'classification' => AutomationRuleClassification::Sample->value,
                 'event_name' => BusinessEventName::ArticleCompleted->value,
                 'is_enabled' => false,
@@ -629,26 +678,7 @@ final class AutomationDefaultRulesSeeder
             $rule->forceFill(['workflow_mode' => AutomationWorkflowMode::Graph->value])->save();
         }
 
-        $this->graphRuleService->syncGraph($rule, [
-            ['node_key' => 'trigger', 'node_type' => AutomationNodeType::Trigger->value, 'name' => 'Trigger', 'position' => 0, 'is_enabled' => true],
-            ['node_key' => 'check_post_type', 'node_type' => AutomationNodeType::Condition->value, 'name' => 'post_type == post', 'position' => 1, 'is_enabled' => true, 'config' => ['conditions' => ['all' => [['field' => 'subject.post_type', 'operator' => 'equals', 'value' => 'post']]]]],
-            ['node_key' => 'delay_10s', 'node_type' => AutomationNodeType::Delay->value, 'name' => 'Delay 10s', 'position' => 2, 'is_enabled' => true, 'config' => ['seconds' => 10]],
-            ['node_key' => 'wp_sync', 'node_type' => AutomationNodeType::Action->value, 'name' => 'WordPress sync', 'action_code' => AutomationActionCode::WordpressArticleSync->value, 'position' => 3, 'is_enabled' => true, 'input_mapping' => ['article_id' => '{{ payload.article_id }}'], 'settings' => ['mode' => 'sync'], 'config' => ['retry' => ['max_attempts' => 3, 'backoff_seconds' => [60, 300, 900]]]],
-            ['node_key' => 'notify_fail', 'node_type' => AutomationNodeType::Action->value, 'name' => 'Notify failure', 'action_code' => AutomationActionCode::NotificationSend->value, 'position' => 4, 'is_enabled' => true, 'input_mapping' => ['message' => 'WP sync failed for article {{ payload.article_id }}']],
-            ['node_key' => 'dispatch_synced', 'node_type' => AutomationNodeType::DispatchEvent->value, 'name' => 'Dispatch synced', 'position' => 5, 'is_enabled' => true, 'settings' => ['event_name' => BusinessEventName::WordpressSynced->value]],
-            ['node_key' => 'end_ok', 'node_type' => AutomationNodeType::End->value, 'name' => 'End OK', 'position' => 6, 'is_enabled' => true],
-            ['node_key' => 'end_fail', 'node_type' => AutomationNodeType::End->value, 'name' => 'End fail', 'position' => 7, 'is_enabled' => true],
-            ['node_key' => 'end_skip', 'node_type' => AutomationNodeType::End->value, 'name' => 'End skip', 'position' => 8, 'is_enabled' => true],
-        ], [
-            ['from_node_key' => 'trigger', 'to_node_key' => 'check_post_type', 'branch' => AutomationEdgeBranch::Always->value, 'priority' => 100],
-            ['from_node_key' => 'check_post_type', 'to_node_key' => 'delay_10s', 'branch' => AutomationEdgeBranch::True->value, 'priority' => 100],
-            ['from_node_key' => 'check_post_type', 'to_node_key' => 'end_skip', 'branch' => AutomationEdgeBranch::False->value, 'priority' => 100],
-            ['from_node_key' => 'delay_10s', 'to_node_key' => 'wp_sync', 'branch' => AutomationEdgeBranch::Always->value, 'priority' => 100],
-            ['from_node_key' => 'wp_sync', 'to_node_key' => 'dispatch_synced', 'branch' => AutomationEdgeBranch::Success->value, 'priority' => 100],
-            ['from_node_key' => 'wp_sync', 'to_node_key' => 'notify_fail', 'branch' => AutomationEdgeBranch::Failure->value, 'priority' => 100],
-            ['from_node_key' => 'dispatch_synced', 'to_node_key' => 'end_ok', 'branch' => AutomationEdgeBranch::Always->value, 'priority' => 100],
-            ['from_node_key' => 'notify_fail', 'to_node_key' => 'end_fail', 'branch' => AutomationEdgeBranch::Always->value, 'priority' => 100],
-        ]);
+        $this->graphRuleService->syncGraph($rule, ...self::sampleGraph());
 
         if ($rule->published_version_id === null) {
             $this->versionService->publish($rule);

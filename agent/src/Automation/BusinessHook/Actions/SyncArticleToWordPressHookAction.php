@@ -9,6 +9,7 @@ use Omnichannel\Addons\Agent\Automation\BusinessHook\Data\AutomationActionContex
 use Omnichannel\Addons\Agent\Automation\BusinessHook\Data\AutomationActionResult;
 use Omnichannel\Addons\Agent\Automation\BusinessHook\Enums\BusinessEventName;
 use Omnichannel\Addons\Agent\Automation\BusinessHook\Enums\BusinessHookErrorCode;
+use Omnichannel\Addons\Agent\Automation\BusinessHook\Services\AutomationVersionService;
 use Omnichannel\Addons\Agent\Automation\BusinessHook\Support\BusinessHookEmitter;
 use Omnichannel\Addons\Content\Models\SeoArticle;
 use Omnichannel\Addons\ContentProjects\Models\SeoProjectTask;
@@ -44,6 +45,11 @@ final class SyncArticleToWordPressHookAction implements AutomationActionHandler
                 BusinessHookErrorCode::ExecutionClaimFailed->value,
                 'wordpress.article.sync requires automation_execution_id.',
             );
+        }
+
+        // Holds for every rule, however it was made: copied, imported, moved to this event, or an older version.
+        if ($context->businessEvent?->event_name === BusinessEventName::ArticleCompleted->value) {
+            return AutomationActionResult::failure(BusinessHookErrorCode::RuleInvalid->value, AutomationVersionService::COMPLETED_SENDS);
         }
 
         $articleId = (int) ($input['article_id'] ?? 0);

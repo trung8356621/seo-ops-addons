@@ -89,7 +89,7 @@ final class BusinessHookImportExportV3Test extends TestCase
         $service = app(AutomationImportExportService::class);
         $slugs = $service->listTemplateSlugs();
 
-        self::assertContains('article-complete-wordpress', $slugs);
+        self::assertContains('scheduled-maintenance', $slugs);
         self::assertContains('webhook-pipeline', $slugs);
     }
 
@@ -97,7 +97,17 @@ final class BusinessHookImportExportV3Test extends TestCase
     {
         $dir = ProjectRoot::addonsPath().'/agent/src/Automation/BusinessHook/Templates';
         self::assertDirectoryExists($dir);
-        self::assertFileExists($dir.'/article-complete-wordpress.json');
+        self::assertFileExists($dir.'/scheduled-maintenance.json');
         self::assertFileExists($dir.'/webhook-pipeline.json');
+    }
+
+    public function test_no_template_sends_a_finished_article_to_wordpress(): void
+    {
+        foreach (glob(ProjectRoot::addonsPath().'/agent/src/Automation/BusinessHook/Templates/*.json') ?: [] as $file) {
+            $rule = json_decode((string) file_get_contents($file), true)['rule'];
+            if ($rule['event_name'] === 'article.completed') {
+                self::assertNotContains('wordpress.article.sync', array_column($rule['nodes'] ?? [], 'action_code'), basename($file));
+            }
+        }
     }
 }

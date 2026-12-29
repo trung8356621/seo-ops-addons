@@ -4,7 +4,9 @@ declare(strict_types=1);
 
 namespace Omnichannel\Addons\Agent\Automation\BusinessHook\Services;
 
+use Omnichannel\Addons\Agent\Automation\BusinessHook\Enums\AutomationActionCode;
 use Omnichannel\Addons\Agent\Automation\BusinessHook\Enums\AutomationRuleVersionStatus;
+use Omnichannel\Addons\Agent\Automation\BusinessHook\Enums\BusinessEventName;
 use Omnichannel\Addons\Agent\Automation\BusinessHook\Enums\BusinessHookErrorCode;
 use Omnichannel\Addons\Agent\Automation\BusinessHook\Models\AutomationRule;
 use Omnichannel\Addons\Agent\Automation\BusinessHook\Models\AutomationRuleEdge;
@@ -19,6 +21,8 @@ use Illuminate\Support\Facades\DB;
 
 final class AutomationVersionService
 {
+    public const COMPLETED_SENDS = 'Bài viết xong không được tự gửi WordPress. Chỉ gửi sau khi có người duyệt và xác nhận.';
+
     public function __construct(
         private readonly AutomationGraphValidator $graphValidator,
         private readonly LinearRuleGraphAdapter $linearAdapter,
@@ -94,6 +98,15 @@ final class AutomationVersionService
         });
     }
 
+    /** A finished article is not a request to publish: such a rule cannot be published, whoever made it. */
+    public function sendsCompletedArticles(AutomationRule $rule): bool
+    {
+        $sync = AutomationActionCode::WordpressArticleSync->value;
+
+        return $rule->event_name === BusinessEventName::ArticleCompleted->value
+            && ($rule->nodes()->where('action_code', $sync)->exists() || $rule->actions()->where('action_code', $sync)->exists());
+    }
+
     /**
      * @return array{valid: bool, errors: list<string>, warnings: list<string>}
      */
@@ -105,6 +118,10 @@ final class AutomationVersionService
 
         if ($rule->isGraphMode() || $rule->nodes->isNotEmpty()) {
             $errors = $this->graphValidator->validate($rule);
+        }
+
+        if ($this->sendsCompletedArticles($rule)) {
+            $errors[] = self::COMPLETED_SENDS;
         }
 
         if ($rule->nodes->isEmpty() && $rule->isLinearMode()) {
