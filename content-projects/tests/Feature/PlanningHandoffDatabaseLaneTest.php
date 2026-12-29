@@ -26,6 +26,9 @@ final class PlanningHandoffDatabaseLaneTest extends PlanningV2ImplementationTest
         'test_counting_a_standalone_lot_lowers_what_the_month_still_needs_and_changes_no_work_or_kpi',
         'test_automation_workflow_agent_child_plans_adjust_and_deploy_twice_without_duplicates',
         'test_month_deploy_only_from_frozen_owner_reviewed_work_plan_and_legacy_paths_closed',
+        'test_a_replaced_plan_gives_back_its_keywords_and_leaves_the_assigned_work',
+        'test_cancelling_a_draft_plan_is_all_or_nothing_and_may_be_repeated',
+        'test_a_new_plan_frees_the_keywords_of_months_that_are_over',
     ];
 
     protected function setUp(): void

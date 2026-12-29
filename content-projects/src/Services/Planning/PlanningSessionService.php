@@ -6,11 +6,16 @@ namespace Omnichannel\Addons\ContentProjects\Services\Planning;
 
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Str;
+use Omnichannel\Addons\Content\Support\SystemDateTime;
+use Omnichannel\Addons\ContentProjects\Models\SeoContentPlan;
+use Omnichannel\Addons\ContentProjects\Services\ContentPlanning\ContentPlanService;
 
 /**
  * Owner-level planning sessions. Multiple drafts may coexist.
  * Confirm freezes a revision. Edits create a new revision and never overwrite history.
  * Drafts do not hold writer capacity.
+ * A session that ends (cancelled, replaced, or its last month is over) gives back the keywords and articles its plans
+ * still hold; tasks, KPI, Ideas and projects that came out of it stay as they are.
  */
 final class PlanningSessionService
 {
@@ -87,33 +92,36 @@ final class PlanningSessionService
         $gsc = $this->gsc->immutableSnapshot($ownerId, $allowedSiteIds);
         $ref = 'ps_'.Str::lower(Str::ulid()->toBase32());
 
-        $id = DB::connection('omi_seo_ai')->table('seo_planning_sessions')->insertGetId([
-            'session_ref' => $ref,
-            'owner_user_id' => $ownerId,
-            'title' => mb_substr(trim((string) ($input['title'] ?? '')), 0, 300) ?: ('Kế hoạch '.$start),
-            'period_start' => $start,
-            'period_end' => $end,
-            'status' => 'draft',
-            'current_revision' => 1,
-            'created_by' => $actorId,
-            'meta' => json_encode(['new_percent' => $newPercent, 'rewrite_percent' => $rewritePercent, 'capacity_total' => $totalCapacity, 'capacity_basis' => $basis, 'overlap_session_ids' => $overlap]),
-            'previous_session_id' => isset($input['previous_session_id']) ? (int) $input['previous_session_id'] : ($overlap[0] ?? null),
-            'created_at' => now(),
-            'updated_at' => now(),
-        ]);
-        DB::connection('omi_seo_ai')->table('seo_planning_session_revisions')->insert([
-            'session_id' => $id,
-            'revision' => 1,
-            'status' => 'draft',
-            'allocations' => json_encode($allocations),
-            'capacity_snapshot' => json_encode($monthSnapshots),
-            'gsc_snapshot' => json_encode($gsc),
-            'agent_proposal' => isset($input['agent_proposal']) ? json_encode($input['agent_proposal']) : null,
-            'change_reason' => 'created',
-            'created_by' => $actorId,
-            'created_at' => now(),
-            'updated_at' => now(),
-        ]);
+        DB::connection('omi_seo_ai')->transaction(function () use ($ownerId, $actorId, $input, $start, $end, $newPercent, $rewritePercent, $totalCapacity, $basis, $overlap, $allocations, $monthSnapshots, $gsc, $ref): void {
+            $this->closeExpired($ownerId);
+            $id = DB::connection('omi_seo_ai')->table('seo_planning_sessions')->insertGetId([
+                'session_ref' => $ref,
+                'owner_user_id' => $ownerId,
+                'title' => mb_substr(trim((string) ($input['title'] ?? '')), 0, 300) ?: ('Kế hoạch '.$start),
+                'period_start' => $start,
+                'period_end' => $end,
+                'status' => 'draft',
+                'current_revision' => 1,
+                'created_by' => $actorId,
+                'meta' => json_encode(['new_percent' => $newPercent, 'rewrite_percent' => $rewritePercent, 'capacity_total' => $totalCapacity, 'capacity_basis' => $basis, 'overlap_session_ids' => $overlap]),
+                'previous_session_id' => isset($input['previous_session_id']) ? (int) $input['previous_session_id'] : ($overlap[0] ?? null),
+                'created_at' => now(),
+                'updated_at' => now(),
+            ]);
+            DB::connection('omi_seo_ai')->table('seo_planning_session_revisions')->insert([
+                'session_id' => $id,
+                'revision' => 1,
+                'status' => 'draft',
+                'allocations' => json_encode($allocations),
+                'capacity_snapshot' => json_encode($monthSnapshots),
+                'gsc_snapshot' => json_encode($gsc),
+                'agent_proposal' => isset($input['agent_proposal']) ? json_encode($input['agent_proposal']) : null,
+                'change_reason' => 'created',
+                'created_by' => $actorId,
+                'created_at' => now(),
+                'updated_at' => now(),
+            ]);
+        });
 
         return $this->show($ownerId, $ref, $allowedSiteIds);
     }
@@ -180,12 +188,16 @@ final class PlanningSessionService
                 $replaceIds[] = $overlapId;
             }
             $replaceIds = array_values(array_unique(array_filter($replaceIds)));
+            // A hand-over holds its session row until it ends: its tasks exist before the counts are carried over.
+            $locked = $this->lockSessions($ownerId, [...$replaceIds, (int) $session->id]);
+            if (in_array($locked[(int) $session->id] ?? null, ['cancelled', 'superseded'], true)) {
+                throw new \InvalidArgumentException('Phiên đã đóng, không duyệt được. Lập kế hoạch mới.');
+            }
             foreach ($replaceIds as $oldId) {
-                DB::connection('omi_seo_ai')->table('seo_planning_sessions')
-                    ->where('id', $oldId)
-                    ->where('owner_user_id', $ownerId)
-                    ->where('status', 'approved')
-                    ->update(['status' => 'superseded', 'updated_at' => now()]);
+                if (($locked[$oldId] ?? null) === 'approved') {
+                    DB::connection('omi_seo_ai')->table('seo_planning_sessions')->where('id', $oldId)->update(['status' => 'superseded', 'updated_at' => now()]);
+                    $this->releasePlans($oldId);
+                }
             }
             DB::connection('omi_seo_ai')->table('seo_planning_session_revisions')
                 ->where('id', $revision->id)
@@ -212,16 +224,71 @@ final class PlanningSessionService
 
     public function cancel(int $ownerId, string $sessionRef): array
     {
-        $session = $this->requireSession($ownerId, $sessionRef);
-        if ((string) $session->status === 'approved') {
-            throw new \InvalidArgumentException('Phiên đã duyệt không hủy trực tiếp; tạo phiên thay thế.');
-        }
-        DB::connection('omi_seo_ai')->table('seo_planning_sessions')->where('id', $session->id)->update([
-            'status' => 'cancelled',
-            'updated_at' => now(),
-        ]);
+        $id = (int) $this->requireSession($ownerId, $sessionRef)->id;
+        $status = DB::connection('omi_seo_ai')->transaction(function () use ($ownerId, $id): string {
+            $status = $this->lockSessions($ownerId, [$id])[$id] ?? '';
+            if ($status === 'approved') {
+                throw new \InvalidArgumentException('Phiên đã duyệt không hủy trực tiếp; tạo phiên thay thế.');
+            }
+            if (! in_array($status, ['cancelled', 'superseded'], true)) {
+                $status = 'cancelled';
+                DB::connection('omi_seo_ai')->table('seo_planning_sessions')->where('id', $id)->update(['status' => $status, 'updated_at' => now()]);
+            }
+            $this->releasePlans($id);
 
-        return ['session_ref' => $sessionRef, 'status' => 'cancelled'];
+            return $status;
+        });
+
+        return ['session_ref' => $sessionRef, 'status' => $status];
+    }
+
+    /**
+     * Sessions of this Owner whose last month is over stop holding keywords. An approved one keeps its status and shows
+     * as completed; a draft that was never approved is cancelled.
+     */
+    private function closeExpired(int $ownerId): void
+    {
+        $month = now()->setTimezone(SystemDateTime::timezone())->format('Y-m');
+        $ids = DB::connection('omi_seo_ai')->table('seo_planning_sessions')->where('owner_user_id', $ownerId)
+            ->where('period_end', '<', $month)->orderBy('id')->pluck('id')->map(static fn ($id): int => (int) $id)->all();
+        $holding = $ids === [] ? [] : SeoContentPlan::query()->whereIn('planning_session_id', $ids)->whereIn('status', SeoContentPlan::ACTIVE_STATUSES)
+            ->distinct()->pluck('planning_session_id')->map(static fn ($id): int => (int) $id)->all();
+        foreach ($this->lockSessions($ownerId, $holding) as $id => $status) {
+            if ($status === 'draft') {
+                DB::connection('omi_seo_ai')->table('seo_planning_sessions')->where('id', $id)->update(['status' => 'cancelled', 'updated_at' => now()]);
+            }
+            $this->releasePlans($id);
+        }
+    }
+
+    /**
+     * Always in id order, so two callers cannot wait for each other.
+     *
+     * @param  list<int>  $ids
+     * @return array<int, string> session id => status under the lock
+     */
+    private function lockSessions(int $ownerId, array $ids): array
+    {
+        return $ids === [] ? [] : DB::connection('omi_seo_ai')->table('seo_planning_sessions')->where('owner_user_id', $ownerId)
+            ->whereIn('id', $ids)->orderBy('id')->lockForUpdate()->pluck('status', 'id')->map(static fn ($s): string => (string) $s)->all();
+    }
+
+    /**
+     * Gives back what the session's plans still hold. Runs in the caller's transaction, after the session is locked; a
+     * second run finds no active plan. Nothing is deleted: a plan that already gave work out ends as completed (its
+     * tasks keep their keywords busy by themselves), one that gave out nothing as cancelled.
+     */
+    private function releasePlans(int $sessionId): void
+    {
+        $service = app(ContentPlanService::class);
+        foreach (SeoContentPlan::query()->where('planning_session_id', $sessionId)->whereIn('status', SeoContentPlan::ACTIVE_STATUSES)
+            ->orderBy('id')->lockForUpdate()->get() as $plan) {
+            if ($plan->status === SeoContentPlan::STATUS_PUBLISHING || $plan->items()->whereNotNull('task_id')->exists()) {
+                $service->complete($plan);
+            } else {
+                $service->cancel($plan);
+            }
+        }
     }
 
     /** @param list<int> $allowedSiteIds */

@@ -9,6 +9,7 @@ use Illuminate\Database\Schema\Blueprint;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Hash;
 use Illuminate\Support\Facades\Schema;
+use Omnichannel\Addons\ContentProjects\Models\SeoContentPlan;
 use Omnichannel\Addons\ContentProjects\Models\SeoContentPlanItem;
 use Omnichannel\Addons\ContentProjects\Models\SeoProject;
 use Omnichannel\Addons\ContentProjects\Services\Planning\PlanningArchiveService;
@@ -964,6 +965,178 @@ class PlanningV2ImplementationTest extends TestCase // extended by the database 
     }
 
     /** The Owner approves every open Idea (plan-approve-bulk in the app). */
+    /**
+     * An approved month plan of which one employee's part was handed over.
+     *
+     * @return array{0: int, 1: PlanningAutomationService, 2: string, 3: int, 4: array<string, mixed>}
+     */
+    private function partlyHandedOverPlan(): array
+    {
+        $this->planClosingSchema();
+        [$ownerId, $writers, $auto] = $this->automationFixture();
+        $this->settingsMix($ownerId, 80);
+        $ref = $auto->start($ownerId, $this->sites, ['duration_months' => 1, 'new_percent' => 80], $ownerId)['session']['session_ref'];
+        $auto->advance($ownerId, $this->sites, $ref, $ownerId);
+        $auto->storeAgentResult($ownerId, $this->sites, $ref, $this->tracedProposal($auto, $ownerId, $ref, [20, 20, 15, 15, 15, 15]), $ownerId, 'test-provider');
+        $auto->approvePlan($ownerId, $this->sites, $ref, $ownerId);
+        $this->approveIdeas();
+        $part = ['staff_ids' => [$writers[0]]];
+        $view = $auto->handoffPreview($ownerId, $this->sites, $ref, now()->format('Y-m'), $part);
+        $auto->handoff($ownerId, $this->sites, $ref, now()->format('Y-m'), $part, $view['hash'], $ownerId);
+        $this->assertGreaterThan(0, SeoContentPlanItem::query()->whereNotNull('task_id')->count());
+        $this->assertGreaterThan(0, SeoContentPlanItem::query()->whereNull('task_id')->count());
+
+        return [$ownerId, $auto, $ref, (int) DB::connection('omi_seo_ai')->table('seo_planning_sessions')->where('session_ref', $ref)->value('id'), ['staff_ids' => [$writers[1]]]];
+    }
+
+    /** Closing a plan also gives back the internal links its Ideas had claimed. */
+    private function planClosingSchema(): void
+    {
+        if (! Schema::connection('omi_seo_ai')->hasTable('seo_internal_link_requirements')) {
+            Schema::connection('omi_seo_ai')->create('seo_internal_link_requirements', static function (Blueprint $table): void {
+                $table->id();
+                $table->string('status');
+                $table->unsignedBigInteger('matched_plan_item_id')->nullable();
+                $table->unsignedBigInteger('matched_task_id')->nullable();
+            });
+        }
+        foreach (['completed_at', 'cancelled_at'] as $column) {
+            if (! Schema::connection('omi_seo_ai')->hasColumn('seo_content_plans', $column)) {
+                Schema::connection('omi_seo_ai')->table('seo_content_plans', static fn (Blueprint $table) => $table->timestamp($column)->nullable());
+            }
+        }
+    }
+
+    /** Everything that closing a plan must leave alone. @return array<string, mixed> */
+    private function producedWork(int $sessionId): array
+    {
+        $db = DB::connection('omi_seo_ai');
+        $rows = static fn (string $table, array $except = []): array => $db->table($table)->orderBy('id')->get()->map(static fn ($r): array => array_diff_key((array) $r, array_flip($except)))->all();
+
+        return [
+            'tasks' => $rows('seo_project_tasks'),
+            'projects' => $rows('seo_projects'),
+            'kpi' => $rows('seo_planning_execution_records'),
+            'quota' => $db->table('seo_planning_quota_ledger')->where('session_id', $sessionId)->orderBy('id')->get()->map(static fn ($r): array => (array) $r)->all(),
+            'ideas' => $rows('seo_content_plan_items', ['reservation_key', 'updated_at']),
+        ];
+    }
+
+    private function heldKeys(int $sessionId): int
+    {
+        return SeoContentPlanItem::query()->whereNotNull('reservation_key')
+            ->whereIn('plan_id', SeoContentPlan::query()->where('planning_session_id', $sessionId)->select('id'))->count();
+    }
+
+    public function test_a_replaced_plan_gives_back_its_keywords_and_leaves_the_assigned_work(): void
+    {
+        [$ownerId, $auto, $ref, $id, $rest] = $this->partlyHandedOverPlan();
+        $sessions = app(PlanningSessionService::class);
+        $month = now()->format('Y-m');
+        $next = $sessions->create($ownerId, $this->sites, ['period_start' => $month, 'period_end' => $month], $ownerId);
+        $before = $this->producedWork($id);
+        $this->assertGreaterThan(0, $this->heldKeys($id), 'a plan of the current month keeps its keywords while its successor is a draft');
+
+        $sessions->approve($ownerId, $next['session_ref'], $this->sites, $ownerId);
+
+        $this->assertSame('superseded', $sessions->show($ownerId, $ref, $this->sites)['status']);
+        $this->assertSame(0, $this->heldKeys($id));
+        $this->assertEquals($before, $this->producedWork($id), 'tasks, projects, KPI and Ideas unchanged');
+        foreach (SeoContentPlan::query()->where('planning_session_id', $id)->get() as $plan) {
+            $this->assertSame($plan->items()->whereNotNull('task_id')->exists() ? 'completed' : 'cancelled', $plan->status);
+        }
+        // What was handed over stays busy through its task; the rest is free, but not from the closed plan.
+        $given = SeoContentPlanItem::query()->whereNotNull('task_id')->where('kind', 'new')->firstOrFail();
+        $this->assertContains(app(PlanningExecutionService::class)->refusals([$given])[(int) $given->id] ?? null, ['keyword_open_task']);
+        try {
+            $auto->handoffPreview($ownerId, $this->sites, $ref, $month, $rest);
+            $this->fail('A closed plan hands nothing over');
+        } catch (\RuntimeException $e) {
+            $this->assertStringContainsString('PLAN_NOT_APPROVED', $e->getMessage());
+        }
+        // Again, and cancelling what is already replaced: nothing moves and the status is not rewritten.
+        $this->assertSame('superseded', $sessions->cancel($ownerId, $ref)['status']);
+        $sessions->approve($ownerId, $next['session_ref'], $this->sites, $ownerId);
+        $this->assertEquals($before, $this->producedWork($id));
+        $this->expectExceptionMessage('Phiên đã đóng');
+        $sessions->approve($ownerId, $ref, $this->sites, $ownerId);
+    }
+
+    public function test_cancelling_a_draft_plan_is_all_or_nothing_and_may_be_repeated(): void
+    {
+        $this->planClosingSchema();
+        [$ownerId, , $auto] = $this->automationFixture();
+        $this->settingsMix($ownerId, 80);
+        $ref = $auto->start($ownerId, $this->sites, ['duration_months' => 1, 'new_percent' => 80], $ownerId)['session']['session_ref'];
+        $auto->advance($ownerId, $this->sites, $ref, $ownerId);
+        $auto->storeAgentResult($ownerId, $this->sites, $ref, $this->tracedProposal($auto, $ownerId, $ref, [20, 20, 15, 15, 15, 15]), $ownerId, 'test-provider');
+        $id = (int) DB::connection('omi_seo_ai')->table('seo_planning_sessions')->where('session_ref', $ref)->value('id');
+        $held = $this->heldKeys($id);
+        $this->assertGreaterThan(0, $held);
+        $this->assertGreaterThan(1, SeoContentPlan::query()->where('planning_session_id', $id)->count());
+        $sessions = app(PlanningSessionService::class);
+
+        $seen = 0;
+        $fail = true;
+        SeoContentPlan::updating(static function () use (&$seen, &$fail): void {
+            if ($fail && ++$seen === 2) {
+                throw new \RuntimeException('lost connection');
+            }
+        });
+        try {
+            $sessions->cancel($ownerId, $ref);
+            $this->fail('The second plan fails');
+        } catch (\RuntimeException $e) {
+            $this->assertSame('lost connection', $e->getMessage());
+        }
+        $fail = false;
+        $this->assertSame('draft', $sessions->show($ownerId, $ref, $this->sites)['status']);
+        $this->assertSame($held, $this->heldKeys($id), 'nothing was given back');
+
+        $before = $this->producedWork($id);
+        $this->assertSame('cancelled', $sessions->cancel($ownerId, $ref)['status']);
+        $this->assertSame(0, $this->heldKeys($id));
+        $this->assertEquals($before, $this->producedWork($id));
+        $plans = SeoContentPlan::query()->where('planning_session_id', $id)->orderBy('id')->get()->toArray();
+        $this->assertSame('cancelled', $sessions->cancel($ownerId, $ref)['status']);
+        $this->assertSame($plans, SeoContentPlan::query()->where('planning_session_id', $id)->orderBy('id')->get()->toArray(), 'a second run changes nothing');
+        // The same keywords can be planned again at once.
+        $again = $auto->start($ownerId, $this->sites, ['duration_months' => 1, 'new_percent' => 80], $ownerId)['session']['session_ref'];
+        $auto->advance($ownerId, $this->sites, $again, $ownerId);
+        $auto->storeAgentResult($ownerId, $this->sites, $again, $this->tracedProposal($auto, $ownerId, $again, [20, 20, 15, 15, 15, 15], [], 'run_again'), $ownerId, 'test-provider');
+        $this->assertSame($held, $this->heldKeys((int) DB::connection('omi_seo_ai')->table('seo_planning_sessions')->where('session_ref', $again)->value('id')));
+    }
+
+    public function test_a_new_plan_frees_the_keywords_of_months_that_are_over(): void
+    {
+        [$ownerId, , $ref, $id] = $this->partlyHandedOverPlan();
+        $db = DB::connection('omi_seo_ai');
+        $sessions = app(PlanningSessionService::class);
+        $month = now()->format('Y-m');
+        $past = now()->startOfMonth()->subMonth()->format('Y-m');
+        $before = $this->producedWork($id);
+        $draft = $sessions->create($ownerId, $this->sites, ['period_start' => $month, 'period_end' => $month], $ownerId);
+        $this->assertGreaterThan(0, $this->heldKeys($id));
+        $plan = ['site_id' => $this->sites[0], 'language' => null, 'status' => 'candidates', 'source' => 'planning_v2', 'requested_count' => 1, 'rewrite_percent' => 0, 'article_scope' => 'outside_projects', 'created_by' => $ownerId];
+        $old = SeoContentPlan::query()->create($plan + ['plan_ref' => 'cp_old_draft', 'planning_session_id' => (int) $draft['id'], 'owner_user_id' => $ownerId]);
+        $single = SeoContentPlan::query()->create($plan + ['plan_ref' => 'cp_single', 'planning_session_id' => null, 'owner_user_id' => $ownerId]);
+        foreach ([$old, $single] as $n => $p) {
+            SeoContentPlanItem::query()->create(['plan_id' => $p->id, 'site_id' => $this->sites[0], 'kind' => 'new', 'object_type' => 'keyword', 'object_id' => 990 + $n, 'state' => 'candidate', 'reservation_key' => 'k'.$n]);
+        }
+        $before['ideas'] = $this->producedWork($id)['ideas'];
+        $db->table('seo_planning_sessions')->whereIn('id', [$id, (int) $draft['id']])->update(['period_start' => $past, 'period_end' => $past]);
+
+        $sessions->create($ownerId, $this->sites, ['period_start' => $month, 'period_end' => $month], $ownerId);
+
+        $this->assertSame(0, $this->heldKeys($id));
+        $this->assertSame('approved', $sessions->show($ownerId, $ref, $this->sites)['status'], 'an approved month that is over still reads as completed');
+        $this->assertSame('completed', app(PlanningAutomationService::class)->phase($db->table('seo_planning_sessions')->find($id)));
+        $this->assertSame('cancelled', $sessions->show($ownerId, $draft['session_ref'], $this->sites)['status']);
+        $this->assertSame('cancelled', $old->fresh()->status);
+        $this->assertSame(['candidates', 1], [$single->fresh()->status, $single->items()->whereNotNull('reservation_key')->count()], 'a single plan belongs to no session');
+        $this->assertEquals($before, $this->producedWork($id));
+    }
+
     private function approveIdeas(): void
     {
         SeoContentPlanItem::query()->whereNull('task_id')->whereNull('approved_at')->update(['approved_at' => now(), 'approved_by' => (int) $this->owner->id]);
