@@ -1433,6 +1433,7 @@ final class PlanningAutomationService
             $meta = $this->sessionMeta($locked);
             $show = $this->sessions->show($ownerId, $sessionRef, $siteIds);
             $month = $this->workPlanMonth($show, $month);
+            $this->assertMonthOpen($month);
             $this->assertContextCurrent($ownerId, $siteIds, $show);
             $frozen = $meta['approved_work_plans'][$month] ?? null;
             if (! is_array($frozen)) {
@@ -1572,6 +1573,7 @@ final class PlanningAutomationService
             if ((string) ($locked->status ?? '') !== 'approved') {
                 throw new \RuntimeException('PLAN_NOT_APPROVED: Kế hoạch vừa được đóng hoặc thay thế. Không giao mục nào.');
             }
+            $this->assertMonthOpen($month);
             $batch = $this->handoffBatch($ownerId, $siteIds, $locked, $sessionRef, $month, $selection);
             $view = $batch['view'];
             if ($view['blockers'] !== []) {
@@ -1653,7 +1655,7 @@ final class PlanningAutomationService
         }
         // An undecided cross-website duplicate holds back its own items only; a problem of the whole plan stops everything.
         $undecided = [];
-        $blockers = [];
+        $blockers = $this->monthIsPast($month) ? [['key' => 'month_past', 'message' => self::monthPastMessage($month)]] : [];
         foreach ((array) $plan['exceptions'] as $e) {
             if (($e['severity'] ?? null) === 'blocking' && ($e['items'] ?? []) !== []) {
                 if (($e['decision'] ?? null) === null) {
@@ -3536,6 +3538,24 @@ final class PlanningAutomationService
     public function today(): string
     {
         return now()->setTimezone($this->timezone())->toDateString();
+    }
+
+    private function monthIsPast(string $month): bool
+    {
+        return $month < substr($this->today(), 0, 7);
+    }
+
+    private static function monthPastMessage(string $month): string
+    {
+        return 'Tháng '.$month.' đã kết thúc, không giao thêm từ kế hoạch này. Đưa các mục chưa giao vào kế hoạch tháng mới.';
+    }
+
+    /** Call it once the session row is locked: the month can end while a hand-over waits for the row. */
+    private function assertMonthOpen(string $month): void
+    {
+        if ($this->monthIsPast($month)) {
+            throw new \RuntimeException('PLAN_MONTH_PAST: '.self::monthPastMessage($month));
+        }
     }
 
     private function monthLabel(string $month): string

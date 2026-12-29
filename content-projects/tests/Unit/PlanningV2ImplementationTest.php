@@ -1196,6 +1196,80 @@ class PlanningV2ImplementationTest extends TestCase // extended by the database 
         $this->assertTrue($auto->handoff($ownerId, $this->sites, $ref, $month, $selection, $view['hash'], $ownerId)['replayed']);
     }
 
+    /** Decision 29/12: what a finished month did not hand over goes into the next plan, never into the old one. */
+    public function test_a_finished_month_hands_over_nothing_more_and_keeps_what_it_already_gave(): void
+    {
+        $tz = app(PlanningAutomationService::class)->timezone();
+        $lastMinute = \Carbon\Carbon::parse('2026-11-30 23:58:00', $tz);
+        $nextMonth = \Carbon\Carbon::parse('2026-12-01 00:00:00', $tz);
+        $this->travelTo(\Carbon\Carbon::parse('2026-11-30 12:00:00', $tz));
+        [$ownerId, , $auto] = $this->automationFixture();
+        $this->settingsMix($ownerId, 80);
+        $ref = $auto->start($ownerId, $this->sites, ['duration_months' => 1, 'new_percent' => 80], $ownerId)['session']['session_ref'];
+        $auto->advance($ownerId, $this->sites, $ref, $ownerId);
+        $auto->storeAgentResult($ownerId, $this->sites, $ref, $this->tracedProposal($auto, $ownerId, $ref, [20, 20, 15, 15, 15, 15]), $ownerId, 'test-provider');
+        $auto->approvePlan($ownerId, $this->sites, $ref, $ownerId);
+        $this->approveIdeas();
+        $month = '2026-11';
+        $db = DB::connection('omi_seo_ai');
+        $site = static fn (int $id): array => ['site_ids' => [$id]];
+
+        // The last minute of the month, business time, still hands over.
+        $this->travelTo($lastMinute);
+        $first = $auto->handoffPreview($ownerId, $this->sites, $ref, $month, $site($this->sites[0]));
+        $done = $auto->handoff($ownerId, $this->sites, $ref, $month, $site($this->sites[0]), $first['hash'], $ownerId);
+        $this->assertGreaterThan(0, $done['assigned']);
+        $rest = $auto->handoffPreview($ownerId, $this->sites, $ref, $month, $site($this->sites[1]));
+        $this->assertNotSame([], $rest['items']);
+        $this->assertSame([], $rest['blockers']);
+        $hash = (string) $auto->workPlan($ownerId, $this->sites, $ref, $month)['approval']['hash'];
+        $state = static fn (): array => [
+            $db->table('seo_project_tasks')->orderBy('id')->get()->toArray(), $db->table('seo_projects')->orderBy('id')->get()->toArray(),
+            $db->table('seo_content_plan_items')->orderBy('id')->get()->toArray(), $db->table('seo_planning_sessions')->orderBy('id')->get()->toArray(),
+        ];
+        $before = $state();
+        $calls = [
+            'handoff' => fn () => $auto->handoff($ownerId, $this->sites, $ref, $month, $site($this->sites[1]), $rest['hash'], $ownerId),
+            'deployMonth' => fn () => $auto->deployMonth($ownerId, $this->sites, $ref, $month, $ownerId, $hash),
+        ];
+        $answer = static function (callable $call): string {
+            try {
+                $call();
+            } catch (\RuntimeException $e) {
+                return (string) strtok($e->getMessage(), ':');
+            }
+
+            return 'handed over';
+        };
+
+        // Midnight passes while the call waits for the session row: the clock is read after the lock.
+        $armed = false;
+        $db->beforeExecuting(function (string $sql, array $b, $c) use (&$armed, $nextMonth): void {
+            if ($armed && $c->transactionLevel() > 0 && preg_match('/^select \* from ["`]seo_planning_sessions["`] where ["`]id["`] = /', $sql) === 1) {
+                $armed = false;
+                $this->travelTo($nextMonth);
+            }
+        });
+        foreach ($calls as $name => $call) {
+            $this->travelTo($lastMinute);
+            $armed = true;
+            $this->assertSame([$name, 'PLAN_MONTH_PAST', false], [$name, $answer($call), $armed]);
+        }
+
+        // The month is over from its first call on, and the preview says so.
+        foreach ($calls as $name => $call) {
+            $this->assertSame([$name, 'PLAN_MONTH_PAST'], [$name, $answer($call)]);
+        }
+        $this->assertContains('month_past', array_column($auto->handoffPreview($ownerId, $this->sites, $ref, $month, $site($this->sites[1]))['blockers'], 'key'));
+        $this->assertEquals($before, $state(), 'no task, project, item or plan changed');
+
+        // A retry after a lost answer still returns the recorded batch and creates nothing.
+        $again = $auto->handoff($ownerId, $this->sites, $ref, $month, $site($this->sites[0]), $first['hash'], $ownerId);
+        $this->assertTrue($again['replayed']);
+        $this->assertSame($done['task_ids'], $again['task_ids']);
+        $this->assertEquals($before, $state());
+    }
+
     public function test_counting_a_standalone_lot_lowers_what_the_month_still_needs_and_changes_no_work_or_kpi(): void
     {
         [$ownerId, $writers, $auto] = $this->automationFixture();
