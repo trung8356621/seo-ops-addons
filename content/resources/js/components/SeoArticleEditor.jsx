@@ -140,7 +140,7 @@ import {
 } from '@media-addon/utils/articleProductAlbumStorage.js';
 import { clearFeaturedImageStorage, saveFeaturedImage } from '@media-addon/utils/articleFeaturedImageStorage.js';
 import { clearArticleMediaPickerCache } from '@media-addon/utils/articleMediaPickerCache.js';
-import { productContextFromMeta, productDialogPrefill } from '../utils/productImageDialog.js';
+import { productContextFromMeta, productDialogCategories, productDialogPrefill } from '../utils/productImageDialog.js';
 const GenerateImageModal = lazy(() => import('@media-addon/components/GenerateImageModal.jsx'));
 import EditorBusyOverlay from './EditorBusyOverlay';
 import {
@@ -404,14 +404,12 @@ export default function SeoArticleEditor({
     isCanaryProduct: isCanaryProductProp = false,
     parentChildAllowed: parentChildAllowedProp = false,
     parentChildReason: parentChildReasonProp = '',
-    productCategoryOptions = [],
     initialProductGallery = [],
     initialFaqs = undefined,
     initialVirtualReviews = [],
     articleTitle = '',
     editorSettings = {},
     mediaPickerUrl = '',
-    initialLoaiSanPham = '',
     initialGalleryDescription = '',
     perfDebug = false,
 }) {
@@ -789,12 +787,11 @@ export default function SeoArticleEditor({
     }, [mainKeyword]);
 
     const productDialogRef = useRef({
-        context: initialLoaiSanPham || initialGalleryDescription
-            ? { productType: initialLoaiSanPham, description: initialGalleryDescription }
-            : null,
+        context: { description: initialGalleryDescription, categoryIds: [] },
+        loaded: false,
         draft: {},
     });
-    const [dialogCategoryOptions, setDialogCategoryOptions] = useState(productCategoryOptions);
+    const [dialogCategories, setDialogCategories] = useState(null);
     const keepProductDialogDraft = useCallback((typed) => Object.assign(productDialogRef.current.draft, typed), []);
 
     useEffect(() => {
@@ -811,10 +808,18 @@ export default function SeoArticleEditor({
                     const values = productDialogPrefill({ detail, draft: dialog.draft, context: dialog.context, keyword: mainKeyword });
                     setGenerateImageModalInitialCustom(values.custom);
                     setGenerateImageModalPrompt(values.prompt);
+                    setDialogCategories(dialog.loaded
+                        ? productDialogCategories({
+                            options: dialog.options,
+                            categoryIds: dialog.context.categoryIds,
+                            publishTermIds: window.__seoPublishCategoriesSnapshot?.(),
+                            draft: dialog.draft,
+                        })
+                        : null);
                 };
                 fill();
                 // The page does not embed the product context: read it once, when the dialog is first needed.
-                if (!dialog.context && articleId) {
+                if (!dialog.loaded && articleId) {
                     const url = window.__SEO_EDITOR_LAZY_ENDPOINTS__?.meta || `/api/seo/articles/${articleId}/editor/meta`;
                     seoArticleApiFetch(url, { headers: { Accept: 'application/json' } })
                         .then(({ response, data }) => {
@@ -822,7 +827,8 @@ export default function SeoArticleEditor({
                                 return;
                             }
                             dialog.context = productContextFromMeta(data.data);
-                            setDialogCategoryOptions(Array.isArray(data.data.product_category_options) ? data.data.product_category_options : []);
+                            dialog.options = Array.isArray(data.data.product_category_options) ? data.data.product_category_options : [];
+                            dialog.loaded = true;
                             if (generateImageTargetRef.current === 'product-gallery') {
                                 fill();
                             }
@@ -2653,7 +2659,7 @@ export default function SeoArticleEditor({
                         initialPrompt={generateImageModalPrompt}
                         initialLoaiSanPhamCustom={generateImageModalInitialCustom}
                         mode={generateImageModalTarget === 'product-gallery' ? 'product-gallery' : 'editor'}
-                        productCategoryOptions={dialogCategoryOptions}
+                        productCategories={dialogCategories}
                         onDraftChange={generateImageModalTarget === 'product-gallery' ? keepProductDialogDraft : undefined}
                         articleId={articleId}
                         siteId={siteId}

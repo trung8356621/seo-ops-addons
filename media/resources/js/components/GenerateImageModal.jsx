@@ -146,9 +146,9 @@ function normalizePostProcessing(raw) {
  *     loaiSanPhamCustom?: string,
  *   }) => void,
  *   initialPrompt?: string,
- *   onDraftChange?: (typed: { prompt?: string, custom?: string }) => void,
+ *   onDraftChange?: (typed: { prompt?: string, custom?: string, category?: string }) => void,
  *   mode?: 'editor' | 'product-gallery',
- *   productCategoryOptions?: Array<{ id: number, label: string }>,
+ *   productCategories?: { options: Array<{ id: number, label: string }>, fromPage: boolean, selected: string } | null, null = not loaded
  *   articleId?: number | string | null,
  *   siteId?: number | string | null,
  *   productGalleryItems?: Array<{ id?: number, url: string, connected?: boolean }>,
@@ -165,7 +165,7 @@ export default function GenerateImageModal({
     initialLoaiSanPhamCustom = '',
     onDraftChange = undefined,
     mode = 'editor',
-    productCategoryOptions = [],
+    productCategories = null,
     articleId = null,
     siteId = null,
     productGalleryItems = [],
@@ -295,7 +295,10 @@ export default function GenerateImageModal({
         if (!typedRef.current.custom) {
             setLoaiSanPhamCustom(initialLoaiSanPhamCustom);
         }
-    }, [open, initialPrompt, initialLoaiSanPhamCustom]);
+        if (!typedRef.current.category) {
+            setProductCategoryId(productCategories?.selected ?? '');
+        }
+    }, [open, initialPrompt, initialLoaiSanPhamCustom, productCategories]);
 
     const typePrompt = (value) => {
         typedRef.current.prompt = true;
@@ -307,6 +310,12 @@ export default function GenerateImageModal({
         typedRef.current.custom = true;
         setLoaiSanPhamCustom(value);
         onDraftChange?.({ custom: value });
+    };
+
+    const chooseCategory = (value) => {
+        typedRef.current.category = true;
+        setProductCategoryId(value);
+        onDraftChange?.({ category: String(value ?? '') });
     };
 
     // A suggested description may be longer than what is accepted by hand: editing it must not cut it off.
@@ -737,10 +746,13 @@ export default function GenerateImageModal({
         return null;
     }
 
-    const hasLoaiSanPham = categoryId > 0 || customValue !== '';
-    const canSubmit = isProductGallery
-        ? hasLoaiSanPham && !submitting
-        : brief !== '' && !submitting;
+    // An album image needs the category of the product and a description of its design; the server checks the same.
+    const missing = isProductGallery && categoryId <= 0
+        ? t('generate_image_product_cat_required')
+        : isProductGallery && brief === ''
+            ? t('generate_image_description_required')
+            : '';
+    const canSubmit = missing === '' && brief !== '' && !submitting;
 
     const handleSubmit = () => {
         if (!canSubmit) {
@@ -849,14 +861,20 @@ export default function GenerateImageModal({
                         <SeoSelect
                             id="seo-generate-image-product-cat"
                             value={productCategoryId}
-                            onChange={(event) => setProductCategoryId(event.target.value)}
+                            onChange={(event) => chooseCategory(event.target.value)}
                             placeholder={t('generate_image_product_cat_placeholder')}
-                            options={productCategoryOptions.map((option) => ({
+                            options={(productCategories?.options ?? []).map((option) => ({
                                 value: option.id,
                                 label: option.label,
                             }))}
                         />
-                        <p className="seo-generate-image-modal__helper">{t('generate_image_product_cat_helper')}</p>
+                        <p className="seo-generate-image-modal__helper" data-testid="pg-category-helper">
+                            {t(productCategories === null
+                                ? 'generate_image_product_cat_loading'
+                                : productCategories.fromPage
+                                    ? 'generate_image_product_cat_from_page'
+                                    : 'generate_image_product_cat_helper')}
+                        </p>
 
                         <label className="seo-generate-image-modal__label" htmlFor="seo-generate-image-loai-custom">
                             {t('generate_image_loai_san_pham_custom_label')}
@@ -897,6 +915,11 @@ export default function GenerateImageModal({
                     maxLength={promptLimit}
                     autoFocus={!isProductGallery}
                 />
+                {isProductGallery && brief === '' ? (
+                    <p className="seo-generate-image-modal__helper" data-testid="pg-description-helper">
+                        {t('generate_image_description_required')}
+                    </p>
+                ) : null}
                 {isProductGallery ? (
                     <p className="seo-generate-image-modal__char-count">{`${prompt.length}/${promptLimit}`}</p>
                 ) : null}
@@ -1116,7 +1139,7 @@ export default function GenerateImageModal({
                         className="seo-generate-image-modal__submit"
                         onClick={handleSubmit}
                         disabled={!canSubmit}
-                        title={isProductGallery && !hasLoaiSanPham ? t('generate_image_loai_san_pham_required') : undefined}
+                        title={missing || undefined}
                     >
                         {submitting ? t('generating_image') : t('generate_image')}
                     </button>

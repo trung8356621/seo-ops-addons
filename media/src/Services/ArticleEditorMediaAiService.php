@@ -13,8 +13,8 @@ use Omnichannel\Addons\Media\Jobs\GenerateMediaJob;
 use Omnichannel\Addons\Content\Models\SeoArticle;
 use Omnichannel\Addons\Media\Models\SeoMedia;
 use Omnichannel\Addons\ContentProjects\Services\ProductContextResolver;
+use Omnichannel\Addons\ContentProjects\Support\ProductImageInputMissing;
 use Omnichannel\Addons\AiPrompt\Models\SeoPrompt;
-use Omnichannel\Addons\AiPrompt\Services\PromptLoaiSanPhamOptionsService;
 use Omnichannel\Addons\AiPrompt\Services\SeoPromptSettingsService;
 use Omnichannel\Addons\AiPrompt\Services\SiteDomainPromptContextService;
 use Omnichannel\Addons\Commerce\Services\ProductGallery\ImageProviderCapabilityResolver;
@@ -67,24 +67,22 @@ final class ArticleEditorMediaAiService
         $editorBlockId = $this->resolveEditorBlockIdForTarget($target, $editorBlockId);
 
         if ($target === 'product-gallery') {
+            $product = $this->productImageInput($article, $loaiSanPhamCategoryArticleId, $loaiSanPhamCustom, $userBrief);
+            $loaiSanPhamCategoryArticleId = $product['category_id'];
             $mode2 = $this->maybeStartMode2Gallery(
                 $article,
                 $galleryGenerationMode,
                 $userBrief,
                 $loaiSanPhamCategoryArticleId,
                 $loaiSanPhamCustom,
+                $product['product_type'],
             );
             if ($mode2 !== null) {
                 return $mode2;
             }
         }
 
-        [$loaiSanPhamCategoryArticleId, $loaiSanPhamCustom] = $this->resolveLoaiSanPhamInputs(
-            $target,
-            $userBrief,
-            $loaiSanPhamCategoryArticleId,
-            $loaiSanPhamCustom,
-        );
+        $loaiSanPhamCustom = trim($loaiSanPhamCustom);
 
         $lockKey = $this->generationLockKey($article, 'image', $editorBlockId);
 
@@ -100,18 +98,6 @@ final class ArticleEditorMediaAiService
         ): array {
             $config = $this->resolveEditorMediaConfig($target);
             $prompt = $config['prompt'];
-
-            if ($target === 'product-gallery' && PromptLoaiSanPhamVariable::usesInPrompt($prompt)) {
-                $siteId = (int) ($article->site_id ?? 0);
-                $validation = app(PromptLoaiSanPhamOptionsService::class)->validateTestInputs(
-                    $siteId,
-                    $loaiSanPhamCategoryArticleId,
-                    $loaiSanPhamCustom,
-                );
-                if (! ($validation['valid'] ?? false)) {
-                    throw new \RuntimeException((string) ($validation['message'] ?? 'Thiếu loại sản phẩm (product_cat hoặc Custom).'));
-                }
-            }
 
             $mergeLoai = $this->shouldMergeLoaiSanPham(
                 $prompt,
@@ -205,12 +191,10 @@ final class ArticleEditorMediaAiService
     ): array {
         $target = trim($target);
         $editorBlockId = $this->resolveEditorBlockIdForTarget($target, $editorBlockId);
-        [$loaiSanPhamCategoryArticleId, $loaiSanPhamCustom] = $this->resolveLoaiSanPhamInputs(
-            $target,
-            $userBrief,
-            $loaiSanPhamCategoryArticleId,
-            $loaiSanPhamCustom,
-        );
+        if ($target === 'product-gallery') {
+            $loaiSanPhamCategoryArticleId = $this->productImageInput($article, $loaiSanPhamCategoryArticleId, $loaiSanPhamCustom, $userBrief)['category_id'];
+        }
+        $loaiSanPhamCustom = trim($loaiSanPhamCustom);
 
         $lockKey = $this->generationLockKey($article, 'image', $editorBlockId);
 
@@ -363,12 +347,7 @@ final class ArticleEditorMediaAiService
         string $selectionText = '',
     ): array {
         $target = trim($target);
-        [$loaiSanPhamCategoryArticleId, $loaiSanPhamCustom] = $this->resolveLoaiSanPhamInputs(
-            $target,
-            $userBrief,
-            $loaiSanPhamCategoryArticleId,
-            $loaiSanPhamCustom,
-        );
+        $loaiSanPhamCustom = trim($loaiSanPhamCustom);
 
         try {
             $config = $this->resolveEditorMediaConfig($target);
@@ -712,9 +691,10 @@ final class ArticleEditorMediaAiService
             $loaiInputs = [
                 PromptLoaiSanPhamVariable::SITE_FIELD => (string) (int) ($article->site_id ?? 0),
                 PromptLoaiSanPhamVariable::CATEGORY_FIELD => (string) $loaiSanPhamCategoryArticleId,
-                PromptLoaiSanPhamVariable::CUSTOM_FIELD => $loaiSanPham !== ''
-                    ? $loaiSanPham
-                    : trim($loaiSanPhamCustom),
+                // In the album dialog a person sees and edits this value, so a stored one never replaces it.
+                PromptLoaiSanPhamVariable::CUSTOM_FIELD => trim($loaiSanPhamCustom) !== '' || $includeSelectionInPrompt
+                    ? trim($loaiSanPhamCustom)
+                    : $loaiSanPham,
             ];
             $variables = array_merge($variables, PromptLoaiSanPhamVariable::mergeIntoVariables($loaiInputs));
             $variables = PromptLoaiSanPhamVariable::withAliases($variables);
@@ -864,28 +844,16 @@ final class ArticleEditorMediaAiService
         return $loaiSanPhamCategoryArticleId > 0 || trim($loaiSanPhamCustom) !== '';
     }
 
-    /**
-     * @return array{0: int, 1: string}
-     */
-    private function resolveLoaiSanPhamInputs(
-        string $target,
-        string $userBrief,
-        int $loaiSanPhamCategoryArticleId,
-        string $loaiSanPhamCustom,
-    ): array {
-        $userBrief = trim($userBrief);
-        $loaiSanPhamCustom = trim($loaiSanPhamCustom);
-
-        if (
-            $target === 'product-gallery'
-            && $loaiSanPhamCustom === ''
-            && $loaiSanPhamCategoryArticleId <= 0
-            && $userBrief !== ''
-        ) {
-            $loaiSanPhamCustom = $userBrief;
+    /** @return array{category_id: int, product_type: string, description: string} */
+    private function productImageInput(SeoArticle $article, int $categoryId, string $custom, string $description): array
+    {
+        try {
+            return $this->productContext->forImages($article, $categoryId, $custom, $description);
+        } catch (ProductImageInputMissing $missing) {
+            // While the Image API is off, that is the answer: nobody should fill in the dialog for nothing.
+            $this->resolveEditorMediaConfig('product-gallery');
+            throw $missing;
         }
-
-        return [$loaiSanPhamCategoryArticleId, $loaiSanPhamCustom];
     }
 
     private function resolveEditorBlockIdForTarget(string $target, string $editorBlockId): string
@@ -1481,6 +1449,7 @@ final class ArticleEditorMediaAiService
         string $userBrief,
         int $loaiSanPhamCategoryArticleId,
         string $loaiSanPhamCustom,
+        string $productType,
     ): ?array {
         $mode = strtolower(trim($galleryGenerationMode));
         if ($mode === '' || $mode === 'sprite') {
@@ -1509,6 +1478,7 @@ final class ArticleEditorMediaAiService
             'gallery_description' => $galleryBrief['gallery_description'],
             'loai_san_pham_category_article_id' => $loaiSanPhamCategoryArticleId,
             'loai_san_pham_custom' => $loaiSanPhamCustom,
+            'product_category' => $productType,
         ]);
         $snapshot = ProductGalleryReadyState::readFromVariables($variables)['fallback_snapshot'] ?? [];
         $originalIds = array_values(array_filter(array_map(

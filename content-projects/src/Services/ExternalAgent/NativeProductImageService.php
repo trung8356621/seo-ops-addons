@@ -19,6 +19,7 @@ use Omnichannel\Addons\Content\Models\SeoArticle;
 use Omnichannel\Addons\ContentProjects\Models\SeoProjectTask;
 use Omnichannel\Addons\ContentProjects\Services\ContentPlanning\PlanItemContentType;
 use Omnichannel\Addons\ContentProjects\Services\ProductContextResolver;
+use Omnichannel\Addons\ContentProjects\Support\ProductImageInputMissing;
 use Omnichannel\Addons\Media\Models\SeoMedia;
 use Omnichannel\Addons\Media\Services\ArticleMediaLocalService;
 use Omnichannel\Addons\Media\Services\SeoMediaPathAllocator;
@@ -86,13 +87,13 @@ final class NativeProductImageService
     /** The settled design, '' when there is none yet. */
     public static function concept(SeoProjectTask $task): string
     {
-        return ProductContextResolver::design($task->description);
+        return self::isNewProduct($task) ? ProductContextResolver::design($task->description) : '';
     }
 
-    /** What the plan says about the product, without the settled design. */
+    /** What the plan says about a new product, without the settled design; a rewrite holds the reason of the audit there. */
     public static function brief(SeoProjectTask $task): string
     {
-        return ProductContextResolver::brief($task->description);
+        return self::isNewProduct($task) ? ProductContextResolver::brief($task->description) : '';
     }
 
     public static function needsConcept(SeoProjectTask $task): bool
@@ -102,8 +103,7 @@ final class NativeProductImageService
 
     private static function isNewProduct(SeoProjectTask $task): bool
     {
-        return SeoProjectTask::isNewArticleType($task->type)
-            && SeoProjectTask::normalizePostType($task->post_type) === SeoProjectTask::POST_TYPE_PRODUCT;
+        return ProductContextResolver::describesProduct($task);
     }
 
     /**
@@ -156,9 +156,10 @@ final class NativeProductImageService
     /**
      * What the Agent needs for one image: the compiled prompt and, when there is one, the reference image.
      *
+     * @param  string  $description  typed by the Manager for this image, not saved
      * @return array<string, mixed>
      */
-    public function input(SeoProjectTask $task, string $kind, bool $redo, bool $existing): array
+    public function input(SeoProjectTask $task, string $kind, bool $redo, bool $existing, string $description = ''): array
     {
         $article = $this->article($task, $kind, $existing);
         $state = $this->state($article);
@@ -174,9 +175,13 @@ final class NativeProductImageService
         }
         $prompt = $this->prompt($kind);
         $title = trim((string) ($article->title ?: $task->title ?: $task->keyword));
-        $product = $this->product->forTask($task);
-        $type = $product['product_type'] ?: trim((string) $task->keyword) ?: $title;
-        $design = $this->design($product['description'], $article);
+        try {
+            $product = $this->product->forImages($article, description: $description);
+        } catch (ProductImageInputMissing $e) {
+            throw new RuntimeException($e->reason.': '.$e->getMessage(), 409, $e);
+        }
+        $type = $product['product_type'];
+        $design = mb_substr($product['description'], 0, 1800);
         $text = trim(app(PromptRunnerService::class)->compilePrompt($prompt, [
             'product_title' => $title, 'title' => $title, 'post_title' => $title, 'keyword' => (string) $task->keyword,
             'loai_san_pham' => $type, 'LOAI_SAN_PHAM' => $type, 'product_category' => $type,
@@ -386,16 +391,6 @@ final class NativeProductImageService
         }
 
         return $prompt;
-    }
-
-    /** The design in words: the settled design, else the description of the task; a rewritten page describes its own product. */
-    private function design(string $text, SeoArticle $article): string
-    {
-        if ($text === '') {
-            $text = trim(html_entity_decode(preg_replace('/\s+/u', ' ', strip_tags((string) $article->body)) ?? '', ENT_QUOTES | ENT_HTML5, 'UTF-8'));
-        }
-
-        return mb_substr($text !== '' ? $text : (string) $article->title, 0, 1800);
     }
 
     /** @return array{mime: string, base64: string}|null */

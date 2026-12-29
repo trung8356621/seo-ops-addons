@@ -363,7 +363,8 @@ final class NativeManagerGenerationService
     public function imageInput(int $siteId, array $input): array
     {
         return app(NativeProductImageService::class)->input($this->task($siteId, (int) ($input['task_id'] ?? 0)), (string) ($input['kind'] ?? ''),
-            filter_var($input['redo'] ?? false, FILTER_VALIDATE_BOOLEAN), filter_var($input['for_existing_images'] ?? false, FILTER_VALIDATE_BOOLEAN));
+            filter_var($input['redo'] ?? false, FILTER_VALIDATE_BOOLEAN), filter_var($input['for_existing_images'] ?? false, FILTER_VALIDATE_BOOLEAN),
+            mb_substr(trim(strip_tags((string) ($input['description'] ?? ''))), 0, 500));
     }
 
     /**

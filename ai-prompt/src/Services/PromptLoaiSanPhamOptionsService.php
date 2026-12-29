@@ -42,6 +42,16 @@ final class PromptLoaiSanPhamOptionsService
      */
     public function productCategoryOptionsForSite(?int $siteId): array
     {
+        return array_column($this->productCategoryRowsForSite($siteId), 'label', 'id');
+    }
+
+    /**
+     * The same list with the WordPress term id: that is the id an article keeps for its categories.
+     *
+     * @return list<array{id: int, label: string, wp_id: int}>
+     */
+    public function productCategoryRowsForSite(?int $siteId): array
+    {
         if ($siteId === null || $siteId <= 0) {
             return [];
         }
@@ -50,7 +60,7 @@ final class PromptLoaiSanPhamOptionsService
             ->with('wordpressLink')
             ->orderBy('title')
             ->get()
-            ->mapWithKeys(static function (SeoArticle $article): array {
+            ->map(static function (SeoArticle $article): array {
                 $title = trim((string) ($article->title ?? ''));
                 $wpId = (int) ($article->wordpressLink?->wp_post_id ?? 0);
                 $label = $title !== '' ? $title : 'Danh mục #'.$article->id;
@@ -58,9 +68,30 @@ final class PromptLoaiSanPhamOptionsService
                     $label .= ' (WP #'.$wpId.')';
                 }
 
-                return [(int) $article->id => $label];
+                return ['id' => (int) $article->id, 'label' => $label, 'wp_id' => $wpId];
             })
+            ->values()
             ->all();
+    }
+
+    /**
+     * The product categories the article is filed under (Publish tab / WordPress), in its own order. Read only.
+     *
+     * @return array<int, string> article_id of the category => label
+     */
+    public function productCategoriesOfArticle(SeoArticle $article): array
+    {
+        $article->loadMissing('articleMetas');
+        $meta = static fn (string $key): string => trim((string) ($article->articleMetas->firstWhere('meta_key', $key)?->meta_value ?? ''));
+        $wpIds = json_decode($meta('category_ids') ?: $meta('wp_category_ids'), true);
+        $wpIds = is_array($wpIds) ? array_values(array_filter(array_map(static fn (mixed $id): int => is_scalar($id) ? (int) $id : 0, $wpIds))) : [];
+        if ($wpIds === []) {
+            return [];
+        }
+        $rows = array_filter($this->productCategoryRowsForSite((int) $article->site_id), static fn (array $row): bool => in_array($row['wp_id'], $wpIds, true));
+        usort($rows, static fn (array $a, array $b): int => array_search($a['wp_id'], $wpIds, true) <=> array_search($b['wp_id'], $wpIds, true));
+
+        return array_column($rows, 'label', 'id');
     }
 
     public function buildCompositeValue(int $siteId, int $categoryArticleId, string $custom): string

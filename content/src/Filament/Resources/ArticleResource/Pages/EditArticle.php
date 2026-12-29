@@ -5198,7 +5198,9 @@ class EditArticle extends SeoEditRecord
                 ]
                 : ($exception instanceof \Omnichannel\Addons\Media\Exceptions\ImageApiOffException
                     ? ['user_message' => $exception->getMessage(), 'technical_details' => '', 'classification' => 'image_api_off', 'retryable' => false]
-                    : \Omnichannel\Addons\Media\Support\ImagenProviderErrorClassifier::present($exception->getMessage()));
+                    : ($exception instanceof \Omnichannel\Addons\ContentProjects\Support\ProductImageInputMissing
+                        ? ['user_message' => $exception->getMessage(), 'technical_details' => '', 'classification' => strtolower($exception->reason), 'retryable' => false]
+                        : \Omnichannel\Addons\Media\Support\ImagenProviderErrorClassifier::present($exception->getMessage())));
 
             $message = (string) $presented['user_message'];
             $technical = (string) $presented['technical_details'];

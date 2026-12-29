@@ -6,14 +6,18 @@ namespace Omnichannel\Addons\ContentProjects\Tests\Feature;
 
 use Illuminate\Support\Facades\Config;
 use Illuminate\Support\Facades\DB;
+use Omnichannel\Addons\AiPrompt\Models\SeoPrompt;
 use Omnichannel\Addons\Content\Models\SeoArticle;
 use Omnichannel\Addons\ContentProjects\Models\SeoProject;
 use Omnichannel\Addons\ContentProjects\Models\SeoProjectRun;
 use Omnichannel\Addons\ContentProjects\Models\SeoProjectTask;
 use Omnichannel\Addons\ContentProjects\Services\ExternalAgent\ExternalAgentObjectDataService;
 use Omnichannel\Addons\ContentProjects\Services\ProductContextResolver;
+use Omnichannel\Addons\ContentProjects\Services\SeoProjectTaskUniqueWriter;
+use Omnichannel\Addons\ContentProjects\Support\ProductImageInputMissing;
 use Omnichannel\Addons\Media\Services\ArticleEditorMediaAiService;
 use Omnichannel\Addons\Media\Services\EditorImageTaskResolverService;
+use Omnichannel\Addons\Seo\Services\SeoCreateArticleSettingsService;
 use PHPUnit\Framework\Attributes\Group;
 use Tests\Support\TestDatabaseGuard;
 use Tests\TestCase;
@@ -107,7 +111,7 @@ final class ProductContextDatabaseLaneTest extends TestCase
         $this->assertSame(self::DESIGN, $brief->invoke(app(ArticleEditorMediaAiService::class), $article->fresh(), '')['gallery_description']);
         $this->assertSame('Tự gõ', $brief->invoke(app(ArticleEditorMediaAiService::class), $article->fresh(), 'Tự gõ')['gallery_description'], 'staff text still wins');
 
-        // The API: the old field stays raw, the new one is the shared answer.
+        // The API: for a new product the old field stays raw, the new one is the shared answer.
         $idea = (new \ReflectionMethod(ExternalAgentObjectDataService::class, 'buildJsonIdea'))->invoke(app(ExternalAgentObjectDataService::class), $task);
         $this->assertSame($task->description, $idea['gallery_description']);
         $this->assertSame([self::DESIGN, 'Balo'], [$idea['product']['description'], $idea['product']['product_type']]);
@@ -153,5 +157,126 @@ final class ProductContextDatabaseLaneTest extends TestCase
         $this->assertSame(['', null], [$this->of($article)['description'], $this->of($article)['description_source']]);
         SeoProjectRun::query()->create(['project_id' => $project->id, 'user_id' => $project->user_id, 'status' => 'completed', 'items' => [['article_id' => $article->id, 'loai_san_pham' => 'Túi', 'gallery_description' => 'Từ lượt chạy cũ']]]);
         $this->assertSame(['Túi', 'run_item', 'Từ lượt chạy cũ'], [$this->of($article)['product_type'], $this->of($article)['product_type_source'], $this->of($article)['description']]);
+    }
+
+    /** A product category of the website, as the category sync stores it. */
+    private function category(SeoProject $project, string $title, int $termId): SeoArticle
+    {
+        $term = $this->article($project, $title);
+        $this->meta($term, 'wp_is_term', '1');
+        $this->meta($term, 'content_type', 'product');
+        $term->wordpressLink()->create(['article_id' => $term->id, 'site_id' => $project->site_id, 'wp_post_id' => $termId]);
+
+        return $term->fresh();
+    }
+
+    private function missing(callable $do): string
+    {
+        try {
+            $do();
+        } catch (ProductImageInputMissing $e) {
+            return $e->reason;
+        }
+        $this->fail('nothing was missing');
+    }
+
+    public function test_the_reason_of_an_audit_is_never_a_description_of_the_product(): void
+    {
+        $reason = 'Bài mất 60% click, thiếu FAQ. Viết lại phần mở đầu.';
+        $project = $this->site('lane-a.test');
+        $article = $this->article($project);
+        $rewrite = $this->task($project, ['article_id' => $article->id, 'type' => 'rewrite', 'loai_san_pham' => 'Balo', 'description' => $reason, 'rewrite_notes' => $reason]);
+        SeoProjectRun::query()->create(['project_id' => $project->id, 'user_id' => $project->user_id, 'status' => 'completed', 'items' => [['article_id' => $article->id, 'type' => 'rewrite', 'gallery_description' => $reason]]]);
+        $of = fn (): array => [app(ProductContextResolver::class)->forTask($rewrite)['description'], $this->of($article)['description']];
+        $idea = fn (): array => (new \ReflectionMethod(ExternalAgentObjectDataService::class, 'buildJsonIdea'))->invoke(app(ExternalAgentObjectDataService::class), $rewrite);
+
+        $this->assertSame(['', ''], $of());
+        $this->assertSame('Balo', app(ProductContextResolver::class)->forTask($rewrite)['product_type']);
+        $this->assertSame([null, ''], [$idea()['gallery_description'], $idea()['product']['description']]);
+        $this->assertStringNotContainsString('mất 60%', json_encode($idea()['product'], JSON_UNESCAPED_UNICODE));
+
+    }
+
+    public function test_a_rewrite_finds_the_design_in_the_item_that_created_the_product(): void
+    {
+        $project = $this->site('lane-a.test');
+        $article = $this->article($project, 'Tên bài khác với kế hoạch');
+        $created = $this->task($project, ['article_id' => $article->id, 'loai_san_pham' => 'Cặp', 'status' => 'completed', 'description' => "Màu gợi ý: đen.\n\nThiết kế đã chốt: ".self::DESIGN]);
+        $created->forceFill(['archived_at' => now()])->save();
+        // The way every rewrite is planned: the ended item lets go of the article.
+        $rewrite = app(SeoProjectTaskUniqueWriter::class)->createOrReturnExisting(['project_id' => $project->id, 'site_id' => $project->site_id, 'type' => 'rewrite', 'post_type' => 'product', 'status' => 'pending', 'source_content' => $article->title, 'target_date' => now()->format('Y-m-d'), 'article_id' => $article->id, 'description' => 'Bài mất 60% click']);
+        $this->assertNull($created->fresh()->article_id);
+        $context = $this->of($article);
+        $this->assertSame([self::DESIGN, 'earlier_article_task', 'Cặp'], [$context['description'], $context['description_source'], $context['product_type']]);
+        $this->assertSame(self::DESIGN, app(ProductContextResolver::class)->forTask($rewrite->fresh())['description']);
+
+        // The item went on to write another article: what it says now is about that one.
+        $created->fresh()->update(['article_id' => $this->article($project)->id]);
+        $this->assertSame('', $this->of($article)['description']);
+    }
+
+    public function test_images_take_the_category_and_the_design_of_the_page_and_ask_for_what_is_missing(): void
+    {
+        $project = $this->site('lane-a.test');
+        $article = $this->article($project);
+        $bags = $this->category($project, 'Balo', 501);
+        $totes = $this->category($project, 'Túi tote', 502);
+        $foreign = $this->category($this->site('lane-b.test'), 'Của site khác', 502);
+        $for = fn (int $category = 0, ?string $custom = null, string $description = ''): array => app(ProductContextResolver::class)->forImages($article->fresh(), $category, $custom, $description);
+
+        $this->assertSame('IMAGE_CATEGORY_REQUIRED', $this->missing(fn () => $for()));
+        $this->assertSame('IMAGE_CATEGORY_REQUIRED', $this->missing(fn () => $for(0, 'balo', 'Balo da nâu')), 'typed words do not replace the category');
+        $this->assertSame('IMAGE_CATEGORY_REQUIRED', $this->missing(fn () => $for($foreign->id, null, 'Balo da nâu')));
+        $this->assertSame('IMAGE_DESCRIPTION_REQUIRED', $this->missing(fn () => $for($bags->id)));
+        $this->assertSame('Balo — Balo canvas in logo', $for($bags->id, null, 'Balo da nâu')['product_type'], 'no focus keyword: the title');
+
+        $this->meta($article, 'category_ids', '[999,502]');
+        $this->assertSame(['category_id' => $totes->id, 'product_type' => 'Túi tote — túi của tôi', 'description' => 'Balo da nâu'], $for(0, 'túi của tôi', ' Balo da nâu '));
+        $this->assertSame('Túi tote', $for(0, '', 'x')['product_type'], 'an emptied field stays empty');
+        $this->task($project, ['article_id' => $article->id, 'description' => 'Thiết kế đã chốt: '.self::DESIGN]);
+        $this->assertSame(self::DESIGN, $for()['description']);
+        $this->meta($article, 'seo_focus_keyword', 'balo canvas nam');
+        $this->assertSame('Túi tote — balo canvas nam', $for()['product_type']);
+    }
+
+    public function test_asking_for_images_changes_nothing_on_an_approved_article(): void
+    {
+        $project = $this->site('lane-a.test');
+        $article = $this->article($project);
+        $this->category($project, 'Balo', 501);
+        $this->meta($article, 'category_ids', '["501"]');
+        $task = $this->task($project, ['article_id' => $article->id, 'description' => 'Thiết kế đã chốt: '.self::DESIGN]);
+        DB::connection(self::SEO)->table('articles')->where('id', $article->id)->update(['review_status' => 'approved', 'reviewed_at' => '2026-12-20 08:00:00', 'updated_at' => '2026-12-20 08:00:00']);
+        $snapshot = fn (): array => [
+            (array) DB::connection(self::SEO)->table('articles')->find($article->id), $task->fresh()->getAttributes(),
+            DB::connection(self::SEO)->table('article_meta')->where('article_id', $article->id)->orderBy('id')->get()->map(fn ($r) => (array) $r)->all(),
+            app(\Omnichannel\Addons\Content\Services\Releases\ArticleReleaseSnapshot::class)->of($article->fresh()),
+        ];
+        $before = $snapshot();
+        $used = app(ProductContextResolver::class)->forImages($article->fresh(), 0, 'balo khác', 'Mô tả người dùng gõ');
+        $this->assertSame(['Balo — balo khác', 'Mô tả người dùng gõ'], [$used['product_type'], $used['description']]);
+        $this->missing(fn () => app(ProductContextResolver::class)->forImages($this->article($project)));
+        $this->assertEquals($before, $snapshot());
+    }
+
+    public function test_the_web_prompt_uses_the_category_and_what_the_user_typed_not_the_stored_type(): void
+    {
+        $project = $this->site('lane-a.test');
+        $article = $this->article($project);
+        $category = $this->category($project, 'Balo', 501);
+        $this->meta($article, 'loai_san_pham', 'Loại đã lưu');
+        $this->meta($article, 'gallery_description', 'Mô tả đã lưu');
+        $service = app(ArticleEditorMediaAiService::class);
+        $build = new \ReflectionMethod($service, 'buildVariables');
+        $of = fn (string $custom, string $description): array => array_intersect_key($build->invoke($service, $article->fresh(), '', '', $description, $category->id, $custom, true, 'product-gallery'), ['loai_san_pham' => 1, 'gallery_description' => 1]);
+        $this->assertEquals(['loai_san_pham' => 'Balo — tự gõ', 'gallery_description' => 'Mô tả tự gõ'], $of('tự gõ', 'Mô tả tự gõ'));
+        $this->assertEquals(['loai_san_pham' => 'Balo', 'gallery_description' => 'Mô tả đã lưu'], $of('', ''));
+
+        // The server asks for what is missing before anything else happens, also when an old page sends the request.
+        $prompt = SeoPrompt::query()->create(['user_id' => 1, 'title' => 'Gallery', 'status' => 'draft', 'tools' => 'image', 'hook_key' => 'product.gallery.generate', 'hook_version' => '0.1.0', 'is_active' => true, 'markdown_content' => '{{gallery_description}}', 'settings' => [], 'variables' => []]);
+        app(SeoCreateArticleSettingsService::class)->savePromptHookBindings(['product.gallery.generate' => $prompt->id]);
+        $bare = $this->article($project);
+        $this->assertSame('IMAGE_CATEGORY_REQUIRED', $this->missing(fn () => $service->generateImage($bare, '', '', 'Mô tả', '', 'product-gallery', 0, 'balo')));
+        $this->assertSame('IMAGE_DESCRIPTION_REQUIRED', $this->missing(fn () => $service->generateImage($bare, '', '', '', '', 'product-gallery', $category->id, 'balo')));
     }
 }

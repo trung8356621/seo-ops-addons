@@ -129,15 +129,17 @@ final class ArticleEditorLazyPayloadController extends Controller
                 ? (string) ($productGallery[0]['url'] ?? '')
                 : (string) (app(WordPressArticleContentService::class)->resolveFeaturedImageUrl($article) ?? '');
 
-            $productCategoryOptions = $siteId > 0
-                ? app(PromptLoaiSanPhamOptionsService::class)->productCategoryOptionsForSite($siteId)
-                : [];
+            $categories = app(PromptLoaiSanPhamOptionsService::class);
+            $productCategoryOptions = $categories->productCategoryRowsForSite($siteId);
 
             $supplemental = app(ArticleEditorSupplementalImagesService::class)
                 ->forArticle($article, $featuredImageUrl, $productGallery);
 
             // Suggested in the album image dialog; read only, never saved back to the article meta.
-            $product = $supportsProductGallery ? app(ProductContextResolver::class)->forArticle($article) : [];
+            $product = $supportsProductGallery ? [
+                'description' => app(ProductContextResolver::class)->forArticle($article)['description'],
+                'category_ids' => array_keys($categories->productCategoriesOfArticle($article)),
+            ] : ['description' => '', 'category_ids' => []];
         } catch (\Throwable $exception) {
             RuntimeLogger::report($exception, [
                 'action' => 'editor.meta',
@@ -160,10 +162,7 @@ final class ArticleEditorLazyPayloadController extends Controller
             'success' => true,
             'data' => [
                 'supports_product_gallery' => $supportsProductGallery,
-                'product_category_options' => collect($productCategoryOptions)
-                    ->map(static fn (string $label, int $id): array => ['id' => $id, 'label' => $label])
-                    ->values()
-                    ->all(),
+                'product_category_options' => $productCategoryOptions,
                 'product_gallery' => collect($productGallery)
                     ->map(static fn (array $item): array => [
                         'url' => (string) ($item['url'] ?? ''),
@@ -173,10 +172,7 @@ final class ArticleEditorLazyPayloadController extends Controller
                     ->values()
                     ->all(),
                 'supplemental_images' => $supplemental,
-                'product_context' => [
-                    'product_type' => $product['product_type'] ?? '',
-                    'description' => $product['description'] ?? '',
-                ],
+                'product_context' => $product,
             ],
         ]);
     }

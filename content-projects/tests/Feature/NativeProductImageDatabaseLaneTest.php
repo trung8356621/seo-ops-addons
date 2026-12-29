@@ -91,6 +91,17 @@ final class NativeProductImageDatabaseLaneTest extends TestCase
         return $article->fresh();
     }
 
+    /** Files the article under a product category of its website. */
+    private function category(SeoArticle $article): void
+    {
+        $term = SeoArticle::query()->create(['site_id' => $article->site_id, 'user_id' => $article->user_id, 'title' => 'Balo', 'slug' => uniqid('c'), 'body' => '', 'status' => 'publish', 'language' => 'vi']);
+        $term->wordpressLink()->create(['article_id' => $term->id, 'site_id' => $article->site_id, 'wp_post_id' => 501]);
+        DB::connection(self::SEO)->table('article_meta')->insert([
+            ['article_id' => $term->id, 'meta_key' => 'wp_is_term', 'meta_value' => '1'], ['article_id' => $term->id, 'meta_key' => 'content_type', 'meta_value' => 'product'],
+            ['article_id' => $article->id, 'meta_key' => 'category_ids', 'meta_value' => '[501]'],
+        ]);
+    }
+
     private function prompts(): void
     {
         $row = static fn (string $hook, string $text, array $settings): SeoPrompt => SeoPrompt::query()->create(['user_id' => 1, 'title' => $hook, 'status' => 'draft', 'tools' => 'image', 'hook_key' => $hook, 'hook_version' => '0.1.0', 'is_active' => true, 'markdown_content' => $text, 'settings' => $settings, 'variables' => []]);
@@ -171,6 +182,8 @@ final class NativeProductImageDatabaseLaneTest extends TestCase
         $this->assertSame('none', $state());
         $this->assertStringStartsWith('FEATURED_REQUIRED', $this->refused(fn () => $in('sheet')));
 
+        $this->assertStringStartsWith('IMAGE_CATEGORY_REQUIRED', $this->refused(fn () => $in('featured')));
+        $this->category($article);
         $f = $in('featured');
         $this->assertStringContainsString('OWNER PARENT', $f['prompt']);
         $this->assertNull($f['reference']);
@@ -183,7 +196,7 @@ final class NativeProductImageDatabaseLaneTest extends TestCase
         $this->assertCount(1, $album());
 
         $s = $in('sheet');
-        $this->assertStringContainsString('SHEET 3×3 balo canvas | '.self::CONCEPT, $s['prompt']);
+        $this->assertStringContainsString('SHEET 3×3 Balo — balo canvas | '.self::CONCEPT, $s['prompt']);
         $this->assertSame($photo, $s['reference']['base64'], 'the untouched featured image is the reference');
         $this->assertStringContainsString('vuông', $this->refused(fn () => $put('sheet', 'img-1-sheet-x', base64_encode($this->wide()))));
 
@@ -234,17 +247,28 @@ final class NativeProductImageDatabaseLaneTest extends TestCase
     {
         $this->prompts();
         $svc = app(NativeManagerGenerationService::class);
-        [$site, $task] = $this->task(type: 'rewrite');
+        [$site, $task] = $this->task(type: 'rewrite', description: 'Bài mất 60% click, cần viết lại phần mở đầu.');
         $article = $this->article($task);
+        $this->category($article);
         $article->update(['body' => '<p>Balo canvas màu be có đáy simili nâu.</p>']);
+        $item = $svc->item($site, $task->id);
+        $this->assertSame([null, null, false], [$item['description'], $item['concept'], $item['needs_concept']], 'the reason of the audit is not a brief');
         app(ArticleMediaLocalService::class)->saveProductAlbumLocal($article->fresh(), [['id' => 501, 'url' => 'https://lane-a.test/a.jpg'], ['id' => 502, 'url' => 'https://lane-a.test/b.jpg']]);
         $this->assertSame('own', $svc->queue($site, null, [$task->id])['items'][0]['images']['state']);
         $this->assertStringStartsWith('IMAGES_ALREADY_EXIST', $this->refused(fn () => $svc->imageInput($site, ['task_id' => $task->id, 'kind' => 'featured'])));
 
         Http::fake(['https://lane-a.test/a.jpg' => Http::response((string) base64_decode($this->image(1024, true)), 200)]);
-        $f = $svc->imageInput($site, ['task_id' => $task->id, 'kind' => 'featured', 'for_existing_images' => 1]);
+        $ask = fn (array $more = []): array => $svc->imageInput($site, ['task_id' => $task->id, 'kind' => 'featured', 'for_existing_images' => 1] + $more);
+        $this->assertStringStartsWith('IMAGE_DESCRIPTION_REQUIRED', $this->refused(fn () => $ask()), 'neither the audit nor the text of the page is a design');
+        $before = [$task->fresh()->getAttributes(), DB::connection(self::SEO)->table('article_meta')->where('article_id', $article->id)->count()];
+        $f = $ask(['description' => ' <b>Balo canvas be, nắp da nâu</b> ']);
         $this->assertSame('image/jpeg', $f['reference']['mime'], 'the real photo shows the design');
-        $this->assertStringContainsString('đáy simili nâu', $f['prompt']);
+        $this->assertStringContainsString('| Balo canvas be, nắp da nâu', $f['prompt']);
+        $this->assertStringNotContainsString('60%', $f['prompt']);
+        $this->assertSame($before, [$task->fresh()->getAttributes(), DB::connection(self::SEO)->table('article_meta')->where('article_id', $article->id)->count()], 'what the Manager typed is not saved');
+
+        DB::connection(self::SEO)->table('article_meta')->insert(['article_id' => $article->id, 'meta_key' => 'gallery_description', 'meta_value' => self::CONCEPT]);
+        $this->assertStringContainsString(self::CONCEPT, $ask()['prompt'], 'the page has a design: nothing to type');
         $send = fn (string $kind, string $id): array => $svc->imageSubmit($site, ['task_id' => $task->id, 'kind' => $kind, 'request_id' => $id, 'image_base64' => $this->image(1024, true), 'for_existing_images' => true], 1);
         $send('featured', 'img-9-featured');
         $r = $send('sheet', 'img-9-sheet');

@@ -297,7 +297,7 @@ final class SeoProjectRunItemsReader
             steps: is_array($item->output_snapshot['steps'] ?? null) ? $item->output_snapshot['steps'] : [],
             lastRunAt: $item->finished_at?->format('Y-m-d H:i:s'),
             loaiSanPham: $task instanceof SeoProjectTask ? ($task->loai_san_pham !== null ? (string) $task->loai_san_pham : null) : null,
-            galleryDescription: $task instanceof SeoProjectTask ? ($task->description !== null ? (string) $task->description : null) : null,
+            galleryDescription: $task instanceof SeoProjectTask && $task->description !== null && ProductContextResolver::describesProduct($task) ? (string) $task->description : null,
             rewriteMode: $task instanceof SeoProjectTask && $task->type === SeoProjectTask::TYPE_REWRITE
                 ? SeoProjectTask::normalizeRewriteMode($task->rewrite_mode)
                 : null,

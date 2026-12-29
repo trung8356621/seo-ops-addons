@@ -752,9 +752,10 @@ final class ExternalAgentObjectDataService implements ExternalAgentObjectDataPro
             'keyword' => $task->keyword !== null ? (string) $task->keyword : null,
             'title' => $task->title !== null ? (string) $task->title : null,
             'secondary_description' => $task->secondary_description !== null ? (string) $task->secondary_description : null,
-            'gallery_description' => $task->description !== null ? (string) $task->description : null,
+            // On a rewrite this column holds the reason of the audit, which describes no product.
+            'gallery_description' => $task->description !== null && ProductContextResolver::describesProduct($task) ? (string) $task->description : null,
             'loai_san_pham' => $task->loai_san_pham !== null ? (string) $task->loai_san_pham : null,
-            // The two fields above stay raw for existing clients; this one tells the brief and the settled design apart.
+            // The two fields above are as stored, for existing clients; this one tells the brief and the settled design apart.
             'product' => SeoProjectTask::normalizePostType($task->post_type) === SeoProjectTask::POST_TYPE_PRODUCT
                 ? app(ProductContextResolver::class)->forTask($task) : null,
             'source_content' => $task->source_content !== null ? (string) $task->source_content : null,

@@ -48,6 +48,6 @@ final class ProductGalleryGeneratorModalContractTest extends TestCase
         self::assertStringContainsString('setSplitPreviewItems', $modal);
         self::assertStringNotContainsString('generate_image_loai_san_pham_preview_label', $modal);
         self::assertStringNotContainsString('seo-generate-image-modal__prompt-pre', $modal);
-        self::assertStringContainsString('hasLoaiSanPham && !submitting', $modal);
+        self::assertStringContainsString("const canSubmit = missing === '' && brief !== '' && !submitting", $modal);
     }
 }
