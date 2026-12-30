@@ -24,6 +24,13 @@ export function siteLabel(sites, id) {
   return hit ? hit.domain : ('Website ' + id);
 }
 
+/** YYYY-MM moved by a number of months. */
+export function shiftMonth(m, by) {
+  if (!m) return '';
+  const [y, mm] = String(m).split('-').map(Number);
+  return new Date(Date.UTC(y, mm - 1 + by, 1)).toISOString().slice(0, 7);
+}
+
 /** YYYY-MM → MM/YYYY. */
 export function monthLabel(m) {
   if (!m) return '—';

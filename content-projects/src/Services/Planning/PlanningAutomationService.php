@@ -46,6 +46,9 @@ final class PlanningAutomationService
 
     public const DURATIONS = [1, 3, 6, 12];
 
+    /** How far ahead a plan may start. */
+    private const MONTHS_AHEAD = 6;
+
     /** With two or more websites no single website may take more than this share. */
     public const MAX_SITE_WEIGHT = 70.0;
 
@@ -109,7 +112,7 @@ final class PlanningAutomationService
         }
         $rewrite = 100 - $new;
         $today = $this->today();
-        $startMonth = substr($today, 0, 7);
+        $startMonth = $this->startMonth($input['start_month'] ?? null);
         $endMonth = (new \DateTimeImmutable($startMonth.'-01'))->modify('+'.($duration - 1).' months')->format('Y-m');
 
         $created = $this->sessions->create($ownerId, $siteIds, [
@@ -126,12 +129,12 @@ final class PlanningAutomationService
             $steps[$key] = ['status' => 'pending', 'message' => null, 'updated_at' => null];
         }
         $provenance = $this->gate()->provenance($readiness);
-        $this->updateMeta((int) $created['id'], function (array $meta) use ($steps, $duration, $today, $actorId, $provenance): array {
+        $this->updateMeta((int) $created['id'], function (array $meta) use ($steps, $duration, $today, $startMonth, $actorId, $provenance): array {
             $meta['prepare_gate'] = $provenance;
             $meta['workflow'] = [
                 'version' => 1,
                 'duration_months' => $duration,
-                'start_date' => $today,
+                'start_date' => max($today, $startMonth.'-01'),
                 'timezone' => $this->timezone(),
                 'steps' => $steps,
                 'started_at' => now()->toIso8601String(),
@@ -144,6 +147,44 @@ final class PlanningAutomationService
         });
 
         return $this->board($ownerId, $siteIds, (string) $created['session_ref']) + ['reused' => false];
+    }
+
+    /** The Owner may plan ahead; a month that is over is never planned again here. */
+    private function startMonth(mixed $input): string
+    {
+        $current = substr($this->today(), 0, 7);
+        if ($input === null || $input === '') {
+            return $current;
+        }
+        if (! is_string($input) || preg_match('/^\d{4}-(0[1-9]|1[0-2])$/', $input) !== 1) {
+            throw new \InvalidArgumentException('Tháng bắt đầu phải là YYYY-MM.');
+        }
+        if ($input < $current) {
+            throw new \InvalidArgumentException('Tháng '.$this->monthLabel($input).' đã kết thúc, không lập kế hoạch mới cho tháng này.');
+        }
+        if ($input > (new \DateTimeImmutable($current.'-01'))->modify('+'.self::MONTHS_AHEAD.' months')->format('Y-m')) {
+            throw new \InvalidArgumentException('Chỉ lập trước tối đa '.self::MONTHS_AHEAD.' tháng.');
+        }
+
+        return $input;
+    }
+
+    /**
+     * The month a plan is worked on now: the current month, or its first month while the plan still lies ahead. Later
+     * months of a longer plan stay a schedule until they come.
+     */
+    private function planMonth(?object $session): string
+    {
+        $current = substr($this->today(), 0, 7);
+
+        return $session === null ? $current : max($current, (string) $session->period_start);
+    }
+
+    private function assertMonthReached(object $session, string $month): void
+    {
+        if ($month > $this->planMonth($session)) {
+            throw new \InvalidArgumentException('Tháng tương lai chỉ có lịch dự kiến, chưa giao bài.');
+        }
     }
 
     // ---------------------------------------------------------------- workflow
@@ -1392,7 +1433,7 @@ final class PlanningAutomationService
         if ((string) $session->status !== 'approved') {
             throw new \RuntimeException('PLAN_NOT_APPROVED: Duyệt kế hoạch tổng thể trước (bước riêng, chưa giao việc). Giao bài tháng chỉ chạy trên kế hoạch đã duyệt.');
         }
-        $result = $this->deployMonth($ownerId, $siteIds, $sessionRef, substr($this->today(), 0, 7), $actorId, $workPlanHash);
+        $result = $this->deployMonth($ownerId, $siteIds, $sessionRef, $this->planMonth($session), $actorId, $workPlanHash);
 
         return $this->board($ownerId, $siteIds, $sessionRef) + ['deployment' => $result];
     }
@@ -1420,10 +1461,7 @@ final class PlanningAutomationService
             throw new \RuntimeException('PLAN_NOT_APPROVED: Chỉ giao bài từ kế hoạch đã duyệt.');
         }
         $siteIds = $this->sessionSites($ownerId, $siteIds, $session);
-        $current = substr($this->today(), 0, 7);
-        if ($month > $current) {
-            throw new \InvalidArgumentException('Tháng tương lai chỉ có lịch dự kiến, chưa giao bài.');
-        }
+        $this->assertMonthReached($session, $month);
 
         return DB::connection('omi_seo_ai')->transaction(function () use ($ownerId, $siteIds, $sessionRef, $month, $actorId, $workPlanHash, $session): array {
             $locked = DB::connection('omi_seo_ai')->table('seo_planning_sessions')->where('id', $session->id)->lockForUpdate()->first();
@@ -1627,9 +1665,7 @@ final class PlanningAutomationService
         $siteIds = $this->sessionSites($ownerId, $siteIds, $session);
         $show = $this->sessions->show($ownerId, $sessionRef, $siteIds);
         $month = $this->workPlanMonth($show, $month);
-        if ($month > substr($this->today(), 0, 7)) {
-            throw new \InvalidArgumentException('Tháng tương lai chỉ có lịch dự kiến, chưa giao bài.');
-        }
+        $this->assertMonthReached($session, $month);
         $this->assertContextCurrent($ownerId, $siteIds, $show);
 
         return [$siteIds, $month];
@@ -2673,8 +2709,8 @@ final class PlanningAutomationService
     public function board(int $ownerId, array $siteIds, ?string $sessionRef = null): array
     {
         $session = $sessionRef ? $this->findSession($ownerId, $sessionRef) : $this->activeSession($ownerId);
-        $month = substr($this->today(), 0, 7);
-        $capacity = $this->capacity->snapshot($ownerId, $month);
+        $month = $this->planMonth($session);
+        $current = substr($this->today(), 0, 7);
         $settings = $this->capacity->ownerSettings($ownerId);
         $base = [
             'today' => $this->today(),
@@ -2682,21 +2718,15 @@ final class PlanningAutomationService
             'durations' => self::DURATIONS,
             'defaults' => ['duration_months' => 1, 'new_percent' => (int) $settings['new_percent']],
             'site_count' => count($siteIds),
-            'capacity' => [
-                'month' => $month,
-                'writers' => count(array_filter((array) $capacity['writers'], static fn (array $w): bool => ($w['counted'] ?? false) === true && (int) ($w['capacity'] ?? 0) > 0)),
-                'total' => $capacity['team_capacity'],
-                'used' => $capacity['team_used'],
-                'remaining' => $capacity['team_remaining'],
-                'usage_available' => $capacity['usage_available'],
-                'usage_error' => $capacity['usage_error'],
-                'reserved_for_sessions' => $this->reservedForSessions($ownerId, $month),
-            ],
+            'capacity' => $this->boardCapacity($ownerId, $month),
             // Readiness comes from the backend gate only; the Desktop renders it as is.
             'prepare' => $this->gate()->cached($ownerId, $siteIds),
             'trial_sessions' => $this->trialSessions($ownerId),
+            'open_sessions' => $this->openSessions($ownerId),
+            'months_ahead' => self::MONTHS_AHEAD,
         ];
-        $base['standalone'] = $this->standalone($ownerId, $siteIds, $session, $base['capacity']);
+        // Standalone plans are always handed over in the current month.
+        $base['standalone'] = $this->standalone($ownerId, $siteIds, $session, $month === $current ? $base['capacity'] : $this->boardCapacity($ownerId, $current));
         if ($session !== null && in_array($this->phase($session), ['analyzing', 'review'], true)) {
             // Approving this plan replaces the overlapping ones: what they still hold is available to it.
             $base['capacity']['reserved_for_sessions'] = $this->reservedForSessions($ownerId, $month, $this->sessions->replacedBy($session));
@@ -2815,6 +2845,23 @@ final class PlanningAutomationService
         ];
     }
 
+    /** @return array<string, mixed> */
+    private function boardCapacity(int $ownerId, string $month): array
+    {
+        $capacity = $this->capacity->snapshot($ownerId, $month);
+
+        return [
+            'month' => $month,
+            'writers' => count(array_filter((array) $capacity['writers'], static fn (array $w): bool => ($w['counted'] ?? false) === true && (int) ($w['capacity'] ?? 0) > 0)),
+            'total' => $capacity['team_capacity'],
+            'used' => $capacity['team_used'],
+            'remaining' => $capacity['team_remaining'],
+            'usage_available' => $capacity['usage_available'],
+            'usage_error' => $capacity['usage_error'],
+            'reserved_for_sessions' => $this->reservedForSessions($ownerId, $month),
+        ];
+    }
+
     /**
      * Kế hoạch lẻ next to the overview plan: own list, compared for duplicates and staff capacity.
      *
@@ -2923,7 +2970,14 @@ final class PlanningAutomationService
                 'status' => ! ($w['counted'] ?? false) ? 'excluded' : (((int) ($w['remaining'] ?? 0)) <= 0 ? 'full' : 'available'),
             ];
         }
-        $active = $this->activeSession($ownerId);
+        // The approved plan that covers this month, which need not be the newest one: a plan can be made ahead.
+        $active = null;
+        foreach ($this->activeSessions($ownerId) as $s) {
+            if ((string) $s->status === 'approved' && (string) $s->period_start <= $month && (string) $s->period_end >= $month) {
+                $active = $s;
+                break;
+            }
+        }
 
         return [
             'month' => $month,
@@ -2940,7 +2994,7 @@ final class PlanningAutomationService
             'usage_available' => $snap['usage_available'],
             'usage_error' => $snap['usage_error'],
             'pack_limit' => PlanningCapacityService::ARTICLES_PER_PROJECT,
-            'session_ref' => $active && (string) $active->status === 'approved' ? (string) $active->session_ref : null,
+            'session_ref' => $active === null ? null : (string) $active->session_ref,
         ];
     }
 
@@ -3381,6 +3435,22 @@ final class PlanningAutomationService
     /** Latest workflow session that is analysing, waiting for review or deploying. Legacy drafts are never picked. */
     private function activeSession(int $ownerId): ?object
     {
+        return $this->activeSessions($ownerId)[0] ?? null;
+    }
+
+    /** @return list<array<string, mixed>> plans that can still be worked on, newest first: this month's and those made ahead */
+    private function openSessions(int $ownerId): array
+    {
+        return array_map(fn (object $s): array => [
+            'session_ref' => (string) $s->session_ref, 'title' => (string) $s->title, 'phase' => $this->phase($s),
+            'period_start' => (string) $s->period_start, 'period_end' => (string) $s->period_end,
+        ], $this->activeSessions($ownerId));
+    }
+
+    /** @return list<object> */
+    private function activeSessions(int $ownerId): array
+    {
+        $out = [];
         foreach (DB::connection('omi_seo_ai')->table('seo_planning_sessions')->where('owner_user_id', $ownerId)
             ->whereIn('status', ['draft', 'approved'])->orderByDesc('id')->limit(20)->get() as $session) {
             if (! in_array($this->phase($session), ['analyzing', 'review', 'deploying'], true)) {
@@ -3391,10 +3461,10 @@ final class PlanningAutomationService
                 continue;
             }
 
-            return $session;
+            $out[] = $session;
         }
 
-        return null;
+        return $out;
     }
 
     private function gate(): PlanningPrepareGate

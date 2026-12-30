@@ -3,7 +3,7 @@ import { PlanDashboard } from './MasterDashboard';
 import { StandaloneCompare } from './StandaloneCompare';
 import { countStages, itemsOf } from './plan-flow.mjs';
 import { capacityNow } from './master-dashboard.mjs';
-import { Bar, ExportButton, StepPill, dayLabel, fmtTime, monthLabel, num, siteLabel } from './shared';
+import { Bar, ExportButton, StepPill, dayLabel, errText, fmtTime, monthLabel, num, shiftMonth, siteLabel } from './shared';
 
 const ADVANCE_MS = 3500;
 const NATIVE_MS = 15000;
@@ -13,13 +13,13 @@ const PHASE = { analyzing: ['Đang phân tích', 'pill-partial'], review: ['Ch�
 export function PlanTab(ctx) {
   const { board, prepareBlocked, readOnly, setTab, transport, sites, open } = ctx;
   const phase = board.phase;
-  const [replacing, setReplacing] = useState(false);
+  const [mode, setMode] = useState(''); // '', 'replace' this plan, or 'next': a plan for a month ahead
   return (
     <div className="stack" data-panel="plan" data-phase={phase}>
       <Facts {...ctx} />
       {readOnly && <div className="banner warn" data-state="read-only">{readOnly}</div>}
       {prepareBlocked && <PrepareGate prepare={board.prepare} onOpen={() => setTab('prepare')} />}
-      {(phase === 'none' || replacing) && !prepareBlocked && <Create {...ctx} replacing={replacing} onClose={() => setReplacing(false)} />}
+      {(phase === 'none' || mode) && !prepareBlocked && <Create key={mode} {...ctx} replacing={mode === 'replace'} onClose={() => setMode('')} />}
       {phase === 'none' && (board.trial_sessions || []).length > 0 && (
         <details className="card"><summary>Phiên thử nghiệm đã lưu ({board.trial_sessions.length})</summary>
           <ul className="small">{board.trial_sessions.map((t) => <li key={t.session_ref}>{t.title} · {dayLabel(t.created_at)} <button className="link" onClick={() => open(t.session_ref)}>Mở</button></li>)}</ul>
@@ -27,7 +27,7 @@ export function PlanTab(ctx) {
       )}
       {phase === 'analyzing' && <Analyzing key={board.session.session_ref} {...ctx} />}
       {phase === 'review' && <Review key={board.session.session_ref + ':' + board.session.revision} {...ctx} />}
-      {['deploying', 'completed'].includes(phase) && <Progress {...ctx} onReplace={() => setReplacing(true)} replacing={replacing} />}
+      {['deploying', 'completed'].includes(phase) && <Progress {...ctx} onReplace={() => setMode('replace')} onNext={() => setMode('next')} replacing={!!mode} />}
       {phase !== 'analyzing' && <StandaloneCompare data={board.standalone} sites={sites} />}
       {board.session && phase !== 'review' && <div><ExportButton transport={transport} sessionRef={board.session.session_ref} /></div>}
     </div>
@@ -73,20 +73,37 @@ function PrepareGate({ prepare, onOpen }) {
 function Create({ transport, board, applyBoard, open, busy, run, setTab, replacing, onClose }) {
   const [duration, setDuration] = useState((board.defaults && board.defaults.duration_months) || 1);
   const percent = (board.defaults && board.defaults.new_percent) ?? null;
-  const cap = board.capacity || {};
-  const known = cap.usage_available !== false && cap.remaining != null;
+  const now = (board.today || '').slice(0, 7);
+  const months = Array.from({ length: (board.months_ahead || 0) + 1 }, (_, i) => shiftMonth(now, i));
+  const openPlans = (board.open_sessions || []).filter((s) => s.phase === 'deploying');
+  // Replacing keeps the month of the plan; a new plan starts at the first month no open plan covers.
+  const [month, setMonth] = useState(() => (replacing && board.session && months.includes(board.session.period_start) ? board.session.period_start
+    : (!replacing && months.find((m) => !openPlans.some((s) => s.period_start <= m && s.period_end >= m))) || now));
+  const [cap, setCap] = useState(null);
+  const [capError, setCapError] = useState('');
+  useEffect(() => {
+    let stop = false;
+    setCap(null); setCapError('');
+    transport.schedule(month).then((d) => { if (!stop) setCap(d); }, (e) => { if (!stop) setCapError(errText(e)); });
+    return () => { stop = true; };
+  }, [transport, month]);
+  const end = shiftMonth(month, duration - 1);
+  const replaced = openPlans.filter((s) => s.period_start <= end && s.period_end >= month);
+  const known = !!cap && cap.usage_available !== false && cap.remaining != null;
   // Approving the new plan releases what the approved plans of this period still hold, so the server plans with that part too.
-  const expected = known ? Math.max(0, cap.remaining) + (duration - 1) * Number(cap.total || 0) : null;
-  const why = !known ? cap.usage_error || 'Chưa xác định được năng lực nhân sự.' : board.site_count === 0 ? 'Chưa có website.' : '';
+  const expected = known ? Math.max(0, cap.remaining) + (duration - 1) * Number(cap.capacity || 0) : null;
+  const why = capError || (!cap ? 'Đang đọc năng lực của tháng…' : !known ? cap.usage_error || 'Chưa xác định được năng lực nhân sự.' : board.site_count === 0 ? 'Chưa có website.' : '');
   return (
     <section className="card stack" data-state="create">
       <h3>{replacing ? 'Lập kế hoạch thay thế' : 'Tạo kế hoạch'}</h3>
-      {replacing && <div className="banner warn">Kế hoạch hiện tại vẫn chạy cho đến khi kế hoạch mới được duyệt, mở lại trong Lịch sử để giao tiếp. Bài đã giao không bị ảnh hưởng. Idea chưa giao không tự chuyển sang kế hoạch mới.</div>}
+      {replaced.length > 0 && <div className="banner warn" data-state="replaces">{replaced.map((s) => s.title).join(', ')} vẫn chạy cho đến khi kế hoạch mới được duyệt, sau đó được thay thế. Bài đã giao không bị ảnh hưởng. Idea chưa giao không tự chuyển sang kế hoạch mới.</div>}
       <div className="pl-facts">
-        <div><span className="muted small">Bắt đầu từ tháng</span><b>{monthLabel((board.today || '').slice(0, 7))}</b></div>
+        <label><span className="muted small">Bắt đầu từ tháng</span>
+          <select value={month} data-field="start-month" onChange={(e) => setMonth(e.target.value)}>{months.map((m) => <option key={m} value={m}>{monthLabel(m)}{m === now ? ' (tháng này)' : ''}</option>)}</select>
+        </label>
         <div><span className="muted small">Phạm vi</span><b>{num(board.site_count)} website</b><span className="muted small">Chọn website và tỷ trọng sau khi phân tích</span></div>
         <div><span className="muted small">Viết mới / Viết lại</span><b>{percent == null ? '—' : percent + '% / ' + (100 - percent) + '%'}</b><button className="link small" style={{ textAlign: 'left', padding: 0 }} onClick={() => setTab('capacity')}>Đổi trong Năng lực</button></div>
-        <div data-field="expected"><span className="muted small">Dự kiến theo năng lực</span><b>{expected == null ? '—' : num(expected) + ' bài'}</b>{duration > 1 && <span className="muted small">Các tháng sau là dự kiến</span>}</div>
+        <div data-field="expected"><span className="muted small">Dự kiến theo năng lực</span><b>{expected == null ? '—' : num(expected) + ' bài'}</b>{known && <span className="muted small">Tháng {monthLabel(month)}: đã giao {num(cap.assigned)}/{num(cap.capacity)}</span>}{duration > 1 && <span className="muted small">Các tháng sau là dự kiến</span>}</div>
       </div>
       <div className="row">
         <span>Thời hạn</span>
@@ -94,12 +111,12 @@ function Create({ transport, board, applyBoard, open, busy, run, setTab, replaci
       </div>
       <div className="row">
         <button className="primary" data-act="session-start" disabled={!!busy || !!why} title={why} onClick={() => run('start', async () => {
-          const b = await transport.sessionStart({ duration_months: duration, new_percent: percent });
+          const b = await transport.sessionStart({ start_month: month, duration_months: duration, new_percent: percent });
           open('');
           onClose();
           return applyBoard(b);
         }, (b) => (b.reused ? 'Đang có kế hoạch chưa duyệt, đã mở lại kế hoạch đó.' : 'Đã tạo kế hoạch. Máy chủ đang chuẩn bị dữ liệu.'))}>Tạo kế hoạch</button>
-        {replacing && <button className="link" onClick={onClose}>Bỏ qua</button>}
+        {board.phase !== 'none' && <button className="link" onClick={onClose}>Bỏ qua</button>}
         {why && <span className="muted small">{why}</span>}
       </div>
       <div className="muted small">Máy chủ chuẩn bị dữ liệu, sau đó Agent trong Native Desktop phân tích và đề xuất phân bổ. Duyệt, điều chỉnh và giao bài làm được ngay trên Web.</div>
@@ -236,7 +253,7 @@ function Review(ctx) {
 
 const KIND = { new: 'Viết mới', rewrite: 'Viết lại' };
 
-function Progress({ board, sites, siteId, urls, setTab, readOnly, locked, onReplace, replacing }) {
+function Progress({ board, sites, siteId, urls, setTab, readOnly, locked, onReplace, onNext, replacing }) {
   const p = board.progress || {};
   const only = (r) => !siteId || Number(r.site_id) === Number(siteId);
   const projects = p.projects || [];
@@ -248,6 +265,7 @@ function Progress({ board, sites, siteId, urls, setTab, readOnly, locked, onRepl
           <h3>Tiến độ</h3>
           <span className="row">
             {!readOnly && p.remaining > 0 && <button className="primary" data-act="go-handoff" disabled={!!locked} title={locked} onClick={() => setTab('handoff')}>Giao bài</button>}
+            {!replacing && <button data-act="plan-next" disabled={!!locked} title={locked} onClick={onNext}>Lập kế hoạch tháng khác</button>}
             {!readOnly && !replacing && <button data-act="replace" disabled={!!locked} title={locked} onClick={onReplace}>Lập kế hoạch thay thế</button>}
           </span>
         </div>

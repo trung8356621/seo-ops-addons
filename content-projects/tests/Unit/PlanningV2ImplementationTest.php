@@ -1570,6 +1570,81 @@ class PlanningV2ImplementationTest extends TestCase // extended by the database 
         $this->assertEquals($before, $state());
     }
 
+    /** Directive 30/12: the Owner plans, approves and hands over a month ahead; the running month is not touched. */
+    public function test_a_month_ahead_is_planned_and_handed_over_beside_the_running_month(): void
+    {
+        $tz = app(PlanningAutomationService::class)->timezone();
+        $this->travelTo(\Carbon\Carbon::parse('2026-12-30 12:00:00', $tz));
+        [$ownerId, $auto, $ref, $id, $rest] = $this->partlyHandedOverPlan();
+        $db = DB::connection('omi_seo_ai');
+        $run = function (string $sessionRef) use ($auto, $ownerId): void {
+            $auto->advance($ownerId, $this->sites, $sessionRef, $ownerId);
+            $auto->storeAgentResult($ownerId, $this->sites, $sessionRef, $this->tracedProposal($auto, $ownerId, $sessionRef, [20, 20, 15, 15, 15, 15], [], 'run_'.$sessionRef), $ownerId, 'test-provider');
+            $auto->approvePlan($ownerId, $this->sites, $sessionRef, $ownerId);
+            $this->approveIdeas();
+        };
+
+        foreach (['2026-11' => 'đã kết thúc', '2027-13' => 'YYYY-MM', '2027-07' => 'tối đa'] as $bad => $why) {
+            try {
+                $auto->start($ownerId, $this->sites, ['duration_months' => 1, 'start_month' => $bad], $ownerId);
+                $this->fail($bad.' must be refused');
+            } catch (\InvalidArgumentException $e) {
+                $this->assertStringContainsString($why, $e->getMessage());
+            }
+        }
+
+        $work = $this->producedWork($id);
+        // Other keywords than the running month still holds.
+        $auto->setCandidateProvider(static fn (int $siteId, string $kind): array => array_map(static fn (int $i): array => $kind === 'rewrite'
+            ? ['object_type' => 'article', 'object_id' => $siteId * 1000 + 700 + $i, 'title' => 'Bài tháng sau '.$siteId.' '.$i]
+            : ['object_type' => 'keyword', 'object_id' => $siteId * 1000 + 200 + $i, 'phrase' => 'tháng sau '.$siteId.' '.$i, 'content_type' => 'article'], range(1, 40)));
+        $board = $auto->start($ownerId, $this->sites, ['duration_months' => 1, 'start_month' => '2027-01'], $ownerId);
+        $next = $board['session']['session_ref'];
+        $this->assertFalse($board['reused']);
+        $this->assertSame(['2027-01', '2027-01', '2027-01'], [$board['session']['period_start'], $board['session']['period_end'], $board['capacity']['month']]);
+        $this->assertSame([0, 20], [$board['capacity']['used'], $board['summary']['target']], 'the staff is free next month, whatever this month took');
+        $this->assertSame([$next, $ref], array_column($board['open_sessions'], 'session_ref'));
+        $run($next);
+
+        $this->assertSame('approved', $db->table('seo_planning_sessions')->where('id', $id)->value('status'), 'approving January replaces nothing in December');
+        $this->assertGreaterThan(0, $this->heldKeys($id));
+        $now = $this->producedWork($id);
+        $now['ideas'] = array_slice($now['ideas'], 0, count($work['ideas'])); // the rest are January's
+        $this->assertEquals($work, $now);
+
+        $plan = $auto->workPlan($ownerId, $this->sites, $next);
+        $this->assertSame(['2027-01', '2027-01'], [$plan['month'], substr((string) $plan['workdays']['first'], 0, 7)]);
+        $view = $auto->handoffPreview($ownerId, $this->sites, $next, '2027-01', $rest);
+        $this->assertSame([], $view['blockers']);
+        $done = $auto->handoff($ownerId, $this->sites, $next, '2027-01', $rest, $view['hash'], $ownerId);
+        $this->assertGreaterThan(0, $done['assigned']);
+        $tasks = $db->table('seo_project_tasks as t')->join('seo_projects as p', 'p.id', '=', 't.project_id')->whereIn('t.id', $done['task_ids'])->get(['p.month', 'p.user_id', 't.planning_month']);
+        $this->assertSame([['2027-01-01', $rest['staff_ids'][0], '2027-01-01']], $tasks->map(static fn ($t): array => [substr((string) $t->month, 0, 10), (int) $t->user_id, substr((string) $t->planning_month, 0, 10)])->unique()->values()->all());
+        $this->assertSame(['2027-01'], $db->table('seo_planning_execution_records')->whereIn('task_id', $done['task_ids'])->distinct()->pluck('month')->all());
+        $this->assertSame($done['assigned'], $auto->schedule($ownerId, $this->sites, '2027-01')['assigned']);
+        $this->assertSame([$ref, $next], [$auto->schedule($ownerId, $this->sites, '2026-12')['session_ref'], $auto->schedule($ownerId, $this->sites, '2027-01')['session_ref']]);
+
+        // December goes on by itself, and is still closed once it is over.
+        $this->assertSame('2026-12', $auto->board($ownerId, $this->sites, $ref)['capacity']['month']);
+        $dec = $auto->handoffPreview($ownerId, $this->sites, $ref, '2026-12', $rest);
+        $this->assertSame([], $dec['blockers']);
+        $this->assertNotSame([], $dec['items']);
+        $this->travelTo(\Carbon\Carbon::parse('2027-01-02 09:00:00', $tz));
+        $this->assertContains('month_past', array_column($auto->handoffPreview($ownerId, $this->sites, $ref, '2026-12', $rest)['blockers'], 'key'));
+        $this->assertSame([$next], array_column($auto->board($ownerId, $this->sites)['open_sessions'], 'session_ref'));
+    }
+
+    public function test_later_months_of_a_plan_made_ahead_stay_a_schedule(): void
+    {
+        $this->travelTo(\Carbon\Carbon::parse('2026-12-30 12:00:00', app(PlanningAutomationService::class)->timezone()));
+        [$ownerId, , $auto] = $this->automationFixture();
+        $ref = $auto->start($ownerId, $this->sites, ['duration_months' => 3, 'start_month' => '2027-01'], $ownerId)['session']['session_ref'];
+        $this->assertSame('2027-01', $auto->board($ownerId, $this->sites, $ref)['capacity']['month']);
+        DB::connection('omi_seo_ai')->table('seo_planning_sessions')->update(['status' => 'approved']);
+        $this->expectExceptionMessage('Tháng tương lai');
+        $auto->handoffPreview($ownerId, $this->sites, $ref, '2027-02', []);
+    }
+
     public function test_counting_a_standalone_lot_lowers_what_the_month_still_needs_and_changes_no_work_or_kpi(): void
     {
         [$ownerId, $writers, $auto] = $this->automationFixture();

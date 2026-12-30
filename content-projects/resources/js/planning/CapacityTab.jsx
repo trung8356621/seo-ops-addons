@@ -1,8 +1,7 @@
 import React, { useCallback, useEffect, useState } from 'react';
-import { Bar, errText, monthLabel, num } from './shared';
+import { Bar, errText, monthLabel, num, shiftMonth as shift } from './shared';
 
 const STATUS = { available: ['Còn năng lực', 'pill-ok'], full: ['Đã đủ', 'pill-partial'], excluded: ['Không tính', ''] };
-const shift = (m, n) => { const [y, mm] = m.split('-').map(Number); return new Date(Date.UTC(y, mm - 1 + n, 1)).toISOString().slice(0, 7); };
 
 /** Capacity of the staff per month and the two rules every new plan starts from. */
 export function CapacityTab({ transport, board, month: planMonth, urls, busy, run, reload }) {

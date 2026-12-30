@@ -15,6 +15,9 @@ const TABS = [['plan', 'Tổng quan'], ['items', 'Bài và Idea'], ['handoff', '
 const SECTION_TAB = { websites: 'items', 'work-plan': 'handoff', handoff: 'handoff', allocation: 'plan', assessment: 'plan' };
 const WITH_WORK_PLAN = ['review', 'deploying', 'completed'];
 
+const PLAN_STATE = { analyzing: 'đang phân tích', review: 'chờ duyệt', deploying: 'đang giao bài' };
+const planLabel = (s) => monthLabel(s.period_start) + (s.period_end !== s.period_start ? ' – ' + monthLabel(s.period_end) : '') + ' · ' + (PLAN_STATE[s.phase] || s.phase);
+
 const query = () => new URLSearchParams(window.location.search);
 /** Tab and opened plan stay in the address, so a reload or a shared link shows the same screen. */
 function remember(values) {
@@ -103,6 +106,14 @@ export function PlanningApp({ urls, csrf }) {
           <div className="muted" data-field="session-title">{session ? session.title + ' · phiên bản ' + session.revision : 'Từ nghiên cứu và chuẩn bị website đến giao bài cho nhân viên.'}</div>
         </div>
         <div className="cp-scope">
+          {(board && board.open_sessions || []).length > 1 && (
+            <label>Kế hoạch
+              <select value={(session && session.session_ref) || ''} data-field="open-plan" onChange={(e) => open(e.target.value)}>
+                {session && !board.open_sessions.some((s) => s.session_ref === session.session_ref) && <option value={session.session_ref}>{session.title}</option>}
+                {board.open_sessions.map((s) => <option key={s.session_ref} value={s.session_ref}>{planLabel(s)}</option>)}
+              </select>
+            </label>
+          )}
           {months.length > 0 && (
             <label>Tháng
               <select value={ctx.month} data-field="month" onChange={(e) => { setPicked([]); setMonth(e.target.value); }}>{months.map((m) => <option key={m} value={m}>{monthLabel(m)}</option>)}</select>
@@ -117,7 +128,7 @@ export function PlanningApp({ urls, csrf }) {
           <button data-act="reload" disabled={!!action.busy} onClick={() => action.run('reload', load)}>Tải lại</button>
         </div>
       </div>
-      {openRef && session && (
+      {openRef && session && !(board.open_sessions || []).some((s) => s.session_ref === session.session_ref) && (
         <div className="banner row between" data-state="opened-plan"><span>Đang xem {session.title} từ Lịch sử.</span><button className="link" onClick={() => open('')}>Về kế hoạch hiện tại</button></div>
       )}
       <div className="tabs" role="tablist" style={{ marginBottom: 0 }}>
