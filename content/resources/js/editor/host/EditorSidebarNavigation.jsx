@@ -104,11 +104,12 @@ function chipReasonsTooltip(chipId, health) {
     const reasons = health?.reasons;
     const parts = [];
     if (chipId === 'images') {
-        const valid = Number(health?.item_count ?? 0);
+        const valid = Number(health?.valid_body_image_count ?? health?.item_count ?? 0);
         const recommended = Number(health?.recommended_count ?? 0);
         const missing = Number(health?.missing_recommended_count ?? 0);
         if (valid >= 0) {
-            parts.push(`Có ${valid} ảnh nội dung hợp lệ`);
+            const total = Number(health?.body_image_count ?? 0);
+            parts.push(`Có ${total > valid ? `${valid}/${total}` : valid} ảnh nội dung hợp lệ`);
         }
         if (recommended > 0) {
             parts.push(`Đề xuất khoảng ${recommended} ảnh`);

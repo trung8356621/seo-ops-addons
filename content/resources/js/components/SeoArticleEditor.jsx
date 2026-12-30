@@ -1166,6 +1166,11 @@ export default function SeoArticleEditor({
         () => collectContentImagesFromArticle(blocks),
         [blocks],
     );
+    // What the server knows about the files comes with the media snapshot: mediaHealthTick moves with it.
+    const bodyImageCensus = useMemo(
+        () => collectContentImagesFromArticle(blocks, articleId),
+        [blocks, articleId, mediaHealthTick],
+    );
     const unifiedImagesInventory = useMemo(
         () => buildUnifiedArticleImagesInventory({
             contentImages: contentImageCensus.rows,
@@ -1273,7 +1278,7 @@ export default function SeoArticleEditor({
     useEffect(() => {
         // Content widgets only — typing (blocks) must not rebuild featured/gallery health.
         const locale = String(document?.documentElement?.lang ?? 'vi').startsWith('en') ? 'en' : 'vi';
-        const contentImages = collectContentImagesFromArticle(blocks);
+        const contentImages = bodyImageCensus;
         const imageRows = unifiedImageRows;
         const keyword = String(focusKeyword ?? '').trim();
         const analysisReady = isCompletedSeoAnalysis(analysis);
@@ -1282,7 +1287,7 @@ export default function SeoArticleEditor({
         const metricsImageCount = fromAnalysis.valid_image_count ?? fromAnalysis.current_image_count;
         const hasMetricsImageCount = analysisReady && Number.isFinite(Number(metricsImageCount));
         // Unify body-image count with SeoScorePanel (image_ratio of the same revision).
-        const validCount = hasMetricsImageCount
+        const validCount = hasMetricsImageCount && contentImages.problems.length === 0
             ? Math.max(0, Number(metricsImageCount) || 0)
             : contentImages.valid_content_image_count;
         const wordCount = Math.max(
@@ -1329,6 +1334,7 @@ export default function SeoArticleEditor({
             },
             images: {
                 rows: imageRows,
+                bodyImages: contentImages,
                 keyword,
                 imageRatioMetrics,
                 locale,
@@ -1365,6 +1371,7 @@ export default function SeoArticleEditor({
         reviewCount,
         imageTabCount,
         mediaHealthTick,
+        bodyImageCensus,
     ]);
 
     useEffect(() => {
@@ -1504,6 +1511,24 @@ export default function SeoArticleEditor({
         useEffect(() => {
             markSeoAnalysisReady(isCompletedSeoAnalysis(analysis));
         }, [analysis, markSeoAnalysisReady]);
+
+        // A stored score may still count images whose file is gone: score the text again once that is known.
+        const lostImageCount = bodyImageCensus.problems.length;
+        useEffect(() => {
+            if (lostImageCount > 0 && seoAnalysisReady) {
+                markSeoStale();
+            }
+        }, [lostImageCount, seoAnalysisReady, markSeoStale]);
+
+        // Saved text: ask the server again, an image may have been replaced or uploaded once more.
+        useEffect(() => {
+            if (lostImageCount <= 0 || Number(articleId) <= 0) {
+                return undefined;
+            }
+            const onSaved = () => void fetchMediaSnapshot(articleId).catch(() => {});
+            window.addEventListener('article-editor-save-finished', onSaved);
+            return () => window.removeEventListener('article-editor-save-finished', onSaved);
+        }, [lostImageCount, articleId]);
 
     const autosaveIntervalSecondsRaw = Number(editorSettings?.autosave_interval_seconds);
     const autosaveIntervalSeconds = Number.isFinite(autosaveIntervalSecondsRaw)
@@ -1848,6 +1873,7 @@ export default function SeoArticleEditor({
             useUnifiedInventory: true,
             siteId,
             articleId,
+            bodyImages: bodyImageCensus,
             jumpTarget: imagesTabJumpTarget,
             focusKeyword,
             articleTitle,

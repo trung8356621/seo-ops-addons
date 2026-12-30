@@ -158,6 +158,7 @@ export default function useArticleEditorSeoAnalysis({ articleId, articleTitle, a
             html: liveHtml,
             document: liveDocument,
             blocks: blocksRef.current,
+            articleId,
         });
         const result = composeImmediateArticleAnalysis({
             documentHtml: snapshot.html,

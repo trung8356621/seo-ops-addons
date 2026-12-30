@@ -81,7 +81,7 @@
       "paths": [
         {
           "file": "media/resources/js/editor/modules/media/ImagesSidebarPanel.jsx",
-          "fingerprint": "72d22ddc6f88a7ad022c27c9d7712c3278a02eb35465aaf23a7dbb87bff698d0"
+          "fingerprint": "6c350d01f544241601c5b64e5e68f475ead347bb96d8ab9aefc6054d01747550"
         },
         {
           "file": "media/resources/js/editor/modules/media/index.js",
@@ -95,7 +95,7 @@
           "file": "ai-prompt/resources/js/utils/assistantWidgetHealth.js",
           "start": "export function buildImagesWidgetHealth(",
           "end": "export function buildSeoWidgetHealth(",
-          "fingerprint": "2fc81040d1b3c21d40a57898da2248df511b24039870601308c668e0169a65b2"
+          "fingerprint": "b5928dfaf5bd41c7e0f35cf702653cdcf59df5e64150a25d41f79ea3f78dbe9b"
         },
         {
           "file": "content/resources/js/editor/host/EditorSidebarNavigation.jsx",

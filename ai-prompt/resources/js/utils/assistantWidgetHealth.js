@@ -7,6 +7,7 @@ import {
     resolveImageRefIds,
 } from '@media-addon/utils/articleImagesUtils.js';
 import { isWordPressProtectedMedia, isBulkSlugRenameSafeMedia } from '@media-addon/utils/mediaSourceClassification.js';
+import { bodyImageLabel } from '@content-addon/utils/articleBodyImages.js';
 import { loadFeaturedImage } from '@media-addon/utils/articleFeaturedImageStorage.js';
 import { presentSeoReason } from '@seo-addon/utils/seoReasonMetrics.js';
 import { minimumValidLinksFromPolicy } from '@seo-addon/utils/articleAnalysisOwnership.js';
@@ -285,6 +286,7 @@ export function analyzeImageRowsHealth(rows, keyword = '') {
 
 export function buildImagesWidgetHealth({
     rows = [],
+    bodyImages = null,
     keyword = '',
     imageRatioMetrics = null,
     locale = 'vi',
@@ -292,6 +294,20 @@ export function buildImagesWidgetHealth({
 } = {}) {
     const analyzed = analyzeImageRowsHealth(rows, keyword);
     const reasons = [...analyzed.reasons];
+    const lost = Array.isArray(bodyImages?.problems) ? bodyImages.problems : [];
+    if (lost.length > 0) {
+        const names = `${lost.slice(0, 10).map(bodyImageLabel).join(', ')}${lost.length > 10 ? '…' : ''}`;
+        reasons.unshift({
+            code: 'image_file_missing',
+            message: locale === 'en'
+                ? `${lost.length} body images are lost or broken and must be replaced: ${names}`
+                : `${lost.length} ảnh thân lỗi, cần thay: ${names}`,
+            target_id: lost[0].blockId,
+            target: 'images',
+            severity: 'error',
+            action: 'focus_image',
+        });
+    }
     const hasRatioMetrics = Boolean(imageRatioMetrics)
         && Number.isFinite(Number(imageRatioMetrics?.recommended_image_count));
     const recommended = hasRatioMetrics ? Math.max(0, Number(imageRatioMetrics.recommended_image_count) || 0) : 0;
@@ -299,7 +315,7 @@ export function buildImagesWidgetHealth({
     const metricsValid = imageRatioMetrics?.valid_image_count ?? imageRatioMetrics?.current_image_count;
     const validCount = hasRatioMetrics && metricsValid != null && Number.isFinite(Number(metricsValid))
         ? Math.max(0, Number(metricsValid))
-        : null;
+        : (lost.length > 0 ? Number(bodyImages?.valid_content_image_count) || 0 : null);
 
     let infoCount = 0;
     if (!hasRatioMetrics) {
@@ -348,7 +364,7 @@ export function buildImagesWidgetHealth({
         }
     }
 
-    const errorCount = analyzed.errorCount;
+    const errorCount = analyzed.errorCount + lost.length;
     const warningCount = analyzed.warningCount;
     let status = 'neutral';
     if (errorCount > 0) {
@@ -366,6 +382,7 @@ export function buildImagesWidgetHealth({
         item_count: analyzed.itemCount,
         media_rows_count: analyzed.itemCount,
         valid_body_image_count: validCount,
+        body_image_count: validCount === null ? null : validCount + lost.length,
         issue_count: errorCount + warningCount,
         error_count: errorCount,
         warning_count: warningCount,

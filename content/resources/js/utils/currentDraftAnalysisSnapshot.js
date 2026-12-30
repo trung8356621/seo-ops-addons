@@ -1,3 +1,4 @@
+import { describeBodyImage } from './articleBodyImages.js';
 import { createDocumentModel } from './documentModel.js';
 import { blocksToDocumentJson, htmlToDocumentJson } from './htmlDocumentCompat.js';
 
@@ -20,12 +21,11 @@ export function createCurrentDraftAnalysisSnapshot({
     html = '',
     document = null,
     blocks = null,
+    articleId = null,
 } = {}) {
     const model = createDocumentModel(resolveCurrentDocument({ document, blocks, html }));
     const headings = model.headings();
-    const images = model.images().filter((image) => (
-        image.src !== '' && !/placeholder/i.test(image.src)
-    ));
+    const images = model.images().filter((image) => describeBodyImage(articleId, image.src).usable);
 
     return {
         source: 'current_editor_draft',

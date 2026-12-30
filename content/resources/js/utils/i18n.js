@@ -1381,6 +1381,8 @@ const dictionaries = {
         image_except_enable_hint: 'Except: Exclude this image from Quick fix (no slug/alt/title change)',
         image_more_actions: 'More actions',
         images_tab_empty: 'No images in this article yet.',
+        images_tab_lost: '{valid} of {total} body images are usable. {lost} must be replaced before sending to WordPress:',
+        images_tab_lost_here_only: '{count} images lost their file in SEO-OPS but can still be used, no need to replace:',
         images_tab_intro_suffix: 'Edit Alt in editor or use Fix slug / Fix alt/title.',
         images_tab_local_info:
             'Pasted/uploaded internal images (Laravel): changing slug only renames server file, does not affect WordPress.',
@@ -2829,6 +2831,8 @@ const dictionaries = {
         image_except_enable_hint: 'Except: Loại ảnh này khỏi Fix nhanh (không đổi slug/alt/title)',
         image_more_actions: 'Thêm thao tác',
         images_tab_empty: 'Chưa có ảnh trong bài viết.',
+        images_tab_lost: 'Có {valid}/{total} ảnh thân dùng được. Cần thay {lost} ảnh trước khi gửi lên WordPress:',
+        images_tab_lost_here_only: '{count} ảnh mất file trong SEO-OPS nhưng vẫn dùng được, không cần thay:',
         images_tab_intro_suffix: 'Alt sửa trong editor hoặc Sửa slug / Sửa alt/title.',
         images_tab_local_info:
             'Ảnh dán/tải nội bộ (Laravel): đổi slug chỉ đổi file trên server, không ảnh hưởng WordPress.',

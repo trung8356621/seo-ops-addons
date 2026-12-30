@@ -7,6 +7,7 @@ namespace Omnichannel\Addons\Content\Services\ArticleEditor;
 use Omnichannel\Addons\Content\Models\SeoArticle;
 use Omnichannel\Addons\Media\Models\SeoMedia;
 use Omnichannel\Addons\ContentProjects\Models\SeoProjectTask;
+use Omnichannel\Addons\Media\Services\ArticleBodyImageInspector;
 use Omnichannel\Addons\Media\Services\ArticleMediaLocalService;
 use Omnichannel\Addons\Media\Support\NativeAgentImage;
 use Omnichannel\Addons\Media\Services\ArticlePostImagesService;
@@ -32,6 +33,7 @@ final class ArticleEditorMediaSnapshotService
     public function __construct(
         private readonly ArticleMediaLocalService $mediaLocal,
         private readonly ArticlePostImagesService $postImages,
+        private readonly ArticleBodyImageInspector $bodyImages,
     ) {}
 
     /**
@@ -189,41 +191,36 @@ final class ArticleEditorMediaSnapshotService
     }
 
     /**
+     * The images of the text, judged by the rule the SEO score and the check before a WordPress send use.
+     *
      * @return array{occurrence_count: int, valid_count: int, invalid_count: int, items: list<array<string, mixed>>}
      */
     private function buildContentImagesSummary(SeoArticle $article): array
     {
-        $rows = $this->postImages->resolveForArticle($article);
-        $items = [];
-        $valid = 0;
-        $invalid = 0;
-
-        foreach ($rows as $index => $row) {
-            if (! is_array($row)) {
-                continue;
-            }
-            $url = trim((string) ($row['url'] ?? $row['src'] ?? $row['full_url'] ?? ''));
-            $exists = $url !== '' && ! str_starts_with($url, 'blob:');
-            if ($exists) {
-                $valid++;
-            } else {
-                $invalid++;
-            }
-            $items[] = [
-                'position' => $index,
-                'url' => $url !== '' ? $url : null,
-                'exists' => $exists,
-                'integrity' => [
-                    'status' => $exists ? 'healthy' : 'error',
-                    'reasons' => $exists ? [] : ['content_image_missing'],
-                ],
-            ];
-        }
+        $body = trim((string) ($article->body ?? ''));
+        $tags = $body !== '' ? ArticleBodyImageInspector::tags($body) : array_map(
+            static fn (mixed $row): array => ['src' => is_array($row) ? trim((string) ($row['url'] ?? $row['src'] ?? $row['full_url'] ?? '')) : '', 'media_id' => 0],
+            array_values($this->postImages->resolveForArticle($article)),
+        );
+        $items = array_map(static fn (array $image): array => [
+            'position' => $image['position'] - 1,
+            'url' => $image['src'] !== '' ? $image['src'] : null,
+            'exists' => $image['usable'],
+            'state' => $image['state'],
+            'media_id' => $image['media_id'],
+            'wp_attachment_id' => $image['wp_attachment_id'],
+            'reason' => $image['reason'],
+            'integrity' => [
+                'status' => $image['usable'] ? 'healthy' : 'error',
+                'reasons' => $image['usable'] ? [] : ['content_image_missing'],
+            ],
+        ], $this->bodyImages->classify($tags));
+        $valid = count(array_filter($items, static fn (array $item): bool => $item['exists']));
 
         return [
             'occurrence_count' => count($items),
             'valid_count' => $valid,
-            'invalid_count' => $invalid,
+            'invalid_count' => count($items) - $valid,
             'items' => $items,
         ];
     }

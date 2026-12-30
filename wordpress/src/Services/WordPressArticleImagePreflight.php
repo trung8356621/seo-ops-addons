@@ -8,11 +8,10 @@ use App\Models\Site;
 use Illuminate\Http\Client\Pool;
 use Illuminate\Http\Client\Response;
 use Illuminate\Support\Facades\Http;
-use Illuminate\Support\Facades\Storage;
 use Omnichannel\Addons\Content\Models\SeoArticle;
 use Omnichannel\Addons\Media\Models\SeoMedia;
+use Omnichannel\Addons\Media\Services\ArticleBodyImageInspector;
 use Omnichannel\Addons\Media\Services\ArticleMediaLocalService;
-use Omnichannel\Addons\Media\Services\SeoImageOptimizationService;
 use Omnichannel\Addons\Media\Support\NativeAgentImage;
 use Omnichannel\Addons\WordPress\Services\PublishingGate\PublishingGateBlockedException;
 use Throwable;
@@ -45,7 +44,7 @@ final class WordPressArticleImagePreflight
     private array $probed = [];
 
     public function __construct(
-        private readonly SeoImageOptimizationService $optimization,
+        private readonly ArticleBodyImageInspector $images,
         private readonly ArticleMediaLocalService $articleMedia,
         private readonly WordPressLocalMediaSyncService $localMediaSync,
     ) {}
@@ -58,21 +57,15 @@ final class WordPressArticleImagePreflight
     public function missingFiles(SeoArticle $article, string $html): array
     {
         $problems = [];
-        foreach ($this->imageTags($html) as $tag) {
-            $src = $tag['src'];
-            if (! self::isSeoOpsAddress($src) && ! ($src === '' && $tag['media_id'] > 0)) {
-                continue;
-            }
-            $media = $this->mediaFor($tag['media_id'], $src);
-            if (! $media instanceof SeoMedia) {
-                $problems[] = self::problem(self::ROLE_BODY, null, $src, 'không còn trong thư viện ảnh');
-            } elseif (! $this->canBeSent($media)) {
-                $problems[] = self::problem(self::ROLE_BODY, (int) $media->id, $src, 'file đã mất hoặc hỏng');
+        foreach ($this->images->inspect($html) as $image) {
+            // A placeholder is refused later, in the text that really goes out; a held image never goes out.
+            if ($image['state'] === ArticleBodyImageInspector::MISSING && ! $image['held']) {
+                $problems[] = self::problem(self::ROLE_BODY, $image['media_id'], $image['src'], $image['reason']);
             }
         }
         foreach ($this->articleMedia->pendingImageRefs($article) as $ref) {
             $media = $ref['id'] > 0 ? SeoMedia::query()->find($ref['id']) : null;
-            if ($media instanceof SeoMedia ? ! $this->canBeSent($media) : ($ref['id'] <= 0 && self::isSeoOpsAddress($ref['url']))) {
+            if ($media instanceof SeoMedia ? ! $this->canBeSent($media) : ($ref['id'] <= 0 && ArticleBodyImageInspector::isSeoOpsAddress($ref['url']))) {
                 $problems[] = self::problem($ref['role'], $media instanceof SeoMedia ? (int) $media->id : null, $ref['url'], 'file đã mất hoặc hỏng');
             }
         }
@@ -89,12 +82,12 @@ final class WordPressArticleImagePreflight
     {
         $problems = [];
         $addresses = [];
-        $tags = $this->imageTags($html);
+        $tags = ArticleBodyImageInspector::tags($html);
         foreach ($tags as $tag) {
             $src = $tag['src'];
-            if ($src === '' || $src === '#' || self::isPlaceholder($src)) {
+            if (ArticleBodyImageInspector::isPlaceholder($src)) {
                 $problems[] = self::problem(self::ROLE_BODY, $tag['media_id'] ?: null, $src, 'chỉ là khung giữ chỗ, chưa có ảnh thật');
-            } elseif (self::isSeoOpsAddress($src)) {
+            } elseif (ArticleBodyImageInspector::isSeoOpsAddress($src)) {
                 // The upload did not give an address of WordPress; when the file is there, trying again can help.
                 $problems[] = self::problem(self::ROLE_BODY, $tag['media_id'] ?: null, $src, 'vẫn dùng địa chỉ ảnh của SEO-OPS', retryable: true);
             } elseif (preg_match('#^https?://#i', $src) === 1) {
@@ -127,7 +120,7 @@ final class WordPressArticleImagePreflight
         $article->loadMissing('site');
         foreach ($this->articleMedia->pendingImageRefs($article) as $ref) {
             $featured = $featured || $ref['role'] === self::ROLE_FEATURED;
-            $address = self::isSeoOpsAddress($ref['url']) ? '' : $ref['url'];
+            $address = ArticleBodyImageInspector::isSeoOpsAddress($ref['url']) ? '' : $ref['url'];
             $media = $ref['id'] > 0 ? SeoMedia::query()->find($ref['id']) : null;
             if ($media instanceof SeoMedia && (int) $media->wp_attachment_id <= 0) {
                 try {
@@ -191,39 +184,7 @@ final class WordPressArticleImagePreflight
     /** Has a readable file, is on WordPress already, or can be fetched again from where it came from. */
     private function canBeSent(SeoMedia $media): bool
     {
-        if (NativeAgentImage::isHeld($media) || (int) $media->wp_attachment_id > 0) {
-            return true;
-        }
-        $path = ltrim(str_replace('\\', '/', (string) $media->path), '/');
-        if ($path !== '' && Storage::disk('public')->exists($path)) {
-            return $this->optimization->isValidImageFile(Storage::disk('public')->path($path));
-        }
-        $origin = trim((string) $media->url);
-
-        return filter_var($origin, FILTER_VALIDATE_URL) !== false && ! self::isSeoOpsAddress($origin);
-    }
-
-    private function mediaFor(int $mediaId, string $src): ?SeoMedia
-    {
-        $media = $mediaId > 0 ? SeoMedia::query()->find($mediaId) : null;
-        if ($media instanceof SeoMedia || preg_match('#uploads/seo_media/[^?\#]+#i', $src, $m) !== 1) {
-            return $media;
-        }
-
-        return SeoMedia::query()->whereIn('path', array_unique([$m[0], rawurldecode($m[0])]))->orderByDesc('id')->first();
-    }
-
-    /** @return list<array{src: string, media_id: int}> */
-    private function imageTags(string $html): array
-    {
-        preg_match_all('/<img\b[^>]*>/i', $html, $tags);
-
-        return array_map(static fn (string $tag): array => [
-            'src' => preg_match('/(?<![\w-])src\s*=\s*(?:"([^"]*)"|\'([^\']*)\'|([^\s>"\']+))/i', $tag, $m) === 1
-                ? trim(html_entity_decode((string) end($m), ENT_QUOTES | ENT_HTML5, 'UTF-8'))
-                : '',
-            'media_id' => preg_match('/\bdata-seo-media-id\s*=\s*["\']?(\d+)/i', $tag, $id) === 1 ? (int) $id[1] : 0,
-        ], $tags[0]);
+        return NativeAgentImage::isHeld($media) || ArticleBodyImageInspector::isUsable($this->images->stateOf($media)[0]);
     }
 
     /**
@@ -275,22 +236,6 @@ final class WordPressArticleImagePreflight
         }
 
         return str_starts_with($type, 'text/html') ? 'địa chỉ không trả về ảnh' : '';
-    }
-
-    private static function isPlaceholder(string $src): bool
-    {
-        return preg_match('#placeholder-loading|^data:image/svg#i', $src) === 1;
-    }
-
-    /** An address that only works while SEO-OPS serves the file. */
-    public static function isSeoOpsAddress(string $src): bool
-    {
-        if (preg_match('#(^|/)uploads/seo_media/#i', $src) === 1 || str_starts_with($src, '/storage/')) {
-            return true;
-        }
-        $own = strtolower((string) parse_url((string) config('app.url'), PHP_URL_HOST));
-
-        return $own !== '' && strtolower((string) parse_url($src, PHP_URL_HOST)) === $own && str_starts_with((string) parse_url($src, PHP_URL_PATH), '/storage/');
     }
 
     /** @return Problem */

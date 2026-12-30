@@ -1,13 +1,17 @@
+import { describeBodyImage, isPlaceholderSrc } from '@content-addon/utils/articleBodyImages.js';
+
 /**
  * Canonical content-image counting for assistant Images widget + SEO ratio presentation.
  * Featured / gallery are separate — never mixed into content_image_count.
  */
 
 /**
+ * Every <img> of the HTML, placeholders included.
+ *
  * @param {string} html
  * @returns {Array<{ src: string, alt: string }>}
  */
-export function extractValidImagesFromHtml(html) {
+function extractImagesFromHtml(html) {
     const source = String(html ?? '');
     if (source.trim() === '') {
         return [];
@@ -20,9 +24,6 @@ export function extractValidImagesFromHtml(html) {
         const attrs = match[1] ?? '';
         const srcMatch = attrs.match(/\bsrc\s*=\s*(["'])([^"']*)\1/i);
         const src = String(srcMatch?.[2] ?? '').trim();
-        if (src === '' || /placeholder|data:image\/svg/i.test(src)) {
-            continue;
-        }
         const altMatch = attrs.match(/\balt\s*=\s*(["'])([^"']*)\1/i);
         found.push({
             src,
@@ -34,18 +35,44 @@ export function extractValidImagesFromHtml(html) {
 }
 
 /**
+ * @param {string} html
+ * @returns {Array<{ src: string, alt: string }>}
+ */
+export function extractValidImagesFromHtml(html) {
+    return extractImagesFromHtml(html).filter((img) => !isPlaceholderSrc(img.src));
+}
+
+/**
  * @param {Array<Record<string, unknown>>} blocks
+ * @param {number|null} [articleId] with it, images whose file is gone are told apart (`problems`, `notes`)
  * @returns {{
  *   content_image_count: number,
  *   valid_content_image_count: number,
  *   invalid_image_count: number,
  *   rows: Array<Record<string, unknown>>,
+ *   problems: Array<{ number: number, blockId: string, src: string, state: string, mediaId: number|null, reason: string }>,
+ *   notes: Array<{ number: number, blockId: string, src: string, state: string, mediaId: number|null, reason: string }>,
  * }}
  */
-export function collectContentImagesFromArticle(blocks) {
+export function collectContentImagesFromArticle(blocks, articleId = null) {
     const list = Array.isArray(blocks) ? blocks : [];
     const rows = [];
+    const problems = [];
+    const notes = [];
+    let number = 0;
     let invalid = 0;
+    const look = (blockId, src, busy = false) => {
+        number += 1;
+        if (busy) {
+            return;
+        }
+        const image = { number, blockId, src, ...describeBodyImage(articleId, src) };
+        if (!image.usable) {
+            problems.push(image);
+        } else if (image.state !== 'ok') {
+            notes.push(image);
+        }
+    };
 
     list.forEach((block) => {
         if (!block || typeof block !== 'object') {
@@ -58,7 +85,8 @@ export function collectContentImagesFromArticle(blocks) {
         if (type === 'image') {
             const image = block.image && typeof block.image === 'object' ? block.image : null;
             const src = String(image?.src ?? '').trim();
-            if (!src || image?.isProcessing || /placeholder|data:image\/svg/i.test(src)) {
+            look(blockId, src, Boolean(image?.isProcessing));
+            if (image?.isProcessing || isPlaceholderSrc(src)) {
                 invalid += 1;
                 return;
             }
@@ -81,6 +109,7 @@ export function collectContentImagesFromArticle(blocks) {
             return;
         }
 
+        extractImagesFromHtml(html).forEach((img) => look(blockId, img.src));
         extractValidImagesFromHtml(html).forEach((img, index) => {
             rows.push({
                 key: `${blockId || 'content'}-inline-${index}-${img.src}`,
@@ -110,8 +139,10 @@ export function collectContentImagesFromArticle(blocks) {
 
     return {
         content_image_count: deduped.length,
-        valid_content_image_count: deduped.length,
+        valid_content_image_count: Math.max(0, deduped.length - problems.filter((image) => image.state !== 'placeholder').length),
         invalid_image_count: invalid,
         rows: deduped,
+        problems,
+        notes,
     };
 }
