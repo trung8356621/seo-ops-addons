@@ -98,7 +98,7 @@ final class ArticleReviewReapprovalHistoryTest extends TestCase
     {
         $types = array_column($this->service()->availableActions($this->article(), $this->userA), 'type');
 
-        self::assertSame('approve', end($types));
+        self::assertSame(['approve', 'request_changes'], array_slice($types, -2));
         self::assertNotSame('approve', $types[0], 'primary quick toggle keeps archive/unapprove semantics');
     }
 

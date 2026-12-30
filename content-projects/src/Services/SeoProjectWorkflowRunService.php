@@ -2003,7 +2003,8 @@ final class SeoProjectWorkflowRunService
                     'step' => $step, 'provider' => $route?->provider, 'model' => $route?->provider_model,
                     'prompt_sha256' => $r->compiled_prompt_hash, 'prompt_result_id' => (int) $r->id,
                 ]);
-                $raw[] = ['step' => $step, 'prompt_result_id' => (int) $r->id, 'output' => (string) $r->output_text];
+                $raw[] = ['step' => $step, 'prompt_result_id' => (int) $r->id, 'output' => (string) $r->output_text]
+                    + (str_contains($step, 'article.content') ? $this->promptOf($r) : []);
             }
             // The step that wrote the article speaks for the release.
             $writing = collect($origin['steps'] ?? [])->last(static fn (array $s): bool => str_contains($s['step'], 'article.content'));
@@ -2015,6 +2016,27 @@ final class SeoProjectWorkflowRunService
         app(\Omnichannel\Addons\Content\Services\Releases\ArticleReleaseRecorder::class)->record($articleId, \Omnichannel\Addons\Content\Models\SeoArticleRelease::AI_WRITE, null, [
             'channel' => 'api', 'run_id' => (int) $run->id, 'task_id' => (int) $task->id,
         ] + $origin, $raw ?: null);
+    }
+
+    /**
+     * The prompt that wrote the article: archiving a project removes the results it could be read from later. A text
+     * that no longer has the hash of what was sent is not kept.
+     *
+     * @return array{prompt?: string}
+     */
+    private function promptOf(\Omnichannel\Addons\AiPrompt\Models\PromptResult $result): array
+    {
+        $kept = trim((string) ($result->input_snapshot['compiled_prompt'] ?? ''));
+        if ($kept !== '') {
+            return ['prompt' => $kept];
+        }
+        try {
+            $again = app(\Omnichannel\Addons\AiPrompt\Services\PromptReconstructor::class)->reconstruct($result);
+
+            return $again['matches_stored_hash'] === true ? ['prompt' => $again['prompt']] : [];
+        } catch (\Throwable) {
+            return [];
+        }
     }
 
     private function storeArticleRunMeta(int $articleId, SeoProjectRun $run, SeoProjectTask $task): void

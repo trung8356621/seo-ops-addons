@@ -25,6 +25,9 @@ final class ArticleReleaseRecorder
 {
     private const C = 'omi_seo_ai';
 
+    /** Longest text of a brief or prompt that is kept with a release. */
+    private const MAX_TEXT = 200000;
+
     /** What an AI milestone must say about its origin. */
     private const REQUIRED = ['provider', 'model', 'prompt_sha256'];
 
@@ -82,11 +85,52 @@ final class ArticleReleaseRecorder
             SeoArticleReleaseEvent::query()->create([
                 'article_id' => (int) $a->id, 'release_id' => $release?->id, 'type' => SeoArticleReleaseEvent::SYNCED,
                 'body_hash' => $now['body_hash'], 'rest_hash' => $now['rest_hash'],
-                'detail' => ['meaning_hash' => ArticleReleaseSnapshot::meaning($now['body'], $now['snapshot']['images'])] + ($complete ? [] : ['complete' => false]),
+                'detail' => ['meaning_hash' => ArticleReleaseSnapshot::meaning($now['body'], $now['snapshot']['images']), 'rest_meaning' => ArticleReleaseSnapshot::restMeaning($now['title'], $now['snapshot'])] + ($complete ? [] : ['complete' => false]),
             ]);
 
             return $release;
         });
+    }
+
+    /** A decision that leaves no review row of its own. It belongs to the release the article is at. */
+    public function reopened(SeoArticle|int $article, int $actorId, string $from, ?string $note): void
+    {
+        $this->guarded($article, 'reopened', function (SeoArticle $a) use ($actorId, $from, $note): ?SeoArticleRelease {
+            $release = self::latest((int) $a->id);
+            SeoArticleReleaseEvent::query()->create([
+                'article_id' => (int) $a->id, 'release_id' => $release?->id, 'type' => SeoArticleReleaseEvent::REOPENED,
+                'detail' => array_filter(['actor_id' => $actorId, 'from_status' => $from, 'note' => $note]),
+            ]);
+
+            return $release;
+        });
+    }
+
+    /**
+     * What was asked of the AI. The task can be edited, handed over or cleaned up later, so its words go with the text
+     * they led to.
+     *
+     * @return array<string, string>
+     */
+    private static function brief(?SeoProjectTask $task): array
+    {
+        if ($task === null) {
+            return [];
+        }
+        $text = [
+            'work' => $task->type, 'content_type' => $task->post_type, 'keyword' => $task->keyword, 'title' => $task->title,
+            'idea' => $task->source_content, 'brief' => $task->secondary_description, 'rewrite_reason' => $task->rewrite_notes,
+            'gallery_description' => $task->description, 'product_type' => $task->loai_san_pham,
+            'month' => substr((string) ($task->getRawOriginal('planning_month') ?? ''), 0, 7), 'source_key' => $task->source_key,
+        ];
+
+        return array_filter(array_map(static fn (mixed $v): string => mb_substr(trim((string) $v), 0, self::MAX_TEXT), $text), static fn (string $v): bool => $v !== '');
+    }
+
+    /** The prompt as an Agent sent it; no text, or one far too long, is left out rather than cut. */
+    public static function promptText(mixed $prompt): ?string
+    {
+        return is_string($prompt) && trim($prompt) !== '' && mb_strlen($prompt) <= self::MAX_TEXT ? $prompt : null;
     }
 
     /**
@@ -128,7 +172,7 @@ final class ArticleReleaseRecorder
         $sync = self::lastSync($last);
 
         // While WordPress holds the text, only the rest can still differ here.
-        return self::same($last, $now) || ($sync !== null && ($held ? $sync->rest_hash === $now['rest_hash'] : self::same($sync, $now)));
+        return self::same($last, $now) || ($sync !== null && ($held ? self::sameRest($sync, $now) : self::same($sync, $now)));
     }
 
     /** SEO-OPS empties the text of an article once WordPress has it. */
@@ -149,7 +193,7 @@ final class ArticleReleaseRecorder
      */
     private static function same(SeoArticleRelease|SeoArticleReleaseEvent $kept, array $snapshot): bool
     {
-        if ($kept->rest_hash !== $snapshot['rest_hash']) {
+        if (! self::sameRest($kept, $snapshot)) {
             return false;
         }
         if ($kept->body_hash === $snapshot['body_hash']) {
@@ -160,10 +204,21 @@ final class ArticleReleaseRecorder
         return $meaning !== null && $meaning === ArticleReleaseSnapshot::meaning($snapshot['body'], $snapshot['snapshot']['images']);
     }
 
+    /** @param  array{rest_hash: string, title: string, snapshot: array<string, mixed>}  $other */
+    private static function sameRest(SeoArticleRelease|SeoArticleReleaseEvent $kept, array $other): bool
+    {
+        if ($kept->rest_hash === $other['rest_hash']) {
+            return true;
+        }
+        $meaning = $kept instanceof SeoArticleRelease ? ArticleReleaseSnapshot::restMeaning((string) $kept->title, (array) $kept->snapshot) : ($kept->detail['rest_meaning'] ?? null);
+
+        return $meaning !== null && $meaning === ArticleReleaseSnapshot::restMeaning($other['title'], $other['snapshot']);
+    }
+
     /** Do two releases say the same to a reader? */
     public static function sameContent(SeoArticleRelease $a, SeoArticleRelease $b): bool
     {
-        return $a->rest_hash === $b->rest_hash && ($a->body_hash === $b->body_hash || (self::meaningOf($a) !== null && self::meaningOf($a) === self::meaningOf($b)));
+        return self::sameRest($a, ['rest_hash' => $b->rest_hash, 'title' => (string) $b->title, 'snapshot' => (array) $b->snapshot]) && ($a->body_hash === $b->body_hash || (self::meaningOf($a) !== null && self::meaningOf($a) === self::meaningOf($b)));
     }
 
     private static function meaningOf(SeoArticleRelease $release): ?string
@@ -186,7 +241,12 @@ final class ArticleReleaseRecorder
         if ($now['body'] === '') {
             $gaps[] = 'body'; // WordPress held the text before releases existed.
         }
-        $task = SeoProjectTask::query()->where('article_id', (int) $article->id)->whereNull('archived_at')->orderByDesc('id')->first(['id', 'project_id']);
+        $task = SeoProjectTask::query()->where('article_id', (int) $article->id)->whereNull('archived_at')
+            ->when(isset($provenance['task_id']), static fn ($q) => $q->orderByRaw('case when id = ? then 0 else 1 end', [(int) $provenance['task_id']]))
+            ->orderByDesc('id')->first();
+        if ($kind === SeoArticleRelease::AI_WRITE && ($brief = self::brief($task)) !== []) {
+            $provenance['brief'] = $brief;
+        }
 
         return SeoArticleRelease::query()->create([
             'article_id' => (int) $article->id, 'number' => (int) ($last?->number ?? 0) + 1, 'site_id' => (int) $article->site_id,

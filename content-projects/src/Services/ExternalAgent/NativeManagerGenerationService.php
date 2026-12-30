@@ -336,7 +336,7 @@ final class NativeManagerGenerationService
             // The Meta Description of a rewritten article belongs to the live page and stays protected.
             'replace_generated_meta' => $regenerate && ! in_array(SeoProjectTask::normalizeType((string) $task->type), SeoProjectTask::typesRequiringExistingArticle(), true),
         ];
-        foreach (['specialized', 'specialized_features_fingerprint', 'prompt_bundle_sha256', 'prompt_bundle_version', 'expected_document_version', 'provider', 'model', 'prompt_sha256', 'steps'] as $k) {
+        foreach (['specialized', 'specialized_features_fingerprint', 'prompt_bundle_sha256', 'prompt_bundle_version', 'expected_document_version', 'provider', 'model', 'prompt_sha256', 'steps', 'source_prompt'] as $k) {
             if (array_key_exists($k, $input)) {
                 $payload[$k] = $input[$k];
             }

@@ -3359,7 +3359,7 @@ return [
             'request_changes' => [
                 'label' => 'Yêu cầu chỉnh sửa',
                 'quick_label' => 'Yêu cầu sửa',
-                'note_label' => 'Nội dung cần chỉnh sửa',
+                'note_label' => 'Gửi yêu cầu sửa',
                 'note_modal_title' => 'Yêu cầu chỉnh sửa bài viết',
             ],
             'reopen' => [

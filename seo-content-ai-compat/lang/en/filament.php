@@ -3360,7 +3360,7 @@ return [
             'request_changes' => [
                 'label' => 'Request changes',
                 'quick_label' => 'Request changes',
-                'note_label' => 'What needs to change',
+                'note_label' => 'Send request',
                 'note_modal_title' => 'Request changes on article',
             ],
             'reopen' => [

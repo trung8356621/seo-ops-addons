@@ -535,6 +535,7 @@ class SeoContentAiServiceProvider extends ServiceProvider implements DeclaresDat
                 \Omnichannel\Addons\Content\Console\ArticleEditorDocumentBackfillCommand::class,
                 \Omnichannel\Addons\Media\Console\BackfillArticleFeaturedImageProjectionCommand::class,
                 \Omnichannel\Addons\Content\Console\ArticleMetaAuditCommand::class,
+                \Omnichannel\Addons\Content\Console\ArticleLearningTrailCommand::class,
                 \Omnichannel\Addons\Content\Console\ArticleMetaCleanupCommand::class,
                 \Omnichannel\Addons\Seo\Console\ReconcileActiveOperationalNotificationsCommand::class,
                 \Omnichannel\Addons\ContentProjects\Console\CheckOperationalRunnerHealthCommand::class,

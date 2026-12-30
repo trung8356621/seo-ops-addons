@@ -27,6 +27,7 @@ final class ArticleReviewActionRequest extends FormRequest
                 ArticleReviewActionType::Archive->value,
                 ArticleReviewActionType::Reopen->value,
                 ArticleReviewActionType::Unapprove->value,
+                ArticleReviewActionType::RequestChanges->value,
             ])],
             'note' => ['nullable', 'string', 'max:5000'],
         ];

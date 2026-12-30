@@ -401,7 +401,7 @@ final class ExternalAgentResultWriteService implements ExternalAgentResultWriteP
             'prompt_bundle_sha256' => $promptBundleHash, 'prompt_bundle_version' => $promptBundleVersion, 'vocabulary_source' => $vocabularySource,
         ], static fn (mixed $v): bool => $v !== null) + \Omnichannel\Addons\Content\Services\Releases\ArticleReleaseRecorder::origin($payload), [
             'outline' => $payload['outline'], 'vocabulary' => $payload['vocabulary'], 'article_body' => $articleBody, 'specialized' => $specializedPayload,
-        ]);
+        ] + array_filter(['prompt' => \Omnichannel\Addons\Content\Services\Releases\ArticleReleaseRecorder::promptText($payload['source_prompt'] ?? null)]));
 
         // 8. Record AI History (PromptResult) identifying External Agent. Shaped like the internal Paid
         //    Writing result (hook_key / generation_shape / output_text) so Article AI History, the Editor

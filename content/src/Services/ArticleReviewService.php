@@ -22,7 +22,7 @@ use Throwable;
 
 /**
  * Single source of truth cho workflow review bài viết:
- * submit_review (CM) → approve (mọi user sửa được bài) → archive/Hoàn tất duyệt (manager).
+ * submit_review (CM) → approve hoặc request_changes (mọi user sửa được bài) → archive/Hoàn tất duyệt (manager).
  *
  * Duyệt bài là sự kiện độc lập: được duyệt lại nhiều lần khi đã `approved` (không cần
  * Bỏ duyệt trước). Mỗi lần duyệt = 1 dòng append-only trong `seo_article_reviews`
@@ -55,6 +55,11 @@ final class ArticleReviewService
         // Khôi phục từ Archive: chu kỳ duyệt bắt đầu lại từ đầu.
         'reopen' => ['from' => [ArticleReviewStatus::Archived], 'to' => ArticleReviewStatus::Draft],
         'unapprove' => ['from' => [ArticleReviewStatus::Approved], 'to' => ArticleReviewStatus::PendingReview],
+        // Trả bài về sửa, luôn kèm nội dung cần sửa. Bài đã duyệt mất hiệu lực duyệt.
+        'request_changes' => [
+            'from' => [ArticleReviewStatus::Draft, ArticleReviewStatus::PendingReview, ArticleReviewStatus::Approved],
+            'to' => ArticleReviewStatus::Draft,
+        ],
     ];
 
     /**
@@ -137,7 +142,7 @@ final class ArticleReviewService
                         'note' => $normalizedNote !== null
                             ? $normalizedNote
                             : 'ensureApproved:'.$source,
-                    ] + $this->approvedRelease($locked));
+                    ] + $this->decidedRelease($locked, 'approve'));
 
                     $article->setRawAttributes($locked->getAttributes());
                     $article->syncOriginal();
@@ -168,7 +173,7 @@ final class ArticleReviewService
                     'note' => $normalizedNote !== null
                         ? $normalizedNote
                         : 'ensureApproved:'.$source,
-                ] + $this->approvedRelease($locked));
+                ] + $this->decidedRelease($locked, 'approve'));
 
                 $article->setRawAttributes($locked->getAttributes());
                 $article->syncOriginal();
@@ -199,6 +204,9 @@ final class ArticleReviewService
         $this->authorize($action, $user, $article);
 
         $normalizedNote = $this->normalizeNote($note);
+        if ($action === ArticleReviewActionType::RequestChanges && $normalizedNote === null) {
+            throw ArticleReviewException::invalidTransition(__('seo-content-ai::filament.article_review.errors.note_required'));
+        }
         $this->lastSideEffectMeta = [];
 
         try {
@@ -244,6 +252,7 @@ final class ArticleReviewService
                     }
 
                     if ($action === ArticleReviewActionType::Reopen) {
+                        app(Releases\ArticleReleaseRecorder::class)->reopened($locked, (int) $user->id, $currentStatus->value, $normalizedNote);
                         RuntimeLogger::info('seo.article_review.reopened_cycle_reset', [
                             'article_id' => (int) $locked->getKey(),
                             'user_id' => (int) $user->id,
@@ -272,7 +281,7 @@ final class ArticleReviewService
                         'reviewer_id' => (int) $user->id,
                         'reviewer_role' => SeoAccessControl::effectiveRole(),
                         'note' => $normalizedNote,
-                    ] + ($action === ArticleReviewActionType::Approve ? $this->approvedRelease($locked) : []));
+                    ] + $this->decidedRelease($locked, $action->value));
 
                     $article->setRawAttributes($locked->getAttributes());
                     $article->syncOriginal();
@@ -336,6 +345,11 @@ final class ArticleReviewService
             && $this->actorMay($user, ArticleReviewActionType::Approve)
         ) {
             $actions[] = $this->describeAction(ArticleReviewActionType::Approve);
+        }
+
+        // Luôn đứng cuối: nút duyệt nhanh và automation `article.approve` lấy hành động đầu tiên.
+        if ($status !== ArticleReviewStatus::Archived && $actions !== [] && $this->actorMay($user, ArticleReviewActionType::RequestChanges)) {
+            $actions[] = $this->describeAction(ArticleReviewActionType::RequestChanges);
         }
 
         if ($status === ArticleReviewStatus::Archived && $this->actorMay($user, ArticleReviewActionType::Reopen)) {
@@ -430,6 +444,7 @@ final class ArticleReviewService
                 ArticleReviewActionType::SubmitReview => SeoAccessControl::canSubmitArticleReview(),
                 // Duyệt / bỏ duyệt: mọi user sửa được bài (scope bài/site khi có $article).
                 ArticleReviewActionType::Approve,
+                ArticleReviewActionType::RequestChanges,
                 ArticleReviewActionType::Unapprove => SeoAccessControl::canApproveEditableArticle($article),
                 ArticleReviewActionType::Archive => SeoAccessControl::canFinalizeArticleReview(),
                 ArticleReviewActionType::Reopen => SeoAccessControl::canFinalizeArticleReview()
@@ -443,6 +458,7 @@ final class ArticleReviewService
         return match ($action) {
             ArticleReviewActionType::SubmitReview => $role === SeoAccessControl::ROLE_CONTENT_MANAGER,
             ArticleReviewActionType::Approve,
+            ArticleReviewActionType::RequestChanges,
             ArticleReviewActionType::Unapprove => in_array($role, [
                 SeoAccessControl::ROLE_CONTENT_MANAGER,
                 SeoAccessControl::ROLE_PLANNER,
@@ -484,7 +500,8 @@ final class ArticleReviewService
             ArticleReviewActionType::Approve => $this->applyApprovalSideEffects($article, true),
             ArticleReviewActionType::Archive => $this->completeReviewWithoutDetaching($article),
             ArticleReviewActionType::Reopen => $this->reopenReviewKeepingProjectLinks($article, $user),
-            ArticleReviewActionType::Unapprove => $this->applyApprovalSideEffects($article, false),
+            ArticleReviewActionType::Unapprove,
+            ArticleReviewActionType::RequestChanges => $this->applyApprovalSideEffects($article, false),
             default => null,
         };
     }
@@ -518,11 +535,11 @@ final class ArticleReviewService
         }
     }
 
-    /** The exact release this approval is for. @return array{release_id?: ?int} */
-    private function approvedRelease(SeoArticle $article): array
+    /** The exact release this decision is about. @return array{release_id?: ?int} */
+    private function decidedRelease(SeoArticle $article, string $action): array
     {
         return SeoArticleReview::hasCycles()
-            ? ['release_id' => app(Releases\ArticleReleaseRecorder::class)->ensureCurrent($article, 'approve')?->id]
+            ? ['release_id' => app(Releases\ArticleReleaseRecorder::class)->ensureCurrent($article, $action)?->id]
             : [];
     }
 

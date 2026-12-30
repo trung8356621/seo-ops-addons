@@ -70,7 +70,7 @@ final class ArticleReviewServiceTest extends TestCase
 
         self::assertIsArray($transitions);
         self::assertSame(
-            ['submit_review', 'approve', 'archive', 'reopen', 'unapprove'],
+            ['submit_review', 'approve', 'archive', 'reopen', 'unapprove', 'request_changes'],
             array_keys($transitions),
         );
 
@@ -89,6 +89,7 @@ final class ArticleReviewServiceTest extends TestCase
         self::assertSame(ArticleReviewStatus::Draft, $transitions['reopen']['to']);
         self::assertSame([ArticleReviewStatus::Approved], $transitions['unapprove']['from']);
         self::assertSame(ArticleReviewStatus::PendingReview, $transitions['unapprove']['to']);
+        self::assertSame(ArticleReviewStatus::Draft, $transitions['request_changes']['to']);
     }
 
     public function test_perform_action_signature_requires_article_user_and_action_type(): void
@@ -252,14 +253,14 @@ final class ArticleReviewServiceTest extends TestCase
         $manager = $this->seoStaffUser(User::SEO_ROLE_MANAGER);
         $this->actingAs($manager);
         self::assertSame(
-            ['archive', 'approve'],
+            ['archive', 'approve', 'request_changes'],
             array_column($service->availableActions($article, $manager), 'type'),
         );
 
         $planner = $this->seoStaffUser(User::SEO_ROLE_PLANNER);
         $this->actingAs($planner);
         self::assertSame(
-            ['unapprove', 'approve'],
+            ['unapprove', 'approve', 'request_changes'],
             array_column($service->availableActions($article, $planner), 'type'),
         );
 
@@ -267,7 +268,7 @@ final class ArticleReviewServiceTest extends TestCase
         $contentManager = $this->seoStaffUser(User::SEO_ROLE_CONTENT_MANAGER);
         $this->actingAs($contentManager);
         self::assertSame(
-            ['unapprove', 'approve'],
+            ['unapprove', 'approve', 'request_changes'],
             array_column($service->availableActions($article, $contentManager), 'type'),
         );
     }
@@ -279,7 +280,7 @@ final class ArticleReviewServiceTest extends TestCase
         $this->actingAs($contentManager);
 
         self::assertSame(
-            ['approve'],
+            ['approve', 'request_changes'],
             array_column($service->availableActions(new SeoArticle(['id' => 3, 'review_status' => 'pending_review']), $contentManager), 'type'),
         );
         // Draft → approve: xem ArticleReviewReapprovalHistoryTest (cần DB cho articleIsInContentProject).

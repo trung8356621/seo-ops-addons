@@ -87,6 +87,37 @@ final class ArticleReleaseSnapshot
     }
 
     /**
+     * Hash of everything but the text, for the case where the stored value differs and says the same: the editor saves
+     * "no category" as an empty list. The hash of a stored release never changes, so older approvals keep standing.
+     *
+     * @param  array<string, mixed>  $snapshot
+     */
+    public static function restMeaning(string $title, array $snapshot): string
+    {
+        $attributes = self::attributes($snapshot);
+        $images = array_filter((array) ($snapshot['images'] ?? []), static fn (array $i): bool => ($i['role'] ?? '') !== 'body');
+
+        return hash('sha256', (string) json_encode([
+            mb_substr($title, 0, 500), $snapshot['slug'] ?? '', $snapshot['meta_description'] ?? '', $snapshot['focus_keyword'] ?? '',
+            array_map(static fn (array $f): array => [$f['question'] ?? '', $f['answer'] ?? ''], (array) ($snapshot['faqs'] ?? [])),
+            (int) ($snapshot['parent_id'] ?? 0), $attributes,
+            array_values(array_map(static fn (array $i): string => ($i['role'] ?? '').' '.($i['key'] ?? ''), $images)),
+        ], JSON_UNESCAPED_UNICODE | JSON_INVALID_UTF8_SUBSTITUTE));
+    }
+
+    /** @return array<string, string> the attributes that say something, in a fixed order */
+    public static function attributes(array $snapshot): array
+    {
+        $said = array_filter(array_map(
+            static fn (mixed $v): string => in_array(trim((string) $v), ['[]', '{}', 'null'], true) ? '' : trim((string) $v),
+            (array) ($snapshot['attributes'] ?? []),
+        ), static fn (string $v): bool => $v !== '');
+        ksort($said);
+
+        return $said;
+    }
+
+    /**
      * @param  list<array{role: string, url: string, alt: string}>  $images
      * @return list<array<string, mixed>>
      */

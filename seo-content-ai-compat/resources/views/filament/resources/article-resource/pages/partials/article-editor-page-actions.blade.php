@@ -250,6 +250,10 @@
                 reviewBadgeLabelText() {
                     const label = this.reviewBadgeMap[this.reviewStatus] ?? this.reviewStatus;
 
+                    if (this.reviewLatest?.action_type === 'request_changes') {
+                        return label + ' · cần sửa';
+                    }
+
                     return this.reviewApprovalStale() ? label + ' · cần duyệt lại' : label;
                 },
 
@@ -283,6 +287,10 @@
                     }
 
                     return parts.join(' · ');
+                },
+
+                reviewRequestChangesAction() {
+                    return (this.reviewActions || []).find((action) => action?.type === 'request_changes') ?? null;
                 },
 
                 openReviewModal(action) {
@@ -633,6 +641,20 @@
             @endif
 
             {{-- Review stays in the primary toolbar (not overflow) so Writers always see status/CTA. --}}
+            <template x-if="reviewRequestChangesAction()">
+                <button
+                    type="button"
+                    class="seo-editor-menu-item"
+                    role="menuitem"
+                    data-seo-page-action="request-changes"
+                    x-on:click="openReviewModal(reviewRequestChangesAction())"
+                >
+                    <svg xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24" stroke-width="1.5" stroke="currentColor" aria-hidden="true">
+                        <path stroke-linecap="round" stroke-linejoin="round" d="M9 15 3 9m0 0 6-6M3 9h12a6 6 0 0 1 0 12h-3" />
+                    </svg>
+                    <span x-text="reviewRequestChangesAction()?.label"></span>
+                </button>
+            </template>
 
             <div class="seo-editor-menu-divider" aria-hidden="true"></div>
 

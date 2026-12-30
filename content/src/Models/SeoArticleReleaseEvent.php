@@ -13,6 +13,9 @@ class SeoArticleReleaseEvent extends Model
 
     public const CAPTURE_FAILED = 'capture_failed';
 
+    /** An archived article went back to work: its earlier decisions are in the closed review cycle. */
+    public const REOPENED = 'reopened';
+
     public const UPDATED_AT = null;
 
     protected $connection = 'omi_seo_ai';

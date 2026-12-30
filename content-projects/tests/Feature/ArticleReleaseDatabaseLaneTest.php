@@ -28,6 +28,8 @@ use Omnichannel\Addons\Content\Models\SeoArticleReview;
 use Omnichannel\Addons\Content\Models\SeoArticleRevision;
 use Omnichannel\Addons\Content\Services\ArticleEditor\ArticleEditorSessionService;
 use Omnichannel\Addons\Content\Services\ArticleReviewService;
+use Omnichannel\Addons\Content\Exceptions\ArticleReviewException;
+use Omnichannel\Addons\Content\Services\Releases\ArticleLearningTrail;
 use Omnichannel\Addons\Content\Services\Releases\ArticleReleaseRecorder;
 use Omnichannel\Addons\Content\Services\Releases\ArticleReleaseState;
 use Omnichannel\Addons\Content\Services\SeoArticleRevisionService;
@@ -181,6 +183,55 @@ final class ArticleReleaseDatabaseLaneTest extends TestCase
         $this->assertNoAutomation();
     }
 
+    /** Directive 30/12: brief, AI text, staff versions, every decision and the difference, over more than one rewrite. */
+    public function test_two_rounds_of_a_rewrite_can_be_read_back_with_every_decision(): void
+    {
+        [, $task, $article, $user] = $this->article();
+        $task->update(['type' => 'rewrite', 'keyword' => 'túi canvas', 'secondary_description' => 'So sánh vải bố và canvas', 'rewrite_notes' => 'Vị trí 14, CTR thấp', 'planning_month' => '2027-01-01']);
+        $r = $this->recorder();
+        $trail = app(ArticleLearningTrail::class);
+        $service = app(ArticleReviewService::class);
+        $this->assertSame([], $trail->of((int) $article->id), 'nothing is made up for an old article');
+
+        $old = $r->ensureCurrent($article, 'content_project_run');
+        $article->update(['body' => '<h2>Chọn vải</h2><p>Bản AI một.</p><p>Giữ nguyên.</p>']);
+        $ai = $r->record($article, SeoArticleRelease::AI_WRITE, null, ['channel' => 'native', 'task_id' => $task->id] + self::ORIGIN, ['article_body' => 'thô', 'prompt' => 'Đề bài']);
+        $ask = fn (?string $note) => $service->performAction($article->fresh(), $user, ArticleReviewActionType::RequestChanges, $note);
+        try {
+            $ask(' ');
+            $this->fail('A request without words teaches nothing');
+        } catch (ArticleReviewException) {
+        }
+        $sent = $ask('Mở bài chung chung, thêm số liệu.');
+        $this->assertSame([$ai->id, 'draft'], [$sent->release_id, $article->fresh()->review_status]);
+        $this->assertNotSame('request_changes', $service->availableActions($article->fresh(), $user)[0]['type'], 'quick approve still takes the first action');
+
+        $article->fresh()->update(['title' => 'Túi canvas in logo giá xưởng', 'body' => '<h2>Chọn vải</h2><p>Canvas 12oz chịu 15 kg.</p><p>Giữ nguyên.</p>']);
+        $edit = $r->record($article, SeoArticleRelease::STAFF_EDIT, $user->id, ['channel' => 'web_editor']);
+        $this->assertSame($edit->id, $r->record($article, SeoArticleRelease::STAFF_EDIT, $user->id)->id, 'saving again keeps one version');
+        $service->performAction($article->fresh(), $user, ArticleReviewActionType::Approve, 'Đạt, số liệu rõ.');
+        // An approved article sent back is no longer approved.
+        $ask('Thiếu ảnh thật.');
+        $this->assertSame(['draft', null, 'none'], [$article->fresh()->review_status, $article->fresh()->reviewed_at, $this->state($article)['approval']]);
+        $this->approve($article, $user);
+        $service->performAction($article->fresh(), $user, ArticleReviewActionType::Archive);
+        $service->performAction($article->fresh(), $user, ArticleReviewActionType::Reopen, 'Viết lại lần hai');
+
+        $task->update(['keyword' => 'túi canvas giá xưởng']);
+        $article->fresh()->update(['body' => '<p>Bản AI hai.</p>']);
+        $second = $r->record($article, SeoArticleRelease::AI_WRITE, null, ['task_id' => $task->id] + self::ORIGIN);
+
+        [$one, $two] = $trail->of((int) $article->id);
+        $this->assertSame([$old->id, $ai->id, $edit->id, true, []], [$one['replaced_release_id'], $one['ai']['release_id'], $one['approved_release_id'], $one['ai']['prompt_kept'], $one['missing']]);
+        $this->assertSame(['rewrite', 'túi canvas', 'So sánh vải bố và canvas', 'Vị trí 14, CTR thấp', '2027-01'], [$one['brief']['work'], $one['brief']['keyword'], $one['brief']['brief'], $one['brief']['rewrite_reason'], $one['brief']['month']], 'the words of that time, though the task changed since');
+        $this->assertSame([['Bản AI một.'], ['Canvas 12oz chịu 15 kg.'], 2, ['title']], [$one['changes']['removed'], $one['changes']['added'], $one['changes']['blocks_kept'], $one['changes']['fields']]);
+        $this->assertSame(['request_changes', 'approve', 'request_changes', 'approve', 'archive', 'reopen'], array_column($one['decisions'], 'action'));
+        $this->assertSame(['Mở bài chung chung, thêm số liệu.', 'Đạt, số liệu rõ.'], array_slice(array_column($one['decisions'], 'note'), 0, 2));
+        $this->assertSame([(int) $user->id], array_values(array_unique(array_column($one['decisions'], 'actor_id'))));
+        $this->assertSame([$second->id, 'túi canvas giá xưởng', [], true], [$two['ai']['release_id'], $two['brief']['keyword'], $two['decisions'], $two['changes']['same']]);
+        $this->assertNoAutomation();
+    }
+
     public function test_an_approval_ends_with_any_change_and_does_not_come_back(): void
     {
         [, , $article, $user] = $this->article();
@@ -215,6 +266,24 @@ final class ArticleReleaseDatabaseLaneTest extends TestCase
         $this->assertSame('expired', $this->state($article)['approval'], 'a space inside a sentence is seen');
         $article->fresh()->update(['body' => $body]);
         $this->assertSame('valid', $this->state($article)['approval']);
+    }
+
+    /** Found in the real editor: a save without a change writes "no category" as [] and must be neither a version nor the end of an approval. */
+    public function test_an_empty_category_list_is_no_change_and_a_real_category_is(): void
+    {
+        [, , $article, $user] = $this->article();
+        $category = static fn (string $v) => $article->articleMetas()->updateOrCreate(['meta_key' => 'category_ids'], ['meta_value' => $v]);
+        $first = $this->recorder()->record($article, SeoArticleRelease::AI_WRITE, null, self::ORIGIN);
+        $this->approve($article, $user);
+        $category('[]');
+        $this->assertSame($first->id, $this->recorder()->record($article, SeoArticleRelease::STAFF_EDIT, $user->id)->id);
+        $this->assertSame('valid', $this->state($article)['approval']);
+        $this->sync($article, self::BODY);
+        $category('');
+        $this->assertSame('valid', $this->state($article)['approval'], 'also once WordPress holds the text');
+        $category('[12]');
+        $this->assertSame('expired', $this->state($article)['approval']);
+        $this->assertSame(2, $this->recorder()->record($article, SeoArticleRelease::STAFF_EDIT, $user->id)->number);
     }
 
     public function test_an_image_is_its_file_and_not_its_address(): void
@@ -458,7 +527,7 @@ final class ArticleReleaseDatabaseLaneTest extends TestCase
         $connection = ExternalAgentConnection::query()->create(['user_id' => $user->id, 'account_owner_id' => $user->id, 'name' => 'Lane', 'status' => 'active', 'audience' => 'external', 'site_mode' => 'include', 'site_id' => $site]);
         $body = "## Chọn vải\n\n".trim(str_repeat('Vải bố dày và bền nên hợp làm túi canvas in logo cho doanh nghiệp. ', 160));
         $send = ['task_id' => $task->id, 'request_id' => 'nm-rel-0001', 'outline' => '## Chọn vải', 'vocabulary' => 'vải bố', 'article_body' => $body,
-            'steps' => [['step' => 'outline', 'model' => 'claude-opus', 'prompt_sha256' => str_repeat('b', 64)]]] + self::ORIGIN;
+            'source_prompt' => 'Viết bài về túi canvas.', 'steps' => [['step' => 'outline', 'model' => 'claude-opus', 'prompt_sha256' => str_repeat('b', 64)]]] + self::ORIGIN;
         $svc = app(NativeManagerGenerationService::class);
         $context = new ExternalAgentContext($connection, $site);
         $this->assertSame('saved', $svc->submit($context, $site, $send, $user->id)['status']);
@@ -467,6 +536,8 @@ final class ArticleReleaseDatabaseLaneTest extends TestCase
         $this->assertSame([SeoArticleRelease::AI_WRITE, 'native', 'claude', 'claude-opus', self::ORIGIN['prompt_sha256'], null], [$release->kind, $release->provenance['channel'], $release->provenance['provider'], $release->provenance['model'], $release->provenance['prompt_sha256'], $release->gaps]);
         $this->assertSame(str_repeat('b', 64), $release->provenance['steps'][0]['prompt_sha256']);
         $this->assertSame($body, json_decode($release->raw_output, true)['article_body'], 'the answer of the AI, word for word');
+        $this->assertSame('Viết bài về túi canvas.', json_decode($release->raw_output, true)['prompt']);
+        $this->assertSame(['work' => 'create', 'content_type' => 'post', 'keyword' => 'túi canvas', 'title' => 'Túi canvas in logo', 'idea' => 'túi canvas'], array_intersect_key($release->provenance['brief'], array_flip(['work', 'content_type', 'keyword', 'title', 'idea'])));
         $this->assertStringContainsString('<h2', $release->body);
         $this->assertTrue($this->state($article)['evidence']['complete']);
         $this->assertNoAutomation();
@@ -541,6 +612,9 @@ final class ArticleReleaseDatabaseLaneTest extends TestCase
         $run = SeoProjectRun::query()->create(['project_id' => $task->project_id, 'user_id' => $user->id, 'status' => 'completed']);
         foreach ([['article.outline.generate', 'model-a', 'dàn ý'], ['article.content.generate', 'model-b', '# Bài API']] as $i => [$hook, $model, $text]) {
             $result = PromptResult::query()->create(['prompt_id' => $this->prompt($user), 'user_id' => $user->id, 'site_id' => $task->site_id, 'status' => 'completed', 'output_text' => $text, 'compiled_prompt_hash' => str_repeat((string) $i, 64), 'input_snapshot' => ['hook_key' => $hook]]);
+            if ($i === 1) {
+                DB::connection($result->getConnectionName())->table('prompt_results')->where('id', $result->id)->update(['input_snapshot' => json_encode(['hook_key' => $hook, 'compiled_prompt' => 'Prompt viết bài'])]);
+            }
             PromptResultRoutingAttempt::query()->create(['prompt_result_id' => $result->id, 'sequence' => 1, 'attempted' => true, 'provider' => 'openrouter', 'provider_model' => $model]);
             DB::connection(self::SEO)->table('seo_prompt_result_links')->insert(['prompt_result_id' => $result->id, 'article_id' => $article->id, 'project_run_id' => $run->id, 'project_task_id' => $task->id, 'source' => 'workflow_run', 'created_at' => now(), 'updated_at' => now()]);
         }
@@ -549,6 +623,7 @@ final class ArticleReleaseDatabaseLaneTest extends TestCase
         $release = SeoArticleRelease::query()->where('article_id', $article->id)->sole();
         $this->assertSame(['api', 'openrouter', 'model-b', str_repeat('1', 64), null], [$release->provenance['channel'], $release->provenance['provider'], $release->provenance['model'], $release->provenance['prompt_sha256'], $release->gaps]);
         $this->assertSame(['dàn ý', '# Bài API'], array_column(json_decode($release->raw_output, true), 'output'));
+        $this->assertSame(['Prompt viết bài'], array_column(json_decode($release->raw_output, true), 'prompt'), 'only the step that wrote the article');
     }
 
     /** C06: recording must never be able to start article.completed → wordpress.article.sync. */
