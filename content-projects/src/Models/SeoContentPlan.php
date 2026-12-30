@@ -69,7 +69,7 @@ class SeoContentPlan extends Model
     public function acceptsEdits(): bool
     {
         return in_array($this->status, [self::STATUS_CANDIDATES, self::STATUS_IDEAS], true)
-            || ($this->status === self::STATUS_PUBLISHING && $this->publish_started_at === null);
+            || ($this->status === self::STATUS_PUBLISHING && $this->source === 'planning_v2' && $this->publish_started_at === null);
     }
 
     /** Step number shown to the Manager (1..4); cancelled plans report the step they stopped at as 0. */

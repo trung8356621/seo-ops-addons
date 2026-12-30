@@ -60,7 +60,7 @@ final class SeoAuditRewriteEntryPointContractTest extends TestCase
     {
         $persister = $this->src('Services/ContentProject/SeoAudit/RewriteBrief/SeoAuditRewriteIntakePersister.php');
         self::assertStringContainsString("if (\$keyword === '' || \$title === '' || \$brief === '') {", $persister);
-        self::assertStringContainsString('$task->secondary_description = $brief;', $persister);
+        self::assertStringContainsString('$task->secondary_description = SeoAuditRewriteBriefApplier::briefText(', $persister);
         self::assertStringNotContainsString('$task->description =', $persister, 'SEO Audit reason is never replaced by the brief.');
     }
 
