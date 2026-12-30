@@ -2,6 +2,7 @@ import React, { useCallback, useEffect, useState } from 'react';
 import { Bar, errText, monthLabel, num, shiftMonth as shift } from './shared';
 
 const STATUS = { available: ['Còn năng lực', 'pill-ok'], full: ['Đã đủ', 'pill-partial'], excluded: ['Không tính', ''] };
+const status = (w) => (w.status === 'available' && w.planned > 0 && w.remaining === 0 ? ['Kín theo kế hoạch', 'pill-partial'] : STATUS[w.status] || STATUS.excluded);
 
 /** Capacity of the staff per month and the two rules every new plan starts from. */
 export function CapacityTab({ transport, board, month: planMonth, urls, busy, run, reload }) {
@@ -24,14 +25,14 @@ export function CapacityTab({ transport, board, month: planMonth, urls, busy, ru
             {data.usage_available === false && <div className="banner danger">{data.usage_error || 'Chưa xác định được năng lực đã dùng, nên chưa giao bài được.'}</div>}
             <div className="pl-facts">
               <div><span className="muted small">Tổng năng lực</span><b>{num(data.capacity)}</b></div><div><span className="muted small">Đã giao</span><b>{num(data.assigned)}</b></div>
-              <div><span className="muted small">Kế hoạch còn cần</span><b>{num(data.planned)}</b></div><div><span className="muted small">Còn trống</span><b>{num(data.remaining)}</b></div>
+              <div><span className="muted small">Kế hoạch còn cần</span><b>{num(data.planned)}</b></div><div><span className="muted small">Trống sau kế hoạch</span><b data-field="free">{num(data.remaining == null ? null : Math.max(0, data.remaining - (data.planned || 0)))}</b></div>
             </div>
             <Bar value={data.assigned} total={data.capacity} />
             {data.unplaced > 0 && <div className="banner warn">{num(data.unplaced)} bài vượt năng lực còn trống của tháng.</div>}
             <div className="table-wrap"><table className="dt" data-table="staff">
               <thead><tr><th>Nhân viên</th><th className="num">Định mức</th><th className="num">Đã giao</th><th className="num">Dự kiến giao</th><th className="num">Còn lại</th><th>Dự án</th><th>Trạng thái</th></tr></thead>
               <tbody>
-                {data.writers.map((w) => { const [label, cls] = STATUS[w.status] || STATUS.excluded; return (
+                {data.writers.map((w) => { const [label, cls] = status(w); return (
                   <tr key={w.id} data-staff={w.id}><td>{w.name || 'Nhân viên ' + w.id}</td><td className="num">{num(w.capacity)}</td><td className="num">{num(w.assigned)}</td><td className="num">{num(w.planned)}</td><td className="num">{num(w.remaining)}</td>
                     <td className="small">{w.projects.length ? w.projects.map((p) => <div key={p.id}><a className="text" href={urls.project_url.replace('__ID__', p.id)}>{p.name}</a> ({num(p.tasks)})</div>) : '—'}</td><td><span className={'pill ' + cls}>{label}</span></td></tr>); })}
                 {data.writers.length === 0 && <tr><td colSpan={7} className="muted">Chưa có nhân viên.</td></tr>}
