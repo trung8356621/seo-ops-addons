@@ -259,6 +259,12 @@ final class ContentProjectPublishingQueueReadModel
             $row['wp_current_status'] = $article !== null && $article->relationLoaded('wordpressLink')
                 ? strtolower(trim((string) ($article->wordpressLink?->observed_post_status ?? '')))
                 : '';
+            if (PublishingQueueStatusLabelBuilder::failedButPublic((string) $row['publish_state'], $row)) {
+                $row['publish_state_label'] = $row['publish_status_detail'] = PublishingQueueStatusLabelBuilder::FAILED_BUT_PUBLIC;
+                if (is_array($row['publish_badge'])) {
+                    $row['publish_badge']['label'] = $row['publish_state_label'];
+                }
+            }
             $row['publish_status_detail'] = $this->retryAwareStatusDetail($row);
 
             return $row;

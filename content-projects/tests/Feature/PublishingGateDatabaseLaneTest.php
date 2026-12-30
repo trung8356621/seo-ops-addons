@@ -101,6 +101,10 @@ final class PublishingGateDatabaseLaneTest extends TestCase
         Http::fake(function ($request) {
             $path = (string) parse_url($request->url(), PHP_URL_PATH);
             if ($request->method() === 'GET') {
+                if (str_contains($path, '/wp-content/uploads/')) {
+                    return Http::response('GIF89a'.pack('vv', 1, 1).str_repeat("\0", 20), 200, ['Content-Type' => 'image/gif']);
+                }
+
                 return str_contains($path, '/wp/v2/media/')
                     ? Http::response(['id' => 77, 'source_url' => 'https://'.parse_url($request->url(), PHP_URL_HOST).'/wp-content/uploads/anh-77.jpg'])
                     : Http::response([], 404);

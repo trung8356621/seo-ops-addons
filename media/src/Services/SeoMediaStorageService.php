@@ -215,6 +215,10 @@ class SeoMediaStorageService
 
         $disk = Storage::disk('public');
         $copied = false;
+        // A new name for a file that is gone only hides the loss (article 11725). An image on WordPress may do without.
+        if ($oldPath !== '' && (int) ($media->wp_attachment_id ?? 0) <= 0 && ! $disk->exists($oldPath)) {
+            throw new \RuntimeException('Ảnh #'.$media->id.' không còn file trên máy chủ, hãy tải ảnh lên lại.');
+        }
         if ($disk->exists($oldPath) && $newPath !== $oldPath) {
             if ($copyThenDelete) {
                 if (! $disk->copy($oldPath, $newPath)) {

@@ -4,6 +4,8 @@ declare(strict_types=1);
 
 namespace Omnichannel\Addons\Seo\Support;
 
+use Illuminate\Support\Facades\Storage;
+
 /**
  * Concrete SEO reason metrics + safe locale presentation (no snake_case leak).
  */
@@ -11,6 +13,9 @@ final class SeoReasonPresentation
 {
     /** Soft recommendation, never more than the sections can carry (ArticleHtmlStructure::imageCap). */
     public const TARGET_WORDS_PER_IMAGE = 200;
+
+    /** Same floor as SeoImageOptimizationService::isValidImageFile(). */
+    private const MIN_IMAGE_BYTES = 256;
 
     /**
      * @return array{
@@ -41,7 +46,7 @@ final class SeoReasonPresentation
 
             foreach ($dom->getElementsByTagName('img') as $img) {
                 $src = trim((string) $img->getAttribute('src'));
-                if ($src === '' || preg_match('/placeholder/i', $src) === 1) {
+                if (! self::isRealImage($src)) {
                     continue;
                 }
                 $validImageCount++;
@@ -74,6 +79,25 @@ final class SeoReasonPresentation
             'base_score' => $baseScore,
             'missing_alt' => $missingAlt,
         ];
+    }
+
+    /** A placeholder, an empty address or a file of SEO-OPS that is gone or empty is not an image of the article. */
+    private static function isRealImage(string $src): bool
+    {
+        if ($src === '' || preg_match('#placeholder|^data:image/svg#i', $src) === 1) {
+            return false;
+        }
+        if (preg_match('#/storage/(uploads/seo_media/[^?\#]+)#i', $src, $m) !== 1) {
+            return true;
+        }
+        try {
+            $disk = Storage::disk('public');
+            $path = $disk->exists($m[1]) ? $m[1] : rawurldecode($m[1]);
+
+            return $disk->exists($path) && $disk->size($path) >= self::MIN_IMAGE_BYTES;
+        } catch (\Throwable) {
+            return true; // the disk does not answer: that says nothing about the image
+        }
     }
 
     /**

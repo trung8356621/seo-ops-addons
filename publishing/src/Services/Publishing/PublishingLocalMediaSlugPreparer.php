@@ -6,6 +6,8 @@ namespace Omnichannel\Addons\Publishing\Services\Publishing;
 
 use Omnichannel\Addons\Content\Models\SeoArticle;
 use Omnichannel\Addons\ContentProjects\Services\ContentProject\SeoMediaArticleSlugFixAllService;
+use Omnichannel\Addons\Media\Support\NativeAgentImage;
+use Omnichannel\Addons\WordPress\Services\WordPressArticleImagePreflight;
 use Omnichannel\Addons\WordPress\Services\WordPressWriteReadinessGuard;
 use App\Support\RuntimeLogger;
 use Throwable;
@@ -45,6 +47,23 @@ final class PublishingLocalMediaSlugPreparer
     public function prepareForPublish(SeoArticle $article): array
     {
         $article = $article->fresh() ?? $article;
+        // An image without a file cannot be prepared, and a new name would only hide that it is gone.
+        $images = app(WordPressArticleImagePreflight::class);
+        $dead = $images->missingFiles($article, NativeAgentImage::withoutHeld((string) ($article->body ?? '')));
+        if ($dead !== []) {
+            $ids = array_values(array_filter(array_column($dead, 'media_id')));
+
+            return [
+                'outcome' => self::OUTCOME_HARD_BLOCKED,
+                'ready' => false,
+                'message' => $images->refusal($article, $dead)['message'],
+                'pending_before' => $ids,
+                'pending_after' => $ids,
+                'applied' => 0,
+                'not_auto_fixable_ids' => $ids,
+                'auto_fix_attempted' => false,
+            ];
+        }
         $pendingBefore = $this->readiness->pendingLocalSlugFixIds($article);
         if ($pendingBefore === []) {
             return [
