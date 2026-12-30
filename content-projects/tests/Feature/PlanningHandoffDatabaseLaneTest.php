@@ -21,6 +21,7 @@ final class PlanningHandoffDatabaseLaneTest extends PlanningV2ImplementationTest
 {
     private const SCENARIOS = [
         'test_part_of_the_month_is_handed_over_per_employee_without_duplicates_or_plan_changes',
+        'test_web_manager_plans_and_hands_over_through_the_panel_session',
         'test_keyword_with_a_live_web_task_is_left_out_and_cancelling_frees_it',
         'test_articles_handed_over_outside_the_month_plan_are_never_handed_over_again',
         'test_counting_a_standalone_lot_lowers_what_the_month_still_needs_and_changes_no_work_or_kpi',

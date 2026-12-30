@@ -1274,6 +1274,59 @@ class PlanningV2ImplementationTest extends TestCase // extended by the database 
         $this->assertSame(array_sum(array_column($board['allocation_rows'], 'total')), 20, 'plan structure untouched');
     }
 
+    /** The browser: Manager session only, whitelisted actions, own websites, and the same hand-over as Native. */
+    public function test_web_manager_plans_and_hands_over_through_the_panel_session(): void
+    {
+        [$ownerId, $writers, $auto] = $this->automationFixture();
+        $this->withoutMiddleware([\App\Http\Middleware\EnsureApplicationInstalled::class, \App\Http\Middleware\RedirectFreshUnlicensedToQuickSetup::class, \Omnichannel\Addons\SearchFoundation\Http\Middleware\SetDynamicSeoDatabase::class]);
+        $this->app->bind(\App\Api\ExternalAgent\Contracts\ExternalAgentManagerWorkflowProvider::class, \Omnichannel\Addons\ContentProjects\Services\ContentPlanning\ContentPlanningWorkflowProvider::class);
+        $web = '/api/seo/manager/';
+        $get = fn (string $a, array $q = []) => $this->getJson($web.$a.($q === [] ? '' : '?'.http_build_query($q)));
+        $post = fn (string $a, array $b = []) => $this->postJson($web.$a, $b);
+
+        $get('planning/overview')->assertStatus(401);
+        $this->actingAs(User::query()->findOrFail($writers[0]));
+        $get('planning/overview')->assertStatus(403)->assertJsonPath('error.code', 'manager_required');
+        $this->assertFalse(\Omnichannel\Addons\ContentProjects\Http\Controllers\WebPlanningController::allows(User::query()->findOrFail($writers[0])));
+        $manager = User::query()->where('email', 'writer3-planning@test.local')->firstOrFail();
+        app(\App\Core\Permissions\SeoRoleAssignment::class)->assign($manager, User::SEO_ROLE_MANAGER);
+        $this->flushSession();
+        $this->actingAs($manager->fresh());
+        $get('planning/overview')->assertOk();
+        $this->withSession(['seo_simulated_role' => User::SEO_ROLE_CONTENT_MANAGER]);
+        $get('planning/overview')->assertStatus(403);
+        $this->withSession(['seo_simulated_role' => User::SEO_ROLE_MANAGER]);
+
+        // Agent work, writing and any other workflow stay closed to the browser.
+        foreach (['planning/session-agent-result', 'planning/session-agent-context', 'planning/session-deploy-month', 'generation/submit', 'foundation/propose', 'market-research/submit', 'content-plans/publish'] as $closed) {
+            $post($closed)->assertStatus(404)->assertJsonPath('error.code', 'unknown_action');
+        }
+        $middleware = app('router')->getRoutes()->getByName('seo.manager.workflow')->gatherMiddleware();
+        $this->assertContains(\Illuminate\Foundation\Http\Middleware\VerifyCsrfToken::class, $middleware);
+        // Another account's website is refused.
+        $other = User::query()->create(['name' => 'Other', 'email' => 'other-planning@test.local', 'password' => Hash::make('secret'), 'role' => User::ROLE_OWNER, 'status' => User::STATUS_NORMAL]);
+        DB::table('sites')->insert(['id' => 990, 'user_id' => $other->id, 'domain' => 'other.test', 'status' => 'active', 'ssl' => 1, 'created_at' => now(), 'updated_at' => now()]);
+        $get('foundation/status', ['site_id' => 990])->assertStatus(403);
+
+        $ref = $post('planning/session-start', ['duration_months' => 1])->assertOk()->json('session.session_ref');
+        $post('planning/session-advance', ['session_ref' => $ref])->assertOk();
+        $auto->storeAgentResult($ownerId, $this->sites, $ref, $this->tracedProposal($auto, $ownerId, $ref, [20, 20, 15, 15, 15, 15]), $ownerId, 'test-provider');
+        $post('planning/session-approve-plan', ['session_ref' => $ref])->assertOk();
+        $this->approveIdeas();
+        $part = ['session_ref' => $ref, 'month' => now()->format('Y-m'), 'staff_ids' => [$writers[0]]];
+        $view = $post('planning/session-handoff-preview', $part)->assertOk()->json();
+        $this->assertNotSame([], $view['items']);
+        $post('planning/session-handoff', $part + ['batch_hash' => str_repeat('0', 64)])->assertStatus(409);
+        $done = $post('planning/session-handoff', $part + ['batch_hash' => $view['hash']])->assertOk()->json();
+        $this->assertSame(count($view['items']), $done['assigned']);
+        $this->assertSame([$writers[0]], array_column($done['by_staff'], 'staff_id'));
+        $this->assertTrue($post('planning/session-handoff', $part + ['batch_hash' => $view['hash']])->assertOk()->json('replayed'));
+        $this->assertSame($done['assigned'], (int) DB::connection('omi_seo_ai')->table('seo_project_tasks')->whereNull('deleted_at')->count());
+        // Native reads the same plan and the same hand-over.
+        $native = app(PlanningWorkflow::class)->handle('session-board', 'GET', ['session_ref' => $ref], new ExternalAgentManagerActor($ownerId, 1, $this->sites, 'owner', $ownerId))['body'];
+        $this->assertSame($done['assigned'], $native['handoffs'][now()->format('Y-m')][0]['assigned']);
+    }
+
     /** A keyword Web already gave to a writer is not handed over again, and says so. */
     public function test_keyword_with_a_live_web_task_is_left_out_and_cancelling_frees_it(): void
     {

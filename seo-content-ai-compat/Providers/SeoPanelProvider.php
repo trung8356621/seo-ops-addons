@@ -370,6 +370,12 @@ class SeoPanelProvider extends PanelProvider
                     ->name('seo.prompt-hooks.execute');
             });
 
+        // Planning on the Web: panel session + CSRF, Manager only, whitelisted actions of the shared workflow provider.
+        Route::middleware($seoWebApiMiddleware)
+            ->match(['GET', 'POST'], 'api/seo/manager/{workflow}/{action}', \Omnichannel\Addons\ContentProjects\Http\Controllers\WebPlanningController::class)
+            ->where(['workflow' => '[a-z][a-z0-9-]{0,40}', 'action' => '[a-z][a-z0-9-]{0,40}'])
+            ->name('seo.manager.workflow');
+
         Route::middleware($seoWebApiMiddleware)
             ->prefix('api/seo')
             ->group(function (): void {
