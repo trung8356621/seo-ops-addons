@@ -1457,7 +1457,7 @@ return [
         'external_agent_excluded_sites_help' => 'Các website này không bao giờ được Desktop Manager đọc. Website mới của tài khoản tự động thuộc phạm vi.',
         'external_agent_confirm_widen' => 'Tôi xác nhận mở rộng phạm vi website của key này',
         'external_agent_confirm_widen_help' => 'Bắt buộc khi thay đổi làm key đọc được thêm website (ví dụ chuyển từ một site sang loại trừ).',
-        'external_agent_desktop_scopes_locked' => 'Desktop Manager chỉ có quyền đọc (seo:analysis:read); không thể thêm quyền ghi.',
+        'external_agent_desktop_scopes_locked' => 'Desktop Manager luôn có đủ quyền đọc của vai trò Manager và tự cập nhật; không thể thêm quyền ghi.',
         'external_agent_audience_locked' => 'Loại kết nối không đổi được sau khi tạo; hãy tạo kết nối mới nếu cần.',
         'external_agent_scopes' => 'Phạm vi quyền',
         'external_agent_scopes_help' => 'Kết nối chỉ đọc (audit) chỉ cần prompt:read và project:read.',

@@ -1458,7 +1458,7 @@ return [
         'external_agent_excluded_sites_help' => 'Desktop Manager never reads these websites. New account websites are included automatically.',
         'external_agent_confirm_widen' => 'I confirm widening this key\'s website scope',
         'external_agent_confirm_widen_help' => 'Required when a change lets the key read more websites (e.g. switching from one site to exclude mode).',
-        'external_agent_desktop_scopes_locked' => 'Desktop Manager is read-only (seo:analysis:read); write scopes cannot be added.',
+        'external_agent_desktop_scopes_locked' => 'Desktop Manager always has every read scope of the Manager role and updates by itself; write scopes cannot be added.',
         'external_agent_audience_locked' => 'The connection type cannot change after creation; create a new connection instead.',
         'external_agent_scopes' => 'Permission scopes',
         'external_agent_scopes_help' => 'Read-only audit connections only need prompt:read and project:read.',
