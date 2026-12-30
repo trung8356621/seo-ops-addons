@@ -1326,6 +1326,30 @@ class PlanningV2ImplementationTest extends TestCase // extended by the database 
         $native = app(PlanningWorkflow::class)->handle('session-board', 'GET', ['session_ref' => $ref], new ExternalAgentManagerActor($ownerId, 1, $this->sites, 'owner', $ownerId))['body'];
         $this->assertSame($done['assigned'], $native['handoffs'][now()->format('Y-m')][0]['assigned']);
 
+        // The list says who has a handed-over article now, also after its task moved to another project; the others say nothing.
+        $shown = fn (): \Illuminate\Support\Collection => collect($get('planning/plan-show', ['plan_ref' => $view['items'][0]['plan_ref']])->assertOk()->json('items'))->keyBy(static fn (array $i): string => $i['site_id'].':'.$i['ref']);
+        $first = $shown()[$view['items'][0]['key']];
+        $this->assertSame([$writers[0], User::query()->find($writers[0])->name], [$first['handed_to']['staff_id'], $first['handed_to']['staff_name']]);
+        $this->assertContains($first['handed_to']['project_id'], $done['project_ids']);
+        $this->assertSame([], $shown()->whereNull('task_id')->whereNotNull('handed_to')->all());
+        $moved = SeoProject::query()->create(['name' => 'Chuyển người', 'user_id' => $writers[1], 'month' => now()->startOfMonth()->toDateString(), 'status' => SeoProject::STATUS_MANUAL]);
+        DB::connection('omi_seo_ai')->table('seo_project_tasks')->where('id', $first['task_id'])->update(['project_id' => $moved->id]);
+        $this->assertSame($writers[1], $shown()[$view['items'][0]['key']]['handed_to']['staff_id']);
+        DB::connection('omi_seo_ai')->table('seo_project_tasks')->where('id', $first['task_id'])->update(['project_id' => $first['handed_to']['project_id']]);
+
+        // The Owner of another account reaches neither the plan nor the session, also with the right references.
+        $this->flushSession();
+        $this->actingAs($other);
+        foreach ([$get('planning/plan-show', ['plan_ref' => $view['items'][0]['plan_ref']]), $get('planning/session-work-plan', ['session_ref' => $ref]),
+            $get('planning/session-export', ['session_ref' => $ref]), $post('planning/session-handoff-preview', $part), $post('planning/session-cancel', ['session_ref' => $ref]),
+            $post('content-plans/exclude', ['plan_ref' => $view['items'][0]['plan_ref'], 'site_id' => 990, 'refs' => [$first['ref']]])] as $n => $answer) {
+            $this->assertGreaterThanOrEqual(400, $answer->getStatusCode(), 'call '.$n);
+            $this->assertLessThan(500, $answer->getStatusCode(), 'call '.$n);
+        }
+        $get('planning/session-board', ['session_ref' => $ref])->assertOk()->assertJsonPath('phase', 'none')->assertJsonPath('session', null);
+        $this->flushSession();
+        $this->actingAs($manager->fresh());
+
         // The articles left after a part was handed over stay open: reject, restore, edit, new Agent Idea. A handed-over one is closed.
         $this->planClosingSchema();
         $rest = $get('planning/session-work-plan', ['session_ref' => $ref])->assertOk()->json('items');

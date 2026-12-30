@@ -22,9 +22,11 @@ function withWork(items, workPlan) {
   const names = new Map(((workPlan && workPlan.writers) || []).map((w) => [Number(w.id), w.name]));
   return items.map((it) => {
     const w = work.get(it.site_id + ':' + it.ref);
-    const staff = w ? Number(w.staff_id || w.writer_id || 0) : 0;
+    // A handed-over article belongs to the employee of its Content Project, no longer to the plan.
+    const own = it.handed_to || null;
+    const staff = own ? own.staff_id : w ? Number(w.staff_id || w.writer_id || 0) : 0;
     const hold = !w ? '' : w.status !== 'planned' ? w.status : (w.exception_keys || []).some((k) => open.has(k)) ? 'decision' : HOLD[w.refusal] ? w.refusal : '';
-    return { ...it, work: w || null, staff, staffName: names.get(staff) || '', hold };
+    return { ...it, work: w || null, staff, staffName: (own && own.staff_name) || names.get(staff) || '', hold };
   });
 }
 
@@ -94,7 +96,7 @@ export function ItemsTab(ctx) {
         <table className="dt cp-items" data-table="items">
           <thead><tr>
             <th className="c-pick"><input type="checkbox" aria-label="Chọn cả trang" data-act="pick-page" checked={pageOn} disabled={!pageKeys.length} onChange={() => toggle(pageKeys, !pageOn)} /></th>
-            <th>Bài</th><th className="c-site">Website</th><th className="c-kind">Công việc</th><th className="c-staff">Nhân viên dự kiến</th><th className="c-state">Trạng thái</th><th className="c-act" />
+            <th>Bài</th><th className="c-site">Website</th><th className="c-kind">Công việc</th><th className="c-staff">Nhân viên</th><th className="c-state">Trạng thái</th><th className="c-act" />
           </tr></thead>
           <tbody>
             {rows.map((it) => {
@@ -107,7 +109,8 @@ export function ItemsTab(ctx) {
                     <td><b>{it.stage === 'missing' ? original(it) : p.title || original(it)}</b><div className="small muted">Từ khóa: {p.primary_keyword || '—'}{it.cluster ? ' · Chủ đề: ' + it.cluster : ''}</div></td>
                     <td className="small">{siteLabel(sites, it.site_id)}</td>
                     <td className="small">{KIND[it.kind] || it.kind}<div className="muted">{TYPE_LABEL[it.content_type] || 'Chưa rõ loại'}</div></td>
-                    <td className="small">{it.staffName || '—'}{it.work && it.work.priority ? <div className="muted">{it.work.priority}</div> : null}</td>
+                    <td className="small" data-field="staff">{it.staffName || '—'}{it.handed_to ? <div><a className="text" href={urls.project_url.replace('__ID__', it.handed_to.project_id)} data-act="open-project">Mở dự án</a></div>
+                      : it.staffName ? <div className="muted">dự kiến{it.work && it.work.priority ? ' · ' + it.work.priority : ''}</div> : null}</td>
                     <td><span className={'pill ' + STAGE_PILL[it.stage]}>{STAGE_LABEL[it.stage]}</span>{it.hold && !['handed', 'excluded'].includes(it.stage) && <div className="small danger-text">{HOLD[it.hold] || it.hold}</div>}</td>
                     <td><button className="link" data-act="item-open" aria-expanded={isOpen} onClick={() => setOpen(isOpen ? null : it.key)}>{isOpen ? 'Đóng' : !readOnly && ['missing', 'review', 'approved'].includes(it.stage) ? (it.stage === 'missing' ? 'Viết Idea' : 'Sửa') : 'Xem'}</button></td>
                   </tr>

@@ -75,8 +75,8 @@ function Create({ transport, board, applyBoard, open, busy, run, setTab, replaci
   const percent = (board.defaults && board.defaults.new_percent) ?? null;
   const cap = board.capacity || {};
   const known = cap.usage_available !== false && cap.remaining != null;
-  // Approving a replacement releases what the current plan still holds, so the server plans with that part too.
-  const expected = known ? Math.max(0, cap.remaining - (replacing ? 0 : Number(cap.reserved_for_sessions || 0))) + (duration - 1) * Number(cap.total || 0) : null;
+  // Approving the new plan releases what the approved plans of this period still hold, so the server plans with that part too.
+  const expected = known ? Math.max(0, cap.remaining) + (duration - 1) * Number(cap.total || 0) : null;
   const why = !known ? cap.usage_error || 'Chưa xác định được năng lực nhân sự.' : board.site_count === 0 ? 'Chưa có website.' : '';
   return (
     <section className="card stack" data-state="create">
@@ -135,7 +135,8 @@ function Analyzing(ctx) {
         const next = wf.needs_agent ? await transport.sessionBoard(ref) : await transport.sessionAdvance(ref);
         if (stop) return;
         setPollError('');
-        if (next.phase === 'analyzing') setBoard(next); else await applyBoard(next);
+        if (next.phase === 'analyzing') setBoard(next);
+        else { ctx.setNotice(next.phase === 'review' ? 'Agent đã phân tích xong. Xem kết quả rồi duyệt kế hoạch.' : ''); await applyBoard(next); }
       } catch (e) {
         if (!stop) { setPollError(e.message); setTries((n) => n + 1); }
       }

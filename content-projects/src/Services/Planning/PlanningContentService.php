@@ -10,6 +10,7 @@ use Illuminate\Support\Str;
 use Omnichannel\Addons\ContentProjects\Models\SeoContentPlan;
 use Omnichannel\Addons\ContentProjects\Models\SeoContentPlanItem;
 use Omnichannel\Addons\ContentProjects\Models\SeoProject;
+use Omnichannel\Addons\ContentProjects\Models\SeoProjectTask;
 use Omnichannel\Addons\ContentProjects\Services\ContentPlanning\ContentPlanCandidateService;
 use Omnichannel\Addons\ContentProjects\Services\ContentPlanning\PlanItemContentType;
 use Omnichannel\Addons\ContentProjects\Services\ContentProjectKeywordGuard;
@@ -482,6 +483,37 @@ final class PlanningContentService
         $types = app(PlanItemContentType::class)->forItems(SeoContentPlanItem::query()->where('plan_id', $out['id'])->get(['id', 'site_id', 'object_type', 'object_id', 'proposal']));
         foreach ($out['items'] as $i => $item) {
             $out['items'][$i] += ($labels[$item['id']] ?? ['cluster' => null, 'cluster_source' => 'none']) + ($types[$item['id']] ?? []);
+        }
+        $handed = $this->handedTo(array_values(array_filter(array_map(static fn (array $i): int => (int) ($i['task_id'] ?? 0), $out['items']))));
+        foreach ($out['items'] as $i => $item) {
+            $out['items'][$i]['handed_to'] = $handed[(int) ($item['task_id'] ?? 0)] ?? null;
+        }
+
+        return $out;
+    }
+
+    /**
+     * Who has the task of a handed-over article now: the employee of the Content Project the task is in, also after it
+     * was moved to another project there.
+     *
+     * @param  list<int>  $taskIds
+     * @return array<int, array{staff_id: int, staff_name: string|null, project_id: int, project_name: string}>
+     */
+    private function handedTo(array $taskIds): array
+    {
+        if ($taskIds === [] || ! Schema::connection('omi_seo_ai')->hasTable('seo_projects')) {
+            return [];
+        }
+        $tasks = SeoProjectTask::query()->whereIn('id', $taskIds)->pluck('project_id', 'id');
+        $projects = DB::connection('omi_seo_ai')->table('seo_projects')->whereIn('id', $tasks->filter()->unique()->values()->all())->get(['id', 'name', 'user_id'])->keyBy('id');
+        $names = \App\Models\User::query()->whereIn('id', $projects->pluck('user_id')->filter()->unique()->values()->all())->get(['id', 'name', 'email'])
+            ->mapWithKeys(static fn ($u): array => [(int) $u->id => trim((string) $u->name) !== '' ? (string) $u->name : (string) $u->email]);
+        $out = [];
+        foreach ($tasks as $taskId => $projectId) {
+            $project = $projects->get((int) $projectId);
+            if ($project !== null) {
+                $out[(int) $taskId] = ['staff_id' => (int) $project->user_id, 'staff_name' => $names->get((int) $project->user_id), 'project_id' => (int) $project->id, 'project_name' => (string) $project->name];
+            }
         }
 
         return $out;
