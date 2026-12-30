@@ -210,13 +210,15 @@ All tests use synthetic fixtures (`tests/Fixtures/market-research/agent-output.v
 
 - `content-projects/tests/Unit/MarketResearchTest.php`: sqlite; registers the real addon provider through
   discovery, with no manual readiness binding.
-- `content-projects/tests/Feature/MarketResearchDatabaseLaneTest.php`: reruns every case on real engines and adds
+- `content-projects/tests/Feature/MarketResearchDatabaseLaneTest.php`: reruns every case on a real engine and adds
   row-lock, cross-connection race and savepoint cases. It joins the existing lanes:
 
 ```
 docker/lab/scripts/pg-lane.sh    --filter MarketResearchDatabaseLaneTest   # PostgreSQL 16, production engine
-docker/lab/scripts/mysql-lane.sh --filter MarketResearchDatabaseLaneTest   # MySQL, local engine
+docker/lab/scripts/mysql-lane.sh --filter MarketResearchDatabaseLaneTest   # MySQL, optional
 ```
+
+PostgreSQL is the default. Run the MySQL lane only to check compatibility between the two engines.
 
 Without Docker, point `PG_LANE=1 PG_LANE_HOST=… PG_LANE_CORE_DB=…_test PG_LANE_SEO_DB=…_test` (or the
 `MYSQL_LANE_*` equivalents) at any server with throwaway `_test` databases. Load

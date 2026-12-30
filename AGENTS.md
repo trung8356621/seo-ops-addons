@@ -103,6 +103,13 @@ Its missing locale is known and intentionally frozen.
 
 Manifest = policy. Guard = generic enforcement. Never hard-code widget IDs in the guard.
 
+## Test policy (Owner decision, 2026-12-30)
+
+- PostgreSQL is the default test database. Run MySQL only when compatibility between the two engines is itself in question; otherwise do not start it. Keep MySQL support and the existing MySQL tests.
+- Run the focused tests for what the change affects, not the full regression after each fix.
+- Work in this checkout. No clone, worktree, temporary source copy, Docker or new environment is required.
+- Rules that protect production, data, permissions and secrets are unchanged. Commands and setup: `../AGENTS.md`.
+
 ## VPS-First Workflow
 - Read and edit code locally in this addons repo and sibling `../client`.
 - Audit runtime and accept UI directly on the VPS (`https://seo-ops.duckdns.org`) via SSH (`ssh seo-ops`).

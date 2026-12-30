@@ -140,6 +140,9 @@ Do **not** turn a small implementation into environment/tooling work:
 - Do not inspect login/session internals.
 - Do not build ad-hoc browser scripts.
 - Do not configure new test infrastructure just to verify a small change.
+- Do not run or start MySQL on top of PostgreSQL unless engine compatibility is itself in question.
+- Do not rerun the full regression after each fix; run the focused tests.
+- Do not create a clone, worktree or source copy just to develop or test.
 - Do not investigate unrelated auth/session configuration.
 - Do not create scratch automation ecosystems.
 
