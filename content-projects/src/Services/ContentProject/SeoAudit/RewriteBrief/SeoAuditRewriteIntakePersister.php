@@ -25,7 +25,6 @@ use Illuminate\Support\Facades\DB;
  */
 final class SeoAuditRewriteIntakePersister
 {
-    public const MAX_BRIEF_CHARS = 2000;
 
     public function __construct(
         private readonly ?SeoIssueProjectTaskAssignmentService $assignment = null,
@@ -52,10 +51,7 @@ final class SeoAuditRewriteIntakePersister
 
         $keyword = $this->clip(ContentProjectItemIdentity::normalize((string) ($candidate['keyword'] ?? '')), NewContentSuggestionParser::MAX_KEYWORD_CHARS);
         $title = $this->clip(ContentProjectItemIdentity::normalize((string) ($candidate['title'] ?? '')), NewContentSuggestionParser::MAX_KEYWORD_CHARS);
-        $brief = trim((string) ($candidate['description'] ?? ''));
-        if (mb_strlen($brief) > self::MAX_BRIEF_CHARS) {
-            $brief = mb_substr($brief, 0, self::MAX_BRIEF_CHARS - 3).'…';
-        }
+        $brief = SeoAuditRewriteBriefApplier::briefText($candidate, '');
         if ($keyword === '' || $title === '' || $brief === '') {
             // Never create a Draft without a complete AI result (no legacy fallback).
             return $result(SeoAuditRewriteBriefState::ITEM_FAILED, null, SeoAuditRewriteBriefResultMapper::ERROR_INVALID, SeoAuditRewriteBriefState::STAGE_VALIDATION);
@@ -117,7 +113,7 @@ final class SeoAuditRewriteIntakePersister
 
             $task->keyword = $keyword;
             $task->title = $title;
-            $task->secondary_description = $brief;
+            $task->secondary_description = SeoAuditRewriteBriefApplier::briefText($candidate, (string) $task->post_type);
             if (SeoProjectTask::normalizePostType($task->post_type ?? null) === SeoProjectTask::POST_TYPE_PRODUCT) {
                 $productType = trim((string) ($candidate['product_type'] ?? ''));
                 if ($productType !== '') {

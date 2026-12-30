@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Omnichannel\Addons\ContentProjects\Support;
 
+use Omnichannel\Addons\ContentProjects\Models\SeoProjectTask;
 use Omnichannel\Addons\ContentProjects\Support\ContentProject\Generation\ItemContentLengthMode;
 use Omnichannel\Addons\ContentProjects\Support\ContentProject\Generation\ItemGenerationMode;
 use Omnichannel\Addons\ContentProjects\Support\ContentProject\Generation\ItemModelOverrideMode;
@@ -42,6 +43,12 @@ final class SeoProjectTaskSyncData
         public readonly ?ItemModelOverrideMode $modelOverrideMode = null,
         public readonly ?ItemTitleProtection $titleProtection = null,
     ) {}
+
+    /** Only these rows show product type and description in the form. */
+    public function isNewProduct(): bool
+    {
+        return SeoProjectTask::isNewArticleType($this->type) && $this->postType === SeoProjectTask::POST_TYPE_PRODUCT;
+    }
 
     /**
      * Per-item generation policy columns, keyed exactly like seo_project_tasks.

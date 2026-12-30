@@ -2036,26 +2036,6 @@ final class SeoProjectWorkflowRunService
             ],
         );
 
-        if (
-            SeoProjectTask::isNewArticleType($task->type)
-            && SeoProjectTask::normalizePostType($task->post_type) === SeoProjectTask::POST_TYPE_PRODUCT
-            && filled($task->description)
-        ) {
-            $article->articleMetas()->updateOrCreate(
-                ['meta_key' => 'gallery_description'],
-                ['meta_value' => (string) $task->description],
-            );
-        }
-
-        if (
-            SeoProjectTask::isNewArticleType($task->type)
-            && SeoProjectTask::normalizePostType($task->post_type) === SeoProjectTask::POST_TYPE_PRODUCT
-            && filled($task->loai_san_pham)
-        ) {
-            $article->articleMetas()->updateOrCreate(
-                ['meta_key' => 'loai_san_pham'],
-                ['meta_value' => (string) $task->loai_san_pham],
-            );
-        }
+        app(ProductArticleMetaWriter::class)->store($article, $task);
     }
 }

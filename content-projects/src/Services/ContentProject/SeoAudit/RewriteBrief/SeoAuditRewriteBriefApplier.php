@@ -22,6 +22,8 @@ final class SeoAuditRewriteBriefApplier
 {
     public const MAX_BRIEF_CHARS = 2000;
 
+    public const IMAGES_LABEL = 'Gợi ý hình ảnh:';
+
     /**
      * @param  array<string, mixed>  $candidate  parsed row (keyword, title, description, product_type, …)
      * @return string SeoAuditRewriteBriefState::ITEM_READY | ITEM_USER_OVERRIDE | ITEM_SKIPPED
@@ -48,10 +50,7 @@ final class SeoAuditRewriteBriefApplier
 
             $keyword = $this->clip(ContentProjectItemIdentity::normalize((string) ($candidate['keyword'] ?? '')), NewContentSuggestionParser::MAX_KEYWORD_CHARS);
             $title = $this->clip(ContentProjectItemIdentity::normalize((string) ($candidate['title'] ?? '')), NewContentSuggestionParser::MAX_KEYWORD_CHARS);
-            $brief = trim((string) ($candidate['description'] ?? ''));
-            if (mb_strlen($brief) > self::MAX_BRIEF_CHARS) {
-                $brief = mb_substr($brief, 0, self::MAX_BRIEF_CHARS - 3).'…';
-            }
+            $brief = self::briefText($candidate, (string) $task->post_type);
             if ($keyword === '' || $title === '' || $brief === '') {
                 $outcome = SeoAuditRewriteBriefState::ITEM_SKIPPED;
 
@@ -91,6 +90,25 @@ final class SeoAuditRewriteBriefApplier
         }
 
         return ! SeoProjectRunItem::query()->where('task_id', (int) $task->getKey())->exists();
+    }
+
+    /**
+     * The brief a writer gets. The image direction of a product page goes with it, under its own label: `description` of
+     * a rewrite is the reason of the audit, and the page itself only changes when a person saves it.
+     *
+     * @param  array<string, mixed>  $candidate
+     */
+    public static function briefText(array $candidate, string $postType): string
+    {
+        $cut = static fn (string $text, int $max): string => mb_strlen($text) > $max ? mb_substr($text, 0, max(0, $max - 3)).'…' : $text;
+        $brief = trim((string) ($candidate['description'] ?? ''));
+        $images = SeoProjectTask::normalizePostType($postType) === SeoProjectTask::POST_TYPE_PRODUCT ? trim((string) ($candidate['gallery_description'] ?? '')) : '';
+        if ($brief === '' || $images === '') {
+            return $cut($brief, self::MAX_BRIEF_CHARS);
+        }
+        $images = "\n".self::IMAGES_LABEL.' '.$cut($images, 600);
+
+        return $cut($brief, self::MAX_BRIEF_CHARS - mb_strlen($images)).$images;
     }
 
     private function clip(string $value, int $max): string

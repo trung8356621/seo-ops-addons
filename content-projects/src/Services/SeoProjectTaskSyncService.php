@@ -524,6 +524,9 @@ final class SeoProjectTaskSyncService
         SeoProjectTaskSyncData $row,
         string $targetDate,
     ): bool {
+        // The form shows product type and description for new products only: what another row holds there (product type
+        // of a rewrite, reason of the SEO Audit) stays as it is. A row that stops being a new product loses them.
+        $keepsProductFields = ! ($row->isNewProduct() || ProductContextResolver::describesProduct($task));
         $payload = [
             'site_id' => $row->siteId,
             'type' => $row->type,
@@ -541,8 +544,8 @@ final class SeoProjectTaskSyncService
             'rewrite_notes' => in_array($row->type, [SeoProjectTask::TYPE_REWRITE, SeoProjectTask::TYPE_IMPROVE], true)
                 ? $row->rewriteNotes
                 : null,
-            'description' => $row->description,
-            'loai_san_pham' => $row->loaiSanPham,
+            'description' => $keepsProductFields ? $task->description : $row->description,
+            'loai_san_pham' => $keepsProductFields ? $task->loai_san_pham : $row->loaiSanPham,
             'target_date' => $targetDate,
             ...$this->filterExistingPolicyColumns($row->generationPolicyColumns()),
             'title_protection' => $this->resolveTitleProtection($row, $task),

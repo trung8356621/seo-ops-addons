@@ -186,6 +186,7 @@ final class ContentPlanPublisher
                 'source_content' => $phrase,
                 'keyword' => PlanItemContext::keyword($item, $phrase),
                 'description' => $content['description'],
+                'loai_san_pham' => $content['product_type'],
             ];
         }
         if (! Schema::connection('omi_seo_ai')->hasColumn('seo_project_tasks', 'embed_links')) {

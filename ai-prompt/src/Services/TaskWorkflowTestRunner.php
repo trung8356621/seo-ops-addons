@@ -22,6 +22,7 @@ use Omnichannel\Addons\AiPrompt\PromptHooks\Runtime\PromptHookExplicitBindingExe
 use Omnichannel\Addons\AiPrompt\PromptHooks\Runtime\PromptHookUiFailureMapper;
 use Omnichannel\Addons\ContentProjects\Services\Workflow\ArtifactReusePolicy;
 use Omnichannel\Addons\ContentProjects\Services\ArticleGenerationInputResolver;
+use Omnichannel\Addons\ContentProjects\Services\ProductArticleMetaWriter;
 use Omnichannel\Addons\Content\Services\ArticleWritingAssembler;
 use Omnichannel\Addons\Content\Services\ArticleWritingExecutionService;
 use Omnichannel\Addons\Content\Services\ArticleContentFaqService;
@@ -3711,7 +3712,7 @@ final class TaskWorkflowTestRunner
      */
     private function persistProductPromptMeta(SeoArticle $article, array $variables): void
     {
-        $galleryDescription = trim((string) ($variables['gallery_description'] ?? ''));
+        $galleryDescription = ProductArticleMetaWriter::description((string) ($variables['gallery_description'] ?? ''));
         if ($galleryDescription !== '') {
             $article->articleMetas()->updateOrCreate(
                 ['meta_key' => 'gallery_description'],

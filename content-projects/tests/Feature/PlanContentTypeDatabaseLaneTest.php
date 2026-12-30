@@ -133,7 +133,7 @@ final class PlanContentTypeDatabaseLaneTest extends TestCase
         $this->assertSame(422, $edit('article:'.$post, ['content_type' => 'product'])['status']);
         $this->assertSame(200, $edit('article:'.$post, ['title' => 'Giặt vải canvas'])['status']);
         $info = 'Vải canvas 12oz, 38x40cm, quai dài 60cm, in lụa một màu.';
-        $this->assertSame(200, $edit('keyword:81', ['content_type' => 'product', 'product_info' => $info])['status']);
+        $this->assertSame(200, $edit('keyword:81', ['content_type' => 'product', 'product_info' => $info, 'product_type' => ' Túi canvas '])['status']);
         $idea = static fn (string $ref, string $type): array => ['ref' => $ref, 'title' => 'Mẫu '.$ref, 'description' => 'Balo canvas in hoa cúc, quai da', 'content_type' => $type];
         $svc->saveIdeas($plan->fresh(), [$idea('keyword:82', 'product'), $idea('keyword:83', 'nonsense'), $idea('keyword:81', 'article'), $idea('article:'.$post, 'product')], true, [], $a);
         $this->assertSame(['product', 'product', 'article', 'article'], [$types()['keyword:81'], $types()['keyword:82'], $types()['keyword:83'], $types()['article:'.$post]], 'the Agent proposes; the Owner and the page stand');
@@ -159,6 +159,7 @@ final class PlanContentTypeDatabaseLaneTest extends TestCase
         $this->assertNotContains(null, array_map(static fn (SeoProjectTask $t): mixed => $t->getAttributes()['post_type'], $tasks));
         $this->assertSame($info, $tasks['keyword:81']->description);
         $this->assertSame('Balo canvas in hoa cúc, quai da', $tasks['keyword:82']->description, 'without product data the design idea describes it');
+        $this->assertSame(['Túi canvas', null, null], [$tasks['keyword:81']->loai_san_pham, $tasks['keyword:82']->loai_san_pham, $tasks['article:'.$product]->loai_san_pham], 'only what the plan says, on both paths');
         $this->assertStringContainsString('ảnh concept AI', $tasks['keyword:82']->secondary_description);
         $this->assertStringContainsString('không nêu khách hàng', $tasks['keyword:82']->secondary_description);
         $this->assertStringNotContainsString('Sản phẩm (Case Study)', (string) $tasks['article:'.$product]->secondary_description);
@@ -171,6 +172,72 @@ final class PlanContentTypeDatabaseLaneTest extends TestCase
         $need = $svc->linkNeeds([$plan->fresh()], $a);
         $this->assertSame([200, 'ok', 5, 4, 0], [$need['status'], $need['body']['status'], $need['body']['need']['pages'], $need['body']['need']['without_links'], $need['body']['need']['waiting']]);
         $this->assertNotContains(0, array_column($need['body']['targets'], 'fits'));
+    }
+
+    public function test_the_web_form_keeps_what_a_rewrite_row_holds(): void
+    {
+        $a = $this->site('lane-a.test');
+        $page = $this->page($a, 'Balo laptop chống nước', 'product');
+        $project = SeoProject::query()->create(['site_id' => $a, 'user_id' => 1, 'name' => 'Lane', 'status' => 'draft', 'month' => now()->startOfMonth()->format('Y-m-d')]);
+        $task = static fn (array $f): SeoProjectTask => SeoProjectTask::query()->create($f + ['project_id' => $project->id, 'site_id' => $a, 'status' => 'pending', 'target_date' => now()->startOfMonth()->format('Y-m-d'), 'rewrite_mode' => 'content', 'source_key' => uniqid()]);
+        $rewrite = $task(['type' => 'rewrite', 'article_id' => $page, 'post_type' => 'product', 'source_content' => 'Balo laptop chống nước', 'keyword' => 'balo laptop', 'description' => 'Tiêu đề quá dài', 'loai_san_pham' => 'Balo laptop', 'secondary_description' => 'Brief cũ']);
+        $product = $task(['type' => 'create', 'post_type' => 'product', 'source_content' => 'túi canvas hoa cúc', 'keyword' => 'túi canvas hoa cúc', 'description' => 'Túi canvas in hoa', 'loai_san_pham' => 'Túi canvas']);
+        $sync = app(\Omnichannel\Addons\ContentProjects\Services\SeoProjectTaskSyncService::class, ['normalizer' => new class(app(\Omnichannel\Addons\ContentProjects\Support\ProjectTaskSourceKeyGenerator::class), $a) extends \Omnichannel\Addons\ContentProjects\Support\SeoProjectTaskSyncDataNormalizer
+        {
+            public function __construct($keys, private readonly int $site)
+            {
+                parent::__construct($keys);
+            }
+
+            protected function allowedSiteIds(): array
+            {
+                return [$this->site];
+            }
+        }]);
+        $rows = array_column($sync->tasksDataFromProject($project), null, 'id');
+        $this->assertNull($rows[$rewrite->id]['loai_san_pham'], 'the form does not show it');
+        $rows[$rewrite->id]['secondary_description'] = 'Brief mới';
+        $sync->sync($project, array_values($rows));
+        $fresh = $rewrite->fresh();
+        $this->assertSame(['Brief mới', 'Balo laptop', 'Tiêu đề quá dài'], [$fresh->secondary_description, $fresh->loai_san_pham, $fresh->description]);
+
+        // A new product is edited in the form; a row that is no longer a product keeps neither value.
+        $rows[$product->id]['loai_san_pham'] = 'Túi tote';
+        $rows[$product->id]['description'] = '';
+        $sync->sync($project, array_values($rows));
+        $this->assertSame(['Túi tote', null], [$product->fresh()->loai_san_pham, $product->fresh()->description]);
+        $rows[$product->id]['post_type'] = 'post';
+        $sync->sync($project, array_values($rows));
+        $this->assertNull($product->fresh()->loai_san_pham);
+        $this->assertSame('Balo laptop', $rewrite->fresh()->loai_san_pham);
+    }
+
+    public function test_a_new_product_page_starts_with_its_product_type_and_description(): void
+    {
+        $a = $this->site('lane-a.test');
+        $project = SeoProject::query()->create(['site_id' => $a, 'user_id' => 1, 'name' => 'Lane', 'status' => 'draft', 'month' => now()->startOfMonth()->format('Y-m-d')]);
+        $task = static fn (array $f): SeoProjectTask => SeoProjectTask::query()->create($f + ['project_id' => $project->id, 'site_id' => $a, 'status' => 'pending', 'type' => 'create', 'post_type' => 'product', 'target_date' => now()->startOfMonth()->format('Y-m-d'), 'rewrite_mode' => 'keyword', 'source_key' => uniqid(), 'keyword' => 'túi '.uniqid(), 'source_content' => 'túi']);
+        $service = (new \ReflectionClass(ExternalAgentResultWriteService::class))->newInstanceWithoutConstructor();
+        $create = new \ReflectionMethod($service, 'createArticleForTask');
+        $meta = static fn (int $id): array => array_intersect_key(DB::connection(self::SEO)->table('article_meta')->where('article_id', $id)->pluck('meta_value', 'meta_key')->all(), ['loai_san_pham' => 1, 'gallery_description' => 1]);
+        $design = 'Túi canvas màu kem, quai da nâu, in hoa cúc một màu ở mặt trước, khóa kéo đồng, lót vải trơn cùng tông.';
+        $settled = $task(['loai_san_pham' => 'Túi canvas', 'description' => "Kem, xám hoặc xanh\n\nThiết kế đã chốt: ".$design]);
+        $this->assertSame([], $meta((int) $create->invoke($service, $settled, 'product')->id), 'off by default');
+        Config::set('seo-content-ai.native_product_meta', true);
+        $this->assertEquals(['loai_san_pham' => 'Túi canvas', 'gallery_description' => $design], $meta((int) $create->invoke($service, $settled, 'product')->id));
+        $this->assertSame([], $meta((int) $create->invoke($service, $task(['post_type' => 'post', 'description' => 'x', 'loai_san_pham' => 'y']), 'post')->id));
+
+        // The design settled later reaches a page nobody has approved, with a release; never an approved one.
+        $images = app(\Omnichannel\Addons\ContentProjects\Services\ExternalAgent\NativeProductImageService::class);
+        foreach (['none' => $design, 'approved' => 'Kem hoặc xám'] as $review => $expected) {
+            $late = $task(['description' => 'Kem hoặc xám']);
+            $article = $create->invoke($service, $late, 'product');
+            $article->forceFill(['review_status' => $review, 'body' => '<p>x</p>'])->save();
+            $late->forceFill(['article_id' => $article->id])->save();
+            $images->saveConcept($late, $design);
+            $this->assertSame($expected, $meta((int) $article->id)['gallery_description'], $review);
+            $this->assertSame($review === 'none' ? 1 : 0, DB::connection(self::SEO)->table('seo_article_releases')->where('article_id', $article->id)->where('kind', 'system_edit')->count());
+        }
     }
 
     public function test_topic_tags_skill_links_and_staff_reach_the_writer_on_both_hand_over_paths(): void

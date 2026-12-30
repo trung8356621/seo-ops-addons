@@ -23,6 +23,7 @@ use Omnichannel\Addons\Content\Support\ArticleContentClassification;
 use Omnichannel\Addons\Content\Support\ArticleGenerationLengthValidator;
 use Omnichannel\Addons\ContentProjects\Models\SeoProjectTask;
 use Omnichannel\Addons\ContentProjects\Services\ArticleGenerationInputResolver;
+use Omnichannel\Addons\ContentProjects\Services\ProductArticleMetaWriter;
 use Omnichannel\Addons\ContentProjects\Support\ContentProject\ContentProjectWriterAssignment;
 use Omnichannel\Addons\SearchIntelligence\Services\KeywordIntelligence\ArticleVocabularyFinalizeService;
 use RuntimeException;
@@ -921,6 +922,11 @@ final class ExternalAgentResultWriteService implements ExternalAgentResultWriteP
                 );
             } catch (\Throwable) {
             }
+        }
+
+        // At creation, so the first release already holds what the page is about. Older pages are not filled in.
+        if (config('seo-content-ai.native_product_meta', false)) {
+            app(ProductArticleMetaWriter::class)->store($article, $task);
         }
 
         return $article;

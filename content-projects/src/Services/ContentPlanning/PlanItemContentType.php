@@ -35,7 +35,7 @@ final class PlanItemContentType
     public const CHOICES = [self::ARTICLE, self::PRODUCT];
 
     /** Proposal keys kept when an Idea is made again. */
-    public const PROPOSAL_KEYS = ['content_type', 'content_type_by', 'product_info'];
+    public const PROPOSAL_KEYS = ['content_type', 'content_type_by', 'product_info', 'product_type'];
 
     /** `case_study` was a type of its own for one day; an older Desktop can still send it. */
     private const ALIASES = ['case_study' => self::PRODUCT];
@@ -90,7 +90,7 @@ final class PlanItemContentType
     /**
      * The Owner's choice for a new item. Returns the proposal keys to store, or the reason it is refused.
      *
-     * @param  array<string, mixed>  $fields  content_type, product_info (optional)
+     * @param  array<string, mixed>  $fields  content_type, product_info, product_type (optional)
      * @param  array<string, mixed>  $proposal  what the item has now
      * @return array{set?: array<string, mixed>, error?: string}
      */
@@ -106,8 +106,13 @@ final class PlanItemContentType
             return ['error' => 'Loại nội dung không hợp lệ.'];
         }
         $info = mb_substr(trim((string) ($fields['product_info'] ?? $proposal['product_info'] ?? '')), 0, 4000);
+        $productType = self::productType($fields['product_type'] ?? $proposal['product_type'] ?? null);
 
-        return ['set' => ['content_type' => $type, 'content_type_by' => 'owner', 'product_info' => $type === self::PRODUCT && $info !== '' ? $info : null]];
+        return ['set' => [
+            'content_type' => $type, 'content_type_by' => 'owner',
+            'product_info' => $type === self::PRODUCT && $info !== '' ? $info : null,
+            'product_type' => $type === self::PRODUCT ? $productType : null,
+        ]];
     }
 
     /**
@@ -120,13 +125,18 @@ final class PlanItemContentType
     {
         $type = self::type($idea['content_type'] ?? null);
 
-        return $type === null || self::isPage($item) || ($item->proposal['content_type_by'] ?? null) === 'owner' ? [] : ['content_type' => $type, 'content_type_by' => 'agent'];
+        if ($type === null || self::isPage($item) || ($item->proposal['content_type_by'] ?? null) === 'owner') {
+            return [];
+        }
+        $productType = $type === self::PRODUCT ? self::productType($idea['product_type'] ?? null) : null;
+
+        return ['content_type' => $type, 'content_type_by' => 'agent'] + ($productType !== null ? ['product_type' => $productType] : []);
     }
 
     /**
      * What a handed-over item adds to its task and origin.
      *
-     * @return array{post_type: ?string, description: ?string, note: string, codes: list<string>}
+     * @return array{post_type: ?string, description: ?string, product_type: ?string, note: string, codes: list<string>}
      */
     public function handover(SeoContentPlanItem $item): array
     {
@@ -138,6 +148,8 @@ final class PlanItemContentType
             'post_type' => $type['post_type'],
             // Of a product task, `description` describes the product (writing input and gallery images).
             'description' => $newProduct ? (trim((string) ($p['product_info'] ?? '')) ?: trim((string) ($p['description'] ?? '')) ?: null) : null,
+            // Only what the plan says: a missing product type is left for a person, never guessed from the keyword.
+            'product_type' => $newProduct ? self::productType($p['product_type'] ?? null) : null,
             'note' => $newProduct ? self::PRODUCT_NOTE : '',
             'codes' => ['content_type:'.$type['content_type']],
         ];
@@ -195,6 +207,11 @@ final class PlanItemContentType
         $type = is_string($value) ? (self::ALIASES[$value] ?? $value) : null;
 
         return in_array($type, self::CHOICES, true) ? $type : null;
+    }
+
+    private static function productType(mixed $value): ?string
+    {
+        return is_string($value) && trim($value) !== '' ? mb_substr(trim($value), 0, 500) : null;
     }
 
     private static function isPage(SeoContentPlanItem $item): bool

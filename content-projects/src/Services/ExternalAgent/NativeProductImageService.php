@@ -18,6 +18,7 @@ use Omnichannel\Addons\Commerce\Services\ProductGallery\ProductGalleryPipelineSe
 use Omnichannel\Addons\Content\Models\SeoArticle;
 use Omnichannel\Addons\ContentProjects\Models\SeoProjectTask;
 use Omnichannel\Addons\ContentProjects\Services\ContentPlanning\PlanItemContentType;
+use Omnichannel\Addons\ContentProjects\Services\ProductArticleMetaWriter;
 use Omnichannel\Addons\ContentProjects\Services\ProductContextResolver;
 use Omnichannel\Addons\ContentProjects\Support\ProductImageInputMissing;
 use Omnichannel\Addons\Media\Models\SeoMedia;
@@ -81,7 +82,26 @@ final class NativeProductImageService
             return $row->update(['description' => ltrim(rtrim((string) $row->description)."\n\n".self::CONCEPT_MARK.' '.$concept)]);
         });
 
-        return ['concept' => self::concept($task->fresh() ?? $task), 'saved' => $saved];
+        $task = $task->fresh() ?? $task;
+        if ($saved && config('seo-content-ai.native_product_meta', false)) {
+            $this->conceptToPage($task);
+        }
+
+        return ['concept' => self::concept($task), 'saved' => $saved];
+    }
+
+    /** A page written before its design was settled gets the design, while nobody has approved or published it. */
+    private function conceptToPage(SeoProjectTask $task): void
+    {
+        $article = $task->article_id ? SeoArticle::query()->find((int) $task->article_id) : null;
+        if (! $article instanceof SeoArticle || (string) $article->status !== 'draft' || in_array((string) ($article->review_status ?? ''), ['approved', 'pending_review'], true)) {
+            return;
+        }
+        $releases = app(\Omnichannel\Addons\Content\Services\Releases\ArticleReleaseRecorder::class);
+        $releases->ensureCurrent($article, 'native_agent.concept');
+        if (app(ProductArticleMetaWriter::class)->store($article, $task)) {
+            $releases->record($article, \Omnichannel\Addons\Content\Models\SeoArticleRelease::SYSTEM_EDIT, null, ['channel' => 'native', 'step' => 'concept', 'task_id' => (int) $task->id]);
+        }
     }
 
     /** The settled design, '' when there is none yet. */

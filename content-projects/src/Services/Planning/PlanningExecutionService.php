@@ -433,6 +433,7 @@ final class PlanningExecutionService
             'embed_links' => app(InternalLinkTargetService::class)->current((int) $item->site_id, $item->embed_links ?? $item->required_links, $item->object_type === 'article' ? (int) $item->object_id : 0) ?: null,
             'post_type' => $content['post_type'],
             'description' => $content['description'],
+            'loai_san_pham' => $content['product_type'],
             'secondary_description' => $brief ?: null,
             'article_id' => $item->kind === SeoContentPlanItem::KIND_REWRITE ? (int) $item->object_id : null,
         ];
