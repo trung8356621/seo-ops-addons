@@ -68,7 +68,7 @@ final class PublishingQueueItemActionsPresenter
             SeoProjectTask::TYPE_IMPROVE,
         ], true);
 
-        $viewOnWordpress = $state === PublishingQueueStateClassifier::PUBLISHED
+        $viewOnWordpress = ($state === PublishingQueueStateClassifier::PUBLISHED || PublishingQueueStatusLabelBuilder::failedButPublic($state, $row))
             && $wpPermalink !== ''
             && filter_var($wpPermalink, FILTER_VALIDATE_URL) !== false;
 

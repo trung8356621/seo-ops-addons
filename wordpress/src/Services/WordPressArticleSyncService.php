@@ -51,6 +51,9 @@ final class WordPressArticleSyncService
 
     public const META_WP_LOCAL_SAVE_FINGERPRINT = 'wp_local_save_fingerprint';
 
+    /** @var array<int, array{body: int|null, featured: bool, unverified: list<string>}> article => images looked at before the last send */
+    private array $imageChecks = [];
+
     public function __construct(
         private readonly WordPressArticleTimestampService $timestampService,
         private readonly WordPressGateway $gateway,
@@ -452,6 +455,9 @@ final class WordPressArticleSyncService
 
             if ((int) ($article->wordpressLink?->wp_post_id ?? 0) <= 0) {
                 $prepared = $this->buildEditorSyncPayload($article, $seoOverride);
+                if ($refused = $this->refuseDeadImages($article, $prepared)) {
+                    return $refused;
+                }
                 $created = $this->createForArticle($article, $sideEffect, $prepared['request_payload']);
                 if (! ($created['success'] ?? false)) {
                     return $created;
@@ -922,6 +928,10 @@ final class WordPressArticleSyncService
     ): array {
         $this->assertSideEffectArticle($sideEffect, $article);
 
+        if ($refused = $this->refuseDeadImages($article, $prepared)) {
+            return $refused;
+        }
+
         if ($prepared['skip_editor_sync'] ?? false) {
             $skipReason = (string) ($prepared['skip_editor_sync_reason'] ?? 'unchanged');
 
@@ -1218,7 +1228,13 @@ final class WordPressArticleSyncService
             $message .= ' Một số ảnh trong nội dung chưa sync được: '.mb_substr(implode(' | ', $localMediaSyncErrors), 0, 300);
         }
 
+        $message .= $this->imageReceipt($article->fresh() ?? $article, trim((string) $mediaPush['message']) === '' || $mediaPush['attempted']);
+
         if ($mediaPush['attempted'] && ! $mediaPush['success']) {
+            // The text is out: remember what WordPress shows, so the queue does not call a public post unpublished.
+            if (trim((string) ($decoded['status'] ?? '')) !== '') {
+                app(WordPressObservedStateService::class)->persist($article, ['observed_post_status' => (string) $decoded['status'], 'observed_permalink' => $remotePermalink]);
+            }
             $releases->synced($article, $releaseId, (string) ($article->fresh()?->body ?: $postContent), complete: false);
 
             return [
@@ -1643,6 +1659,58 @@ final class WordPressArticleSyncService
     }
 
     /**
+     * The last look before anything is written to the post: every image of the text and the featured image is there and
+     * opens. Otherwise nothing is sent, and the post on WordPress, if there is one, stays as it is.
+     *
+     * @param  array<string, mixed>  $prepared
+     * @return array<string, mixed>|null
+     */
+    private function refuseDeadImages(SeoArticle $article, array $prepared): ?array
+    {
+        unset($this->imageChecks[(int) $article->id]);
+        $skipped = (bool) ($prepared['skip_editor_sync'] ?? false);
+        if (($prepared['request_payload'] ?? []) === [] || (! $skipped && ($prepared['field_conflicts'] ?? []) !== [])) {
+            return null;
+        }
+        try {
+            app(WordPressWriteReadinessGuard::class)->assertCanWriteToWordPress($article, 'article.editor_sync');
+        } catch (WordPressSlugFixRequiredException|WordPressSyncExcludedException) {
+            return null; // refused with its own words where the request is made
+        }
+
+        $images = app(WordPressArticleImagePreflight::class);
+        $html = $skipped ? '' : (string) ($prepared['request_payload']['post_content'] ?? '');
+        $problems = array_values(array_filter(
+            ($prepared['image_problems'] ?? []) ?: $images->missingFiles($article, ''),
+            static fn (array $p): bool => ! $skipped || $p['role'] !== WordPressArticleImagePreflight::ROLE_BODY,
+        ));
+        $text = $problems === [] ? $images->inspectOutgoingHtml($html) : ['problems' => $problems, 'unverified' => [], 'count' => 0];
+        $album = $text['problems'] === [] ? $images->uploadAlbum($article) : ['problems' => [], 'unverified' => [], 'featured' => false];
+        $problems = [...$text['problems'], ...$album['problems']];
+        if ($problems !== []) {
+            $refusal = $images->refusal($article, $problems, $text['problems'] !== [] ? ($prepared['local_media_sync_errors'] ?? []) : []);
+            Log::warning('WordPress send refused: images', ['article_id' => $article->id, 'error_code' => $refusal['error_code'], 'problems' => $problems]);
+
+            return $refusal;
+        }
+        $this->imageChecks[(int) $article->id] = ['body' => $skipped ? null : $text['count'], 'featured' => $album['featured'], 'unverified' => [...$text['unverified'], ...$album['unverified']]];
+
+        return null;
+    }
+
+    private function imageReceipt(SeoArticle $article, bool $albumSent): string
+    {
+        $check = $this->imageChecks[(int) $article->id] ?? null;
+        if ($check === null) {
+            return '';
+        }
+        $featured = $check['featured'] || trim((string) ($article->articleMetas()->where('meta_key', ArticleMediaLocalService::META_FEATURED_URL)->value('meta_value') ?? '')) !== '';
+        $line = ' Ảnh: '.($check['body'] === null ? '' : $check['body'].' ảnh thân và ').($featured ? '1' : '0').' ảnh đại diện'.($featured || ! $albumSent ? '.' : ' (bài chưa có ảnh đại diện).');
+
+        return $line.($check['unverified'] === [] ? '' : ' Chưa mở thử được '.count($check['unverified']).' ảnh, hãy xem lại trên web.');
+    }
+
+    /**
      * Đảm bảo bài đã có wp_post_id (tạo mới trên WP nếu cần).
      *
      * @param  array{seo_title?: string, meta_description?: string, focus_keyword?: string}|null  $seoOverride
@@ -1666,6 +1734,9 @@ final class WordPressArticleSyncService
         }
 
         $prepared = $this->prepareEditorSyncPayload($article, $seoOverride, $syncOptions);
+        if ($refused = $this->refuseDeadImages($article, $prepared)) {
+            return $refused;
+        }
         $created = $this->createForArticle($article, $sideEffect, $prepared['request_payload']);
         if (! ($created['success'] ?? false)) {
             return [
@@ -1721,12 +1792,14 @@ final class WordPressArticleSyncService
         $postContent = trim(NativeAgentImage::withoutHeld($postContent));
         $localMediaSyncErrors = [];
         $syncedLocalMediaIds = [];
+        // Before the first upload: with one image gone the article is not sent, so the others need not go up either.
+        $imageProblems = $deferInlineMedia ? [] : app(WordPressArticleImagePreflight::class)->missingFiles($article, $postContent);
         if ($postContent !== '') {
             $postContent = app(ArticleEditorHtmlSanitizeService::class)->prepareHtmlForWordPressSync($postContent);
             $postContent = app(ArticleCtaPlaceholderService::class)->replaceInHtml($postContent, $site);
             $postContent = app(WorkflowParserService::class)->removeFaqAndAppendShortcodeFromContent($postContent);
             $postContent = app(ArticlePostContentFaqPlaceholder::class)->normalizeForWordPress($postContent);
-            if (! $deferInlineMedia) {
+            if (! $deferInlineMedia && $imageProblems === []) {
                 try {
                     $localMediaSync = app(WordPressLocalMediaSyncService::class)->syncHtml($article, $postContent);
                 } catch (PublishingGateBlockedException $e) {
@@ -1843,6 +1916,7 @@ final class WordPressArticleSyncService
             'local_media_sync_errors' => $localMediaSyncErrors,
             'synced_local_media_ids' => $syncedLocalMediaIds,
             'defer_inline_media_sync' => $deferInlineMedia,
+            'image_problems' => $imageProblems,
             'field_conflicts' => $fieldConflicts,
         ];
 

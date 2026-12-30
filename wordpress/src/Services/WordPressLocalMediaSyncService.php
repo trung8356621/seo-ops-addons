@@ -41,6 +41,7 @@ final class WordPressLocalMediaSyncService
 
         $syncedMediaIds = [];
         $syncedThisPass = [];
+        $wpUrls = [];
         $errors = [];
         $updatedHtml = $html;
 
@@ -70,7 +71,13 @@ final class WordPressLocalMediaSyncService
                 }
 
                 $mediaId = (int) $media->id;
-                if ($mediaId <= 0 || isset($syncedThisPass[$mediaId])) {
+                if ($mediaId <= 0) {
+                    continue;
+                }
+                if (isset($syncedThisPass[$mediaId])) {
+                    // The same image under another address: nothing to upload, but this address has to go as well.
+                    $updatedHtml = $this->replaceLocalAddress($updatedHtml, $originalUrl, $wpUrls[$mediaId] ?? '');
+
                     continue;
                 }
 
@@ -93,9 +100,8 @@ final class WordPressLocalMediaSyncService
                     continue;
                 }
 
-                if ($originalUrl !== '') {
-                    $updatedHtml = str_replace($originalUrl, $wpUrl, $updatedHtml);
-                }
+                $wpUrls[$mediaId] = $wpUrl;
+                $updatedHtml = $this->replaceLocalAddress($updatedHtml, $originalUrl, $wpUrl);
             } catch (PublishingGateBlockedException $e) {
                 throw $e;
             } catch (Throwable $exception) {
@@ -501,6 +507,17 @@ final class WordPressLocalMediaSyncService
                 'wp_url' => '',
                 'seo_media_id' => $mediaId,
                 'message' => "Ảnh #{$mediaId}: không xác định được URL WordPress.",
+            ]);
+        }
+
+        if ($absolutePath === '' && $existingWpUrl !== '') {
+            // WordPress has the image already; without a file here there is nothing newer to send.
+            return $this->rememberMediaSyncResult($mediaId, $config, [
+                'success' => true,
+                'attachment_id' => $existingAttachmentId,
+                'wp_url' => $existingWpUrl,
+                'seo_media_id' => $mediaId,
+                'message' => '',
             ]);
         }
 
@@ -1268,6 +1285,34 @@ final class WordPressLocalMediaSyncService
         return $tag;
     }
 
+    /** Where WordPress serves this attachment; '' when it does not say. */
+    public function attachmentUrl(Site $site, int $attachmentId): string
+    {
+        return $this->fetchWordPressAttachmentUrl($site, $attachmentId);
+    }
+
+    /**
+     * Puts the address of WordPress in place of a local file, however the text writes it: with or without the domain,
+     * with or without a cache-busting query.
+     */
+    private function replaceLocalAddress(string $html, string $localUrl, string $wpUrl): string
+    {
+        if ($localUrl === '' || $wpUrl === '') {
+            return $html;
+        }
+        $path = (string) preg_replace('/[?#].*$/s', '', $localUrl);
+        $at = stripos($path, '/storage/uploads/seo_media/');
+        if ($at === false) {
+            return str_replace($localUrl, $wpUrl, $html);
+        }
+
+        return preg_replace_callback(
+            '~(?:https?://[^\s"\'<>/]+)?'.preg_quote(substr($path, $at), '~').'(?:\?(?:(?!&quot;)[^\s"\'<>])*)?(?=[\s"\'<>)]|&quot;|$)~i',
+            static fn (): string => $wpUrl,
+            $html,
+        ) ?? $html;
+    }
+
     private function fetchWordPressAttachmentUrl(Site $site, int $attachmentId): string
     {
         if ($attachmentId <= 0) {
@@ -1353,7 +1398,7 @@ final class WordPressLocalMediaSyncService
                     $seoMediaId = (int) ($idMatch[1] ?? 0);
                 }
 
-                $key = $seoMediaId > 0 ? 'id:'.$seoMediaId : 'url:'.$src;
+                $key = $seoMediaId.'|'.$src;
                 if (isset($seen[$key])) {
                     continue;
                 }

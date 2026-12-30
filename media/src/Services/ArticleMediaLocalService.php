@@ -613,6 +613,29 @@ final class ArticleMediaLocalService
         ];
     }
 
+    /**
+     * The featured and gallery images {@see pushPendingMediaToWordPress()} would send, so they can be looked at first.
+     *
+     * @return list<array{role: string, id: int, url: string}>
+     */
+    public function pendingImageRefs(SeoArticle $article): array
+    {
+        if (! $this->hasPendingMediaSync($article) || $this->albumHasHeldImage($article)) {
+            return [];
+        }
+        $url = trim((string) ($article->articleMetas->firstWhere('meta_key', self::META_FEATURED_URL)?->meta_value ?? ''));
+        $id = (int) ($article->articleMetas->firstWhere('meta_key', self::META_FEATURED_ATTACHMENT_ID)?->meta_value ?? 0);
+        if ($id <= 0 && $url !== '') {
+            $id = $this->resolveLocalRefIdFromImageUrl((int) ($article->site_id ?? 0), $url);
+        }
+        $refs = $id > 0 || $url !== '' ? [['role' => 'featured', 'id' => $id, 'url' => $url]] : [];
+        foreach ($this->resolveGalleryAttachmentRefs($article) as $ref) {
+            $refs[] = ['role' => 'gallery', 'id' => (int) $ref['id'], 'url' => (string) $ref['url']];
+        }
+
+        return $refs;
+    }
+
     private function albumHasHeldImage(SeoArticle $article): bool
     {
         if (NativeAgentImage::publishAllowed()) {
@@ -807,7 +830,7 @@ final class ArticleMediaLocalService
         ];
     }
 
-    private function isSafeRemoteImageUrl(string $url): bool
+    public function isSafeRemoteImageUrl(string $url): bool
     {
         if (! filter_var($url, FILTER_VALIDATE_URL)) {
             return false;

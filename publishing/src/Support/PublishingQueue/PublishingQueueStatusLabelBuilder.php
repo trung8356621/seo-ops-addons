@@ -13,6 +13,17 @@ final class PublishingQueueStatusLabelBuilder
 {
     public const MAX_ATTEMPTS = PublishingRetryPolicy::MAX_ATTEMPTS;
 
+    /** The last sending failed, but visitors can already open the post: it needs an update, not a first publish. */
+    public const FAILED_BUT_PUBLIC = 'Đã public, chưa cập nhật xong';
+
+    /**
+     * @param  array<string, mixed>  $row  with wp_current_status, what WordPress was last seen to show
+     */
+    public static function failedButPublic(string $state, array $row): bool
+    {
+        return $state === PublishingQueueStateClassifier::FAILED && ($row['wp_current_status'] ?? '') === 'publish';
+    }
+
     /**
      * @param  array<string, mixed>  $row
      */
