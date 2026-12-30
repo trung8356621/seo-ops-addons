@@ -84,7 +84,7 @@ final class PlanningAgentContextService
                     'keyword_foundation' => $this->foundation($siteId),
                     // Content inventory state: a new or removed article changes the context the Agent worked on.
                     // Reservations made by Planning itself are left out: only the published inventory counts.
-                    'inventory' => substr(sha1((string) json_encode($inventory['published_articles'] ?? null)), 0, 12),
+                    'inventory' => self::inventoryRef($inventory['published_articles'] ?? null),
                 ],
                 'website_direction' => $direction['summary'],
                 'master_strategy' => $strategy['summary'],
@@ -102,6 +102,7 @@ final class PlanningAgentContextService
         return [
             'version' => self::VERSION,
             'context_ref' => self::ref($refs),
+            'basis_ref' => self::basisRef($refs),
             'industry_contexts' => array_values($industries),
             'market_research' => array_values($research),
             'market_research_rules' => class_exists(MarketResearchContract::class) ? MarketResearchContract::consumerRules() : null,
@@ -294,6 +295,33 @@ final class PlanningAgentContextService
         }
 
         return $out;
+    }
+
+    /**
+     * Versions the plan rests on, without the content inventory. Publishing an article, or rewriting one of the plan
+     * itself, changes the number of published articles but not the research, direction, strategy or keywords.
+     *
+     * @param  list<array<string, mixed>>  $versions
+     */
+    public static function basisRef(array $versions): string
+    {
+        return self::ref(array_map(static fn (array $v): array => array_diff_key($v, ['inventory' => true]), $versions));
+    }
+
+    /** context_ref as it would be with other published-article counts (site id => difference). */
+    public static function refWithInventory(array $sites, array $difference): string
+    {
+        return self::ref(array_map(static function (array $s) use ($difference): array {
+            $count = $s['inventory']['published_articles'] ?? null;
+            $by = (int) ($difference[(int) $s['site_id']] ?? 0);
+
+            return $count === null || $by === 0 ? $s['versions'] : array_replace($s['versions'], ['inventory' => self::inventoryRef((int) $count + $by)]);
+        }, $sites));
+    }
+
+    private static function inventoryRef(?int $published): string
+    {
+        return substr(sha1((string) json_encode($published)), 0, 12);
     }
 
     /** @param array<int|string, mixed> $refs */

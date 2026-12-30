@@ -9,6 +9,7 @@ use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Log;
 use Illuminate\Support\Facades\Schema;
 use Illuminate\Support\Str;
+use Omnichannel\Addons\Content\Models\SeoArticle;
 use Omnichannel\Addons\ContentProjects\Models\SeoContentPlan;
 use Omnichannel\Addons\ContentProjects\Models\SeoContentPlanItem;
 use Omnichannel\Addons\ContentProjects\Models\SeoProject;
@@ -582,7 +583,8 @@ final class PlanningAutomationService
         $siteIds = $this->sessionSites($ownerId, $siteIds, $session);
         // The result must come from the context versions still in force (cluster plan and child plans share them),
         // and be traceable to this run's planning_context reads.
-        $contextRef = app(PlanningAgentContextService::class)->cluster($ownerId, $siteIds)['context_ref'];
+        $cluster = app(PlanningAgentContextService::class)->cluster($ownerId, $siteIds);
+        $contextRef = $cluster['context_ref'];
         $echoed = is_string($proposal['context_ref'] ?? null) ? (string) $proposal['context_ref'] : null;
         $runId = (string) ($proposal['run_id'] ?? ($agentRun['run_id'] ?? ''));
         $contract = self::contextContract($proposal, $siteIds, $contextRef, $runId, (array) ($this->sessionMeta($session)['context_reads'] ?? []));
@@ -641,6 +643,7 @@ final class PlanningAutomationService
             'received_at' => now()->toIso8601String(),
             'based_on_revision' => (int) $show['current_revision'],
             'context_ref' => $contextRef,
+            'context_basis_ref' => $cluster['basis_ref'],
             'context_ref_echoed' => $echoed !== null,
             'context_run_id' => $runId,
             'agent_run' => $run,
@@ -1472,7 +1475,7 @@ final class PlanningAutomationService
             $show = $this->sessions->show($ownerId, $sessionRef, $siteIds);
             $month = $this->workPlanMonth($show, $month);
             $this->assertMonthOpen($month);
-            $this->assertContextCurrent($ownerId, $siteIds, $show);
+            $this->assertContextCurrent($ownerId, $siteIds, $show, $locked);
             $frozen = $meta['approved_work_plans'][$month] ?? null;
             if (! is_array($frozen)) {
                 if ($workPlanHash === '') {
@@ -1596,12 +1599,12 @@ final class PlanningAutomationService
     public function handoff(int $ownerId, array $siteIds, string $sessionRef, string $month, array $selection, string $batchHash, int $actorId): array
     {
         $session = $this->guardMutation($ownerId, $siteIds, $sessionRef, 'session-handoff');
-        [$siteIds, $month] = $this->handoffScope($ownerId, $siteIds, $session, $sessionRef, $month);
+        [$siteIds, $month, $basisRef] = $this->handoffScope($ownerId, $siteIds, $session, $sessionRef, $month);
         if ($batchHash === '') {
             throw new \InvalidArgumentException('Thiếu mã xác nhận của phần giao. Xem trước rồi xác nhận.');
         }
 
-        return DB::connection('omi_seo_ai')->transaction(function () use ($ownerId, $siteIds, $sessionRef, $month, $selection, $batchHash, $actorId, $session): array {
+        return DB::connection('omi_seo_ai')->transaction(function () use ($ownerId, $siteIds, $sessionRef, $month, $selection, $batchHash, $actorId, $session, $basisRef): array {
             $locked = DB::connection('omi_seo_ai')->table('seo_planning_sessions')->where('id', $session->id)->lockForUpdate()->first();
             foreach ((array) ($this->sessionMeta($locked)['handoffs'][$month] ?? []) as $batch) {
                 if (hash_equals((string) ($batch['hash'] ?? ''), $batchHash)) {
@@ -1642,7 +1645,8 @@ final class PlanningAutomationService
                 'by_site' => $view['by_site'],
                 'holds' => $batch['holds'],
             ];
-            $this->updateMeta((int) $locked->id, function (array $m) use ($month, $record, $batch): array {
+            $this->updateMeta((int) $locked->id, function (array $m) use ($month, $record, $batch, $basisRef): array {
+                $m['context_basis_ref'] = $basisRef;
                 $m['handoffs'][$month][] = $record;
                 $m['work_plan_rosters'][$month] = $batch['roster'];
 
@@ -1655,7 +1659,7 @@ final class PlanningAutomationService
 
     /**
      * @param  list<int>  $siteIds
-     * @return array{0: list<int>, 1: string}
+     * @return array{0: list<int>, 1: string, 2: string}
      */
     private function handoffScope(int $ownerId, array $siteIds, object $session, string $sessionRef, string $month): array
     {
@@ -1666,9 +1670,9 @@ final class PlanningAutomationService
         $show = $this->sessions->show($ownerId, $sessionRef, $siteIds);
         $month = $this->workPlanMonth($show, $month);
         $this->assertMonthReached($session, $month);
-        $this->assertContextCurrent($ownerId, $siteIds, $show);
+        $basisRef = $this->assertContextCurrent($ownerId, $siteIds, $show, $session);
 
-        return [$siteIds, $month];
+        return [$siteIds, $month, $basisRef];
     }
 
     /**
@@ -1937,14 +1941,52 @@ final class PlanningAutomationService
         return $own;
     }
 
-    /** @param list<int> $siteIds @param array<string, mixed> $show */
-    private function assertContextCurrent(int $ownerId, array $siteIds, array $show): void
+    /**
+     * The research, direction, strategy and keywords the plan rests on must still be the analysed ones. Published
+     * articles do not count here: writing the plan's own rewrites and daily publishing change their number, and every
+     * item is checked on its own when it is handed over. Returns the basis ref to keep with the plan.
+     *
+     * @param  list<int>  $siteIds
+     * @param  array<string, mixed>  $show
+     */
+    private function assertContextCurrent(int $ownerId, array $siteIds, array $show, object $session): string
     {
         $analysed = $show['agent_proposal']['context_ref'] ?? null;
-        $current = app(PlanningAgentContextService::class)->cluster($ownerId, $siteIds)['context_ref'];
-        if ($analysed === null || $current !== $analysed) {
+        $cluster = app(PlanningAgentContextService::class)->cluster($ownerId, $siteIds);
+        $current = $cluster['context_ref'];
+        // Plans analysed before the basis was kept: confirmed once below, then remembered at the first hand-over.
+        $basis = $show['agent_proposal']['context_basis_ref'] ?? $this->sessionMeta($session)['context_basis_ref'] ?? null;
+        $same = $analysed !== null && ($current === $analysed || ($basis !== null
+            ? $basis === $cluster['basis_ref']
+            : PlanningAgentContextService::refWithInventory($cluster['sites'], $this->ownInventoryChange($session, $show)) === $analysed));
+        if (! $same) {
             throw new \RuntimeException('AGENT_CONTEXT_STALE: Dữ liệu Prepare (Industry Context, Market Research, Website Direction, Master Strategy hoặc Keyword Foundation) đã đổi hoặc chưa được phân tích ('.($analysed ?? 'chưa có').' → '.$current.'). Phân tích lại trước khi giao bài.');
         }
+
+        return $cluster['basis_ref'];
+    }
+
+    /**
+     * Published articles per website this plan itself moved since the analysis: a rewrite waiting for review is not
+     * published now (+1 restores it), a new article already published was not there before (-1).
+     *
+     * @param  array<string, mixed>  $show
+     * @return array<int, int>
+     */
+    private function ownInventoryChange(object $session, array $show): array
+    {
+        $planIds = array_map(static fn (SeoContentPlan $p): int => (int) $p->id, $this->childPlans((int) $session->id, (int) $show['current_revision']));
+        $out = [];
+        $rows = DB::connection('omi_seo_ai')->table('seo_content_plan_items as i')->join('seo_project_tasks as t', 't.id', '=', 'i.task_id')
+            ->join('articles as a', 'a.id', '=', 't.article_id')->whereIn('i.plan_id', $planIds)->get(['i.site_id', 'i.kind', 'a.status']);
+        foreach ($rows as $row) {
+            $published = in_array((string) $row->status, SeoArticle::PUBLISHED_STATUSES, true);
+            if ($published === ((string) $row->kind === 'new')) {
+                $out[(int) $row->site_id] = ($out[(int) $row->site_id] ?? 0) + ($published ? -1 : 1);
+            }
+        }
+
+        return $out;
     }
 
     // ---------------------------------------------------------------- draft work breakdown (no assignment)

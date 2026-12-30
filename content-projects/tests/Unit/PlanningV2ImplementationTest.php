@@ -1496,6 +1496,79 @@ class PlanningV2ImplementationTest extends TestCase // extended by the database 
         $this->assertTrue($auto->handoff($ownerId, $this->sites, $ref, $month, $selection, $view['hash'], $ownerId)['replayed']);
     }
 
+    /**
+     * 01/2027 pilot (30/12): two rewrites were handed over and written, so two pages went back to draft and the rest of
+     * the month was refused as stale. The published count is not a reason to refuse; changed research still is.
+     */
+    public function test_writing_part_of_the_month_does_not_block_the_rest(): void
+    {
+        [$ownerId, , $auto] = $this->automationFixture();
+        $strategy = 2;
+        $this->app->instance(PlanningAgentContextService::class, app(PlanningAgentContextService::class)->withSources(function (int $siteId) use (&$strategy): array {
+            $base = $this->prepareSources($siteId);
+            $base['strategy']['version'] = $strategy;
+
+            return $base;
+        }));
+        $db = DB::connection('omi_seo_ai');
+        $status = static fn (int $id, int $site, string $to) => $db->table('articles')->updateOrInsert(['id' => $id], ['site_id' => $site, 'title' => 'Bài '.$id, 'status' => $to]);
+        foreach ($this->sites as $site) {
+            foreach (range(501, 540) as $n) {
+                $status($site * 1000 + $n, $site, 'publish');
+            }
+        }
+        $this->settingsMix($ownerId, 80);
+        $ref = $auto->start($ownerId, $this->sites, ['duration_months' => 1, 'new_percent' => 80], $ownerId)['session']['session_ref'];
+        $auto->advance($ownerId, $this->sites, $ref, $ownerId);
+        $auto->storeAgentResult($ownerId, $this->sites, $ref, $this->tracedProposal($auto, $ownerId, $ref, [20, 20, 15, 15, 15, 15]), $ownerId, 'test-provider');
+        $auto->approvePlan($ownerId, $this->sites, $ref, $ownerId);
+        $this->approveIdeas();
+        $month = now()->format('Y-m');
+        $give = function (array $sites) use ($auto, $ownerId, $ref, $month): array {
+            $view = $auto->handoffPreview($ownerId, $this->sites, $ref, $month, ['site_ids' => $sites]);
+
+            return $auto->handoff($ownerId, $this->sites, $ref, $month, ['site_ids' => $sites], $view['hash'], $ownerId);
+        };
+        $refused = function (array $sites) use ($give): string {
+            try {
+                $give($sites);
+            } catch (\RuntimeException $e) {
+                return (string) strtok($e->getMessage(), ':');
+            }
+
+            return 'handed over';
+        };
+        // As analysed before the basis was kept.
+        $legacy = function () use ($db): void {
+            foreach ($db->table('seo_planning_session_revisions')->get() as $row) {
+                $p = json_decode((string) $row->agent_proposal, true);
+                unset($p['context_basis_ref']);
+                $db->table('seo_planning_session_revisions')->where('id', $row->id)->update(['agent_proposal' => $p === null ? null : json_encode($p)]);
+            }
+            foreach ($db->table('seo_planning_sessions')->get() as $row) {
+                $m = json_decode((string) $row->meta, true);
+                unset($m['context_basis_ref']);
+                $db->table('seo_planning_sessions')->where('id', $row->id)->update(['meta' => json_encode($m)]);
+            }
+        };
+        $first = $give([$this->sites[0]]);
+        $rewrites = $db->table('seo_project_tasks')->where('type', 'rewrite')->pluck('article_id')->all();
+        $this->assertNotSame([], $rewrites);
+        $db->table('articles')->whereIn('id', $rewrites)->update(['status' => 'draft']);
+
+        $legacy();
+        $status(990001, $this->sites[1], 'publish');
+        $this->assertSame('AGENT_CONTEXT_STALE', $refused([$this->sites[1]]), 'an old plan still sees a change it did not make');
+        $db->table('articles')->where('id', 990001)->delete();
+        $this->assertGreaterThan(0, $give([$this->sites[1]])['assigned'], 'an old plan knows its own rewrites');
+
+        $status(990002, $this->sites[2], 'publish');
+        $this->assertGreaterThan(0, $give([$this->sites[2]])['assigned'], 'daily publishing does not block the plan');
+        $strategy = 3;
+        $this->assertSame('AGENT_CONTEXT_STALE', $refused([$this->sites[3]]), 'a changed strategy does');
+        $this->assertGreaterThan(0, $first['assigned']);
+    }
+
     /** Decision 29/12: what a finished month did not hand over goes into the next plan, never into the old one. */
     public function test_a_finished_month_hands_over_nothing_more_and_keeps_what_it_already_gave(): void
     {
