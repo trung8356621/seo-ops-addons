@@ -70,6 +70,7 @@ return [
         'content_project' => 'Project',
         'all_projects' => 'All projects',
         'create_project' => 'Add new project',
+        'planning' => 'Planning',
         'archived_projects' => 'Archived Projects',
         'module_seo' => 'SEO',
         'seo_audit' => 'SEO audit',

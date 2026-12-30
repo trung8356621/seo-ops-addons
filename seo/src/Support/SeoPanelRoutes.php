@@ -117,6 +117,12 @@ final class SeoPanelRoutes
         );
     }
 
+    /** Kế hoạch: month plan, Ideas, hand-over and Prepare status. */
+    public static function isPlanningNav(?string $route = null): bool
+    {
+        return self::check($route, 'filament.seo.pages.content-projects.planning');
+    }
+
     public static function isIdeaManagerNav(?string $route = null): bool
     {
         return self::check($route, 'filament.seo.pages.content-projects.idea-manager');

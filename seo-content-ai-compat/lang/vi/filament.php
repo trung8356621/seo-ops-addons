@@ -70,6 +70,7 @@ return [
         'content_project' => 'Dự án',
         'all_projects' => 'Tất cả dự án',
         'create_project' => 'Tạo dự án mới',
+        'planning' => 'Lập kế hoạch',
         'archived_projects' => 'Archived Projects',
         'module_seo' => 'SEO',
         'seo_audit' => 'SEO audit',

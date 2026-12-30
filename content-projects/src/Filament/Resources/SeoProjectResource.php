@@ -281,6 +281,14 @@ class SeoProjectResource extends SeoPanelResource
                 ->isActiveWhen(fn (): bool => SeoPanelRoutes::isProjectsCreateNav());
         }
 
+        if (\Omnichannel\Addons\ContentProjects\Filament\Pages\ContentPlanning::canAccess()) {
+            $children[] = \Filament\Navigation\NavigationItem::make(__('seo-content-ai::filament.nav.planning'))
+                ->icon(null)
+                ->parentItem($parentLabel)
+                ->url(\Omnichannel\Addons\ContentProjects\Filament\Pages\ContentPlanning::getUrl())
+                ->isActiveWhen(fn (): bool => SeoPanelRoutes::isPlanningNav());
+        }
+
         $hidePlanner = false;
         $hideIdeas = false;
         try {
