@@ -8758,6 +8758,61 @@ section[data-seo-section-id].is-outline-jump-highlight {
     color: #60a5fa;
 }
 
+.seo-images-tab-lost {
+    margin: 0.5rem 0 0;
+    padding: 0.5rem 0.625rem;
+    border-left: 3px solid #d63638;
+    background: #fcf0f1;
+    font-size: 0.8125rem;
+    line-height: 1.45;
+    color: #8a2424;
+}
+
+.seo-images-tab-lost.is-note {
+    border-left-color: #dba617;
+    background: #fcf9e8;
+    color: #6e4e00;
+}
+
+.seo-images-tab-lost p,
+.seo-images-tab-lost ul {
+    margin: 0;
+    padding: 0;
+    list-style: none;
+}
+
+.seo-images-tab-lost__item {
+    display: block;
+    width: 100%;
+    padding: 0.2rem 0;
+    border: 0;
+    background: none;
+    color: inherit;
+    font: inherit;
+    text-align: left;
+    overflow-wrap: anywhere;
+    cursor: pointer;
+}
+
+.seo-images-tab-lost__item:hover:not(:disabled),
+.seo-images-tab-lost__item:focus-visible {
+    text-decoration: underline;
+}
+
+.seo-images-tab-lost__item:disabled {
+    cursor: default;
+}
+
+.dark .seo-images-tab-lost {
+    background: rgba(214, 54, 56, 0.15);
+    color: #fca5a5;
+}
+
+.dark .seo-images-tab-lost.is-note {
+    background: rgba(219, 166, 23, 0.15);
+    color: #fcd34d;
+}
+
 .seo-images-tab-warning-details {
     margin: 0.35rem 0 0;
 }

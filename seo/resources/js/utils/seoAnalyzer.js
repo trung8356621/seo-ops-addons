@@ -663,11 +663,13 @@ export function computeSeoAnalysis({
         ? createCurrentDraftAnalysisSnapshot({
             html: content,
             document: incomingModel.json(),
+            articleId,
         })
         : createCurrentDraftAnalysisSnapshot({
             html: content,
             document: documentJson,
             blocks,
+            articleId,
         });
     const documentModel = snapshot.documentModel;
     const modelWordCount = snapshot.wordCount;

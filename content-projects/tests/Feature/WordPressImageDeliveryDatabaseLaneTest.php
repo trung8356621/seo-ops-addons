@@ -419,6 +419,60 @@ final class WordPressImageDeliveryDatabaseLaneTest extends TestCase
         $this->assertSame($media->path, $media->fresh()->path);
     }
 
+    public function test_the_editor_the_seo_score_and_the_preflight_count_the_same_images(): void
+    {
+        // Article 12189: ten images in the text, the files of six are gone.
+        $article = $this->article();
+        $images = [];
+        foreach (range(1, 10) as $n) {
+            $images[$n] = $this->image($article, 'anh'.$n, in_array($n, [1, 3, 7, 9], true) ? $this->jpeg() : null);
+        }
+        $this->show($article, ...array_map(static fn (SeoMedia $m): string => $m->url, array_values($images)));
+        [$editor, $seo, $preflight] = $this->counts($article);
+
+        self::assertSame([4, 6, 10], [$editor['valid_count'], $editor['invalid_count'], $editor['occurrence_count']]);
+        self::assertSame(4, $seo);
+        $lost = array_values(array_filter($editor['items'], static fn (array $i): bool => ! $i['exists']));
+        self::assertSame([1, 3, 4, 5, 7, 9], array_column($lost, 'position'));
+        self::assertSame(array_column($preflight, 'media_id'), array_column($lost, 'media_id'));
+        self::assertSame([$images[2]->id, $images[4]->id, $images[5]->id, $images[6]->id, $images[8]->id, $images[10]->id], array_column($lost, 'media_id'));
+        self::assertSame([], $this->writes);
+
+        Storage::disk('public')->put($images[2]->path, $this->jpeg());
+        [$editor, $seo, $preflight] = $this->counts($article);
+        self::assertSame([5, 5, 5], [$editor['valid_count'], $seo, count($preflight)]);
+    }
+
+    public function test_an_image_that_is_only_gone_here_is_told_apart_from_a_lost_one(): void
+    {
+        $article = $this->article();
+        $onWordPress = $this->image($article, 'da-len', null);
+        $onWordPress->update(['wp_attachment_id' => 77]);
+        $source = $this->image($article, 'co-nguon', null, 'https://nguon.test/anh.jpg');
+        $local = '/storage/'.$source->path.'?seo_reload=5';
+        $this->show($article, $this->image($article, 'tot', $this->jpeg()), $onWordPress, $local, $this->image($article, 'rong', ''), $this->image($article, 'mat', null),
+            '/storage/uploads/seo_media/khong-co-trong-thu-vien.png', '/images/placeholder-loading.svg', 'data:image/svg+xml,%3Csvg%3E', '', 'https://web.test/wp-content/uploads/a.jpg');
+        [$editor, $seo, $preflight] = $this->counts($article);
+
+        self::assertSame(['ok', 'on_wordpress', 'refetch', 'missing', 'missing', 'missing', 'placeholder', 'placeholder', 'placeholder', 'ok'], array_column($editor['items'], 'state'));
+        self::assertSame([4, 4], [$editor['valid_count'], $seo]);
+        self::assertSame(77, $editor['items'][1]['wp_attachment_id']);
+        self::assertCount(3, $preflight);
+        self::assertCount(3, app(WordPressArticleImagePreflight::class)->inspectOutgoingHtml('<img src="/images/placeholder-loading.svg"><img src="data:image/svg+xml,x"><img src="">')['problems']);
+    }
+
+    /** @return array{0: array<string, mixed>, 1: int, 2: list<array<string, mixed>>} editor, SEO score, preflight */
+    private function counts(SeoArticle $article): array
+    {
+        $article = $article->fresh();
+
+        return [
+            app(\Omnichannel\Addons\Content\Services\ArticleEditor\ArticleEditorMediaSnapshotService::class)->build($article)['content_images'],
+            \Omnichannel\Addons\Seo\Support\SeoReasonPresentation::imageRatioMetrics((string) $article->body)['current_image_count'],
+            app(WordPressArticleImagePreflight::class)->missingFiles($article, (string) $article->body),
+        ];
+    }
+
     public function test_the_queue_says_that_a_failed_article_is_public(): void
     {
         $article = $this->article(501);

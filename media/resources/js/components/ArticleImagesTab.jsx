@@ -34,6 +34,7 @@ import {
     testOptimizeLocalWebp,
 } from '../utils/seoMediaApi';
 import { BROKEN_IMAGE_PLACEHOLDER } from '../utils/brokenImageGuard';
+import { bodyImageLabel } from '@content-addon/utils/articleBodyImages.js';
 
 const LOCAL_MEDIA_PATH = '/storage/uploads/seo_media/';
 /** Poll danh sách job AI tối đa 1 lần / phút khi còn job đang xử lý. */
@@ -851,9 +852,48 @@ function ImageRow({
     );
 }
 
+/** Which images of the text have to be replaced, and which only lost their copy here. A click goes to the image. */
+function BodyImageProblems({ lost, noted, validCount, onFocusBlock }) {
+    if (lost.length === 0 && noted.length === 0) {
+        return null;
+    }
+    const line = (image) => (
+        <li key={`${image.number}-${image.src}`}>
+            <button
+                type="button"
+                className="seo-images-tab-lost__item"
+                disabled={!image.blockId}
+                title={image.src}
+                onClick={() => onFocusBlock?.(image.blockId)}
+            >
+                <strong>{bodyImageLabel(image)}</strong>
+                {`: ${image.reason}`}
+            </button>
+        </li>
+    );
+
+    return (
+        <>
+            {lost.length > 0 ? (
+                <div className="seo-images-tab-lost" role="alert">
+                    <p>{t('images_tab_lost', { valid: validCount, total: validCount + lost.length, lost: lost.length })}</p>
+                    <ul>{lost.map(line)}</ul>
+                </div>
+            ) : null}
+            {noted.length > 0 ? (
+                <div className="seo-images-tab-lost is-note">
+                    <p>{t('images_tab_lost_here_only', { count: noted.length })}</p>
+                    <ul>{noted.map(line)}</ul>
+                </div>
+            ) : null}
+        </>
+    );
+}
+
 export default function ArticleImagesTab({
     blocks,
     extraImages = [],
+    bodyImages = null,
     featuredImage = null,
     galleryImages = [],
     useUnifiedInventory = false,
@@ -1086,6 +1126,8 @@ export default function ArticleImagesTab({
         window.setTimeout(jump, 80);
     }, [jumpTarget, mergedImages, aiJobs]);
 
+    const lostImages = Array.isArray(bodyImages?.problems) ? bodyImages.problems : [];
+    const notedImages = Array.isArray(bodyImages?.notes) ? bodyImages.notes : [];
     const totalCount = aiJobs.length + mergedImages.length;
     const hasWpImages = mergedImages.some((row) => row.wpAttachmentId && hasTrustedWordPressUrl(row));
     const hasLocalImages = mergedImages.some(
@@ -1097,7 +1139,7 @@ export default function ArticleImagesTab({
     const canQuickFix = keywordSource.length > 0 && mergedImages.length > 0;
     const canQuickFixSlug = canQuickFix;
 
-    if (!totalCount) {
+    if (!totalCount && !lostImages.length) {
         return (
             <div className="seo-tab-panel seo-images-tab">
                 <p className="seo-images-tab-empty">{t('images_tab_empty')}</p>
@@ -1116,6 +1158,12 @@ export default function ArticleImagesTab({
                             : ` · ${mergedImages.length} ảnh`}
                         . {t('images_tab_intro_suffix')}
                     </p>
+                    <BodyImageProblems
+                        lost={lostImages}
+                        noted={notedImages}
+                        validCount={Number(bodyImages?.valid_content_image_count) || 0}
+                        onFocusBlock={onFocusBlock}
+                    />
                     {hasLocalImages ? (
                         <p className="seo-images-tab-info">
                             {t('images_tab_local_info')}

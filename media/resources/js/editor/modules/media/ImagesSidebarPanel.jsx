@@ -14,6 +14,7 @@ export function ImagesSidebarPanel() {
                 key={images.reloadKey}
                 blocks={images.blocks}
                 extraImages={images.extraImages}
+                bodyImages={images.bodyImages}
                 featuredImage={images.featuredImage}
                 galleryImages={images.galleryImages}
                 useUnifiedInventory={images.useUnifiedInventory === true}

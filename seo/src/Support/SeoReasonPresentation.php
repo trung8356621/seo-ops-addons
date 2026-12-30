@@ -4,7 +4,7 @@ declare(strict_types=1);
 
 namespace Omnichannel\Addons\Seo\Support;
 
-use Illuminate\Support\Facades\Storage;
+use Omnichannel\Addons\Media\Services\ArticleBodyImageInspector;
 
 /**
  * Concrete SEO reason metrics + safe locale presentation (no snake_case leak).
@@ -13,9 +13,6 @@ final class SeoReasonPresentation
 {
     /** Soft recommendation, never more than the sections can carry (ArticleHtmlStructure::imageCap). */
     public const TARGET_WORDS_PER_IMAGE = 200;
-
-    /** Same floor as SeoImageOptimizationService::isValidImageFile(). */
-    private const MIN_IMAGE_BYTES = 256;
 
     /**
      * @return array{
@@ -44,9 +41,10 @@ final class SeoReasonPresentation
             );
             libxml_clear_errors();
 
-            foreach ($dom->getElementsByTagName('img') as $img) {
-                $src = trim((string) $img->getAttribute('src'));
-                if (! self::isRealImage($src)) {
+            $images = iterator_to_array($dom->getElementsByTagName('img'), false);
+            $usable = self::usableImages($images);
+            foreach ($images as $i => $img) {
+                if (! $usable[$i]) {
                     continue;
                 }
                 $validImageCount++;
@@ -81,23 +79,24 @@ final class SeoReasonPresentation
         ];
     }
 
-    /** A placeholder, an empty address or a file of SEO-OPS that is gone or empty is not an image of the article. */
-    private static function isRealImage(string $src): bool
+    /**
+     * Counts what the Image Assistant and the check before a WordPress send accept, by their shared rule.
+     *
+     * @param  list<\DOMElement>  $images
+     * @return list<bool>
+     */
+    private static function usableImages(array $images): array
     {
-        if ($src === '' || preg_match('#placeholder|^data:image/svg#i', $src) === 1) {
-            return false;
+        $tags = array_map(static fn (\DOMElement $img): array => ['src' => trim($img->getAttribute('src')), 'media_id' => (int) $img->getAttribute('data-seo-media-id')], $images);
+        if (array_filter($tags, static fn (array $t): bool => $t['src'] === '' ? $t['media_id'] > 0 : ArticleBodyImageInspector::isOwnFile($t['src'])) !== []) {
+            try {
+                return array_column(app(ArticleBodyImageInspector::class)->classify($tags), 'usable');
+            } catch (\Throwable) {
+                // The library does not answer: that says nothing about the images.
+            }
         }
-        if (preg_match('#/storage/(uploads/seo_media/[^?\#]+)#i', $src, $m) !== 1) {
-            return true;
-        }
-        try {
-            $disk = Storage::disk('public');
-            $path = $disk->exists($m[1]) ? $m[1] : rawurldecode($m[1]);
 
-            return $disk->exists($path) && $disk->size($path) >= self::MIN_IMAGE_BYTES;
-        } catch (\Throwable) {
-            return true; // the disk does not answer: that says nothing about the image
-        }
+        return array_map(static fn (array $t): bool => $t['src'] === '' ? $t['media_id'] > 0 : ! ArticleBodyImageInspector::isPlaceholder($t['src']), $tags);
     }
 
     /**
