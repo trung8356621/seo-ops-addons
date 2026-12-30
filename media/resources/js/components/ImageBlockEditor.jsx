@@ -202,6 +202,8 @@ export default function ImageBlockEditor({
     onArmOutsideClickGuard = null,
 }) {
     const [editingMeta, setEditingMeta] = useState(false);
+    // Choosing a replacement: the block keeps its image until commitImage or the media picker writes the new one.
+    const [replacing, setReplacing] = useState(false);
     const [pasteUploading, setPasteUploading] = useState(false);
     const [importLoading, setImportLoading] = useState(false);
     const [pickerInteractionReady, setPickerInteractionReady] = useState(false);
@@ -249,10 +251,15 @@ export default function ImageBlockEditor({
     useEffect(() => {
         if (!isActive) {
             setEditingMeta(false);
+            setReplacing(false);
             setPasteUploading(false);
             setImportLoading(false);
         }
     }, [isActive]);
+
+    useEffect(() => {
+        setReplacing(false);
+    }, [image?.src]);
 
     const applyUploadedImageToBlock = useCallback(
         (data) => {
@@ -353,7 +360,7 @@ export default function ImageBlockEditor({
     );
 
     useEffect(() => {
-        if (!isActive || image) {
+        if (!isActive || (image && !replacing)) {
             setPickerInteractionReady(false);
 
             return undefined;
@@ -375,7 +382,7 @@ export default function ImageBlockEditor({
             cancelled = true;
             window.cancelAnimationFrame(frameId);
         };
-    }, [block.id, image, isActive]);
+    }, [block.id, image, isActive, replacing]);
 
     useEffect(() => {
         if (!isActive) {
@@ -611,6 +618,61 @@ export default function ImageBlockEditor({
         );
     }
 
+    const pickerBox = (
+        <ImageBlockPickerBox
+            blockId={block.id}
+            interactionReady={pickerInteractionReady}
+            onOpenMediaLibrary={(event) => {
+                event?.preventDefault?.();
+                event?.stopPropagation?.();
+                const blockId = block.id;
+                openMediaPicker({
+                    mode: 'content_image',
+                    selection: 'single',
+                    target: { blockId },
+                    onConfirm: async (items) => {
+                        const item = items?.[0];
+                        if (!item?.url) return;
+                        const host = getEditorCommandHost();
+                        if (typeof host?.actions?.applyEditorBlockImage === 'function') {
+                            host.actions.applyEditorBlockImage({
+                                blockId,
+                                url: item.url,
+                                alt: item.alt || '',
+                                slug: item.slug || '',
+                                attachmentId: Number(item.wp_attachment_id || 0) || 0,
+                                seoMediaId: Number(item.seo_media_id || 0) || 0,
+                                mediaType: item.media_type || 'image',
+                            });
+                            return;
+                        }
+                        const result = executeEditorCommand('insert_image', {
+                            src: item.url,
+                            url: item.url,
+                            alt: item.alt || '',
+                            attrs: {
+                                slug: item.slug || '',
+                                wpAttachmentId: Number(item.wp_attachment_id || 0) || undefined,
+                                seoMediaId: Number(item.seo_media_id || 0) || undefined,
+                            },
+                        });
+                        if (result && result.ok === false) {
+                            window.dispatchEvent(new CustomEvent('seo-article-editor-notify', {
+                                detail: {
+                                    title: t('image_block_label'),
+                                    body: String(result.message || result.code || 'insert_failed'),
+                                    status: 'warning',
+                                },
+                            }));
+                        }
+                    },
+                });
+            }}
+            onImportFromUrl={handleImportFromUrl}
+            importLoading={importLoading || pasteUploading}
+        />
+    );
+
     if (!image) {
         if (isActive) {
             if (imagesLocked) {
@@ -666,58 +728,7 @@ export default function ImageBlockEditor({
                     ) : (
                         <p className="seo-image-block-paste-hint">{t('paste_hint')}</p>
                     )}
-                    <ImageBlockPickerBox
-                        blockId={block.id}
-                        interactionReady={pickerInteractionReady}
-                        onOpenMediaLibrary={(event) => {
-                            event?.preventDefault?.();
-                            event?.stopPropagation?.();
-                            const blockId = block.id;
-                            openMediaPicker({
-                                mode: 'content_image',
-                                selection: 'single',
-                                target: { blockId },
-                                onConfirm: async (items) => {
-                                    const item = items?.[0];
-                                    if (!item?.url) return;
-                                    const host = getEditorCommandHost();
-                                    if (typeof host?.actions?.applyEditorBlockImage === 'function') {
-                                        host.actions.applyEditorBlockImage({
-                                            blockId,
-                                            url: item.url,
-                                            alt: item.alt || '',
-                                            slug: item.slug || '',
-                                            attachmentId: Number(item.wp_attachment_id || 0) || 0,
-                                            seoMediaId: Number(item.seo_media_id || 0) || 0,
-                                            mediaType: item.media_type || 'image',
-                                        });
-                                        return;
-                                    }
-                                    const result = executeEditorCommand('insert_image', {
-                                        src: item.url,
-                                        url: item.url,
-                                        alt: item.alt || '',
-                                        attrs: {
-                                            slug: item.slug || '',
-                                            wpAttachmentId: Number(item.wp_attachment_id || 0) || undefined,
-                                            seoMediaId: Number(item.seo_media_id || 0) || undefined,
-                                        },
-                                    });
-                                    if (result && result.ok === false) {
-                                        window.dispatchEvent(new CustomEvent('seo-article-editor-notify', {
-                                            detail: {
-                                                title: t('image_block_label'),
-                                                body: String(result.message || result.code || 'insert_failed'),
-                                                status: 'warning',
-                                            },
-                                        }));
-                                    }
-                                },
-                            });
-                        }}
-                        onImportFromUrl={handleImportFromUrl}
-                        importLoading={importLoading || pasteUploading}
-                    />
+                    {pickerBox}
                 </div>
             );
         }
@@ -801,11 +812,15 @@ export default function ImageBlockEditor({
                         </button>
                         <button
                             type="button"
-                            className="seo-image-toolbar-btn"
+                            className={`seo-image-toolbar-btn ${replacing ? 'is-active' : ''}`}
                             title={t('replace_image')}
+                            aria-pressed={replacing}
                             disabled={isVideo}
                             onMouseDown={(e) => e.preventDefault()}
-                            onClick={resetImageToPicker}
+                            onClick={() => {
+                                setEditingMeta(false);
+                                setReplacing((v) => !v);
+                            }}
                         >
                             <RefreshCcw size={18} strokeWidth={1.75} />
                         </button>
@@ -839,6 +854,25 @@ export default function ImageBlockEditor({
                     />
                 </div>
             </div>
+
+            {replacing && !isVideo ? (
+                <div role="group" aria-label={t('replace_image')}>
+                    <p className="seo-image-block-paste-hint" aria-live="polite">
+                        {pasteUploading ? t('uploading_clipboard') : t('image_replace_keep_hint')}
+                    </p>
+                    {pickerBox}
+                    <div className="seo-image-block-picker seo-image-block-picker--row">
+                        <button
+                            type="button"
+                            className="seo-image-block-picker__choice is-secondary"
+                            onMouseDown={(e) => e.preventDefault()}
+                            onClick={() => setReplacing(false)}
+                        >
+                            {t('image_replace_keep')}
+                        </button>
+                    </div>
+                </div>
+            ) : null}
 
             {editingMeta && !isVideo ? (
                 <ImageMetaFormPortal
