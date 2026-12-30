@@ -8,11 +8,14 @@ use App\Models\User;
 use App\Models\UserMeta;
 use App\Models\WpOption;
 use App\Services\Users\SeoOpsSystemUser;
+use Illuminate\Support\Facades\DB;
+use Omnichannel\Addons\ContentProjects\Support\ContentProject\ContentProjectExecutionLimits;
 
 /**
  * Canonical writer monthly capacity settings.
  *
- * Global default (WpOption) + optional per-user override (user_meta).
+ * Per-user override (user_meta) → what the account Owner saved in Planning → global default (WpOption). Content
+ * Projects and Planning, Web and Native, all read capacity here, so nobody is told two numbers.
  * Independent from {@see Support\ContentProject\ContentProjectExecutionLimits::MAX_EXECUTION_PROJECT_ITEMS}.
  */
 final class ContentProjectWriterCapacitySettingsService
@@ -127,7 +130,7 @@ final class ContentProjectWriterCapacitySettingsService
     }
 
     /**
-     * Effective monthly capacity: user override ?? global default.
+     * Effective monthly capacity: user override ?? setting of the account Owner ?? global default.
      * Override 0 is intentional (no auto allocation) — not a fallback to default.
      */
     public function capacityForUser(User|int $user): int
@@ -137,12 +140,50 @@ final class ContentProjectWriterCapacitySettingsService
             return 0;
         }
 
-        $override = $this->overrideForUserId($userId);
-        if ($override !== null) {
-            return $override;
-        }
+        return $this->capacitiesForUsers([$userId])[$userId] ?? 0;
+    }
 
-        return $this->defaultMonthlyCapacity();
+    /** Articles per employee and month the Owner saved in Planning (projects × 30), null when nothing is saved. */
+    public function ownerCapacity(int $ownerId): ?int
+    {
+        return $this->ownerCapacities([$ownerId])[$ownerId] ?? null;
+    }
+
+    /**
+     * @param  list<int>  $ownerIds
+     * @return array<int, int>
+     */
+    private function ownerCapacities(array $ownerIds): array
+    {
+        $ownerIds = array_values(array_filter(array_unique($ownerIds), static fn (int $id): bool => $id > 0));
+        if ($ownerIds === []) {
+            return [];
+        }
+        try {
+            return DB::connection('omi_seo_ai')->table('seo_planning_settings')->whereIn('owner_user_id', $ownerIds)->pluck('projects_per_writer_month', 'owner_user_id')
+                ->mapWithKeys(static fn ($projects, $owner): array => [(int) $owner => min(self::MAX_CAPACITY, max(0, (int) $projects) * ContentProjectExecutionLimits::MAX_EXECUTION_PROJECT_ITEMS)])->all();
+        } catch (\Throwable) {
+            return []; // table missing or unbound DB
+        }
+    }
+
+    /**
+     * @param  list<int>  $userIds
+     * @return array<int, int> only users whose Owner saved a setting
+     */
+    private function ownerCapacitiesForUsers(array $userIds): array
+    {
+        if ($userIds === []) {
+            return [];
+        }
+        try {
+            $owners = User::query()->whereIn('id', $userIds)->pluck('parent_id', 'id')->map(static fn ($id): int => (int) $id)->all();
+        } catch (\Throwable) {
+            return [];
+        }
+        $byOwner = $this->ownerCapacities(array_values($owners));
+
+        return array_filter(array_map(static fn (int $owner): ?int => $byOwner[$owner] ?? null, $owners), static fn (?int $n): bool => $n !== null);
     }
 
     /**
@@ -168,11 +209,10 @@ final class ContentProjectWriterCapacitySettingsService
 
         $default = $this->defaultMonthlyCapacity();
         $overrides = $this->overridesForUserIds($ids);
+        $byOwner = $this->ownerCapacitiesForUsers(array_values(array_diff($ids, array_keys($overrides))));
         $result = [];
         foreach ($ids as $id) {
-            $result[$id] = array_key_exists($id, $overrides)
-                ? $overrides[$id]
-                : $default;
+            $result[$id] = $overrides[$id] ?? $byOwner[$id] ?? $default;
         }
 
         return $result;

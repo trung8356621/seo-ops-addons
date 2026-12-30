@@ -1813,12 +1813,13 @@ final class PlanningAutomationService
                 continue;
             }
             if ($item->task_id) {
-                // The person in charge is the Project's: a task has no user of its own.
-                $task = SeoProjectTask::query()->with('project')->find($item->task_id);
-                if ($task instanceof SeoProjectTask && (int) $task->project?->user_id === $staffId && (int) $task->site_id === $siteId) {
-                    $done++;
-                } else {
+                // Handed over once is handed over: another employee, a cancelled or a deleted task is a decision made in
+                // the Content Project. It is reported (deploymentProgress), never made again and never stops the rest.
+                $task = SeoProjectTask::query()->find($item->task_id);
+                if ($task instanceof SeoProjectTask && (int) $task->site_id !== $siteId) {
                     $conflicts[] = ['ref' => $ref, 'reason' => 'assigned_differently'];
+                } else {
+                    $done++;
                 }
                 continue;
             }
@@ -3075,7 +3076,32 @@ final class PlanningAutomationService
             'projects' => $projects,
             'by_site' => $bySite,
             'by_plan' => array_merge($childPlans['new'], $childPlans['rewrite']),
+            'dropped' => $this->droppedTasks($records->where('status', 'assigned')),
         ];
+    }
+
+    /**
+     * Handed-over items whose task was cancelled or deleted in its Content Project afterwards.
+     *
+     * @param  \Illuminate\Support\Collection<int, object>  $records  execution records
+     * @return list<array{task_id: int, site_id: int, kind: string, title: string, state: string}>
+     */
+    private function droppedTasks(\Illuminate\Support\Collection $records): array
+    {
+        $out = [];
+        foreach ($records->filter(static fn (object $r): bool => (int) $r->task_id > 0)->chunk(500) as $chunk) {
+            $tasks = SeoProjectTask::withTrashed()->whereIn('id', $chunk->pluck('task_id')->all())->get(['id', 'title', 'keyword', 'source_content', 'status', 'deleted_at'])->keyBy('id');
+            foreach ($chunk as $record) {
+                $task = $tasks[(int) $record->task_id] ?? null;
+                $state = $task === null || $task->trashed() ? 'deleted' : ((string) $task->status === SeoProjectTask::STATUS_CANCELLED ? 'cancelled' : null);
+                if ($state !== null) {
+                    $out[] = ['task_id' => (int) $record->task_id, 'site_id' => (int) $record->site_id, 'kind' => (string) $record->kind,
+                        'title' => (string) ($task?->title ?: $task?->keyword ?: $task?->source_content ?: '#'.$record->task_id), 'state' => $state];
+                }
+            }
+        }
+
+        return $out;
     }
 
     /** @return list<SeoContentPlan> */

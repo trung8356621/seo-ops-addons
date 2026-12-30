@@ -105,7 +105,7 @@ final class PlanningCapacityService
     {
         $settings = $this->ownerSettings($ownerId);
         $ids = $writerIds !== [] ? $writerIds : $this->writerIdsForOwner($ownerId);
-        $defaultArticles = $settings['projects_per_writer_month'] * self::ARTICLES_PER_PROJECT;
+        $defaultArticles = $this->settings->ownerCapacity($ownerId) ?? $this->settings->defaultMonthlyCapacity();
         $writers = [];
         $teamCapacity = 0;
         $teamUsed = 0;

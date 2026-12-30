@@ -165,6 +165,7 @@ final class PlanningExecutionService
                 }
             }
             $plan->forceFill(['status' => SeoContentPlan::STATUS_PUBLISHING])->save();
+            $this->releaseFinishedStandalone($plan);
             $payload = [
                 'plan_ref' => $plan->plan_ref,
                 'created' => $created,
@@ -187,6 +188,18 @@ final class PlanningExecutionService
         });
 
         return $result;
+    }
+
+    /**
+     * A standalone plan without an item left to hand over holds nothing back: the live tasks keep their keywords and
+     * pages. A month plan keeps its holds until its period is over (PlanningSessionService).
+     */
+    private function releaseFinishedStandalone(SeoContentPlan $plan): void
+    {
+        $open = [SeoContentPlanItem::STATE_CANDIDATE, SeoContentPlanItem::STATE_IDEA, SeoContentPlanItem::STATE_FAILED];
+        if (! $plan->planning_session_id && ! $plan->items()->whereNull('task_id')->whereIn('state', $open)->exists()) {
+            $plan->items()->whereNotNull('task_id')->update(['reservation_key' => null]);
+        }
     }
 
     /**
@@ -224,9 +237,13 @@ final class PlanningExecutionService
                 }
                 $item = SeoContentPlanItem::query()->find($record->plan_item_id);
                 if ($item instanceof SeoContentPlanItem) {
+                    // A finished standalone plan let go of its holds: take them back unless another plan has them now.
+                    $key = SeoContentPlanItem::reservationKey((int) $item->site_id, (string) $item->object_type, (int) $item->object_id);
+                    $taken = SeoContentPlanItem::query()->where('reservation_key', $key)->whereKeyNot($item->id)->exists();
                     $item->forceFill([
                         'task_id' => null,
                         'state' => SeoContentPlanItem::STATE_IDEA,
+                        'reservation_key' => $item->reservation_key ?? ($taken ? null : $key),
                     ])->save();
                     $restored[] = (int) $item->id;
                 }

@@ -12,6 +12,7 @@ use Illuminate\Support\Facades\Schema;
 use Omnichannel\Addons\ContentProjects\Models\SeoContentPlan;
 use Omnichannel\Addons\ContentProjects\Models\SeoContentPlanItem;
 use Omnichannel\Addons\ContentProjects\Models\SeoProject;
+use Omnichannel\Addons\ContentProjects\Models\SeoProjectTask;
 use Omnichannel\Addons\ContentProjects\Services\Planning\PlanningArchiveService;
 use Omnichannel\Addons\ContentProjects\Services\Planning\PlanningAutomationService;
 use Omnichannel\Addons\ContentProjects\Services\Planning\PlanningCapacityService;
@@ -1474,6 +1475,18 @@ class PlanningV2ImplementationTest extends TestCase // extended by the database 
             $plans->approveItem($ownerId, $lot['plan_ref'], $this->sites, 'keyword:'.$id, $ownerId);
         }
         $this->assertSame(3, $auto->deployStandalone($ownerId, $this->sites, $lot['plan_ref'], $ownerId)['assigned']);
+        $this->assertSame(0, SeoContentPlanItem::query()->whereIn('object_id', [777001, 777002, 777003])->whereNotNull('reservation_key')->count(), 'nothing left to hand over: nothing held');
+
+        // Web and Planning read one capacity: personal → saved by the Owner → common default.
+        $settings = app(\Omnichannel\Addons\ContentProjects\Services\ContentProjectWriterCapacitySettingsService::class);
+        $planning = app(PlanningCapacityService::class);
+        $both = fn (int $id): array => [$settings->capacityForUser($id), array_column($planning->snapshot($ownerId, $month)['writers'], 'capacity', 'id')[$id]];
+        $this->assertSame([10, 10], $both($writers[0]), 'personal');
+        $settings->clearUserOverride($writers[0]);
+        $this->assertSame([0, 0], $both($writers[0]), 'the Owner saved 0 here: only people with a personal number take work');
+        $planning->saveOwnerSettings($ownerId, ['new_percent' => 80, 'projects_per_writer_month' => 2], $ownerId);
+        $this->assertSame([60, 60], $both($writers[0]));
+        $settings->setUserOverride($writers[0], 10);
 
         $this->settingsMix($ownerId, 100);
         $ref = $auto->start($ownerId, $this->sites, ['duration_months' => 1, 'new_percent' => 100], $ownerId)['session']['session_ref'];
@@ -2797,7 +2810,19 @@ class PlanningV2ImplementationTest extends TestCase // extended by the database 
         $this->assertSame(0, $res['body']['assigned']);
         $this->assertSame($count, $tasks());
 
-        // An assignment changed outside the plan is a conflict, never silently re-assigned.
+        // Another employee, a cancelled and a deleted task are decisions of the Content Project: counted as handed over,
+        // reported, never made again.
+        $rows = SeoProjectTask::query()->orderBy('id')->get();
+        $db->table('seo_projects')->where('id', $rows[0]->project_id)->update(['user_id' => $ownerId]);
+        $rows[1]->forceFill(['status' => 'cancelled'])->save();
+        $rows[2]->delete();
+        $again = $auto->deployMonth($ownerId, $this->sites, $ref, now()->format('Y-m'), $ownerId);
+        $this->assertSame([0, $count], [$again['assigned'], $again['already_assigned']]);
+        $this->assertSame($count, $tasks());
+        $dropped = array_column($auto->board($ownerId, $this->sites, $ref)['progress']['dropped'], 'state', 'task_id');
+        $this->assertSame([(int) $rows[1]->id => 'cancelled', (int) $rows[2]->id => 'deleted'], $dropped);
+
+        // A live task on another website is wrong data: reported, never silently re-assigned.
         $tid = (int) $db->table('seo_project_tasks')->value('id');
         $db->table('seo_project_tasks')->where('id', $tid)->update(['site_id' => 999]);
         try {
@@ -3135,6 +3160,7 @@ class PlanningV2ImplementationTest extends TestCase // extended by the database 
             $t->string('keyword', 500)->nullable();
             $t->string('title', 500)->nullable();
             $t->text('secondary_description')->nullable();
+            $t->string('loai_san_pham', 500)->nullable();
             $t->text('rewrite_notes')->nullable();
             $t->date('planning_month')->nullable();
             $t->timestamp('planning_reviewed_at')->nullable();
