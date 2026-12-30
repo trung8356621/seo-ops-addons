@@ -22,6 +22,8 @@ use Omnichannel\Addons\ContentProjects\Models\SeoInternalLinkRequirement;
  */
 final class ContentPlanService
 {
+    private const CLOSED = 'Kế hoạch đã đóng hoặc đang được xuất bản, không sửa được bài.';
+
     public const PROPOSAL_FIELDS = ['primary_keyword', 'title', 'description', 'writing_direction'];
 
     public function __construct(
@@ -231,8 +233,8 @@ final class ContentPlanService
      */
     public function saveIdeas(SeoContentPlan $plan, array $ideas, bool $regen, array $skillVersions = [], ?int $onlySite = null, ?int $actorId = null): array
     {
-        if (! in_array($plan->status, [SeoContentPlan::STATUS_CANDIDATES, SeoContentPlan::STATUS_IDEAS], true)) {
-            return $this->error(409, 'plan_not_editable', 'Ideas can only change in Step 1–2.');
+        if (! $plan->acceptsEdits()) {
+            return $this->error(409, 'plan_not_editable', self::CLOSED);
         }
         $items = $plan->items()->when($onlySite !== null, static fn ($q) => $q->where('site_id', $onlySite))->get()->keyBy(static fn (SeoContentPlanItem $i): string => $i->ref());
         $errors = [];
@@ -296,12 +298,15 @@ final class ContentPlanService
      */
     public function editItem(SeoContentPlan $plan, string $ref, array $fields, ?int $onlySite = null): array
     {
-        if ($plan->status !== SeoContentPlan::STATUS_IDEAS && $plan->status !== SeoContentPlan::STATUS_CANDIDATES) {
-            return $this->error(409, 'plan_not_editable', 'Ideas can only change in Step 2.');
+        if (! $plan->acceptsEdits()) {
+            return $this->error(409, 'plan_not_editable', self::CLOSED);
         }
         $item = $this->items($plan, [$ref], $onlySite)[0] ?? null;
         if ($item === null) {
             return $this->error(404, 'item_not_found', 'Item is not part of this plan.');
+        }
+        if ($item->task_id || in_array($item->state, [SeoContentPlanItem::STATE_TRANSFERRED, SeoContentPlanItem::STATE_QUARANTINED], true)) {
+            return $this->error(409, 'item_not_editable', 'Bài đã chuyển sang Content Project hoặc đang cách ly, không sửa được trong kế hoạch.');
         }
         $proposal = $item->proposal ?? [];
         foreach (self::PROPOSAL_FIELDS as $f) {
@@ -363,8 +368,8 @@ final class ContentPlanService
      */
     public function setLinks(SeoContentPlan $plan, int $siteId, string $ref, array $links, int $actorId): array
     {
-        if ($plan->status !== SeoContentPlan::STATUS_IDEAS && $plan->status !== SeoContentPlan::STATUS_CANDIDATES) {
-            return $this->error(409, 'plan_not_editable', 'Ideas can only change in Step 2.');
+        if (! $plan->acceptsEdits()) {
+            return $this->error(409, 'plan_not_editable', self::CLOSED);
         }
         $item = $this->items($plan, [$ref], $siteId)[0] ?? null;
         if ($item === null) {
@@ -384,9 +389,19 @@ final class ContentPlanService
      */
     public function setExcluded(SeoContentPlan $plan, array $refs, bool $excluded, ?int $onlySite = null): array
     {
-        if ($plan->status !== SeoContentPlan::STATUS_IDEAS && $plan->status !== SeoContentPlan::STATUS_CANDIDATES) {
-            return $this->error(409, 'plan_not_editable', 'Exclude is available in Step 2 only.');
+        if (! $plan->acceptsEdits()) {
+            return $this->error(409, 'plan_not_editable', self::CLOSED);
         }
+        $n = DB::connection('omi_seo_ai')->transaction(fn (): int => $this->applyExcluded($plan, $refs, $excluded, $onlySite));
+
+        return ['status' => 200, 'body' => ['changed' => $n, 'plan' => $this->present($plan->fresh())]];
+    }
+
+    /** @param  list<string>  $refs */
+    private function applyExcluded(SeoContentPlan $plan, array $refs, bool $excluded, ?int $onlySite): int
+    {
+        // A hand-over holds this row until its tasks exist: an article it just gave out is then no longer open here.
+        SeoContentPlan::query()->whereKey($plan->id)->lockForUpdate()->first();
         $n = 0;
         foreach ($this->items($plan, $refs, $onlySite) as $item) {
             if ($excluded && in_array($item->state, [SeoContentPlanItem::STATE_IDEA, SeoContentPlanItem::STATE_CANDIDATE], true)) {
@@ -402,7 +417,7 @@ final class ContentPlanService
             }
         }
 
-        return ['status' => 200, 'body' => ['changed' => $n, 'plan' => $this->present($plan->fresh())]];
+        return $n;
     }
 
     /**
@@ -413,8 +428,8 @@ final class ContentPlanService
      */
     public function quarantineItems(SeoContentPlan $plan, array $refs, ?string $reason, int $actorId): array
     {
-        if ($plan->status !== SeoContentPlan::STATUS_IDEAS && $plan->status !== SeoContentPlan::STATUS_CANDIDATES) {
-            return $this->error(409, 'plan_not_editable', 'Quarantine is available in Step 2 only.');
+        if (! $plan->acceptsEdits()) {
+            return $this->error(409, 'plan_not_editable', self::CLOSED);
         }
         $n = 0;
         foreach ($this->items($plan, $refs) as $item) {

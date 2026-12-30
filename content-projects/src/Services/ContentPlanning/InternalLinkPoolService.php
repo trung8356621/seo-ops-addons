@@ -203,7 +203,7 @@ final class InternalLinkPoolService
      */
     public function matchPlan(SeoContentPlan $plan, array $matches): array
     {
-        if (! in_array($plan->status, [SeoContentPlan::STATUS_IDEAS, SeoContentPlan::STATUS_CANDIDATES], true)) {
+        if (! $plan->acceptsEdits()) {
             return ['status' => 409, 'body' => ['error' => ['code' => 'plan_not_editable', 'message' => 'Links are matched before Publish.']]];
         }
         $applied = 0;

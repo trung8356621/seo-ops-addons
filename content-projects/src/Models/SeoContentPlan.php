@@ -62,6 +62,16 @@ class SeoContentPlan extends Model
         return in_array((string) $this->status, self::ACTIVE_STATUSES, true);
     }
 
+    /**
+     * Can the articles still in the plan change? Yes after a partial hand-over too: Planning marks the plan
+     * `publishing` at its first part and the rest stays open. A Step 3 Publish run (publish_started_at) locks it.
+     */
+    public function acceptsEdits(): bool
+    {
+        return in_array($this->status, [self::STATUS_CANDIDATES, self::STATUS_IDEAS], true)
+            || ($this->status === self::STATUS_PUBLISHING && $this->publish_started_at === null);
+    }
+
     /** Step number shown to the Manager (1..4); cancelled plans report the step they stopped at as 0. */
     public function step(): int
     {

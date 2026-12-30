@@ -2632,11 +2632,15 @@ final class PlanningAutomationService
         ];
     }
 
-    /** Articles approved Owner-wide sessions still need this month and have not been assigned yet. */
-    public function reservedForSessions(int $ownerId, string $month): int
+    /**
+     * Articles approved Owner-wide sessions still need this month and have not been assigned yet.
+     *
+     * @param  list<int>  $exceptIds  Sessions left out of the count.
+     */
+    public function reservedForSessions(int $ownerId, string $month, array $exceptIds = []): int
     {
         $reserved = 0;
-        foreach (DB::connection('omi_seo_ai')->table('seo_planning_sessions')->where('owner_user_id', $ownerId)->where('status', 'approved')
+        foreach (DB::connection('omi_seo_ai')->table('seo_planning_sessions')->where('owner_user_id', $ownerId)->where('status', 'approved')->whereNotIn('id', $exceptIds)
             ->where('period_start', '<=', $month)->where('period_end', '>=', $month)->get() as $session) {
             $revision = DB::connection('omi_seo_ai')->table('seo_planning_session_revisions')
                 ->where('session_id', $session->id)->where('revision', $session->current_revision)->first();
@@ -2693,6 +2697,10 @@ final class PlanningAutomationService
             'trial_sessions' => $this->trialSessions($ownerId),
         ];
         $base['standalone'] = $this->standalone($ownerId, $siteIds, $session, $base['capacity']);
+        if ($session !== null && in_array($this->phase($session), ['analyzing', 'review'], true)) {
+            // Approving this plan replaces the overlapping ones: what they still hold is available to it.
+            $base['capacity']['reserved_for_sessions'] = $this->reservedForSessions($ownerId, $month, $this->sessions->replacedBy($session));
+        }
         if ($session === null) {
             return $base + ['phase' => 'none', 'session' => null];
         }

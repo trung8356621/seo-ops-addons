@@ -1020,7 +1020,7 @@ class PlanningV2ImplementationTest extends TestCase // extended by the database 
                 $table->unsignedBigInteger('matched_task_id')->nullable();
             });
         }
-        foreach (['completed_at', 'cancelled_at'] as $column) {
+        foreach (['completed_at', 'cancelled_at', 'publish_started_at'] as $column) {
             if (! Schema::connection('omi_seo_ai')->hasColumn('seo_content_plans', $column)) {
                 Schema::connection('omi_seo_ai')->table('seo_content_plans', static fn (Blueprint $table) => $table->timestamp($column)->nullable());
             }
@@ -1325,6 +1325,36 @@ class PlanningV2ImplementationTest extends TestCase // extended by the database 
         // Native reads the same plan and the same hand-over.
         $native = app(PlanningWorkflow::class)->handle('session-board', 'GET', ['session_ref' => $ref], new ExternalAgentManagerActor($ownerId, 1, $this->sites, 'owner', $ownerId))['body'];
         $this->assertSame($done['assigned'], $native['handoffs'][now()->format('Y-m')][0]['assigned']);
+
+        // The articles left after a part was handed over stay open: reject, restore, edit, new Agent Idea. A handed-over one is closed.
+        $this->planClosingSchema();
+        $rest = $get('planning/session-work-plan', ['session_ref' => $ref])->assertOk()->json('items');
+        [$site, $item] = explode(':', $rest[0]['key'], 2);
+        $child = \Omnichannel\Addons\ContentProjects\Models\SeoContentPlan::query()->where('plan_ref', $rest[0]['plan_ref'])->firstOrFail();
+        $child->forceFill(['status' => 'publishing'])->save();
+        $at = ['plan_ref' => $rest[0]['plan_ref'], 'site_id' => (int) $site];
+        $post('content-plans/exclude', $at + ['refs' => [$item]])->assertOk()->assertJsonPath('changed', 1);
+        $post('content-plans/include', $at + ['refs' => [$item]])->assertOk()->assertJsonPath('changed', 1);
+        $post('content-plans/edit', $at + ['ref' => $item, 'fields' => ['instruction' => 'Thêm bảng giá']])->assertOk();
+        $this->assertSame(200, app(\Omnichannel\Addons\ContentProjects\Services\ContentPlanning\ContentPlanService::class)->saveIdeas($child->fresh(), [['ref' => $item, 'title' => 'Idea mới của Agent']], true, [], (int) $site)['status']);
+        [$handedSite, $handedItem] = explode(':', $view['items'][0]['key'], 2);
+        $handed = ['plan_ref' => $view['items'][0]['plan_ref'], 'site_id' => (int) $handedSite];
+        $post('content-plans/edit', $handed + ['ref' => $handedItem, 'fields' => ['title' => 'Đổi sau khi giao']])->assertStatus(409)->assertJsonPath('error.code', 'item_not_editable');
+        $post('content-plans/exclude', $handed + ['refs' => [$handedItem]])->assertOk()->assertJsonPath('changed', 0);
+        $child->forceFill(['publish_started_at' => now()])->save(); // a running Step 3 Publish still locks the list
+        $post('content-plans/exclude', $at + ['refs' => [$item]])->assertStatus(409);
+        $child->forceFill(['publish_started_at' => null])->save();
+
+        // A replacement plans with what the running plan still holds, so it is not reported as over capacity.
+        $held = (int) $native['capacity']['reserved_for_sessions'];
+        $this->assertGreaterThan(0, $held);
+        $next = $post('planning/session-start', ['duration_months' => 1])->assertOk()->json();
+        $this->assertNotSame($ref, $next['session']['session_ref']);
+        $this->assertSame(0, $next['capacity']['reserved_for_sessions']);
+        $this->assertSame($native['capacity']['remaining'], $next['summary']['target']);
+        $post('planning/session-cancel', ['session_ref' => $next['session']['session_ref']])->assertOk();
+        $back = $get('planning/session-board')->assertOk()->json();
+        $this->assertSame([$ref, $held], [$back['session']['session_ref'], $back['capacity']['reserved_for_sessions']]);
     }
 
     /** A keyword Web already gave to a writer is not handed over again, and says so. */

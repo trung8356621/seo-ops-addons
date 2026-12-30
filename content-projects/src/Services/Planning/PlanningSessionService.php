@@ -168,6 +168,19 @@ final class PlanningSessionService
     }
 
     /**
+     * Sessions that approving this one replaces.
+     *
+     * @return list<int>
+     */
+    public function replacedBy(object $session): array
+    {
+        return array_values(array_unique(array_filter([
+            (int) $session->previous_session_id,
+            ...$this->overlappingApproved((int) $session->owner_user_id, (string) $session->period_start, (string) $session->period_end, (int) $session->id),
+        ])));
+    }
+
+    /**
      * Confirm freezes the current revision. Replacing an approved session does not double-count assigned work.
      *
      * @param  list<int>  $allowedSiteIds
@@ -182,10 +195,7 @@ final class PlanningSessionService
 
         // Read before the transaction: its first statement must be the lock. MySQL freezes what a transaction sees at
         // its first plain read, and would miss the work of a hand-over it then waits for.
-        $replaceIds = array_values(array_unique(array_filter([
-            (int) $session->previous_session_id,
-            ...$this->overlappingApproved($ownerId, (string) $session->period_start, (string) $session->period_end, (int) $session->id),
-        ])));
+        $replaceIds = $this->replacedBy($session);
 
         DB::connection('omi_seo_ai')->transaction(function () use ($session, $revision, $allocations, $actorId, $reason, $ownerId, $replaceIds): void {
             // A hand-over holds its session row until it ends: its tasks exist before the counts are carried over.
