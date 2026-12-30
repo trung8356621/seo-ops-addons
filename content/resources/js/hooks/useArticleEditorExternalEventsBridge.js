@@ -476,7 +476,23 @@ export default function useArticleEditorExternalEventsBridge({ activeBlockId, ac
             const mediaType = String(event.detail?.mediaType ?? event.detail?.media_type ?? 'image').toLowerCase();
             if (!blockId || !rawUrl) return;
 
-            if (mediaType !== 'video' && sectionByBlockId.get(blockId) === INTRO_SECTION_ID) {
+            const target = blocksRef.current.find((block) => String(block.id) === blockId);
+            if (!target) {
+                window.dispatchEvent(
+                    new CustomEvent('seo-article-editor-notify', {
+                        detail: {
+                            title: t('replace_image'),
+                            body: t('image_replace_target_gone'),
+                            status: 'warning',
+                        },
+                    }),
+                );
+
+                return;
+            }
+
+            // No NEW image in the introduction. One that is already there may be replaced (article 12189).
+            if (mediaType !== 'video' && target.type !== 'image' && sectionByBlockId.get(blockId) === INTRO_SECTION_ID) {
                 window.dispatchEvent(
                     new CustomEvent('seo-article-editor-notify', {
                         detail: {
