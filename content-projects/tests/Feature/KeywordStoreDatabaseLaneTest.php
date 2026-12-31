@@ -9,6 +9,7 @@ use Illuminate\Support\Facades\DB;
 use Omnichannel\Addons\ContentProjects\Models\SeoContentPlan;
 use Omnichannel\Addons\ContentProjects\Models\SeoContentPlanItem;
 use Omnichannel\Addons\ContentProjects\Models\SeoContentQuarantine;
+use Omnichannel\Addons\ContentProjects\Services\Keywords\KeywordStoreService;
 use Omnichannel\Addons\ContentProjects\Services\ContentPlanning\ContentPlanningWorkflowProvider;
 use Omnichannel\Addons\ContentProjects\Services\ContentPlanning\ContentPlanService;
 use App\Api\ExternalAgent\Contracts\ExternalAgentManagerActor;
@@ -166,6 +167,14 @@ final class KeywordStoreDatabaseLaneTest extends TestCase
         $topic = $site['topics'][0];
         $this->assertSame($site['counts']['priority'], $topic['priority']);
         $this->assertSame($topic['priority'], $this->ask('search', ['site_id' => $this->site, 'topic' => 'dir_kwstore1', 'bucket' => 'priority'])['body']['total']);
+        foreach ([...$site['topics'], ['id' => 'several'] + $site['without_topic']['several'], ['id' => 'none'] + $site['without_topic']['none']] as $t) {
+            foreach (KeywordStoreService::BUCKETS as $bucket) {
+                $this->assertSame($t[$bucket], $this->ask('search', ['site_id' => $this->site, 'topic' => $t['id'], 'bucket' => $bucket])['body']['total'], $t['id'].' '.$bucket.': a number opens exactly its keywords');
+            }
+        }
+        $this->assertSame(2, $this->ask('search', ['site_id' => $this->site, 'stage' => 'filtered', 'reason' => 'kf_junk,kf_off_strategy'])['body']['total']);
+        $toSurvey = array_filter($s, static fn (array $r): bool => in_array($r[2], ['recheck', 'not_surveyed'], true) && ! in_array($r[0], ['quarantine', 'blocked'], true));
+        $this->assertSame(count($toSurvey), $site['counts']['to_survey']);
         $page = $this->ask('search', ['q' => 'tui giu nhiet', 'per_page' => 2])['body'];
         $this->assertSame([3, 2], [$page['total'], count($page['items'])], 'no accents needed, and the total counts what the page leaves out');
         $again = $this->ask('overview')['body'];
@@ -205,6 +214,7 @@ final class KeywordStoreDatabaseLaneTest extends TestCase
         $this->assertSame(SeoContentQuarantine::SOURCE_MANAGER_BLOCK, SeoContentQuarantine::query()->where('site_id', $this->site)->where('object_id', $this->kw['vali kéo du lịch'])->value('source'));
         $show = $this->ask('show', ['site_id' => $this->site, 'keyword_id' => $this->kw['vali kéo du lịch']])['body'];
         $this->assertSame(['Không làm vali', 'block', 'manager'], [$show['quarantine']['reason'], $show['plans'][0]['decisions'][0]['code'], $show['plans'][0]['decisions'][0]['by']]);
+        $this->assertFalse($show['plans'][0]['agent_skipped'], 'left out by a person, not by the Agent');
         $this->assertSame(422, app(ContentPlanService::class)->setExcluded($blocked->fresh(), ['keyword:1'], true, null, ['code' => 'nope'])['status']);
     }
 }

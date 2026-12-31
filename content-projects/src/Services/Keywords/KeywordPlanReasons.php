@@ -119,8 +119,9 @@ final class KeywordPlanReasons
         $out = [];
         foreach (DB::connection(self::C)->table('seo_content_plan_items as i')->join('seo_content_plans as p', 'p.id', '=', 'i.plan_id')->where('i.site_id', $siteId)->where('i.object_type', 'keyword')
             ->where('i.object_id', $keywordId)->orderByDesc('i.id')->limit(50)->get(['i.state', 'i.evidence', 'i.proposal', 'i.updated_at', 'i.task_id', 'p.plan_ref', 'p.title', 'p.status']) as $row) {
+            $idea = json_decode((string) $row->proposal, true) ?: [];
             $out[] = ['plan_ref' => (string) $row->plan_ref, 'plan' => $row->title, 'plan_status' => (string) $row->status, 'state' => (string) $row->state, 'at' => (string) $row->updated_at,
-                'reason' => (json_decode((string) $row->proposal, true) ?: [])['reason'] ?? null, 'task_id' => $row->task_id !== null ? (int) $row->task_id : null, 'decisions' => self::decisions($row->evidence)];
+                'reason' => $idea['reason'] ?? null, 'agent_skipped' => ($idea['recommendation'] ?? null) === 'skip', 'task_id' => $row->task_id !== null ? (int) $row->task_id : null, 'decisions' => self::decisions($row->evidence)];
         }
 
         return $out;

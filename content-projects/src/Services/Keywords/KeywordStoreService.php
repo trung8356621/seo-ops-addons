@@ -36,13 +36,13 @@ final class KeywordStoreService
     ];
 
     /** What the keywords of a topic are shown under. */
-    public const BUCKETS = ['priority', 'article', 'held', 'duplicate', 'review'];
+    public const BUCKETS = ['priority', 'open', 'article', 'held', 'duplicate', 'review'];
 
     private const C = 'omi_seo_ai';
 
     private const TTL = 21600;
 
-    private const VERSION = 'keyword-store.v1';
+    private const VERSION = 'keyword-store.v2';
 
     public function __construct(
         private readonly PlanningCandidatePoolService $pool,
@@ -72,7 +72,7 @@ final class KeywordStoreService
                 $rows[] = ['site_id' => $id, 'domain' => $domain, 'stale' => in_array($id, $pending, true)] + $summary;
             }
         }
-        $total = array_fill_keys(['total', 'usable', 'unwritten', 'selectable', 'distinct', 'priority', 'decisions', 'recheck', 'not_surveyed'], 0);
+        $total = array_fill_keys(['total', 'usable', 'unwritten', 'selectable', 'distinct', 'priority', 'decisions', 'recheck', 'not_surveyed', 'to_survey'], 0);
         $stages = [];
         foreach ($rows as $row) {
             foreach ($total as $k => $n) {
@@ -115,7 +115,7 @@ final class KeywordStoreService
         foreach ($sites as $siteId => $domain) {
             foreach ($this->rows($siteId, $domain) as $id => $r) {
                 if (($is('topic') !== null && ! $this->inTopic($r, (string) $is('topic'))) || ($is('bucket') !== null && self::bucket($r) !== $is('bucket'))
-                    || ($is('stage') !== null && ! in_array($is('stage'), [$r['stage'], self::STAGES[$r['stage']]], true)) || ($is('reason') !== null && $r['reason'] !== $is('reason'))
+                    || ($is('stage') !== null && ! in_array($is('stage'), [$r['stage'], self::STAGES[$r['stage']]], true)) || ($is('reason') !== null && ! in_array($r['reason'], explode(',', (string) $is('reason')), true))
                     || ($is('state') !== null && $r['state'] !== $is('state'))) {
                     continue;
                 }
@@ -176,7 +176,7 @@ final class KeywordStoreService
     public static function bucket(array $row): ?string
     {
         return match ($row['stage']) {
-            'priority' => 'priority',
+            'priority', 'open' => $row['stage'],
             'has_article' => 'article',
             'held' => 'held',
             'repeat' => $row['reason'] === 'same_search' ? 'duplicate' : 'review',
@@ -196,7 +196,7 @@ final class KeywordStoreService
         return match ($topic) {
             'several' => $row['basis'] === 'several_topics',
             'none' => $row['topic_id'] === null && $row['basis'] !== 'several_topics',
-            default => $row['topic_id'] === $topic || in_array($topic, $row['basis'] === 'several_topics' ? $row['candidates'] : [], true),
+            default => $row['topic_id'] === $topic,
         };
     }
 
@@ -298,7 +298,8 @@ final class KeywordStoreService
                 $topics[(string) $d['id']] = ['id' => (string) $d['id'], 'name' => (string) ($d['name'] ?? $d['id']), 'content_key' => StrategyDifference::fingerprint($d)] + $blank;
             }
         }
-        $rest = ['several' => $blank + ['open' => 0], 'none' => $blank + ['open' => 0]];
+        $unread = 0;
+        $rest = ['several' => $blank, 'none' => $blank];
         foreach ($rows as $r) {
             $stages[$r['stage']]++;
             $kinds[self::STAGES[$r['stage']]]++;
@@ -308,11 +309,13 @@ final class KeywordStoreService
             if (self::STAGES[$r['stage']] === 'selectable' || $r['reason'] === 'kf_recheck') {
                 $states[$r['state']]++;
             }
+            // What a survey of the part that needs one would read (SiteFoundationService::AUDIT_PENDING).
+            $unread += in_array($r['state'], [KeywordStrategyReader::RECHECK, KeywordStrategyReader::NOT_SURVEYED], true) && ! in_array($r['stage'], ['quarantine', 'blocked'], true) ? 1 : 0;
             $bucket = self::bucket($r);
             if ($bucket !== null && isset($topics[$r['topic_id'] ?? ''])) {
                 $topics[$r['topic_id']][$bucket]++;
-            } elseif ($r['topic_id'] === null && ($bucket !== null || $r['stage'] === 'open')) {
-                $rest[$r['basis'] === 'several_topics' ? 'several' : 'none'][$bucket ?? 'open']++;
+            } elseif ($bucket !== null) {
+                $rest[$r['basis'] === 'several_topics' ? 'several' : 'none'][$bucket]++;
             }
         }
         arsort($reasons);
@@ -323,7 +326,7 @@ final class KeywordStoreService
 
         return [
             'counts' => ['total' => $total, 'usable' => $usable, 'unwritten' => $unwritten, 'selectable' => $kinds['selectable'], 'distinct' => $stages['open'] + $stages['priority'], 'priority' => $stages['priority'],
-                'decisions' => $run === null ? 0 : app(SiteFoundationService::class)->openProposalCounts((string) $run)['owner'], 'recheck' => $states[KeywordStrategyReader::RECHECK], 'not_surveyed' => $states[KeywordStrategyReader::NOT_SURVEYED]],
+                'decisions' => $run === null ? 0 : app(SiteFoundationService::class)->openProposalCounts((string) $run)['owner'], 'recheck' => $states[KeywordStrategyReader::RECHECK], 'not_surveyed' => $states[KeywordStrategyReader::NOT_SURVEYED], 'to_survey' => $unread],
             'stages' => $stages, 'filtered' => $reasons, 'states' => $states, 'topics' => array_values($topics), 'without_topic' => $rest,
             'strategy_version' => $active['version'] ?? null, 'read_failed' => $pool['read_failed'], 'truncated' => $pool['truncated'], 'computed_at' => now()->toIso8601String(),
         ];
