@@ -30,6 +30,9 @@ final class BusinessFacts
         'forbidden' => ['label' => 'Không được viết', 'unit' => null, 'many' => true],
     ];
 
+    /** Prompts that write about the company: outline, article, FAQ. No other prompt is told the facts. */
+    public const PROMPT_HOOKS = ['article.outline.structure.generate', 'article.outline.generate', 'article.content.generate', 'article.content.rewrite', 'article.faq.generate'];
+
     private const NEEDS = ['year' => 'số năm, ví dụ “hơn 20 năm”', 'person' => 'số người, ví dụ “hơn 50 công nhân”', 'piece' => 'số lượng, ví dụ “300 sản phẩm”', 'day' => 'số ngày, ví dụ “7–14 ngày”', 'month' => 'thời hạn, ví dụ “12 tháng”'];
 
     private const RANGE = '(\d{1,3}(?:[.,]\d{3})+|\d+)(?:\s*(?:[-–—~]|đến|tới)\s*(\d{1,3}(?:[.,]\d{3})+|\d+))?\s*\+?\s*';
@@ -190,8 +193,7 @@ final class BusinessFacts
         }
 
         return implode("\n", [
-            "# APPROVED BUSINESS FACTS ({$ref})",
-            '',
+            "## Approved business facts ({$ref})",
             'Facts about the company behind this website, confirmed by its owner:',
             ...$lines,
             '',
@@ -203,6 +205,19 @@ final class BusinessFacts
             '- Product specifications, materials, sizes, product prices and general knowledge of the industry are not affected.',
             '- Use a fact only where the text needs it. Do not mention this list.',
         ]);
+    }
+
+    /**
+     * The block for one prompt: '' when the website has no facts, the prompt is not about the company, or its author
+     * already placed {{business_facts}} somewhere.
+     *
+     * @param  array<string, mixed>  $variables
+     */
+    public static function promptBlock(?string $hook, string $template, array $variables): string
+    {
+        $text = is_string($variables['business_facts'] ?? null) ? trim($variables['business_facts']) : '';
+
+        return $text === '' || ! in_array(strtolower(trim((string) $hook)), self::PROMPT_HOOKS, true) || preg_match('/\{\{\s*business_facts\s*\}\}/', $template) === 1 ? '' : $text;
     }
 
     /** One spelling for comparing two texts: lower case, single spaces, no closing punctuation. */

@@ -669,6 +669,7 @@ final class ExternalAgentObjectDataService implements ExternalAgentObjectDataPro
             'hook_key' => ExternalAgentGenerationInputService::HOOKS[$step],
             'prompt_id' => $prompt?->id !== null ? (int) $prompt->id : null,
             'prompt_content_sha256' => $prompt !== null ? hash('sha256', (string) ($prompt->markdown_content ?? '')) : null,
+            'business_facts' => $base['variables']['business_facts_ref'] ?? null, // which confirmed facts this prompt carries
             'target' => [
                 'task_id' => $task?->id !== null ? (int) $task->id : null,
                 'article_id' => $article instanceof SeoArticle ? (int) $article->id : null,

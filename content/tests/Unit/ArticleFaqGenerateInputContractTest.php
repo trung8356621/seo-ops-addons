@@ -116,7 +116,7 @@ final class ArticleFaqGenerateInputContractTest extends TestCase
 
         $registry = new PromptHookRuntimeRegistry(new PromptHookDefinitionLoader(PromptHookDefinitionLoader::defaultV01Directory(), PromptHookDefinitionLoader::defaultPhase1Directory()));
         $definition = $registry->get('article.faq.generate', '0.1.0');
-        self::assertSame(['title', 'description', 'language'], array_keys($definition->inputSchema->fields));
+        self::assertSame(['title', 'description', 'language', 'business_facts'], array_keys($definition->inputSchema->fields));
 
         $request = app(PromptHookDeterministicTemplateRenderer::class)->render($definition, $hookInput, ['locale_code' => 'vi-VN', 'language_name' => 'Vietnamese'], []);
         $rendered = (string) json_encode($request, JSON_UNESCAPED_UNICODE);
@@ -124,6 +124,11 @@ final class ArticleFaqGenerateInputContractTest extends TestCase
         self::assertStringContainsString('Cách chọn balo chống gù nhẹ', $rendered);
         self::assertStringNotContainsString('content_excerpt', $rendered);
         self::assertDoesNotMatchRegularExpression('/\{\{\s*[A-Za-z0-9_]+\s*\}\}/', $request->system.json_encode($request->messages, JSON_UNESCAPED_UNICODE));
+        self::assertStringEndsWith('vừa vai cho bé.', $request->messages[0]['content'], 'no business facts: the prompt is what it was');
+
+        $facts = ArticleFaqGeneratorService::hookInputFromVariables($vars + ['business_facts' => '## Approved business facts (x@1)']);
+        $request = app(PromptHookDeterministicTemplateRenderer::class)->render($definition, $facts, ['locale_code' => 'vi-VN', 'language_name' => 'Vietnamese'], []);
+        self::assertStringEndsWith('## Approved business facts (x@1)', $request->messages[0]['content']);
     }
 
     public function test_internal_generate_uses_compact_builder_and_native_keeps_head_builder(): void

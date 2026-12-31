@@ -551,6 +551,7 @@ class ArticleWritingExecutionService
                 'post_type',
                 'site_short_description',
                 'site_cta',
+                'business_facts',
                 'keyword_density',
                 'rewrite_instruction',
                 'rewrite_notes',

@@ -127,7 +127,8 @@ final class PromptHookPromptAssembler
             $variables[$key] = $this->stringify($value);
         }
 
-        $inputBlock = $this->serializeHookInput($exposedInput);
+        // The compiler puts the business facts in front of the prompt; once is enough.
+        $inputBlock = $this->serializeHookInput(array_diff_key($exposedInput, ['business_facts' => true]));
         $variables['hook_input'] = $inputBlock;
 
         // Prefer explicit scalar {{input}} (Content Project canonical subject) over HOOK_INPUT dump.

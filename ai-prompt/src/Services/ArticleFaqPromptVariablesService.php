@@ -179,7 +179,7 @@ final class ArticleFaqPromptVariablesService
             $variables['article_id'] = (int) $article->getKey();
         }
 
-        return $variables;
+        return $variables + app(BusinessFacts\BusinessFactVersions::class)->promptVariables($article->site);
     }
 
     private function resolveArticleDescription(SeoArticle $article): string

@@ -18,7 +18,8 @@
   "input_schema": {
     "title": { "type": "string", "required": false, "nullable": true, "max_length": 500 },
     "description": { "type": "string", "required": false, "nullable": true, "max_length": 1000 },
-    "language": { "type": "string", "required": false, "nullable": true }
+    "language": { "type": "string", "required": false, "nullable": true },
+    "business_facts": { "type": "string", "required": false, "nullable": true }
   },
   "output_schema": {
     "type": "json",
@@ -27,7 +28,7 @@
   },
   "template": {
     "system": "Return FAQ as a JSON object with key faqs (array of {question, answer}). Generate 4-6 distinct questions about the topic of the article, based only on the article title and description. Keep each answer concise: at most 2 short sentences. Do not invent figures, prices, specifications or product details that are not in the input. Language: {{language}}. No markdown fences and no text outside JSON.",
-    "user": "Article title: {{title}}\nArticle description: {{description}}"
+    "user": "Article title: {{title}}\nArticle description: {{description}}\n\n{{business_facts}}"
   },
   "presentation": {
     "description": "Generate short frequently asked questions about the article topic from the article title and description.",

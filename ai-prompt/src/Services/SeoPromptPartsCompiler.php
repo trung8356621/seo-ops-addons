@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Omnichannel\Addons\AiPrompt\Services;
 
+use Omnichannel\Addons\AiPrompt\Services\BusinessFacts\BusinessFacts;
 use Omnichannel\Addons\AiPrompt\Exceptions\PromptRunException;
 use Omnichannel\Addons\AiPrompt\Models\SeoPrompt;
 use Omnichannel\Addons\AiPrompt\Models\SeoPromptPart;
@@ -84,6 +85,12 @@ final class SeoPromptPartsCompiler
         if ($ordered === []) {
             throw new PromptRunException('Prompt không có nội dung thành phần nào.');
         }
+        // In front of everything else, because it wins over everything else.
+        $facts = self::businessFacts($prompt, $variables);
+        if ($facts !== '') {
+            array_unshift($systemBlocks, $facts);
+            array_unshift($ordered, $facts);
+        }
 
         return new CompiledPromptInstructions(
             systemBlocks: $systemBlocks,
@@ -122,11 +129,24 @@ final class SeoPromptPartsCompiler
             }
         }
 
+        $facts = self::businessFacts($prompt, $variables);
+        if ($facts !== '') {
+            array_unshift($systemOnly, $facts);
+        }
+
         return new CompiledPromptInstructions(
             systemBlocks: $systemOnly,
             userBlocks: [$stepBlock],
             orderedBlocks: $compiled->orderedBlocks,
         );
+    }
+
+    /** @param  array<string, string>  $variables */
+    private static function businessFacts(SeoPrompt $prompt, array $variables): string
+    {
+        $template = implode("\n", array_map(static fn (mixed $p): string => $p instanceof SeoPromptPart ? (string) $p->content : '', [...$prompt->resolvedParts()]));
+
+        return BusinessFacts::promptBlock((string) ($prompt->hook_key ?: ($variables['hook_key'] ?? '')), $template, $variables);
     }
 
     /**

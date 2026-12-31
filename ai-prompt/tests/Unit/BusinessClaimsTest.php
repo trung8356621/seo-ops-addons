@@ -12,7 +12,7 @@ use PHPUnit\Framework\TestCase;
 /** The sentences are of real articles, or made after them. The company of the test is “Xưởng Mẫu Hợp Phát”. */
 final class BusinessClaimsTest extends TestCase
 {
-    private const NAMES = ['Hợp Phát'];
+    private const NAMES = ['Xưởng May Balo Hợp Phát'];
 
     /** @return list<array<string, mixed>> */
     private static function facts(): array
@@ -35,7 +35,7 @@ final class BusinessClaimsTest extends TestCase
     /** @return list<string> “level kind value” */
     private static function run_(string $html, ?array $facts = null, array $faqs = []): array
     {
-        return array_map(static fn (array $r): string => "{$r['level']} {$r['kind']} {$r['value']}", BusinessClaims::check($html, $faqs, self::NAMES, $facts ?? self::facts()));
+        return array_map(static fn (array $r): string => "{$r['level']} {$r['kind']} {$r['value']}", array_values(array_filter(BusinessClaims::check($html, $faqs, self::NAMES, $facts ?? self::facts()), static fn (array $r): bool => $r['level'] !== 'ok')));
     }
 
     /** @return iterable<string, array{string, list<string>}> */
@@ -103,6 +103,12 @@ final class BusinessClaimsTest extends TestCase
         $this->assertSame(['yellow moq 100 cái', 'yellow production_time 10–15 ngày'], self::run_($table));
         $prices = '<table><thead><tr><th>Số lượng</th><th>Đơn giá</th><th>Ghi chú</th></tr></thead><tbody><tr><td>100–299 cái</td><td>85.000đ</td><td>Chưa in</td></tr></tbody></table>';
         $this->assertSame([], self::run_($prices));
+    }
+
+    public function test_what_agrees_is_reported_as_ok_and_names_have_a_short_form(): void
+    {
+        $this->assertSame(['ok'], array_column(BusinessClaims::check('<p>Hợp Phát có hơn 20 năm kinh nghiệm.</p>', [], ['Xưởng May Balo Túi Xách Hợp Phát'], self::facts()), 'level'));
+        $this->assertSame(['Xưởng May Balo Túi Xách Hợp Phát', 'Hợp Phát', 'Balo Quà Tặng'], BusinessClaims::aliases(['Xưởng May Balo Túi Xách Hợp Phát', 'Balo Quà Tặng', '']));
     }
 
     public function test_without_facts_every_claim_waits_for_somebody(): void

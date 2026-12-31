@@ -484,6 +484,10 @@ final class PromptHookExplicitBindingExecutor implements PromptHookBindingRunner
             // Schema-whitelist only — never merge full shared workflow payload (topic leak).
             // Alias mirrors (focus_keyword/title/…) are derived from mapped input for compile only.
             $compileVars = $this->expandCompileAliasMirrors($input);
+            // Not an input of the hook: the compiler puts the confirmed facts of the company in front of the prompt.
+            if (is_string($variables['business_facts'] ?? null)) {
+                $compileVars['business_facts'] = $variables['business_facts'];
+            }
             if (\Omnichannel\Addons\AiPrompt\Support\ArticleWritingContract::isBodyOnly($variables)) {
                 $compileVars[\Omnichannel\Addons\AiPrompt\Support\ArticleWritingContract::VARIABLE]
                     = \Omnichannel\Addons\AiPrompt\Support\ArticleWritingContract::BODY_ONLY_V1;

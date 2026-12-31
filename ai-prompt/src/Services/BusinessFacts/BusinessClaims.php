@@ -12,12 +12,15 @@ use Omnichannel\Addons\Seo\Support\ArticleHtmlStructure;
  *
  *   red    = the text clearly says something else than a confirmed fact
  *   yellow = a figure or promise that somebody has to confirm, or that the rules cannot judge
+ *   ok     = what the article says agrees with a confirmed fact
  *
  * When in doubt the answer is yellow or nothing. It only knows the wordings below; a wrong sentence without a figure or
  * a known promise is not found.
  */
 final class BusinessClaims
 {
+    private const RANK = ['red' => 0, 'yellow' => 1, 'ok' => 2];
+
     private const N = '(?:\d{1,3}(?:[.,]\d{3})+|\d+)';
 
     private const RANGE = self::N.'(?:\s*(?:[-–—~]|đến|tới)\s*'.self::N.')?';
@@ -44,7 +47,7 @@ final class BusinessClaims
      */
     public static function find(string $html, array $faqs = [], array $names = []): array
     {
-        $names = array_values(array_filter(array_map(static fn (string $n): string => trim($n), $names), static fn (string $n): bool => mb_strlen($n) >= 4));
+        $names = self::aliases($names);
         $out = [];
         foreach (ArticleHtmlStructure::sections($html) as $section) {
             foreach (self::lines($section['html']) as [$text, $near]) {
@@ -76,18 +79,45 @@ final class BusinessClaims
         $out = [];
         foreach ($claims as $c) {
             $of = array_values(array_filter($facts, static fn (array $f): bool => $f['kind'] === $c['kind']));
-            $verdict = self::verdict($c, $of);
-            if ($verdict === null) {
-                continue;
-            }
-            [$level, $message] = $verdict;
+            [$level, $message] = self::verdict($c, $of) ?? ['ok', 'Khớp với dữ kiện được duyệt.'];
             $out[] = ['level' => $level, 'kind' => $c['kind'], 'label' => BusinessFacts::KINDS[$c['kind']]['label'], 'message' => $message, 'value' => $c['value'],
                 'approved' => $of === [] ? null : implode('; ', array_map(static fn (array $f): string => $f['value'].($f['condition'] !== '' ? " (khi {$f['condition']})" : ''), $of)),
                 'quote' => $c['quote'], 'place' => $c['place'], 'section' => $c['section'], 'heading' => $c['heading']];
         }
-        usort($out, static fn (array $a, array $b): int => $a['level'] <=> $b['level']); // red before yellow, order in the text kept
 
-        return $out;
+        return self::ranked($out);
+    }
+
+    /**
+     * Red first, then yellow; the order in the text is kept.
+     *
+     * @param  list<array<string, mixed>>  $rows
+     * @return list<array<string, mixed>>
+     */
+    private static function ranked(array $rows): array
+    {
+        usort($rows, static fn (array $a, array $b): int => self::RANK[$a['level']] <=> self::RANK[$b['level']]);
+
+        return $rows;
+    }
+
+    /**
+     * How a text may call the company: each name, and its proper part without the words of the trade
+     * (“Xưởng May Balo Túi Xách Hợp Phát” is “Hợp Phát” in most sentences).
+     *
+     * @param  list<string>  $names
+     * @return list<string>
+     */
+    public static function aliases(array $names): array
+    {
+        $out = [];
+        foreach ($names as $name) {
+            $name = trim($name);
+            $core = trim(preg_replace(['/(?<!\p{L})(?:công ty|tnhh|cổ phần|cp|mtv|một thành viên|doanh nghiệp|cơ sở|xưởng|nhà máy|sản xuất|thương mại|dịch vụ|gia công|may mặc|may|balo|ba lô|túi xách|túi|vải|quà tặng|giá rẻ|và|&)(?!\p{L})/iu', '/[^\p{L}\p{N}]+/u'], ' ', $name) ?? '');
+            array_push($out, $name, str_contains($core, ' ') ? $core : '');
+        }
+
+        return array_values(array_unique(array_filter($out, static fn (string $n): bool => mb_strlen($n) >= 4)));
     }
 
     /**
@@ -102,6 +132,7 @@ final class BusinessClaims
     {
         $out = self::judge(self::find($html, $faqs, $names), $facts);
         $ban = array_values(array_filter($facts, static fn (array $f): bool => $f['kind'] === 'forbidden'));
+        $names = self::aliases($names);
         $scan = static function (string $text, string $place, ?int $section, string $heading) use ($ban, $names, &$out): void {
             foreach ($ban as $f) {
                 $at = mb_stripos($text, $f['value'], 0, 'UTF-8');
@@ -121,7 +152,7 @@ final class BusinessClaims
             foreach ($faqs as $faq) {
                 $scan(ArticleHtmlStructure::plainText(($faq['question'] ?? '').' '.($faq['answer'] ?? '')), 'faq', null, (string) ($faq['question'] ?? ''));
             }
-            usort($out, static fn (array $a, array $b): int => $a['level'] <=> $b['level']);
+            $out = self::ranked($out);
         }
 
         return $out;

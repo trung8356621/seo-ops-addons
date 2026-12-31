@@ -153,6 +153,8 @@ final class ArticleReleaseRecorder
         return array_filter([
             'provider' => $text($input['provider'] ?? null, 80), 'model' => $text($input['model'] ?? null, 120),
             'prompt_sha256' => $sha($input['prompt_sha256'] ?? null), 'steps' => $steps ?: null,
+            // Which confirmed business facts the writer was given, e.g. “hop-phat@3”.
+            'business_facts' => preg_match('/^[a-z0-9-]{1,80}@\d{1,9}$/', (string) $text($input['business_facts'] ?? null, 100)) === 1 ? trim($input['business_facts']) : null,
         ]);
     }
 

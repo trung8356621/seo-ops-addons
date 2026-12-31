@@ -258,7 +258,7 @@ final class ArticleFaqGeneratorService
             'title' => (string) ($variables['post_title'] ?? ''),
             'description' => (string) ($variables['article_description'] ?? ''),
             'language' => (string) ($variables['language'] ?? ''),
-        ];
+        ] + (trim((string) ($variables['business_facts'] ?? '')) === '' ? [] : ['business_facts' => (string) $variables['business_facts']]);
     }
 
     /**
