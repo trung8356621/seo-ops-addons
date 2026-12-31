@@ -285,6 +285,12 @@ final class StrategySwapDatabaseLaneTest extends TestCase
         DB::connection(self::SEO)->table('seo_site_foundations')->where('site_id', $this->site['b'])->update(['group_direction_confirmed_at' => null, 'industry_context_key' => 'khac']);
         self::assertSame(['direction_missing', 'keywords_stay', 'other_industry'], $codes([$this->pair('a', 'a2', 'b', 'b1')])['dir_swaptesta2']);
 
+        // Long restrictions also hold the words the website lives on: those refuse nothing, the ones of the others still do.
+        $long = 'Không giành mảng túi vải không dệt; không giành duyệt mẫu giáo dục hay vật liệu học đường';
+        self::assertTrue(TopicSwapChecks::mentions($long, ['Chuẩn hóa vật liệu và duyệt mẫu']));
+        self::assertFalse(TopicSwapChecks::mentions($long, ['Chuẩn hóa vật liệu và duyệt mẫu'], 'Chọn vật liệu | Duyệt mẫu trước khi may'));
+        self::assertTrue(TopicSwapChecks::mentions($long, ['Vật liệu túi vải không dệt'], 'Chọn vật liệu | Duyệt mẫu trước khi may'));
+
         self::assertTrue(TopicSwapChecks::mentions('Túi vải không dệt cho siêu thị', ['Túi vải không dệt in logo']));
         self::assertFalse(TopicSwapChecks::mentions('Xưởng may balo theo yêu cầu', ['May balo laptop']), 'general words are no match');
         self::assertTrue(TopicSwapChecks::mentions('Kể đúng quy trình của xưởng', ['Quy trình may balo theo yêu cầu']), 'a name of general words only is compared as it is');
