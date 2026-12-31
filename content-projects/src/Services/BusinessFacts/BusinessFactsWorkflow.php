@@ -16,9 +16,9 @@ use RuntimeException;
  */
 final class BusinessFactsWorkflow
 {
-    public const ACTIONS = ['facts' => false, 'facts-history' => false, 'facts-articles' => false, 'facts-seen' => false, 'facts-save' => true, 'facts-scan' => true];
+    public const ACTIONS = ['facts' => false, 'facts-history' => false, 'facts-articles' => false, 'facts-seen' => false, 'facts-websites' => false, 'facts-evidence' => false, 'facts-save' => true, 'facts-scan' => true];
 
-    public function __construct(private readonly BusinessFactVersions $versions, private readonly ArticleFactCheck $check) {}
+    public function __construct(private readonly BusinessFactVersions $versions, private readonly ArticleFactCheck $check, private readonly BusinessFactEvidence $evidence) {}
 
     /**
      * @param  array<string, mixed>  $input
@@ -36,8 +36,10 @@ final class BusinessFactsWorkflow
             'facts-history' => ['versions' => $this->people($this->versions->history($owner, (string) ($input['key'] ?? ''), $mine))],
             'facts-articles' => $this->check->articles($sites, in_array($input['level'] ?? '', ['red', 'yellow'], true) ? $input['level'] : '', isset(BusinessFacts::KINDS[$input['kind'] ?? '']) ? $input['kind'] : '', max(1, (int) ($input['page'] ?? 1)), $month),
             'facts-seen' => ['seen' => $this->check->seen($sites) ?: new \stdClass, 'checked' => $this->check->summary($sites, null)['checked']],
+            'facts-websites' => $this->evidence->websites($mine),
+            'facts-evidence' => $this->evidence->gather($sites),
             'facts-save' => ['business' => $this->people([$this->versions->save($owner, $input, $actor->userId, $mine)])[0]],
-            'facts-scan' => $this->check->scan($sites, max(0, (int) ($input['after'] ?? 0)), 100, array_slice(array_values(array_filter(array_map('intval', (array) ($input['article_ids'] ?? [])))), 0, 1000), $month),
+            'facts-scan' => $this->check->scan($sites, max(0, (int) ($input['after'] ?? 0)), 100, array_slice(array_values(array_filter(array_map('intval', (array) ($input['article_ids'] ?? [])))), 0, 1000), $month, (bool) ($input['with_text'] ?? false)),
             default => throw new RuntimeException('UNKNOWN_ACTION: Unknown business facts action.', 404),
         };
     }

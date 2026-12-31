@@ -84,15 +84,16 @@ final class ArticleFactCheck
 
     /**
      * One step of a scan somebody started: the next articles after $after. $ids limits it to those articles, $month
-     * ("2027-01") to those of that month's content plan.
+     * ("2027-01") to those of that month's content plan, $withText to those SEO-OPS has a text of.
      *
      * @param  list<int>  $siteIds
      * @param  list<int>  $ids
      * @return array{checked: int, unread: int, red: int, yellow: int, total: int, next: ?int}
      */
-    public function scan(array $siteIds, int $after = 0, int $limit = 100, array $ids = [], string $month = ''): array
+    public function scan(array $siteIds, int $after = 0, int $limit = 100, array $ids = [], string $month = '', bool $withText = false): array
     {
-        $query = SeoArticle::query()->whereIn('site_id', $siteIds)->when($ids !== [], static fn ($q) => $q->whereIn('id', $ids))
+        $query = SeoArticle::query()->whereIn('site_id', $siteIds)->when($withText, self::hasText(...))
+            ->when($ids !== [], static fn ($q) => $q->whereIn('id', $ids))
             ->when($month !== '', fn ($q) => $q->whereIn('id', $this->ofMonth($siteIds, $month)));
         $out = ['checked' => 0, 'unread' => 0, 'red' => 0, 'yellow' => 0, 'total' => (clone $query)->count(), 'next' => null];
         $articles = $query->with(['site', 'faqs'])->where('id', '>', $after)->orderBy('id')->limit($limit)->get();
@@ -105,6 +106,17 @@ final class ArticleFactCheck
         $out['next'] = $articles->count() === $limit ? (int) $articles->last()->id : null;
 
         return $out;
+    }
+
+    /** How many articles of a website a scan could read: the text is here or in a release. */
+    public function readable(int $siteId): int
+    {
+        return self::hasText(SeoArticle::query()->where('site_id', $siteId))->count();
+    }
+
+    private static function hasText(\Illuminate\Database\Eloquent\Builder $q): \Illuminate\Database\Eloquent\Builder
+    {
+        return $q->where(static fn ($w) => $w->where('body', '!=', '')->orWhereIn('id', SeoArticleRelease::query()->where('body', '!=', '')->select('article_id')));
     }
 
     /**
@@ -162,19 +174,22 @@ final class ArticleFactCheck
      * most frequent value is not the right one because of that.
      *
      * @param  list<int>  $siteIds
+     * @param  int  $perSite  sentences kept per value and website, so that one website does not hide the others
      * @return array<string, list<array{value: string, articles: int, samples: list<array<string, mixed>>}>>
      */
-    public function seen(array $siteIds): array
+    public function seen(array $siteIds, int $perSite = 5, int $samples = 5, int $values = 30): array
     {
         $found = [];
-        $add = static function (array $r, array $from) use (&$found): void {
+        $add = static function (array $r, array $from) use (&$found, $perSite, $samples): void {
             // “10 năm”, “hơn 10 năm” and “Hơn 10 năm” are one line.
             $key = trim(preg_replace('/^(?:hơn|trên|khoảng|gần|chỉ)\s+/u', '', mb_strtolower($r['value'], 'UTF-8')) ?? '');
             $row = &$found[$r['kind']][$key];
-            $row ??= ['value' => $r['value'], 'ids' => [], 'samples' => []];
+            $row ??= ['value' => $r['value'], 'ids' => [], 'samples' => [], 'of' => []];
             $row['ids'][$from['article_id'] ?? 'site:'.$from['site_id']] = true;
-            if (count($row['samples']) < 5) {
-                $row['samples'][] = $from + ['quote' => $r['quote'], 'place' => $r['place'], 'heading' => $r['heading']];
+            $of = $r['place'] === 'site' ? 'site' : $from['site_id'];
+            if (count($row['samples']) < $samples && ($row['of'][$of] ?? 0) < $perSite) {
+                $row['of'][$of] = ($row['of'][$of] ?? 0) + 1;
+                $row['samples'][] = $from + ['quote' => $r['quote'], 'place' => $r['place'], 'heading' => $r['heading'], 'message' => $r['message'] ?? ''];
             }
         };
         foreach ($siteIds as $siteId) {
@@ -195,11 +210,11 @@ final class ArticleFactCheck
             }
         }
 
-        return array_map(static function (array $values): array {
-            $list = array_map(static fn (array $v): array => ['value' => $v['value'], 'articles' => count($v['ids']), 'samples' => $v['samples']], array_values($values));
+        return array_map(static function (array $rows) use ($values): array {
+            $list = array_map(static fn (array $v): array => ['value' => $v['value'], 'articles' => count($v['ids']), 'samples' => $v['samples']], array_values($rows));
             usort($list, static fn (array $a, array $b): int => $b['articles'] <=> $a['articles']);
 
-            return array_slice($list, 0, 30);
+            return array_slice($list, 0, $values);
         }, $found);
     }
 

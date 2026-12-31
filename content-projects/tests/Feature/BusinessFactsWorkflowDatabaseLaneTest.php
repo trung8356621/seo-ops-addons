@@ -242,6 +242,58 @@ final class BusinessFactsWorkflowDatabaseLaneTest extends TestCase
         $this->assertSame([1, 0, 1], [$only['checked'], $only['red'], $only['yellow']]);
     }
 
+    public function test_the_evidence_is_filtered_read_only_and_names_its_place(): void
+    {
+        [$owner, $site, , $article] = $this->article();
+        [, $second, , $other] = $this->article($owner, '<p>Xưởng Lane Mẫu nhận đặt tối thiểu 100 sản phẩm.</p><h2>Đặt hàng</h2><p>Chúng tôi nhận may từ 100 cái mỗi mẫu.</p><p>Anh Bình, thợ rập của xưởng, có 12 năm kinh nghiệm.</p><p>Vải dù 600D chống thấm.</p>');
+        [, $third] = $this->article($owner);
+        [, $foreign] = $this->article();
+        $know = app(SiteDomainPromptContextService::class);
+        $know->saveForSite($site, ['company_short_identity' => 'Công ty may balo Ánh Dương', 'short_description' => 'Xưởng may túi hơn 10 năm kinh nghiệm.', 'address' => 'Địa chỉ: 46 Đường Số 3, Phường Mẫu', 'phones' => [['value' => '0900 000 111']], 'emails' => [['value' => 'Chung@example.test']]]);
+        $know->saveForSite($second, ['company_short_identity' => 'Túi canvas giá rẻ', 'short_description' => 'Xưởng may Ánh Dương nhận may túi.', 'address' => 'Số 46, Đường Số 3, Quận Mẫu', 'phones' => [], 'emails' => [['value' => 'chung@example.test']]]);
+        $know->saveForSite($third, ['company_short_identity' => 'Xưởng may balo Sao Mai', 'short_description' => 'Xưởng may balo, túi vải canvas uy tín.', 'emails' => [['value' => 'saomai@example.test']]]);
+        $draft = \Omnichannel\Addons\SearchFoundation\Services\SiteMcp\SiteMcpDraft::empty();
+        $draft['site'] = ['domain' => $second->domain, 'company_short_identity' => $second->domain, 'short_description' => 'Bản nháp: xưởng may túi tại quận Mẫu.'] + $draft['site'];
+        $draft['contact']['phones'] = [['value' => '84900000111']];
+        app(\Omnichannel\Addons\SearchFoundation\Services\SiteMcp\SiteMcpDraft::class)->put($second->fresh(), $draft);
+        $page = static function (Site $s, string $type, string $slug, string $url) use ($owner): void {
+            $a = SeoArticle::query()->create(['site_id' => $s->id, 'user_id' => $owner, 'title' => $slug, 'slug' => $slug, 'status' => 'publish', 'body' => '']);
+            ArticleMeta::query()->updateOrCreate(['article_id' => $a->id, 'meta_key' => 'wp_post_type'], ['meta_value' => $type]);
+            ArticleMeta::query()->updateOrCreate(['article_id' => $a->id, 'meta_key' => 'wp_permalink'], ['meta_value' => $url]);
+        };
+        foreach ([['page', 'gioi-thieu'], ['page', 'lien-he'], ['page', 'chinh-sach-bao-mat'], ['page', 'gio-hang'], ['post', 'gioi-thieu-vai-canvas'], ['product', 'balo-a']] as [$type, $slug]) {
+            $page($site, $type, $slug, "https://{$site->domain}/{$slug}/");
+        }
+        $page($site, 'page', 've-chung-toi', 'https://elsewhere.test/ve-chung-toi/');
+        $mine = [(int) $site->id, (int) $second->id, (int) $third->id];
+        $data = static fn (array $r): array => $r['body']['data'] ?? $r['body'];
+
+        $web = $data($this->api($owner, $mine, 'facts-websites'));
+        $this->assertSame($mine, array_column($web['sites'], 'site_id'));
+        $this->assertCount(1, $web['groups'], 'the same trade alone ties nothing');
+        [$a, $b] = $web['groups'][0]['sites'];
+        $this->assertSame([[$mine[0], true], [$mine[1], true]], [[$a['site_id'], $a['strong']], [$b['site_id'], $b['strong']]]);
+        $this->assertEqualsCanonicalizing([['phone', '0900000111'], ['email', 'chung@example.test'], ['address', '46 Đường Số 3, Phường Mẫu'], ['name', 'Ánh Dương']], array_map(static fn (array $r): array => [$r['type'], $r['value']], $a['reasons']));
+
+        $two = array_slice($mine, 0, 2);
+        $get = fn (): array => $data($this->api($owner, $mine, 'facts-evidence', ['site_ids' => implode(',', $two)]));
+        $this->assertSame([[0, 1], [0, 1]], array_map(static fn (array $s): array => [$s['checked'], $s['readable']], $get()['sites']));
+        $scan = $data($this->api($owner, $mine, 'facts-scan', ['site_ids' => $two, 'with_text' => true], 'POST'));
+        $this->assertSame([2, 2, 0], [$scan['total'], $scan['checked'], $scan['unread']], 'pages whose text is only on WordPress are not asked for');
+        $r = $get();
+        $this->assertSame([['about', 'contact', 'product'], []], array_map(static fn (array $s): array => array_column($s['pages'], 'type'), $r['sites']));
+        $of = static fn (string $kind): array => array_values(array_filter($r['evidence'], static fn (array $e): bool => $e['kind'] === $kind));
+        $this->assertEqualsCanonicalizing([['300 sản phẩm', $two[0], $article->id], ['100 sản phẩm', $two[1], $other->id], ['100 sản phẩm', $two[1], $other->id]], array_map(static fn (array $e): array => [$e['value'], $e['site_ids'][0], $e['article_id']], $of('moq')), 'both values, whatever their number; “100 cái” and “100 sản phẩm” are one');
+        $this->assertSame(['hơn 10 năm'], array_column($of('experience'), 'value'), 'the years of one person are no evidence for the company');
+        $this->assertSame(['46 Đường Số 3, Phường Mẫu', 'Số 46, Đường Số 3, Quận Mẫu'], array_column($of('address'), 'value'));
+        $this->assertSame(['Công ty may balo Ánh Dương', 'Túi canvas giá rẻ'], array_column($of('name'), 'text'), 'a draft that only repeats the domain has no name');
+        $this->assertContains('Bản nháp: xưởng may túi tại quận Mẫu.', array_column($r['evidence'], 'text'));
+        $this->assertStringNotContainsString('600D', json_encode($r, JSON_UNESCAPED_UNICODE));
+        $this->assertSame(403, $this->api($owner, $two, 'facts-evidence', ['site_ids' => [(int) $foreign->id]])['status']);
+        $this->assertNotContains((int) $foreign->id, array_column($data($this->api($owner, $mine, 'facts-websites'))['sites'], 'site_id'));
+        $this->assertSame([], $data($this->api($owner, $mine, 'facts'))['businesses'], 'looking creates no record');
+    }
+
     public function test_saving_over_the_api_refuses_an_old_version_and_a_foreign_website(): void
     {
         [$owner, $site] = $this->article();

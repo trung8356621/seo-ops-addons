@@ -19,6 +19,9 @@ use Omnichannel\Addons\Seo\Support\ArticleHtmlStructure;
  */
 final class BusinessClaims
 {
+    /** Said of a sentence about one person: it is no evidence for the company. */
+    public const PERSON_YEARS = 'Đây là số năm của một cá nhân, không phải của doanh nghiệp. Cần xác nhận người này có thật.';
+
     private const RANK = ['red' => 0, 'yellow' => 1, 'ok' => 2];
 
     private const N = '(?:\d{1,3}(?:[.,]\d{3})+|\d+)';
@@ -166,7 +169,7 @@ final class BusinessClaims
     private static function verdict(array $c, array $facts): ?array
     {
         if ($c['kind'] === 'experience' && $c['who'] === 'person') {
-            return ['yellow', 'Đây là số năm của một cá nhân, không phải của doanh nghiệp. Cần xác nhận người này có thật.'];
+            return ['yellow', self::PERSON_YEARS];
         }
         if ($facts === []) {
             return ['yellow', 'Chưa có dữ kiện được duyệt cho nội dung này.'];
@@ -447,7 +450,7 @@ final class BusinessClaims
     }
 
     /** @return array{0: string, 1: string}|null house number and the first two words of the street */
-    private static function house(string $folded): ?array
+    public static function house(string $folded): ?array
     {
         return preg_match('/(?:số\s*)?(\d+[a-z]?(?:\/\d+[a-z]?)*)[\s,]+(?:đường\s+|đ\.\s*)?([\p{L}\d]+\s+[\p{L}\d]+)/u', $folded, $m) === 1 ? [$m[1], $m[2]] : null;
     }
