@@ -933,7 +933,8 @@ final class SiteDomainPromptContextService implements DomainPromptContextFieldPa
             'site_cta' => $ctaText,
             // Link list không đưa vào prompt (tiết kiệm token); dùng DomainLinkListKeywordSyncService + gợi ý editor.
             'site_links' => '',
-        ];
+            // Only there when the website has confirmed business facts; every other prompt stays as it was.
+        ] + app(BusinessFacts\BusinessFactVersions::class)->promptVariables($site);
     }
 
     /**
