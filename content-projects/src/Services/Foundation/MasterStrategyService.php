@@ -80,8 +80,8 @@ final class MasterStrategyService
                 'expected' => self::IDEAS_PER_DIRECTION,
                 'usable' => $usable,
                 'filler' => $filler,
-                'message' => ($usable < self::IDEAS_PER_DIRECTION ? 'Thiếu ý tưởng: có '.$usable.'/'.self::IDEAS_PER_DIRECTION.' ý dùng được.' : '')
-                    .($filler !== [] ? ($usable < self::IDEAS_PER_DIRECTION ? ' ' : '').count($filler).' ý chỉ để cho đủ số lượng hoặc bị lặp.' : ''),
+                'message' => ($usable < self::IDEAS_PER_DIRECTION ? 'Có '.$usable.'/'.self::IDEAS_PER_DIRECTION.' ví dụ bài viết dùng được.' : '')
+                    .($filler !== [] ? ($usable < self::IDEAS_PER_DIRECTION ? ' ' : '').count($filler).' ví dụ chỉ để cho đủ số lượng hoặc bị lặp.' : ''),
             ];
         }
 

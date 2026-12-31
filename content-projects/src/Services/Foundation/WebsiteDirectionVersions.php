@@ -56,8 +56,7 @@ final class WebsiteDirectionVersions
             $active = $db->table('seo_website_direction_versions')->where('site_id', $siteId)->where('status', 'active')->orderByDesc('version')->lockForUpdate()->first();
             $criteriaJson = $criteria !== null ? json_encode($criteria, JSON_UNESCAPED_UNICODE) : null;
             $prioritiesJson = $periodPriorities !== null && $periodPriorities !== [] ? json_encode(array_values($periodPriorities), JSON_UNESCAPED_UNICODE) : null;
-            if ($active !== null && trim((string) $active->direction) === trim($direction)
-                && $this->sameJson($active->criteria, $criteriaJson) && ($prioritiesJson === null || $this->sameJson($active->period_priorities, $prioritiesJson))) {
+            if ($active !== null && $this->sameContent($active, $direction, $criteriaJson, $prioritiesJson)) {
                 return ['version' => (int) $active->version, 'created' => false];
             }
             $version = (int) $db->table('seo_website_direction_versions')->where('site_id', $siteId)->max('version') + 1;
@@ -84,6 +83,30 @@ final class WebsiteDirectionVersions
 
             return ['version' => $version, 'created' => true];
         });
+    }
+
+    /**
+     * Confirming this content would change nothing: it is the version in effect, word for word and weight for weight.
+     *
+     * @param  list<array<string, mixed>>|null  $criteria
+     * @param  list<string>|null  $periodPriorities
+     */
+    public function isInEffect(int $siteId, string $direction, ?array $criteria, ?array $periodPriorities): bool
+    {
+        if (! self::ready()) {
+            return false;
+        }
+        $active = DB::connection(self::C)->table('seo_website_direction_versions')->where('site_id', $siteId)->where('status', 'active')->orderByDesc('version')->first();
+
+        return $active !== null && $this->sameContent($active, $direction, $criteria !== null ? json_encode($criteria, JSON_UNESCAPED_UNICODE) : null,
+            $periodPriorities !== null && $periodPriorities !== [] ? json_encode(array_values($periodPriorities), JSON_UNESCAPED_UNICODE) : null);
+    }
+
+    private function sameContent(object $active, string $direction, ?string $criteriaJson, ?string $prioritiesJson): bool
+    {
+        return trim((string) $active->direction) === trim($direction)
+            && $this->sameJson($active->criteria, $criteriaJson)
+            && ($prioritiesJson === null || $this->sameJson($active->period_priorities, $prioritiesJson));
     }
 
     /** @return array<string, mixed>|null */

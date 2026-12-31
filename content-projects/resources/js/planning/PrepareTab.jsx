@@ -84,7 +84,7 @@ function SiteStrategy({ site, transport, sites, run, busy, onChanged }) {
       <h3>{siteLabel(sites, site)}</h3>
       <div className="pl-facts">
         <div><span className="muted small">Chủ đề đang dùng</span><b>{num(active.length)}</b>{strategy.active && <span className="muted small">phiên bản {strategy.active.version}</span>}</div>
-        <div data-field="idea-count"><span className="muted small">Ý tưởng trong chiến lược</span><b>{num(active.reduce((n, t) => n + (t.content_ideas || []).length, 0))}</b>{activeWarnings.size > 0 && <span className="danger-text small">{activeWarnings.size} chủ đề thiếu ý tưởng</span>}</div>
+        <div data-field="idea-count"><span className="muted small">Ví dụ bài viết</span><b>{num(active.reduce((n, t) => n + (t.content_ideas || []).length, 0))}</b>{activeWarnings.size > 0 && <span className="muted small">{activeWarnings.size} chủ đề có ít hơn 5 ví dụ</span>}</div>
         <div data-field="foundation"><span className="muted small">Kho từ khóa</span><b>{status.keyword_foundation_verified ? 'Đã xác minh' : cov ? 'Đang làm' : 'Chưa có'}</b>{status.verified_at && <span className="muted small">{dayLabel(status.verified_at)}</span>}</div>
         <div><span className="muted small">Từ khóa chờ quyết định</span><b>{num(status.owner_pending)}</b>{status.owner_pending > 0 && <span className="muted small">Quyết định trong Native</span>}</div>
       </div>
@@ -95,8 +95,8 @@ function SiteStrategy({ site, transport, sites, run, busy, onChanged }) {
       {topics.length > 0 && (
         <details open={!proposal}><summary>Chủ đề đang dùng ({topics.length})</summary>
           <div className="table-wrap"><table className="dt" data-table="topics">
-            <thead><tr><th>Chủ đề</th><th>Mục tiêu</th><th className="num">Ý tưởng</th></tr></thead>
-            <tbody>{topics.map((t) => <tr key={t.id || t.name}><td><b>{t.name}</b>{t.status === 'paused' && <span className="pill">Tạm dừng</span>}{(t.content_ideas || []).length > 0 && <details className="small"><summary>Xem ý tưởng</summary><ul>{t.content_ideas.map((x) => <li key={x}>{x}</li>)}</ul></details>}</td><td className="small">{t.goal || '—'}</td><td className="num">{num((t.content_ideas || []).length)}{activeWarnings.has(t.name) && <div className="small danger-text">{activeWarnings.get(t.name)}</div>}</td></tr>)}</tbody>
+            <thead><tr><th>Chủ đề</th><th>Mục tiêu</th><th className="num">Ví dụ bài viết</th></tr></thead>
+            <tbody>{topics.map((t) => <tr key={t.id || t.name}><td><b>{t.name}</b>{t.status === 'paused' && <span className="pill">Tạm dừng</span>}{(t.content_ideas || []).length > 0 && <details className="small"><summary>Xem ví dụ</summary><ul>{t.content_ideas.map((x) => <li key={x}>{x}</li>)}</ul></details>}</td><td className="small">{t.goal || '—'}</td><td className="num">{num((t.content_ideas || []).length)}{activeWarnings.has(t.name) && <div className="small muted">{activeWarnings.get(t.name)}</div>}</td></tr>)}</tbody>
           </table></div>
         </details>
       )}
@@ -104,24 +104,24 @@ function SiteStrategy({ site, transport, sites, run, busy, onChanged }) {
   );
 }
 
-/** Topics the Agent proposed: keep or drop each one, correct its ideas, then one confirmation. */
+/** Topics the Agent proposed: keep or drop each one, correct its examples, then one confirmation. */
 function Proposal({ first, topics, warnings, expansion, busy, onConfirm, onDismiss }) {
   const [rows, setRows] = useState(() => topics.map((t) => ({ ...t, selected: t.selected !== false, text: (t.content_ideas || []).join('\n') })));
   const set = (i, v) => setRows(rows.map((r, n) => (n === i ? { ...r, ...v } : r)));
   const kept = rows.filter((r) => r.selected);
   const empty = kept.filter((r) => !lines(r.text).length).length;
   const blocked = !first && expansion && expansion.allowed === false;
-  const why = !kept.length ? 'Chọn ít nhất một chủ đề' : empty ? empty + ' chủ đề chưa có ý tưởng' : blocked ? 'Cần hoàn tất kho từ khóa trước khi thêm chủ đề' : '';
+  const why = !kept.length ? 'Chọn ít nhất một chủ đề' : empty ? empty + ' chủ đề chưa có ví dụ bài viết' : blocked ? 'Cần hoàn tất kho từ khóa trước khi thêm chủ đề' : '';
   const message = new Map(warnings.map((w) => [w.direction, w.message]));
   return (
     <div className="stack" data-form="strategy-proposal">
       <h4>{first ? 'Chiến lược chờ xác nhận' : 'Chủ đề đề xuất thêm'} ({rows.length})</h4>
       <div className="table-wrap"><table className="dt">
-        <thead><tr><th>Dùng</th><th>Chủ đề</th><th style={{ width: '50%' }}>Ý tưởng, mỗi dòng một ý</th></tr></thead>
+        <thead><tr><th>Dùng</th><th>Chủ đề</th><th style={{ width: '50%' }}>Ví dụ bài viết, mỗi dòng một ví dụ</th></tr></thead>
         <tbody>{rows.map((r, i) => (
           <tr key={r.name}><td><input type="checkbox" aria-label={'Dùng chủ đề ' + r.name} checked={r.selected} onChange={(e) => set(i, { selected: e.target.checked })} /></td>
             <td><b>{r.name}</b><div className="small muted">{r.goal || r.reason}</div>{message.has(r.name) && <div className="small danger-text" data-warning="ideas">{message.get(r.name)}</div>}</td>
-            <td><textarea rows={5} aria-label={'Ý tưởng của ' + r.name} value={r.text} onChange={(e) => set(i, { text: e.target.value })} /><span className="small muted">{num(lines(r.text).length)} ý tưởng</span></td></tr>
+            <td><textarea rows={5} aria-label={'Ví dụ bài viết của ' + r.name} value={r.text} onChange={(e) => set(i, { text: e.target.value })} /><span className="small muted">{num(lines(r.text).length)} ví dụ</span></td></tr>
         ))}</tbody>
       </table></div>
       <div className="row">

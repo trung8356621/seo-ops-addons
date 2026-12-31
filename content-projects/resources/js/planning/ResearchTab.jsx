@@ -150,7 +150,7 @@ function Report({ transport, sites, target, run, busy, onChanged, reload }) {
       <Pager page={Math.min(page, pages)} pages={pages} total={shown.length} unit="phát hiện" onPage={setPage} />
       {reviewing && (
         <div className="stack tight" data-section="report-decision">
-          {unchanged && <div className="banner info" data-state="nothing-to-approve">Bản sửa này chưa có gì khác báo cáo đang dùng nên chưa cần duyệt. Các quyết định trên từng phát hiện vẫn được giữ.</div>}
+          {unchanged && <div className="banner info" data-state="nothing-to-approve">Bản sửa này chưa có gì khác báo cáo đang dùng nên chưa cần duyệt. Các quyết định trên từng phát hiện vẫn được giữ. Muốn bỏ bản sửa, chọn Đóng bản sửa trong Native.</div>}
           {missing > 0 && !unchanged && <div className="banner warn">{num(missing)} phát hiện còn thiếu bằng chứng. Khi duyệt, các phát hiện này vẫn giữ nhãn thiếu bằng chứng và không dùng làm dữ kiện.</div>}
           {!ask ? <div className="row">{!unchanged && <button className="primary" data-act="report-approve" disabled={!!busy} onClick={() => setAsk('approve')}>Duyệt báo cáo</button>}<button data-act="report-changes" disabled={!!busy} onClick={() => setAsk('changes')}>Yêu cầu sửa</button></div> : (
             <div className="row banner"><input style={{ maxWidth: 420 }} aria-label="Ghi chú" placeholder={ask === 'changes' ? 'Nội dung cần sửa' : 'Ghi chú (không bắt buộc)'} value={note} onChange={(e) => setNote(e.target.value)} />

@@ -614,6 +614,20 @@ final class IndustryContextNativeService
         $out = [];
         foreach ($saved['drafts'] as $item) {
             $sid = (int) $item['site_id'];
+            $priorities = array_values(array_filter(array_map(static fn ($p): string => mb_substr(trim((string) $p), 0, 300), array_filter((array) ($raw[$sid]['period_priorities'] ?? []), 'is_scalar')), static fn (string $p): bool => $p !== ''));
+            $row = DB::connection(self::C)->table('seo_site_foundations')->where('site_id', $sid)->first();
+            $criteria = $item['criteria'] ?? ($hasCriteria ? $this->decodeDirectionCriteria($row?->group_direction_criteria) : null);
+            // The whole cluster is confirmed at once. A website whose direction and weights stay as they are keeps its
+            // confirmation date, person and version; confirming it on newer research counts as keeping it.
+            if (($row?->group_direction_confirmed_at ?? null) !== null && trim((string) $row->group_direction) === $item['direction']
+                && (! $hasCriteria || $this->decodeDirectionCriteria($row->group_direction_criteria) == $criteria)
+                && WebsiteDirectionVersions::safely(fn () => $versions->isInEffect($sid, $item['direction'], $criteria, array_slice($priorities, 0, 10)), 'compare') === true) {
+                $active = WebsiteDirectionVersions::safely(fn () => $versions->active($sid), 'read');
+                $this->keepOnResearch($sid, $research['snapshot_ref'] ?? null, $actorId);
+                $out[] = $item + ['version' => $active['version'] ?? null, 'version_created' => false, 'unchanged' => true, 'depends_on_gaps' => $active['depends_on_gaps'] ?? [], 'period_priorities' => $active['period_priorities'] ?? []];
+
+                continue;
+            }
             $update = [
                 'group_direction' => $item['direction'],
                 'group_direction_confirmed_at' => now(),
@@ -625,12 +639,10 @@ final class IndustryContextNativeService
             }
             DB::connection(self::C)->table('seo_site_foundations')->where('site_id', $sid)->update($update);
             $this->recordMarketResearchLink($sid, $research['snapshot_ref'] ?? null, $actorId);
-            $criteria = $item['criteria'] ?? ($hasCriteria ? $this->decodeDirectionCriteria(DB::connection(self::C)->table('seo_site_foundations')->where('site_id', $sid)->value('group_direction_criteria')) : null);
-            $priorities = array_values(array_filter(array_map(static fn ($p): string => mb_substr(trim((string) $p), 0, 300), array_filter((array) ($raw[$sid]['period_priorities'] ?? []), 'is_scalar')), static fn (string $p): bool => $p !== ''));
             // Only gaps of the snapshot the direction is confirmed on can be named; anything else is dropped.
             $depends = array_values(array_intersect(array_map('strval', array_filter((array) ($raw[$sid]['depends_on_gaps'] ?? []), 'is_scalar')), $gapIds));
             $version = WebsiteDirectionVersions::safely(fn () => $versions->record($sid, $key, (string) $item['direction'], $criteria, array_slice($priorities, 0, 10), $research['snapshot_ref'] ?? null, $depends, $actorId, isset($raw[$sid]['change_note']) ? (string) $raw[$sid]['change_note'] : null), 'record');
-            $out[] = $item + ['version' => $version['version'] ?? null, 'version_created' => (bool) ($version['created'] ?? false), 'depends_on_gaps' => $depends, 'period_priorities' => $priorities];
+            $out[] = $item + ['version' => $version['version'] ?? null, 'version_created' => (bool) ($version['created'] ?? false), 'unchanged' => false, 'depends_on_gaps' => $depends, 'period_priorities' => $priorities];
         }
 
         return ['industry_key' => $key, 'confirmed' => $out, 'market_research' => $research];
@@ -736,6 +748,28 @@ final class IndustryContextNativeService
             $mode = \Omnichannel\Addons\ContentProjects\Services\MarketResearch\MarketResearchFeature::gateMode();
 
             return ['mode' => $mode, 'allowed' => $mode !== 'enforce', 'blocked' => $mode === 'enforce' ? array_fill_keys($siteIds, ['market_research_unavailable']) : [], 'warnings' => [], 'snapshot_ref' => null];
+        }
+    }
+
+    /** Settles the review of an unchanged direction on the current research. The same research is never linked twice. */
+    private function keepOnResearch(int $siteId, ?string $snapshotRef, int $actorId): void
+    {
+        try {
+            if ($snapshotRef === null || ! Schema::connection(self::C)->hasTable('seo_market_research_links')) {
+                return;
+            }
+            $links = DB::connection(self::C)->table('seo_market_research_links');
+            $last = (clone $links)->where('consumer', 'website_direction')->where('site_id', $siteId)->whereNotNull('snapshot_ref')->orderByDesc('id')->value('snapshot_ref');
+            if ($last === $snapshotRef) {
+                return;
+            }
+            $links->insert([
+                'consumer' => 'website_direction', 'site_id' => $siteId, 'consumer_ref' => 'site:'.$siteId,
+                'snapshot_id' => DB::connection(self::C)->table('seo_market_research_snapshots')->where('ref', $snapshotRef)->value('id'), 'snapshot_ref' => $snapshotRef,
+                'gate_mode' => 'kept', 'actor_id' => $actorId, 'created_at' => now(),
+            ]);
+        } catch (\Throwable) {
+            // Provenance only; never blocks the confirmation.
         }
     }
 
@@ -1335,6 +1369,9 @@ final class IndustryContextNativeService
         try {
             if ($type === IndustryContextProfile::TYPE_CORE) {
                 IndustryContextSchema::assertValid($context);
+                if (! $activate && ($same = $this->unchangedRevision($type, $key, $name, $context, $accountOwnerId)) !== null) {
+                    return $same;
+                }
                 $existing = IndustryContextProfile::query()
                     ->where('key', $key)
                     ->where('type', IndustryContextProfile::TYPE_CORE)
@@ -1367,6 +1404,9 @@ final class IndustryContextNativeService
                     ['match' => $context, 'changes' => $taxonomyChanges] = IndustryTaxonomyRelations::separate($context);
                     IndustryAuxiliarySchema::validatedOutput($type, $context);
                 }
+                if (! $activate && ($same = $this->unchangedRevision($type, $key, '', $context, $accountOwnerId)) !== null) {
+                    return $same;
+                }
                 $profile = $this->manager->createAuxiliaryRevision($key, $type, $context, $expiresAt, $accountOwnerId);
             }
         } catch (\UnexpectedValueException $e) {
@@ -1386,6 +1426,36 @@ final class IndustryContextNativeService
             'account_owner_id' => (int) $profile->account_owner_id,
             'source_core_id' => $profile->source_core_id !== null ? (int) $profile->source_core_id : null,
         ] + (($taxonomyChanges ?? []) !== [] ? ['taxonomy_changes' => $taxonomyChanges] : []);
+    }
+
+    /**
+     * The revision in use when the generated one says the same: no proposal is written, so nothing waits for a decision
+     * and the three kept revisions stay real history. A part that is out of date (older Core, or running out of its
+     * validity) still gets a revision: activating it is what marks it as right again.
+     *
+     * @param  array<string, mixed>  $context
+     * @return array<string, mixed>|null
+     */
+    private function unchangedRevision(string $type, string $key, string $name, array $context, int $accountOwnerId): ?array
+    {
+        $active = $this->manager->active($key, $type, $accountOwnerId);
+        $hash = app(\App\IndustryContext\IndustryContextFingerprint::class);
+        if ($active === null || (trim($name) !== '' && trim($name) !== trim((string) $active->name))
+            || ! in_array(IndustryContextExpiry::status($active->expires_at), ['never', 'valid'], true)
+            || $this->manager->isStale($active)
+            || $hash->hash((array) $active->context_json) !== $hash->hash($context)) {
+            return null;
+        }
+
+        return [
+            'key' => $active->key,
+            'type' => $active->type,
+            'revision_id' => (int) $active->getKey(),
+            'is_active' => true,
+            'unchanged' => true,
+            'account_owner_id' => (int) $active->account_owner_id,
+            'source_core_id' => $active->source_core_id !== null ? (int) $active->source_core_id : null,
+        ];
     }
 
     /** Known errors of the active Match, added to the notes of its next generation (same flow, same Owner activation). */

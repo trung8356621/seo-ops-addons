@@ -182,6 +182,16 @@ final class IndustrySkillCatalogService
                 ->orderByDesc('catalog_revision')
                 ->first();
 
+            // Same catalog, built from the same industry data: nothing to decide, so no draft. Newer industry data still
+            // needs a revision, because activating it is what clears "built from older data".
+            if (! $draft && $active !== null && $this->isSemanticCatalog($active) && $this->isSemanticCatalog(['synthesis_mode' => $nodes['synthesis_mode'] ?? null, 'provenance' => $provenance])
+                && ($active['industry_revision_fingerprint'] ?? null) === $fingerprint) {
+                $hash = app(\App\IndustryContext\IndustryContextFingerprint::class);
+                if ($hash->hash(IndustrySkillCatalogSchema::validated(['schema_version' => $active['schema_version'], 'nodes' => $active['nodes']])['nodes']) === $hash->hash($nodes['nodes'])) {
+                    return $active + ['unchanged' => true];
+                }
+            }
+
             $values = [
                 'schema_version' => IndustrySkillCatalogSchema::VERSION,
                 'nodes_json' => json_encode($nodes, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES),

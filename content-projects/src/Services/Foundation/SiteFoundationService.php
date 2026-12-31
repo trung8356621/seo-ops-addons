@@ -3087,7 +3087,7 @@ final class SiteFoundationService
         $split = $this->splitAgainstRegistry($dirs, (array) ($active['body']['directions'] ?? []));
         foreach ($split['new'] as $d) {
             if (count($d['content_ideas'] ?? []) < 1) {
-                throw new InvalidArgumentException('ORIENTATION_IDEAS_REQUIRED: Mỗi Direction cần Content Ideas mẫu.');
+                throw new InvalidArgumentException('ORIENTATION_IDEAS_REQUIRED: Mỗi chủ đề mới cần ít nhất một ví dụ bài viết.');
             }
         }
         $added = [];
@@ -3168,7 +3168,7 @@ final class SiteFoundationService
         $split = $this->splitAgainstRegistry($dirs, $registry);
         foreach ($split['new'] as $d) {
             if (count($d['content_ideas'] ?? []) < 1) {
-                throw new InvalidArgumentException('ORIENTATION_IDEAS_REQUIRED: Mỗi Direction cần Content Ideas mẫu.');
+                throw new InvalidArgumentException('ORIENTATION_IDEAS_REQUIRED: Mỗi chủ đề mới cần ít nhất một ví dụ bài viết.');
             }
         }
         if ($split['new'] !== [] && count($registry) + count($split['new']) > MasterStrategyService::MAX_DIRECTIONS) {
