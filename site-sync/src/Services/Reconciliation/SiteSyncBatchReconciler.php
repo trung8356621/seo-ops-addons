@@ -152,8 +152,7 @@ final class SiteSyncBatchReconciler
 
         $current = $this->promptContext->getRawPayloadForSite($site);
         $suggest = [];
-        $autoFill = $current;
-        $changed = false;
+        $fill = [];
 
         if (is_array($profile)) {
             foreach (['tone', 'short_description', 'cta_intro'] as $field) {
@@ -163,53 +162,33 @@ final class SiteSyncBatchReconciler
                     continue;
                 }
                 if ($existing === '') {
-                    $autoFill[$field] = $incoming;
-                    $changed = true;
+                    $fill[$field] = $incoming;
                 } elseif ($existing !== $incoming) {
                     $suggest[$field] = $incoming;
                 }
             }
         }
 
+        // Contacts already set for the site are the manual ones: WordPress values are filled in only when there are none.
         foreach ($contacts as $contact) {
             $type = (string) ($contact['type'] ?? '');
             $value = trim((string) ($contact['value'] ?? ''));
             if ($value === '' || ! in_array($type, ['phone', 'email'], true)) {
                 continue;
             }
-            $filled = false;
-            for ($i = 1; $i <= 3; $i++) {
-                $key = $type.'_'.$i;
-                if (trim((string) ($autoFill[$key] ?? '')) === '') {
-                    $autoFill[$key] = $value;
-                    $changed = true;
-                    $filled = true;
-                    break;
-                }
-                if (trim((string) ($autoFill[$key] ?? '')) === $value) {
-                    $filled = true;
-                    break;
-                }
+            $list = $type.'s';
+            if (in_array($value, array_column([...$current[$list], ...($fill[$list] ?? [])], 'value'), true)) {
+                continue;
             }
-            if (! $filled) {
+            if ($current[$list] === [] && count($fill[$list] ?? []) < 3) {
+                $fill[$list][] = ['value' => $value];
+            } else {
                 $suggest['contacts'][] = ['type' => $type, 'value' => $value];
             }
         }
 
-        if ($changed) {
-            $this->promptContext->saveForSite($site, [
-                'tone' => (string) ($autoFill['tone'] ?? ''),
-                'short_description' => (string) ($autoFill['short_description'] ?? ''),
-                'cta_intro' => (string) ($autoFill['cta_intro'] ?? ''),
-                'phone_1' => (string) ($autoFill['phone_1'] ?? ''),
-                'phone_2' => (string) ($autoFill['phone_2'] ?? ''),
-                'phone_3' => (string) ($autoFill['phone_3'] ?? ''),
-                'email_1' => (string) ($autoFill['email_1'] ?? ''),
-                'email_2' => (string) ($autoFill['email_2'] ?? ''),
-                'email_3' => (string) ($autoFill['email_3'] ?? ''),
-                'cta' => is_array($autoFill['cta'] ?? null) ? $autoFill['cta'] : [],
-                'links' => is_array($autoFill['links'] ?? null) ? $autoFill['links'] : [],
-            ]);
+        if ($fill !== []) {
+            $this->promptContext->saveForSite($site, $fill); // only what changed; the other fields stay as stored
         }
 
         $site->metas()->updateOrCreate(

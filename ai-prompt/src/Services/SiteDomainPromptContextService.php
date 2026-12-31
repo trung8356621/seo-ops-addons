@@ -608,9 +608,16 @@ final class SiteDomainPromptContextService implements DomainPromptContextFieldPa
         $this->saveForSite($site, $merged);
     }
 
+    /**
+     * Save the site's knowledge fields. A key that is absent (or null) was not sent by the caller and keeps its stored
+     * value; an empty string or an empty list was cleared on purpose and is stored empty.
+     *
+     * @param  array<string, mixed>  $payload
+     */
     public function saveForSite(Site|int $site, array $payload): void
     {
         $site = $site instanceof Site ? $site : Site::query()->findOrFail((int) $site);
+        $payload = $this->withStoredFields($site, $payload);
 
         $tone = trim((string) ($payload['tone'] ?? ''));
         $companyShort = $this->clampCompanyShortIdentity((string) ($payload['company_short_identity'] ?? ''));
@@ -790,62 +797,80 @@ final class SiteDomainPromptContextService implements DomainPromptContextFieldPa
             return [];
         }
 
-        $this->writePayload($site, $payload);
+        // Only the CTA list changes here; every other stored field stays exactly as it is.
+        $site->metas()->updateOrCreate(
+            ['meta_key' => self::META_KEY],
+            ['meta_value' => json_encode(['cta' => $this->storableCta($payload['cta'])] + $this->storedMeta($site) + [
+                'tone' => '', 'company_short_identity' => '', 'short_description' => '', 'cta_intro' => '',
+                'phones' => [], 'emails' => [], 'socials' => [], 'address' => '', 'links' => [],
+            ], JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES)],
+        );
 
         return $added;
     }
 
     /**
-     * Ghi payload xuống meta domain, GIỮ LẠI cả CTA có value rỗng (biến trắng để điền sau).
+     * CTA rows as stored, GIỮ LẠI cả CTA có value rỗng (biến trắng để điền sau).
      *
-     * @param  array{
-     *     tone?: string,
-     *     short_description?: string,
-     *     cta_intro?: string,
-     *     cta?: list<array{type?: string, value?: string}>,
-     *     links?: list<array{keyword?: string, link?: string}>,
-     * }  $payload
+     * @param  list<mixed>  $rows
+     * @return list<array{type: string, value: string}>
      */
-    private function writePayload(Site $site, array $payload): void
+    private function storableCta(array $rows): array
     {
         $cta = [];
-        foreach ($payload['cta'] ?? [] as $row) {
-            if (! is_array($row)) {
-                continue;
+        foreach ($rows as $row) {
+            $type = trim((string) (is_array($row) ? $row['type'] ?? '' : ''));
+            $value = trim((string) (is_array($row) ? $row['value'] ?? '' : ''));
+            if ($type !== '' || $value !== '') {
+                $cta[] = ['type' => $type, 'value' => $value];
             }
-            $type = trim((string) ($row['type'] ?? ''));
-            $value = trim((string) ($row['value'] ?? ''));
-            if ($type === '' && $value === '') {
-                continue;
-            }
-            $cta[] = ['type' => $type, 'value' => $value];
         }
 
-        $links = [];
-        foreach ($payload['links'] ?? [] as $row) {
-            if (! is_array($row)) {
-                continue;
-            }
-            $keyword = trim((string) ($row['keyword'] ?? ''));
-            $link = trim((string) ($row['link'] ?? ''));
-            if ($keyword === '' && $link === '') {
-                continue;
-            }
-            $links[] = ['keyword' => $keyword, 'link' => $link];
+        return $cta;
+    }
+
+    /** @return array<string, mixed> the site's knowledge JSON exactly as stored */
+    private function storedMeta(Site $site): array
+    {
+        $stored = json_decode((string) $site->getMeta(self::META_KEY), true);
+
+        return is_array($stored) ? $stored : [];
+    }
+
+    /**
+     * @param  array<string, mixed>  $payload
+     * @return array<string, mixed>
+     */
+    private function withStoredFields(Site $site, array $payload): array
+    {
+        $payload = array_filter($payload, static fn (mixed $v): bool => $v !== null);
+        // Older callers send contacts as phone_1..3 / email_1..3, or address and social rows inside cta.
+        $slots = static fn (array $types): bool => array_intersect_key($payload, array_flip($types)) !== [];
+        $rows = is_array($payload['cta'] ?? null) ? $payload['cta'] : [];
+        $sent = [
+            'phones' => isset($payload['phones']) || $slots(self::PHONE_SLOT_TYPES),
+            'emails' => isset($payload['emails']) || $slots(self::EMAIL_SLOT_TYPES),
+            'socials' => isset($payload['socials']) || $this->socialsFromPayload(['cta' => $rows]) !== [],
+            'address' => isset($payload['address']) || $this->ctaValueFromRows($rows, 'address') !== '',
+        ];
+        foreach (['tone', 'company_short_identity', 'short_description', 'cta_intro', 'cta', 'links'] as $key) {
+            $sent[$key] = isset($payload[$key]);
+        }
+        if (! in_array(false, $sent, true)) {
+            return $payload;
         }
 
-        $json = json_encode([
-            'tone' => trim((string) ($payload['tone'] ?? '')),
-            'short_description' => trim((string) ($payload['short_description'] ?? '')),
-            'cta_intro' => trim((string) ($payload['cta_intro'] ?? '')),
-            'cta' => $cta,
-            'links' => $links,
-        ], JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES);
+        $stored = $this->getRawPayloadForSite($site);
+        $stored['cta_intro'] = trim((string) ($this->storedMeta($site)['cta_intro'] ?? '')); // not the global default
+        if (! $sent['cta']) {
+            // Contact rows are rebuilt from the contact fields, so a contact cleared in this save does not come back.
+            $stored['cta'] = array_values(array_filter($stored['cta'], fn (array $row): bool => ! (
+                ($sent['address'] && $row['type'] === 'address')
+                || ($sent['socials'] && $this->socialsFromPayload(['cta' => [$row]]) !== [])
+            )));
+        }
 
-        $site->metas()->updateOrCreate(
-            ['meta_key' => self::META_KEY],
-            ['meta_value' => $json],
-        );
+        return $payload + array_intersect_key($stored, array_filter($sent, static fn (bool $v): bool => ! $v));
     }
 
     /**
