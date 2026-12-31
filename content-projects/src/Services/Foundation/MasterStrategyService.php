@@ -27,6 +27,14 @@ final class MasterStrategyService
     /** Topic registry limit for ADDING topics. Approved topics already in the registry are never cut by it. */
     public const MAX_DIRECTIONS = 30;
 
+    /** How a revision came to be, not what the website will write about: a difference here alone is nothing to approve. */
+    private const TECHNICAL_FIELDS = ['foundation_summary', 'scope_counts'];
+
+    private const TECHNICAL_DIRECTION_FIELDS = ['created_in', 'origin'];
+
+    /** Drafts older Desktop versions saved by themselves after a keyword survey (a copy of the active revision + a summary). */
+    private const SURVEY_SUMMARY_SOURCE = 'agent_post_audit_twostage';
+
     public const DIRECTION_FIELDS = ['name', 'goal', 'audience', 'content_scope', 'limits', 'keywords_hint', 'focus', 'objective', 'reason', 'content_ideas'];
 
     /** Content Ideas a topic is asked for. Fewer is allowed and reported; the missing ones are never made up. */
@@ -159,6 +167,133 @@ final class MasterStrategyService
     }
 
     /**
+     * What `strategy-save` does: a draft exists only when there is something to approve. Content equal to the active
+     * revision creates no draft, and an Agent never writes such a copy over the draft that is being worked on. A Manager
+     * who takes back their own changes still gets the draft updated (it then reports has_changes = false).
+     *
+     * @param  array<string, mixed>  $input  as saveDraft()
+     * @return array{draft: array<string, mixed>|null, unchanged: bool}
+     */
+    public function saveDraftIfChanged(int $siteId, array $input, int $actorId): array
+    {
+        return DB::connection(self::C)->transaction(function () use ($siteId, $input, $actorId): array {
+            $this->lockSite($siteId);
+            $active = $this->active($siteId);
+            $draft = $this->draft($siteId);
+            if ($active !== null) {
+                $next = [
+                    'body' => $this->normalizeBody(is_array($input['body'] ?? null) ? $input['body'] : [], $active['body']),
+                    'new_article_ratio' => array_key_exists('new_article_ratio', $input) ? $this->ratio($input['new_article_ratio']) : $active['new_article_ratio'],
+                ];
+                $source = (string) ($input['provenance']['source'] ?? 'manual');
+                if ($this->sameContent($next, $active) && ($draft === null || $source !== 'manual')) {
+                    return ['draft' => $draft === null ? null : $draft + ['has_changes' => $this->draftHasChanges($siteId, $draft, $active)], 'unchanged' => true];
+                }
+            }
+            if (! isset($input['provenance']) && ($draft['provenance']['source'] ?? null) === self::SURVEY_SUMMARY_SOURCE) {
+                $input['provenance'] = ['source' => 'manual']; // the Manager took the survey copy over: it is their draft now
+            }
+            $saved = $this->saveDraft($siteId, $input, $actorId);
+
+            return ['draft' => $saved + ['has_changes' => $this->draftHasChanges($siteId, $saved, $active)], 'unchanged' => false];
+        });
+    }
+
+    /**
+     * True when approving the draft would change topics, goals, scope or another strategy setting. The survey copies stay
+     * without value after the active revision moved on: they equal a revision that was already in effect.
+     *
+     * @param  array<string, mixed>  $draft
+     * @param  array<string, mixed>|null  $active
+     */
+    public function draftHasChanges(int $siteId, array $draft, ?array $active): bool
+    {
+        if ($active === null) {
+            return true;
+        }
+        if ($this->sameContent($draft, $active)) {
+            return false;
+        }
+        if (($draft['provenance']['source'] ?? null) !== self::SURVEY_SUMMARY_SOURCE) {
+            return true;
+        }
+        $earlier = DB::connection(self::C)->table('seo_master_strategies')->where('site_id', $siteId)->where('status', 'superseded')->orderByDesc('version')->get();
+        foreach ($earlier as $row) {
+            if ($this->sameContent($draft, $this->present($row))) {
+                return false;
+            }
+        }
+
+        return true;
+    }
+
+    /**
+     * Closes a draft that has nothing to approve: it leaves the queue and stays in the history as withdrawn. The active
+     * revision, its version number and everything that reads it (Planning) are not touched. A draft with real changes is
+     * refused, so nobody's work can be lost here.
+     *
+     * @return array<string, mixed>
+     */
+    public function closeEmptyDraft(int $siteId, int $version, int $actorId): array
+    {
+        return DB::connection(self::C)->transaction(function () use ($siteId, $version, $actorId): array {
+            $this->lockSite($siteId);
+            $table = DB::connection(self::C)->table('seo_master_strategies')->where('site_id', $siteId)->where('version', $version);
+            $row = (clone $table)->lockForUpdate()->first();
+            if (! $row) {
+                throw new InvalidArgumentException('STRATEGY_NOT_FOUND: không có phiên bản này ở website đang chọn.');
+            }
+            if ($row->status !== 'draft') {
+                throw new InvalidArgumentException('STRATEGY_NOT_DRAFT: phiên bản này không còn là bản nháp.');
+            }
+            $draft = $this->present($row);
+            if ($this->draftHasChanges($siteId, $draft, $this->active($siteId))) {
+                throw new InvalidArgumentException('STRATEGY_DRAFT_HAS_CHANGES: bản nháp có thay đổi thật, cần xem và duyệt, không đóng được.');
+            }
+            $provenance = ($draft['provenance'] ?? []) + ['withdrawn' => ['at' => now()->toIso8601String(), 'by' => $actorId, 'previous_status' => 'draft', 'note' => 'Đóng bản nháp không có thay đổi']];
+            (clone $table)->update(['status' => 'withdrawn', 'provenance' => json_encode($provenance, JSON_UNESCAPED_UNICODE), 'updated_at' => now()]);
+
+            return $this->present((clone $table)->first());
+        });
+    }
+
+    /** @param array<string, mixed> $a @param array<string, mixed> $b */
+    private function sameContent(array $a, array $b): bool
+    {
+        return ($a['new_article_ratio'] ?? null) === ($b['new_article_ratio'] ?? null) && $this->content($a['body']) === $this->content($b['body']);
+    }
+
+    /**
+     * The part of a body a Manager decides on, in one fixed order (topic order and group order carry no meaning).
+     *
+     * @param  array<string, mixed>  $body  normalized
+     */
+    private function content(array $body): string
+    {
+        $sorted = static function (array $ids): array {
+            sort($ids);
+
+            return $ids;
+        };
+        $body = array_diff_key($body, array_flip(self::TECHNICAL_FIELDS));
+        $body['skill_node_ids'] = $sorted($body['skill_node_ids']);
+        $body['skill_node_reasons'] = array_column($body['skill_node_reasons'], 'reason', 'node_id');
+        ksort($body['skill_node_reasons']);
+        $topics = [];
+        foreach ($body['directions'] as $d) {
+            $d = array_diff_key($d, array_flip(self::TECHNICAL_DIRECTION_FIELDS));
+            $d['skill_node_ids'] = $sorted($d['skill_node_ids']);
+            ksort($d);
+            $topics[$d['id']] = $d;
+        }
+        ksort($topics);
+        $body['directions'] = $topics;
+        ksort($body);
+
+        return (string) json_encode($body, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES);
+    }
+
+    /**
      * Manager approval: the draft becomes active, the previous active revision superseded (one transaction).
      *
      * @return array<string, mixed>
@@ -272,6 +407,9 @@ final class MasterStrategyService
                 }
             }
             $body['directions'] = array_values($dirs);
+            if ($this->content($body) === $this->content($active['body'])) {
+                return $active; // saved without a change (or pausing a paused topic): no new revision
+            }
             $db = DB::connection(self::C);
             $version = (int) $db->table('seo_master_strategies')->where('site_id', $siteId)->max('version') + 1;
             $db->table('seo_master_strategies')->where('site_id', $siteId)->where('status', 'active')->update(['status' => 'superseded', 'updated_at' => now()]);

@@ -238,6 +238,8 @@ final class SiteFoundationService
                 'active_version' => $active['version'] ?? null,
                 'draft_version' => $draft['version'] ?? null,
                 'draft_legacy' => (bool) ($draft['legacy'] ?? false),
+                // false: the draft only differs in technical notes, so nothing waits for the Manager.
+                'draft_has_changes' => $draft === null ? null : $this->strategies->draftHasChanges($siteId, $draft, $active),
                 'active_legacy' => (bool) ($active['legacy'] ?? false),
                 // Accumulated topic registry: approved topics are kept; new research only proposes additions.
                 'topics_summary' => $this->topicsSummary($active, $orientationDraft),

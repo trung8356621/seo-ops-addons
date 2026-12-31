@@ -1107,6 +1107,48 @@ final class NativeManagerFoundationWorkflowTest extends TestCase
         self::assertSame('Chủ đề mới', end($added['body']['directions'])['name']);
     }
 
+    /** 2026-12-31: a keyword survey left drafts that only said "Topic mới đề xuất: 0 nhóm." and asked the Manager to approve them. */
+    public function test_a_draft_exists_only_when_there_is_something_to_approve(): void
+    {
+        $key = $this->desktopKey($this->manager);
+        $this->confirmOrientations($key);
+        $db = DB::connection('omi_seo_ai');
+        $rows = fn (): int => $db->table('seo_master_strategies')->where('site_id', self::SITE)->count();
+        $read = fn (): array => $this->api($key)->getJson($this->url('foundation', 'strategy', ['site_id' => self::SITE]))->assertOk()->json();
+        $save = fn (array $body, array $more = []) => $this->api($key)->postJson($this->url('foundation', 'strategy-save'), ['site_id' => self::SITE, 'body' => $body] + $more)->assertOk();
+        $close = fn (int $version, int $site = self::SITE) => $this->api($key)->postJson($this->url('foundation', 'strategy-close-draft'), ['site_id' => $site, 'version' => $version]);
+        $active = $read()['active'];
+        $survey = ['foundation_summary' => 'Topic mới đề xuất: 0 nhóm.'] + $active['body'];
+        $source = ['provenance' => ['source' => 'agent_post_audit_twostage']];
+
+        $save($survey, $source)->assertJsonPath('unchanged', true)->assertJsonPath('draft', null);
+        self::assertSame(1, $rows(), 'a summary alone creates no revision');
+        // Saving a topic as it is (or pausing nothing) is no new revision either.
+        $this->api($key)->postJson($this->url('foundation', 'direction'), ['site_id' => self::SITE, 'op' => 'update', 'direction' => ['id' => $active['body']['directions'][0]['id']]])->assertOk()->assertJsonPath('active.version', $active['version']);
+        self::assertSame(1, $rows());
+
+        // A real change still waits for the Manager, and a survey never replaces it.
+        $body = $active['body'];
+        $body['directions'][0]['goal'] = 'Mục tiêu mới';
+        $draft = $save($body)->assertJsonPath('unchanged', false)->json('draft');
+        self::assertTrue($draft['has_changes']);
+        $save($survey, $source)->assertJsonPath('unchanged', true);
+        self::assertSame('Mục tiêu mới', $read()['draft']['body']['directions'][0]['goal']);
+        $this->api($key)->getJson($this->url('foundation', 'status', ['site_id' => self::SITE]))->assertJsonPath('strategy.draft_has_changes', true);
+        $close($draft['version'])->assertStatus(422)->assertJsonPath('error.code', 'strategy_draft_has_changes');
+
+        // The Manager takes the change back: nothing to approve, and only then the draft can be closed.
+        self::assertFalse($save($active['body'])->json('draft.has_changes'));
+        $this->api($key)->getJson($this->url('foundation', 'status', ['site_id' => self::SITE]))->assertJsonPath('strategy.draft_has_changes', false);
+        $close($active['version'])->assertStatus(422)->assertJsonPath('error.code', 'strategy_not_draft');
+        $close($draft['version'], self::FOREIGN_SITE)->assertStatus(403);
+        $close($draft['version'])->assertOk()->assertJsonPath('closed.status', 'withdrawn');
+        $after = $read();
+        self::assertNull($after['draft']);
+        self::assertSame($active['version'], $after['active']['version']);
+        self::assertSame($active['body'], $after['active']['body']);
+    }
+
     /** FlaUI P1 (2026-12-21): the expansion condition is a business rule, not the advisory/enforce Growth gate. */
     public function test_strategy_expansion_needs_verify_even_with_foundation_gate_off(): void
     {

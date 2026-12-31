@@ -97,7 +97,7 @@ final class ContentPlanningWorkflowProvider implements ExternalAgentManagerWorkf
             'foundation.retry' => true, 'foundation.verify' => true, 'foundation.merge-pending' => true,
             'foundation.semantic-groups' => true, 'foundation.tag-index' => false,
             // B1 V5.1 production wiring: Generate Tags plan/save + Tag Review (website-scoped, ownership re-checked).
-            'foundation.tags-status' => false, 'foundation.tags-plan' => false, 'foundation.tags-scan' => true, 'foundation.tags-save' => true, 'foundation.tags-review' => false, 'foundation.tags-resolve' => true, 'foundation.tags-resolve-batch' => true, 'foundation.strategy-save' => true, 'foundation.strategy-activate' => true,
+            'foundation.tags-status' => false, 'foundation.tags-plan' => false, 'foundation.tags-scan' => true, 'foundation.tags-save' => true, 'foundation.tags-review' => false, 'foundation.tags-resolve' => true, 'foundation.tags-resolve-batch' => true, 'foundation.strategy-save' => true, 'foundation.strategy-activate' => true, 'foundation.strategy-close-draft' => true,
             'foundation.direction' => true, 'foundation.ratio' => true, 'foundation.link-apply' => true, 'foundation.link-sync' => true,
             'foundation.site-context' => false, 'foundation.topic-proposals' => false, 'foundation.synthesize' => true,
             // KF V5.2 Manager Review: Skill Map structure (read only) + manual Nghi vấn handling.
@@ -369,8 +369,11 @@ final class ContentPlanningWorkflowProvider implements ExternalAgentManagerWorkf
                             'legacy_reason' => 'pre_twostage_or_rc_draft',
                         ];
                     };
-                    $draft = $annotate($st->draft($siteId));
                     $active = $annotate($st->active($siteId));
+                    $draft = $annotate($st->draft($siteId));
+                    if ($draft !== null) {
+                        $draft['has_changes'] = $st->draftHasChanges($siteId, $draft, $active);
+                    }
 
                     return [
                         'active' => $active,
@@ -392,7 +395,8 @@ final class ContentPlanningWorkflowProvider implements ExternalAgentManagerWorkf
                     'industry_context' => app(\Omnichannel\Addons\ContentProjects\Services\Foundation\IndustryContextNativeService::class)
                         ->payloadForSite($siteId, ($input['compact'] ?? false) === true),
                 ]),
-                'strategy-save' => $this->ok(['draft' => $st->saveDraft($siteId, $input, $uid)]),
+                'strategy-save' => $this->ok($st->saveDraftIfChanged($siteId, $input, $uid)),
+                'strategy-close-draft' => $this->ok(['closed' => $st->closeEmptyDraft($siteId, (int) ($input['version'] ?? 0), $uid)]),
                 'strategy-activate' => $this->ok((static function () use ($st, $f, $siteId, $input, $uid): array {
                     $version = (int) ($input['version'] ?? 0);
                     if ($f->strategyAddsTopics($siteId, $version)) {
