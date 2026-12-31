@@ -20,6 +20,7 @@ use Omnichannel\Addons\ContentProjects\Services\ContentPlanning\PlanItemContentT
 use Omnichannel\Addons\ContentProjects\Services\ContentPlanning\PlanItemContext;
 use Omnichannel\Addons\ContentProjects\Services\Foundation\MasterStrategyService;
 use Omnichannel\Addons\ContentProjects\Services\Foundation\WebsiteDirectionVersions;
+use Omnichannel\Addons\ContentProjects\Services\Planning\PrepareLayerReader;
 use RuntimeException;
 
 /**
@@ -129,7 +130,7 @@ final class NativeManagerGenerationService
                 // Apart from `state`: an article is written and reviewed whether or not it has images yet.
                 'images' => $types[(int) $r->id]['content_type'] === PlanItemContentType::PRODUCT ? ($images[(int) $r->article_id] ?? ['state' => 'none', 'count' => 0, 'reason' => null]) : null,
                 'article_images' => $r->article_id && $types[(int) $r->id]['content_type'] !== PlanItemContentType::PRODUCT ? ($pictures[(int) $r->article_id] ?? ['state' => 'none', 'placed' => 0, 'total' => 0, 'open' => 0]) : null,
-            ] + $context[(int) $r->id];
+            ] + array_diff_key($context[(int) $r->id], ['prepare' => true]); // the sources of an Idea are read per item, not for a whole month
         }
 
         return ['site_id' => $siteId, 'month' => $month, 'counts' => $counts, 'items' => $items];
@@ -243,6 +244,8 @@ final class NativeManagerGenerationService
             throw new RuntimeException('REGENERATE_KEEPS_OLD_FAQ: bài đang có FAQ của lần viết trước và FAQ này sẽ được giữ lại. Xóa FAQ trong trình soạn thảo rồi viết lại.', 409);
         }
 
+        $facts = app(BusinessFactVersions::class)->promptVariables(Site::query()->find($siteId))['business_facts_ref'] ?? null;
+
         return [
             'task_id' => (int) $task->id, 'project_id' => (int) $task->project_id, 'type' => (string) $task->type,
             'keyword' => (string) ($task->keyword ?? ''), 'title' => (string) (($article?->title ?: $task->title) ?? ''),
@@ -250,7 +253,9 @@ final class NativeManagerGenerationService
             'document_version' => $article instanceof SeoArticle ? (int) ($article->document_version ?? 0) : null,
             'eligibility' => $el, 'specialized_features' => $specialized, 'website' => $this->website($siteId),
             // null: no confirmed facts, everything works as before. The prompts of the steps carry the facts themselves.
-            'business_facts' => app(BusinessFactVersions::class)->promptVariables(Site::query()->find($siteId))['business_facts_ref'] ?? null,
+            'business_facts' => $facts,
+            // The same null can mean “nobody confirmed any” or “could not be read”: the Manager is told which one.
+            'business_facts_state' => $facts !== null ? 'ok' : (app(PrepareLayerReader::class)->layer($siteId, 'business_facts')['status'] === PrepareLayerReader::UNREADABLE ? 'unreadable' : 'none'),
             'rewrite_source' => $source, 'content_type' => $type['content_type'], 'post_type' => $type['post_type'],
             'staff' => $this->staff([$task->project?->user_id])[(int) $task->project?->user_id] ?? null, 'links' => self::links($task->embed_links),
             'planned_links' => self::plannedLinks($task->embed_links),

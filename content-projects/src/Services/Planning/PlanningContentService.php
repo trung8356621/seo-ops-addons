@@ -13,6 +13,7 @@ use Omnichannel\Addons\ContentProjects\Models\SeoProject;
 use Omnichannel\Addons\ContentProjects\Models\SeoProjectTask;
 use Omnichannel\Addons\ContentProjects\Services\ContentPlanning\ContentPlanCandidateService;
 use Omnichannel\Addons\ContentProjects\Services\ContentPlanning\PlanItemContentType;
+use Omnichannel\Addons\ContentProjects\Services\ContentPlanning\PlanItemContext;
 use Omnichannel\Addons\ContentProjects\Services\ContentProjectKeywordGuard;
 
 /**
@@ -228,7 +229,8 @@ final class PlanningContentService
                     'reservation_key' => $key,
                     'state' => SeoContentPlanItem::STATE_CANDIDATE,
                     'original' => $item['original'] ?? $item,
-                    'proposal' => $item['proposal'] ?? null,
+                    // The Prepare of an Idea is written by the server only (ContentPlanService::saveIdeas).
+                    'proposal' => is_array($item['proposal'] ?? null) ? array_diff_key($item['proposal'], [PlanItemContext::PREPARE => true]) : null,
                     'instruction' => $item['brief'] ?? null,
                     'evidence' => $item['evidence'] ?? null,
                     'required_links' => $item['required_links'] ?? null,
@@ -404,9 +406,10 @@ final class PlanningContentService
     {
         $plan = $this->requirePlan($ownerId, $planRef, $allowedSiteIds);
         $item = $this->findItem($plan, $itemRef);
+        $kept = array_flip([...PlanItemContentType::PROPOSAL_KEYS, PlanItemContext::PREPARE]);
         $item->forceFill([
-            // The content type is chosen in the Idea editor, where its data is checked.
-            'proposal' => array_intersect_key($item->proposal ?? [], array_flip(PlanItemContentType::PROPOSAL_KEYS)) + array_diff_key($proposal, array_flip(PlanItemContentType::PROPOSAL_KEYS)),
+            // The content type is chosen in the Idea editor, where its data is checked. The Prepare of the Idea is the server's.
+            'proposal' => array_intersect_key($item->proposal ?? [], $kept) + array_diff_key($proposal, $kept),
             'state' => $item->state === SeoContentPlanItem::STATE_CANDIDATE ? SeoContentPlanItem::STATE_IDEA : $item->state,
         ])->save();
 

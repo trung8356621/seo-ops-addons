@@ -47,23 +47,11 @@ final class PlanningAutomationService
 
     public const DURATIONS = [1, 3, 6, 12];
 
-    /** How far ahead a plan may start. */
-    private const MONTHS_AHEAD = 6;
-
     /** With two or more websites no single website may take more than this share. */
     public const MAX_SITE_WEIGHT = 70.0;
 
-    /** @var (callable(int, string, ?string, int): list<array<string, mixed>>)|null */
-    private $candidateProvider = null;
-
-    /** @var array<string, list<array<string, mixed>>> */
-    private array $poolCache = [];
-
-    /** @var array<string, array<string, mixed>> */
-    private array $poolSummary = [];
-
-    /** @var array<string, int>|null intent key => website that writes it (per request) */
-    private ?array $intentOwners = null;
+    /** Candidates of this request, shared rules with the trial plan. */
+    private readonly PlanningCandidateSelection $selection;
 
     public function __construct(
         private readonly PlanningSessionService $sessions,
@@ -72,12 +60,14 @@ final class PlanningAutomationService
         private readonly PlanningContentService $plans,
         private readonly PlanningExecutionService $execution,
         private readonly PlanningArchiveService $archive,
-    ) {}
+    ) {
+        $this->selection = new PlanningCandidateSelection();
+    }
 
     /** Tests replace the candidate source (keywords for NEW, articles for REWRITE). */
     public function setCandidateProvider(?callable $provider): void
     {
-        $this->candidateProvider = $provider;
+        $this->selection->setProvider($provider);
     }
 
     // ---------------------------------------------------------------- create
@@ -113,11 +103,11 @@ final class PlanningAutomationService
         }
         $rewrite = 100 - $new;
         $today = $this->today();
-        $startMonth = $this->startMonth($input['start_month'] ?? null);
+        $startMonth = PlanningMonthRules::start($input['start_month'] ?? null, $today);
         $endMonth = (new \DateTimeImmutable($startMonth.'-01'))->modify('+'.($duration - 1).' months')->format('Y-m');
 
         $created = $this->sessions->create($ownerId, $siteIds, [
-            'title' => 'Kế hoạch tổng quan '.$this->monthLabel($startMonth).($duration > 1 ? ' – '.$this->monthLabel($endMonth) : ''),
+            'title' => 'Kế hoạch tổng quan '.PlanningMonthRules::label($startMonth).($duration > 1 ? ' – '.PlanningMonthRules::label($endMonth) : ''),
             'period_start' => $startMonth,
             'period_end' => $endMonth,
             'new_percent' => $new,
@@ -148,26 +138,6 @@ final class PlanningAutomationService
         });
 
         return $this->board($ownerId, $siteIds, (string) $created['session_ref']) + ['reused' => false];
-    }
-
-    /** The Owner may plan ahead; a month that is over is never planned again here. */
-    private function startMonth(mixed $input): string
-    {
-        $current = substr($this->today(), 0, 7);
-        if ($input === null || $input === '') {
-            return $current;
-        }
-        if (! is_string($input) || preg_match('/^\d{4}-(0[1-9]|1[0-2])$/', $input) !== 1) {
-            throw new \InvalidArgumentException('Tháng bắt đầu phải là YYYY-MM.');
-        }
-        if ($input < $current) {
-            throw new \InvalidArgumentException('Tháng '.$this->monthLabel($input).' đã kết thúc, không lập kế hoạch mới cho tháng này.');
-        }
-        if ($input > (new \DateTimeImmutable($current.'-01'))->modify('+'.self::MONTHS_AHEAD.' months')->format('Y-m')) {
-            throw new \InvalidArgumentException('Chỉ lập trước tối đa '.self::MONTHS_AHEAD.' tháng.');
-        }
-
-        return $input;
     }
 
     /**
@@ -997,9 +967,18 @@ final class PlanningAutomationService
         }
         $show = $this->sessions->show($ownerId, (string) $session->session_ref, $siteIds);
         $revision = (int) $show['current_revision'];
-        $this->supersedeOldChildPlans((int) $session->id, $revision);
         $proposal = (array) ($show['agent_proposal'] ?? []);
         $perSite = $this->siteKindTotals($show['allocations']);
+        // Everything is read before the first plan is written. A website that cannot be read stops the step: it would
+        // otherwise look like a shortage, and the plan would be reviewed with articles missing for no real reason.
+        if ($this->oldChildPlans((int) $session->id, $revision) !== []) {
+            // The plans of the older revision go only when the new ones can be built. They hold keywords, so what was
+            // read with them in place is not kept.
+            $this->assertCandidatesReadable($siteIds, $perSite);
+            $this->selection->forget();
+            $this->supersedeOldChildPlans((int) $session->id, $revision);
+        }
+        $this->assertCandidatesReadable($siteIds, $perSite);
         $created = 0;
         $items = 0;
         $shortage = 0;
@@ -1086,14 +1065,7 @@ final class PlanningAutomationService
         foreach ($siteCounts as $siteId => $count) {
             $need = max(0, (int) $count - (int) ($have[(int) $siteId] ?? 0));
             if ($need > 0) {
-                $rows = $this->candidatesFor((int) $siteId, $kind, $need * 3 + 10);
-                if ($kind === 'new') {
-                    // A search a single plan (Kế hoạch lẻ) already holds is not planned a second time.
-                    $held = app(PlanningStandaloneService::class)->heldIntents($ownerId, (int) $siteId);
-                    $rows = $held === [] ? $rows : array_values(array_filter($rows, static fn (array $r): bool => ! isset($held[PlanningCandidatePoolService::intentKey((string) ($r['phrase'] ?? ''))])));
-                    $rows = $this->ownedFirst((int) $siteId, $rows, $siteIds);
-                }
-                $rows = $this->topicFirst($rows, $topics);
+                $rows = $this->selection->ordered($ownerId, (int) $siteId, $kind, $need * 3 + 10, $siteIds, $topics);
                 while ($need > 0 && $rows !== []) {
                     // A candidate another website already holds is skipped: the next one of the same type replaces it.
                     $batch = array_slice(PlanningCandidatePoolService::byContentMix($rows, (int) ($products[$siteId] ?? 0) - (int) ($haveProducts[(int) $siteId] ?? 0), $need), 0, $need);
@@ -1124,8 +1096,9 @@ final class PlanningAutomationService
         $meta['candidate_shortage'] = $short;
         $pools = [];
         foreach (array_keys($siteCounts) as $siteId) {
-            if (isset($this->poolSummary[(int) $siteId.':'.$kind])) {
-                $pools[(string) $siteId] = $this->poolSummary[(int) $siteId.':'.$kind];
+            $pool = $this->selection->summary((int) $siteId, $kind);
+            if ($pool !== null) {
+                $pools[(string) $siteId] = $pool;
             }
         }
         if ($pools !== []) {
@@ -1134,117 +1107,6 @@ final class PlanningAutomationService
         $plan->forceFill(['meta' => $meta])->save();
 
         return ['items' => (int) $plan->items()->count(), 'shortage' => $short];
-    }
-
-    /**
-     * Candidates whose phrase / title carries one of the Agent's topics for this child plan come first; rank kept.
-     *
-     * @param  list<array<string, mixed>>  $rows
-     * @param  list<string>  $topics
-     * @return list<array<string, mixed>>
-     */
-    private function topicFirst(array $rows, array $topics): array
-    {
-        $folded = array_values(array_filter(array_map(static fn ($t): string => PlanningCandidatePoolService::fold((string) $t), $topics), static fn (string $t): bool => count(explode(' ', $t)) >= 2));
-        if ($folded === [] || $rows === []) {
-            return $rows;
-        }
-        $hit = [];
-        $rest = [];
-        $last = [];
-        foreach ($rows as $row) {
-            if (($row['last'] ?? false) === true) {
-                $last[] = $row; // a repeat or a phrase without a topic of its own: the Agent's topics do not lift it
-
-                continue;
-            }
-            $text = ' '.PlanningCandidatePoolService::fold((string) ($row['phrase'] ?? '').' '.(string) ($row['title'] ?? '').' '.(string) ($row['topic'] ?? '')).' ';
-            $match = false;
-            foreach ($folded as $t) {
-                if (str_contains($text, ' '.$t.' ')) {
-                    $match = true;
-                    break;
-                }
-            }
-            if ($match) {
-                $hit[] = $row;
-            } else {
-                $rest[] = $row;
-            }
-        }
-
-        return array_merge($hit, $rest, $last);
-    }
-
-    /**
-     * One search, one website: a phrase another website of the session has a better claim to (its approved Master
-     * Strategy covers it, then the higher score) goes last here. An equal claim decides nothing: both websites keep the
-     * phrase and the work plan reports the duplicate for the Agent or the Owner.
-     *
-     * @param  list<array<string, mixed>>  $rows
-     * @param  list<int>  $siteIds
-     * @return list<array<string, mixed>>
-     */
-    private function ownedFirst(int $siteId, array $rows, array $siteIds): array
-    {
-        if ($this->intentOwners === null) {
-            $best = [];
-            foreach (array_values(array_unique(array_map('intval', $siteIds))) as $id) {
-                foreach ($this->candidatesFor($id, 'new', 1000) as $row) {
-                    if (($row['last'] ?? false) === true || ! isset($row['phrase'], $row['signals'])) {
-                        continue;
-                    }
-                    $claim = [($row['signals']['in_strategy'] ?? false) ? 1 : 0, (float) ($row['score'] ?? 0)];
-                    $key = PlanningCandidatePoolService::intentKey((string) $row['phrase']);
-                    if (! isset($best[$key]) || $claim > $best[$key][1]) {
-                        $best[$key] = [$id, $claim];
-                    } elseif ($claim == $best[$key][1] && $best[$key][0] !== $id) {
-                        $best[$key][0] = null;
-                    }
-                }
-            }
-            $this->intentOwners = array_filter(array_map(static fn (array $b): ?int => $b[0], $best));
-        }
-        $own = [];
-        $other = [];
-        foreach ($rows as $row) {
-            $key = isset($row['phrase']) ? PlanningCandidatePoolService::intentKey((string) $row['phrase']) : '';
-            if (($this->intentOwners[$key] ?? $siteId) === $siteId) {
-                $own[] = $row;
-            } else {
-                $other[] = $row + ['last' => true];
-            }
-        }
-
-        return array_merge($own, $other);
-    }
-
-    /**
-     * The ranked, filtered candidate pool of one website (full range, see PlanningCandidatePoolService), cached for
-     * the request: several child plans read the same pool, reservations then skip what is already taken.
-     *
-     * @return list<array<string, mixed>>
-     */
-    private function candidatesFor(int $siteId, string $kind, int $limit): array
-    {
-        if ($this->candidateProvider !== null) {
-            return array_values(($this->candidateProvider)($siteId, $kind, null, $limit));
-        }
-        try {
-            $key = $siteId.':'.$kind;
-            if (! isset($this->poolCache[$key])) {
-                $pool = app(PlanningCandidatePoolService::class)->pool($siteId, $kind, $this->siteDomains([$siteId])[$siteId] ?? null);
-                $this->poolCache[$key] = $pool['items'];
-                unset($pool['items'], $pool['excluded_samples']);
-                $this->poolSummary[$key] = $pool;
-            }
-
-            return $this->poolCache[$key];
-        } catch (\Throwable $e) {
-            Log::warning('planning.automation.candidates_failed', ['site_id' => $siteId, 'kind' => $kind, 'error' => $e->getMessage()]);
-
-            return [];
-        }
     }
 
     /**
@@ -1327,13 +1189,36 @@ final class PlanningAutomationService
         return $out;
     }
 
+    /**
+     * @param  list<int>  $siteIds
+     * @param  array<string, array<int, int>>  $perSite  kind => website => articles
+     */
+    private function assertCandidatesReadable(array $siteIds, array $perSite): void
+    {
+        $unreadable = [];
+        foreach (['new', 'rewrite'] as $kind) {
+            $totals = array_filter($perSite[$kind] ?? [], static fn (int $n): bool => $n > 0);
+            if ($totals !== []) {
+                // New: every website, a search belongs to the one with the better claim.
+                $unreadable = array_merge($unreadable, $this->selection->unreadable($kind === 'new' ? $siteIds : array_keys($totals), $kind));
+            }
+        }
+        if ($unreadable !== []) {
+            throw new \RuntimeException(implode(' ', array_map(static fn (PlanningCandidatesUnreadableException $e): string => $e->getMessage(), $unreadable)).' Chưa tạo kế hoạch con, chưa tính là thiếu bài. Hãy thử lại bước này.');
+        }
+    }
+
+    /** @return list<SeoContentPlan> child plans of older revisions that are still in force */
+    private function oldChildPlans(int $sessionId, int $revision): array
+    {
+        return SeoContentPlan::query()->where('planning_session_id', $sessionId)->where('planning_revision', '!=', $revision)->get()
+            ->filter(static fn (SeoContentPlan $p): bool => (($p->meta['child_plan'] ?? false) === true) && ! isset($p->meta['superseded_by_revision']))->values()->all();
+    }
+
     private function supersedeOldChildPlans(int $sessionId, int $revision): void
     {
-        foreach (SeoContentPlan::query()->where('planning_session_id', $sessionId)->where('planning_revision', '!=', $revision)->get() as $plan) {
-            $meta = is_array($plan->meta) ? $plan->meta : [];
-            if (($meta['child_plan'] ?? false) !== true || isset($meta['superseded_by_revision'])) {
-                continue;
-            }
+        foreach ($this->oldChildPlans($sessionId, $revision) as $plan) {
+            $meta = (array) $plan->meta;
             // Candidates of an older revision are released; anything already assigned stays.
             $plan->items()->whereNull('task_id')->delete();
             $meta['superseded_by_revision'] = $revision;
@@ -2369,7 +2254,7 @@ final class PlanningAutomationService
         foreach ($keywordIds as $siteId => $ids) {
             $topics[$siteId] = $service->topicsForKeywords((int) $siteId, $ids);
         }
-        $existing = $this->existingContentSites($siteIds, array_merge([], ...array_values($keywordIds)));
+        $existing = $this->selection->existingContentSites($siteIds, array_merge([], ...array_values($keywordIds)));
         foreach ($rows as $p => $plan) {
             foreach ($plan['items'] as $i => $item) {
                 if ($item['object_type'] === 'keyword') {
@@ -2498,40 +2383,6 @@ final class PlanningAutomationService
     }
 
     /**
-     * Websites of this Owner that already have the focus article of a keyword (site-scoped main article meta).
-     * Evidence for the responsible website of a duplicated topic.
-     *
-     * @param  list<int>  $siteIds
-     * @param  list<int>  $keywordIds
-     * @return array<int, list<int>>
-     */
-    private function existingContentSites(array $siteIds, array $keywordIds): array
-    {
-        $keywordIds = array_values(array_unique(array_filter(array_map('intval', $keywordIds))));
-        if ($keywordIds === [] || $siteIds === []) {
-            return [];
-        }
-        $keys = [];
-        foreach ($siteIds as $siteId) {
-            $keys[\Omnichannel\Addons\SearchFoundation\Enums\KeywordMetaKey::siteMainArticleId((int) $siteId)] = (int) $siteId;
-        }
-        $out = [];
-        try {
-            foreach (array_chunk($keywordIds, 1000) as $chunk) {
-                foreach (DB::connection('omi_seo_ai')->table('keyword_meta')->whereIn('keyword_id', $chunk)->whereIn('meta_key', array_keys($keys))
-                    ->whereNotNull('meta_value')->where('meta_value', '!=', '')->where('meta_value', '!=', '0')
-                    ->get(['keyword_id', 'meta_key']) as $row) {
-                    $out[(int) $row->keyword_id][] = $keys[(string) $row->meta_key];
-                }
-            }
-        } catch (\Throwable $e) {
-            Log::warning('planning.work_plan.existing_content_failed', ['error' => $e->getMessage()]);
-        }
-
-        return $out;
-    }
-
-    /**
      * NEW / REWRITE mix of one month against Owner Settings. A NEW shortage is reported, never filled with REWRITE:
      * REWRITE is capped at its own target. A session whose mix no longer matches Settings blocks assignment.
      *
@@ -2649,13 +2500,7 @@ final class PlanningAutomationService
      */
     private function siteDomains(array $siteIds): array
     {
-        try {
-            return \App\Models\Site::query()->whereIn('id', $siteIds)->pluck('domain', 'id')->map(static fn ($d): string => (string) $d)->all();
-        } catch (\Throwable $e) {
-            Log::warning('planning.work_breakdown.domains_failed', ['error' => $e->getMessage()]);
-
-            return [];
-        }
+        return $this->selection->domains($siteIds);
     }
 
     /**
@@ -2765,7 +2610,7 @@ final class PlanningAutomationService
             'prepare' => $this->gate()->cached($ownerId, $siteIds),
             'trial_sessions' => $this->trialSessions($ownerId),
             'open_sessions' => $this->openSessions($ownerId),
-            'months_ahead' => self::MONTHS_AHEAD,
+            'months_ahead' => PlanningMonthRules::MONTHS_AHEAD,
         ];
         // Standalone plans are always handed over in the current month.
         $base['standalone'] = $this->standalone($ownerId, $siteIds, $session, $month === $current ? $base['capacity'] : $this->boardCapacity($ownerId, $current));
@@ -3361,7 +3206,6 @@ final class PlanningAutomationService
     {
         $meta = $this->sessionMeta($session);
         $new = (int) ($meta['new_percent'] ?? 80);
-        $rewrite = 100 - $new;
         $months = PlanningMath::monthsBetween((string) $show['period_start'], (string) $show['period_end']);
         $horizon = count($months) <= 1 ? 'short' : (count($months) <= 3 ? 'medium' : 'long');
         $directions = [];
@@ -3372,11 +3216,8 @@ final class PlanningAutomationService
         }
         $rows = [];
         foreach ($months as $month) {
-            $capacity = $this->monthCapacity((array) ($show['capacity_snapshot'][$month] ?? []));
-            // Month first: the month keeps the exact Settings mix; then each kind is split over websites by weight.
-            $split = PlanningMath::allocate($capacity, ['new' => $new, 'rewrite' => $rewrite]);
-            $newBySite = PlanningMath::allocate((int) $split['new'], $weights);
-            $rewriteBySite = PlanningMath::allocate((int) $split['rewrite'], $weights);
+            $capacity = PlanningMonthRules::capacity((array) ($show['capacity_snapshot'][$month] ?? []));
+            ['new' => $newBySite, 'rewrite' => $rewriteBySite] = PlanningMonthRules::split($capacity, $new, $weights);
             foreach (array_keys($weights) as $siteId) {
                 $siteNew = (int) ($newBySite[$siteId] ?? 0);
                 $siteRewrite = (int) ($rewriteBySite[$siteId] ?? 0);
@@ -3396,21 +3237,11 @@ final class PlanningAutomationService
         return $rows;
     }
 
-    /** Capacity used to plan a month: what is still free, not the full team capacity (no double counting). */
-    private function monthCapacity(array $snap): int
-    {
-        if (($snap['usage_available'] ?? false) === true && $snap['team_remaining'] !== null) {
-            return max(0, (int) $snap['team_remaining']);
-        }
-
-        return 0;
-    }
-
     private function periodCapacity(array $snapshots): int
     {
         $sum = 0;
         foreach ($snapshots as $snap) {
-            $sum += $this->monthCapacity((array) $snap);
+            $sum += PlanningMonthRules::capacity((array) $snap);
         }
 
         return $sum;
@@ -3702,13 +3533,6 @@ final class PlanningAutomationService
         if ($this->monthIsPast($month)) {
             throw new \RuntimeException('PLAN_MONTH_PAST: '.self::monthPastMessage($month));
         }
-    }
-
-    private function monthLabel(string $month): string
-    {
-        [$y, $m] = explode('-', $month);
-
-        return $m.'/'.$y;
     }
 
     /**

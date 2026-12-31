@@ -8,6 +8,7 @@ use App\Api\ExternalAgent\Contracts\ExternalAgentResultWriteProvider;
 use App\Api\ExternalAgent\ExternalAgentContext;
 use App\Core\Sites\SiteAccess;
 use App\Models\ExternalAgentCheckpoint;
+use Illuminate\Support\Facades\Log;
 use Illuminate\Support\Facades\Schema;
 use Illuminate\Support\Str;
 use InvalidArgumentException;
@@ -23,6 +24,7 @@ use Omnichannel\Addons\Content\Support\ArticleContentClassification;
 use Omnichannel\Addons\Content\Support\ArticleGenerationLengthValidator;
 use Omnichannel\Addons\ContentProjects\Models\SeoProjectTask;
 use Omnichannel\Addons\ContentProjects\Services\ArticleGenerationInputResolver;
+use Omnichannel\Addons\ContentProjects\Services\ContentPlanning\PlanItemContext;
 use Omnichannel\Addons\ContentProjects\Services\ProductArticleMetaWriter;
 use Omnichannel\Addons\ContentProjects\Support\ContentProject\ContentProjectWriterAssignment;
 use Omnichannel\Addons\SearchIntelligence\Services\KeywordIntelligence\ArticleVocabularyFinalizeService;
@@ -399,7 +401,7 @@ final class ExternalAgentResultWriteService implements ExternalAgentResultWriteP
         app(\Omnichannel\Addons\Content\Services\Releases\ArticleReleaseRecorder::class)->record($freshArticle, \Omnichannel\Addons\Content\Models\SeoArticleRelease::AI_WRITE, null, array_filter([
             'channel' => 'native', 'request_id' => $requestId, 'payload_sha256' => $payloadHash, 'connection_id' => $context->connectionId(),
             'prompt_bundle_sha256' => $promptBundleHash, 'prompt_bundle_version' => $promptBundleVersion, 'vocabulary_source' => $vocabularySource,
-        ], static fn (mixed $v): bool => $v !== null) + \Omnichannel\Addons\Content\Services\Releases\ArticleReleaseRecorder::origin($payload), [
+        ], static fn (mixed $v): bool => $v !== null) + \Omnichannel\Addons\Content\Services\Releases\ArticleReleaseRecorder::origin($payload) + self::prepareOf($task), [
             'outline' => $payload['outline'], 'vocabulary' => $payload['vocabulary'], 'article_body' => $articleBody, 'specialized' => $specializedPayload,
         ] + array_filter(['prompt' => \Omnichannel\Addons\Content\Services\Releases\ArticleReleaseRecorder::promptText($payload['source_prompt'] ?? null)]));
 
@@ -938,6 +940,27 @@ final class ExternalAgentResultWriteService implements ExternalAgentResultWriteP
     private static function publishVariablesFor(?SeoProjectTask $task, SeoArticle $article): array
     {
         return ExternalAgentSpecializedFeatureService::publishVariables($task, $article);
+    }
+
+    /**
+     * Which approved Prepare the Idea of this item came from, read from the item itself and never from the Agent.
+     * The article is already stored here, so a failed read only leaves this out.
+     *
+     * @return array<string, mixed>
+     */
+    private static function prepareOf(?SeoProjectTask $task): array
+    {
+        try {
+            $prepare = $task === null ? null : app(PlanItemContext::class)->forTasks([(int) $task->id])[(int) $task->id]['prepare'];
+        } catch (\Throwable $e) {
+            Log::warning('external_agent.prepare_origin_failed', ['task_id' => (int) $task->id, 'error' => $e->getMessage()]);
+            $prepare = null;
+        }
+
+        return $prepare === null ? [] : ['prepare' => array_filter([
+            'state' => $prepare['state'], 'basis_ref' => $prepare['basis_ref'], 'refs' => $prepare['refs'],
+            'topic_ref' => $prepare['topic']['ref'] ?? null, 'sources' => array_column($prepare['sources'], 'ref'),
+        ])];
     }
 
     /** Completed stays inside planned(), so the Bulk item list / index / fingerprint do not shift. */

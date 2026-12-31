@@ -243,7 +243,7 @@ final class ContentPlanPublisher
         return $out;
     }
 
-    /** The brief a writer gets from an Idea: what it covers, how to write it, what the Owner added. */
+    /** The brief a writer gets from an Idea: what it covers, how to write it, what the Owner added, which approved topic and sources it follows. */
     public static function brief(SeoContentPlanItem $item, string $note = ''): string
     {
         $p = $item->proposal ?? [];
@@ -251,7 +251,7 @@ final class ContentPlanPublisher
         $direction = trim((string) ($p['writing_direction'] ?? ''));
         $extra = trim((string) ($item->instruction ?? ''));
 
-        return mb_substr(implode("\n", array_values(array_filter([$note, $brief, $direction !== '' && $direction !== $brief ? 'Hướng viết: '.$direction : '', $extra !== '' ? 'Yêu cầu thêm: '.$extra : '']))), 0, 8000);
+        return mb_substr(implode("\n", array_values(array_filter([$note, $brief, $direction !== '' && $direction !== $brief ? 'Hướng viết: '.$direction : '', $extra !== '' ? 'Yêu cầu thêm: '.$extra : '', ...PlanItemContext::prepareLines($item)]))), 0, 8000);
     }
 
     /** Items whose task left the plan Draft are transferred. */

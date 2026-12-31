@@ -105,6 +105,11 @@ final class PlanningWorkflow
             'standalone-deploy' => true,
             'history-sessions' => false,
             'prepare-readiness' => false,
+            // AG-02: read only. POST because they take lists; none of them writes a session, a plan, a hold or a task.
+            'plan-simulate' => true,
+            'prepare-audit' => true,
+            'prepare-impact' => true,
+            'idea-context' => true,
             'session-export' => false,
         ];
     }
@@ -231,6 +236,10 @@ final class PlanningWorkflow
                 'standalone-deploy' => $this->automation()->deployStandalone($ownerId, $siteIds, (string) ($input['plan_ref'] ?? ''), $uid),
                 'history-sessions' => ['sessions' => $this->automation()->historyRows($ownerId, $siteIds), 'progress' => $this->archive->progress($ownerId)],
                 'prepare-readiness' => app(PlanningPrepareGate::class)->evaluate($ownerId, $siteIds),
+                'plan-simulate' => app(PlanningSimulationService::class)->simulate($ownerId, $siteIds, $input),
+                'prepare-audit' => app(PrepareAuditService::class)->audit($ownerId, $siteIds, $input),
+                'prepare-impact' => app(PrepareImpactService::class)->analyze($ownerId, $siteIds, $input),
+                'idea-context' => app(PrepareIdeaContextService::class)->forItems($ownerId, $siteIds, $input),
                 'session-export' => app(PlanningExportService::class)->export($ownerId, $siteIds, (string) ($input['session_ref'] ?? '')),
             };
         } catch (PlanningPrepareBlockedException $e) {

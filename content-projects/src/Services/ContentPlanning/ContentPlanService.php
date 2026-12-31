@@ -12,6 +12,7 @@ use Omnichannel\Addons\ContentProjects\Models\SeoContentPlan;
 use Omnichannel\Addons\ContentProjects\Models\SeoContentPlanItem;
 use Omnichannel\Addons\ContentProjects\Models\SeoContentQuarantine;
 use Omnichannel\Addons\ContentProjects\Services\Keywords\KeywordPlanReasons;
+use Omnichannel\Addons\ContentProjects\Services\Planning\PrepareIdeaContextService;
 use Omnichannel\Addons\ContentProjects\Models\SeoInternalLinkRequirement;
 
 /**
@@ -229,10 +230,14 @@ final class ContentPlanService
      * Step 2: store Agent Ideas. With `regen` only the listed (selected) items change; identities never change and
      * unlisted Ideas are untouched. Unknown refs are rejected (an Agent cannot add or swap candidates).
      *
+     * `$context` is what the Agent was given of the approved Prepare ({basis_ref}); it is checked against the layers
+     * in effect and kept with the item. Without it (an older Desktop) nothing is claimed about the Idea's basis.
+     *
      * @param  list<array<string, mixed>>  $ideas
+     * @param  ?array<string, mixed>  $context
      * @return array{status: int, body: array<string, mixed>}
      */
-    public function saveIdeas(SeoContentPlan $plan, array $ideas, bool $regen, array $skillVersions = [], ?int $onlySite = null, ?int $actorId = null): array
+    public function saveIdeas(SeoContentPlan $plan, array $ideas, bool $regen, array $skillVersions = [], ?int $onlySite = null, ?int $actorId = null, ?array $context = null): array
     {
         if (! $plan->acceptsEdits()) {
             return $this->error(409, 'plan_not_editable', self::CLOSED);
@@ -241,7 +246,9 @@ final class ContentPlanService
         $errors = [];
         $linkRejects = [];
         $updated = 0;
-        DB::connection('omi_seo_ai')->transaction(function () use ($ideas, $items, $regen, $actorId, &$errors, &$updated, &$linkRejects): void {
+        // Read before the transaction: a layer that cannot be read must not cost the Ideas.
+        $prepare = $context === null ? null : $this->prepareOf($items->all(), array_slice($ideas, 0, 400), is_string($context['basis_ref'] ?? null) ? $context['basis_ref'] : null);
+        DB::connection('omi_seo_ai')->transaction(function () use ($ideas, $items, $regen, $actorId, $prepare, &$errors, &$updated, &$linkRejects): void {
             foreach (array_slice($ideas, 0, 400) as $idx => $idea) {
                 $ref = is_array($idea) ? (string) ($idea['ref'] ?? '') : '';
                 $item = $items->get($ref);
@@ -265,7 +272,8 @@ final class ContentPlanService
                     $state = $recommendation === 'skip' ? SeoContentPlanItem::STATE_EXCLUDED : SeoContentPlanItem::STATE_IDEA;
                 }
                 $item->forceFill([
-                    'proposal' => $proposal + PlanItemContentType::fromIdea($item, $idea) + array_intersect_key($item->proposal ?? [], array_flip(PlanItemContentType::PROPOSAL_KEYS)) + ['reason' => mb_substr(trim((string) ($idea['reason'] ?? '')), 0, 2000), 'recommendation' => $recommendation, 'evidence' => array_slice(array_values(array_filter((array) ($idea['evidence'] ?? []), 'is_string')), 0, 10)],
+                    'proposal' => $proposal + PlanItemContentType::fromIdea($item, $idea) + array_intersect_key($item->proposal ?? [], array_flip(PlanItemContentType::PROPOSAL_KEYS)) + ['reason' => mb_substr(trim((string) ($idea['reason'] ?? '')), 0, 2000), 'recommendation' => $recommendation, 'evidence' => array_slice(array_values(array_filter((array) ($idea['evidence'] ?? []), 'is_string')), 0, 10)]
+                        + (isset($prepare['items'][$ref]) ? [PlanItemContext::PREPARE => $prepare['items'][$ref]] : []),
                     'urgency' => max(1, min(5, (int) ($idea['urgency'] ?? 3))),
                     'state' => $state,
                     'regen_count' => $regen ? $item->regen_count + 1 : $item->regen_count,
@@ -295,7 +303,32 @@ final class ContentPlanService
         }
         $plan->save();
 
-        return ['status' => $errors === [] ? 200 : 207, 'body' => ['updated' => $updated, 'errors' => $errors, 'link_rejects' => $linkRejects, 'plan' => $this->present($plan->fresh())]];
+        return ['status' => $errors === [] ? 200 : 207, 'body' => ['updated' => $updated, 'errors' => $errors, 'link_rejects' => $linkRejects, 'plan' => $this->present($plan->fresh())]
+            + ($prepare !== null ? ['prepare_state' => $prepare['state']] : [])];
+    }
+
+    /**
+     * @param  array<string, SeoContentPlanItem>  $items
+     * @param  list<mixed>  $ideas
+     * @return array{state: string, items: array<string, array<string, mixed>>}
+     */
+    private function prepareOf(array $items, array $ideas, ?string $basisRef): array
+    {
+        $sites = [];
+        foreach ($ideas as $idea) {
+            $item = is_array($idea) ? ($items[(string) ($idea['ref'] ?? '')] ?? null) : null;
+            if ($item !== null) {
+                $sites[(int) $item->site_id][$item->ref()] = ['item' => $item, 'sources' => $idea['sources'] ?? null];
+            }
+        }
+        $out = ['state' => PlanItemContext::PREPARE_CURRENT, 'items' => []];
+        foreach ($sites as $siteId => $of) {
+            $read = app(PrepareIdeaContextService::class)->provenance($siteId, $basisRef, $of);
+            $out['items'] += $read['items'];
+            $out['state'] = $read['state'] === PlanItemContext::PREPARE_CURRENT ? $out['state'] : $read['state'];
+        }
+
+        return $out;
     }
 
     /**

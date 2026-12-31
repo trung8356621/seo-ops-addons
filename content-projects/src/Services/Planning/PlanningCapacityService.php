@@ -99,9 +99,12 @@ final class PlanningCapacityService
 
     /**
      * @param  list<int>  $writerIds optional explicit writers for tests
+     * @param  int|null  $articlesPerWriter  trial plan only: articles each writer does this month, in place of the
+     *                                       default and of personal levels. Settings are not written.
+     *                                       A writer whose personal level is 0 was taken out on purpose and stays out.
      * @return array<string, mixed>
      */
-    public function snapshot(int $ownerId, string $month, array $writerIds = []): array
+    public function snapshot(int $ownerId, string $month, array $writerIds = [], ?int $articlesPerWriter = null): array
     {
         $settings = $this->ownerSettings($ownerId);
         $ids = $writerIds !== [] ? $writerIds : $this->writerIdsForOwner($ownerId);
@@ -126,6 +129,9 @@ final class PlanningCapacityService
         foreach ($ids as $id) {
             $override = $this->settings->overrideForUserId($id);
             $capacity = $override !== null ? $override : $defaultArticles;
+            if ($articlesPerWriter !== null && $override !== 0) {
+                $capacity = $articlesPerWriter;
+            }
             $ledger = $usageAvailable ? ($used[$id] ?? []) : [];
             $usedCount = $usageAvailable ? (int) ($ledger['total'] ?? 0) : null;
             // Assigned, waiting for review and approved all hold a slot; approved articles are also tracked apart.
@@ -186,7 +192,7 @@ final class PlanningCapacityService
             'usage_error' => $usageError,
             'pack_limit' => ContentProjectExecutionLimits::MAX_EXECUTION_PROJECT_ITEMS,
             'source' => 'planning_capacity_v2',
-            'staff' => $writerIds === [] ? $this->staffReport($ownerId, $writers, $defaultArticles) : null,
+            'staff' => $writerIds === [] ? $this->staffReport($ownerId, $writers, $articlesPerWriter ?? $defaultArticles) : null,
         ];
     }
 

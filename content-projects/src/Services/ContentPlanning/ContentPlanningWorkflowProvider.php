@@ -202,7 +202,7 @@ final class ContentPlanningWorkflowProvider implements ExternalAgentManagerWorkf
             'content-plans.history' => $this->ok(['history' => $this->plans->history($siteId, array_slice((array) ($input['refs'] ?? []), 0, 500))]),
             'content-plans.writers' => $this->ok(['writers' => app(ContentProjectWriterMonthlyCapacityService::class)->writerSelectorPayload(((string) ($input['month'] ?? now()->format('Y-m'))).'-01')]),
             'content-plans.create' => $this->plans->create($siteId, $input, $uid),
-            'content-plans.ideas' => $this->plans->saveIdeas($plan, array_values((array) ($input['ideas'] ?? [])), ($input['regen'] ?? false) === true, array_values((array) ($input['skill_versions'] ?? [])), $siteId, $uid),
+            'content-plans.ideas' => $this->plans->saveIdeas($plan, array_values((array) ($input['ideas'] ?? [])), ($input['regen'] ?? false) === true, array_values((array) ($input['skill_versions'] ?? [])), $siteId, $uid, is_array($input['context'] ?? null) ? $input['context'] : null),
             'content-plans.edit' => $this->plans->editItem($plan, (string) ($input['ref'] ?? ''), (array) ($input['fields'] ?? []), $siteId),
             'content-plans.exclude' => $this->plans->setExcluded($plan, array_values((array) ($input['refs'] ?? [])), true, $siteId, is_array($input['reason'] ?? null) ? $input['reason'] : null, $uid),
             'content-plans.include' => $this->plans->setExcluded($plan, array_values((array) ($input['refs'] ?? [])), false, $siteId, null, $uid),

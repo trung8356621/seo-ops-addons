@@ -31,6 +31,20 @@ final class PlanItemContext
 
     private const MAX_TAGS = 20;
 
+    /** Key of a proposal: the approved Prepare its Idea was written from. Written by the server only (PrepareIdeaContextService). */
+    public const PREPARE = 'prepare';
+
+    /** The Idea was written from the Prepare in effect when it was saved. */
+    public const PREPARE_CURRENT = 'current';
+
+    /** Prepare changed while the Agent was writing: the version it used is not known. */
+    public const PREPARE_CHANGED = 'changed';
+
+    /** Prepare could not be read when the Idea was saved. */
+    public const PREPARE_UNREADABLE = 'unreadable';
+
+    private const PREPARE_CODES = ['prepare_state:' => 'state', 'prepare_basis:' => 'basis_ref', 'prepare_ref:' => 'refs', 'prepare_topic:' => 'topic', 'prepare_source:' => 'sources'];
+
     /** @var array<int, array<string, string>> site id => skill node id => name */
     private array $skillNames = [];
 
@@ -38,23 +52,25 @@ final class PlanItemContext
         private readonly PlanningAttributionWriter $attribution,
     ) {}
 
-    /** @return array{keyword_id: ?int, topic: array{id: int, name: string}|null, tags: list<string>, skill: array{id: string, name: string}|null} */
+    /** @return array{keyword_id: ?int, topic: array{id: int, name: string}|null, tags: list<string>, skill: array{id: string, name: string}|null, prepare: ?array<string, mixed>} */
     public function forItem(SeoContentPlanItem $item): array
     {
         $siteId = (int) $item->site_id;
+        $prepare = ($item->proposal ?? [])[self::PREPARE] ?? null;
+        $prepare = is_array($prepare) ? $prepare : null;
         $keywordId = $item->object_type === 'keyword' ? (int) $item->object_id : $this->keywordOfPage($siteId, $item);
         if ($keywordId === null) {
-            return ['keyword_id' => null, 'topic' => null, 'tags' => [], 'skill' => null];
+            return ['keyword_id' => null, 'topic' => null, 'tags' => [], 'skill' => null, 'prepare' => $prepare];
         }
         $topic = $this->topic($siteId, $keywordId);
 
-        return ['keyword_id' => $keywordId, 'topic' => $topic, 'tags' => $this->tags($siteId, $keywordId, $topic['id'] ?? null), 'skill' => $this->skill($siteId, $keywordId)];
+        return ['keyword_id' => $keywordId, 'topic' => $topic, 'tags' => $this->tags($siteId, $keywordId, $topic['id'] ?? null), 'skill' => $this->skill($siteId, $keywordId), 'prepare' => $prepare];
     }
 
     /**
      * Origin codes of a context.
      *
-     * @param  array{tags: list<string>, skill: array{id: string, name: string}|null}  $context
+     * @param  array{tags: list<string>, skill: array{id: string, name: string}|null, prepare?: ?array<string, mixed>}  $context
      * @return list<string>
      */
     public static function codes(array $context): array
@@ -64,7 +80,58 @@ final class PlanItemContext
             $codes[] = self::SKILL.$context['skill']['id'].'|'.$context['skill']['name'];
         }
 
+        return array_merge($codes, self::prepareCodes($context['prepare'] ?? null));
+    }
+
+    /**
+     * The approved Prepare of an Idea, as origin codes: versions first, then the topic and the cited sources with the
+     * words a person reads.
+     *
+     * @param  ?array<string, mixed>  $prepare
+     * @return list<string>
+     */
+    private static function prepareCodes(?array $prepare): array
+    {
+        if ($prepare === null) {
+            return [];
+        }
+        $codes = [];
+        foreach (self::PREPARE_CODES as $prefix => $key) {
+            $value = $prepare[$key] ?? null;
+            foreach (match ($key) {
+                'refs' => array_values((array) $value),
+                'topic' => is_array($value) ? [$value['ref'].'|'.$value['name']] : [],
+                'sources' => array_map(static fn (array $s): string => $s['ref'].'|'.$s['label'], array_values((array) $value)),
+                default => $value === null ? [] : [$value],
+            } as $code) {
+                $codes[] = $prefix.$code;
+            }
+        }
+
         return $codes;
+    }
+
+    /**
+     * What the brief says about it, in words: the approved topic with its reader and limits, then the sources.
+     *
+     * @return list<string>
+     */
+    public static function prepareLines(SeoContentPlanItem $item): array
+    {
+        $prepare = ($item->proposal ?? [])[self::PREPARE] ?? null;
+        if (! is_array($prepare)) {
+            return [];
+        }
+        $topic = is_array($prepare['topic'] ?? null) ? $prepare['topic'] : [];
+        $end = static fn (mixed $text): string => rtrim(trim((string) $text), " \t\n\r.;").'.';
+        $lines = ($topic['name'] ?? '') === '' ? [] : [implode(' ', array_filter([
+            'Chủ đề đã duyệt: '.$end($topic['name']),
+            ($topic['audience'] ?? '') != '' ? 'Dành cho: '.$end($topic['audience']) : '',
+            ($topic['limits'] ?? '') != '' ? 'Giới hạn: '.$end($topic['limits']) : '',
+        ]))];
+        $labels = array_values(array_unique(array_filter(array_column((array) ($prepare['sources'] ?? []), 'label', 'ref'), static fn ($l, $ref): bool => $ref !== ($topic['ref'] ?? null), ARRAY_FILTER_USE_BOTH)));
+
+        return $labels === [] ? $lines : [...$lines, 'Căn cứ của ý tưởng: '.implode('; ', $labels).'.'];
     }
 
     /** @param array<string, mixed> $context what forItem() returned */
@@ -84,11 +151,11 @@ final class PlanItemContext
      * What was kept with tasks at hand-over.
      *
      * @param  list<int>  $taskIds
-     * @return array<int, array{topic: ?string, tags: list<string>, skill: ?string}>
+     * @return array<int, array{topic: ?string, tags: list<string>, skill: ?string, prepare: ?array{state: ?string, basis_ref: ?string, refs: list<string>, topic: ?array{ref: string, name: string}, sources: list<array{ref: string, label: string}>}}>
      */
     public function forTasks(array $taskIds): array
     {
-        $out = array_fill_keys($taskIds, ['topic' => null, 'tags' => [], 'skill' => null]);
+        $out = array_fill_keys($taskIds, ['topic' => null, 'tags' => [], 'skill' => null, 'prepare' => null]);
         $schema = Schema::connection(self::C);
         foreach (array_chunk($taskIds, 500) as $ids) {
             if ($schema->hasTable('seo_content_project_task_planning_attributions')) {
@@ -106,11 +173,36 @@ final class PlanItemContext
                             $out[(int) $origin->project_task_id]['skill'] = explode('|', substr($code, strlen(self::SKILL)), 2)[1] ?? null;
                         }
                     }
+                    $out[(int) $origin->project_task_id]['prepare'] = self::prepareFrom((array) $origin->reason_codes);
                 }
             }
         }
 
         return $out;
+    }
+
+    /** @param array<mixed> $codes @return ?array<string, mixed> null: the task was handed over without it */
+    private static function prepareFrom(array $codes): ?array
+    {
+        $out = ['state' => null, 'basis_ref' => null, 'refs' => [], 'topic' => null, 'sources' => []];
+        $found = false;
+        foreach ($codes as $code) {
+            foreach (self::PREPARE_CODES as $prefix => $key) {
+                if (! str_starts_with((string) $code, $prefix)) {
+                    continue;
+                }
+                $found = true;
+                [$ref, $words] = explode('|', substr((string) $code, strlen($prefix)), 2) + [1 => ''];
+                match ($key) {
+                    'refs' => $out['refs'][] = $ref,
+                    'topic' => $out['topic'] = ['ref' => $ref, 'name' => $words],
+                    'sources' => $out['sources'][] = ['ref' => $ref, 'label' => $words],
+                    default => $out[$key] = $ref,
+                };
+            }
+        }
+
+        return $found ? $out : null;
     }
 
     /** The keyword to write for: the Idea's, else the one the item already has (planned phrase, focus keyword of the page). */

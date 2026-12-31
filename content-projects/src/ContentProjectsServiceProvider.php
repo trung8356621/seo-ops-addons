@@ -58,6 +58,12 @@ final class ContentProjectsServiceProvider extends ServiceProvider
                 \Omnichannel\Addons\ContentProjects\Services\ContentPlanning\ContentPlanningWorkflowProvider::class,
             );
         }
+        if (interface_exists(\App\Api\ExternalAgent\Contracts\ExternalAgentManagerActionEffects::class)) {
+            $this->app->bind(
+                \App\Api\ExternalAgent\Contracts\ExternalAgentManagerActionEffects::class,
+                \Omnichannel\Addons\ContentProjects\Services\AgentRun\ManagerActionEffects::class,
+            );
+        }
     }
 
     private function registerLegacyAliases(): void

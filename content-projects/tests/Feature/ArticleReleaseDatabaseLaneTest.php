@@ -522,11 +522,14 @@ final class ArticleReleaseDatabaseLaneTest extends TestCase
         [$site, $task, $article, $user] = $this->article('');
         SeoArticle::query()->whereKey($article->id)->update(['body' => null]);
         $task->update(['status' => 'pending']);
+        // What the item was handed over with; an Agent cannot say it for itself.
+        \Omnichannel\Addons\ContentProjects\Models\SeoContentProjectItemOrigin::query()->create(['project_id' => $task->project_id, 'project_task_id' => $task->id, 'source_type' => 'agent_plan', 'source_fingerprint' => str_repeat('c', 64), 'created_at' => now(),
+            'reason_codes' => ['prepare_state:current', 'prepare_basis:bas_0123456789abcdef', 'prepare_ref:ms:'.$site.':4', 'prepare_topic:ms:'.$site.':4:dir:d1|Túi canvas', 'prepare_source:mr:'.$site.':mrs_1|Nghiên cứu thị trường']]);
         $core = DB::connection('mysql');
         WpOption::set(SeoCreateArticleSettingsService::OPTION_KEY, [SeoCreateArticleSettingsService::KEY_PROMPT_HOOK_BINDINGS => ['article.content.generate' => $this->prompt($user)]]);
         $connection = ExternalAgentConnection::query()->create(['user_id' => $user->id, 'account_owner_id' => $user->id, 'name' => 'Lane', 'status' => 'active', 'audience' => 'external', 'site_mode' => 'include', 'site_id' => $site]);
         $body = "## Chọn vải\n\n".trim(str_repeat('Vải bố dày và bền nên hợp làm túi canvas in logo cho doanh nghiệp. ', 160));
-        $send = ['task_id' => $task->id, 'request_id' => 'nm-rel-0001', 'outline' => '## Chọn vải', 'vocabulary' => 'vải bố', 'article_body' => $body,
+        $send = ['task_id' => $task->id, 'request_id' => 'nm-rel-0001', 'prepare' => ['basis_ref' => 'bas_gia'], 'outline' => '## Chọn vải', 'vocabulary' => 'vải bố', 'article_body' => $body,
             'source_prompt' => 'Viết bài về túi canvas.', 'steps' => [['step' => 'outline', 'model' => 'claude-opus', 'prompt_sha256' => str_repeat('b', 64)]]] + self::ORIGIN;
         $svc = app(NativeManagerGenerationService::class);
         $context = new ExternalAgentContext($connection, $site);
@@ -535,6 +538,7 @@ final class ArticleReleaseDatabaseLaneTest extends TestCase
         $release = SeoArticleRelease::query()->where('article_id', $article->id)->sole();
         $this->assertSame([SeoArticleRelease::AI_WRITE, 'native', 'claude', 'claude-opus', self::ORIGIN['prompt_sha256'], null], [$release->kind, $release->provenance['channel'], $release->provenance['provider'], $release->provenance['model'], $release->provenance['prompt_sha256'], $release->gaps]);
         $this->assertSame(str_repeat('b', 64), $release->provenance['steps'][0]['prompt_sha256']);
+        $this->assertEquals(['state' => 'current', 'basis_ref' => 'bas_0123456789abcdef', 'refs' => ['ms:'.$site.':4'], 'topic_ref' => 'ms:'.$site.':4:dir:d1', 'sources' => ['mr:'.$site.':mrs_1']], $release->provenance['prepare']);
         $this->assertSame($body, json_decode($release->raw_output, true)['article_body'], 'the answer of the AI, word for word');
         $this->assertSame('Viết bài về túi canvas.', json_decode($release->raw_output, true)['prompt']);
         $this->assertSame(['work' => 'create', 'content_type' => 'post', 'keyword' => 'túi canvas', 'title' => 'Túi canvas in logo', 'idea' => 'túi canvas'], array_intersect_key($release->provenance['brief'], array_flip(['work', 'content_type', 'keyword', 'title', 'idea'])));
