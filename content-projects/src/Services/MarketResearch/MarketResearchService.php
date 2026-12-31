@@ -477,6 +477,9 @@ final class MarketResearchService
                 throw new MarketResearchException('market_research_draft_changed', 'Bản nháp đã thay đổi sau khi bạn xem (audit lại hoặc agent gửi lại). Tải lại và duyệt phiên bản hiện tại.', 409, ['draft_hash' => $currentHash, 'draft_revision' => (int) ($fresh->draft_revision ?? 0)]);
             }
             $content = $this->sessionContent($fresh);
+            if (! $this->draftChange($fresh, $content)['has_changes']) {
+                throw new MarketResearchException('market_research_no_changes', 'Bản sửa chưa có thay đổi nào so với báo cáo đang dùng nên không tạo phiên bản mới. Bản sửa và những gì đã ghi trong đó được giữ nguyên.', 409);
+            }
             $gapList = $this->gaps($content);
             $gapIds = array_map(static fn (array $g): string => $g['id'], $gapList);
             $unresolved = self::unresolvedSummary($gapList);
@@ -592,6 +595,90 @@ final class MarketResearchService
             'id' => $g['id'], 'kind' => $g['kind'], 'section' => $g['section'] ?? null, 'key' => $g['key'] ?? null, 'finding_id' => $g['finding_id'] ?? null,
             'statement' => isset($g['statement']) ? mb_substr((string) $g['statement'], 0, 500) : null, 'what' => $g['what'] ?? null, 'capability' => $g['capability'] ?? null, 'label' => $g['label'] ?? null,
         ], static fn ($v): bool => $v !== null), $gaps))];
+    }
+
+    /**
+     * What a report in review changes against the report it replaces. A revision is a copy of the approved report the
+     * moment it is opened: until a finding or a summary differs it is a draft being edited, with nothing to approve.
+     * Decisions, upheld re-audits and evidence no finding cites yet do not change the report; they stay stored in the
+     * draft and are counted under `kept`. A report an Agent researched always waits for approval.
+     *
+     * @param  array<string, mixed>|null  $content  sessionContent() when the caller already has it
+     * @return array{has_changes: bool, changed_findings: ?int, summary_changed: bool, kept: array{decisions: int, upheld: int, evidence: int}}
+     */
+    public function draftChange(object $row, ?array $content = null): array
+    {
+        $content ??= $this->sessionContent($row);
+        $revision = $row->trigger === 'revision' && ($row->derived_from_snapshot_id ?? null) !== null;
+        $base = $revision
+            ? $this->db()->table('seo_market_research_snapshots')->where('id', $row->derived_from_snapshot_id)->first()
+            : $this->currentSnapshotRow((int) $row->owner_user_id, (string) $row->industry_context_key);
+        $none = ['decisions' => 0, 'upheld' => 0, 'evidence' => 0];
+        if ($base === null) {
+            return ['has_changes' => true, 'changed_findings' => null, 'summary_changed' => false, 'kept' => $none];
+        }
+        $doc = $this->decode($base->content) ?: [];
+        $from = self::findingContents($doc);
+        $to = self::findingContents($content);
+        $changed = count(array_diff_key($from, $to));
+        foreach ($to as $k => $finding) {
+            $changed += ($from[$k] ?? null) === $finding ? 0 : 1;
+        }
+        if (! $revision) {
+            return ['has_changes' => true, 'changed_findings' => $changed, 'summary_changed' => false, 'kept' => $none];
+        }
+        // A summary hidden because its findings changed is not a change of its own; one written again is.
+        $state = self::documentSummaryState($doc);
+        $summary = $content['summary'] !== null && $content['summary'] !== ($state['overall'] === 'stale' ? null : ($doc['summary'] ?? null));
+        foreach ($content['sections'] as $k => $data) {
+            $summary = $summary || ($data['summary'] !== null && $data['summary'] !== (in_array($k, $state['stale'], true) ? null : ($doc['sections'][$k]['summary'] ?? null)));
+        }
+
+        return [
+            'has_changes' => $changed > 0 || $summary,
+            'changed_findings' => $changed,
+            'summary_changed' => $summary,
+            'kept' => [
+                'decisions' => count(array_filter($this->reviewDecisions((int) $row->id), static fn (array $d): bool => $d['decision'] !== 'reopen')),
+                'upheld' => $this->db()->table('seo_market_research_finding_revisions')->where('session_id', $row->id)->where('event', 'reaudit_upheld')->count(),
+                'evidence' => count(array_diff(array_column($content['sources'], 'ref'), array_column((array) ($doc['sources'] ?? []), 'ref'))),
+            ],
+        ];
+    }
+
+    /**
+     * Findings of a report by section/key, reduced to what a reader of the report gets: no ids, revisions or events.
+     *
+     * @param  array<string, mixed>  $content
+     * @return array<string, string>
+     */
+    private static function findingContents(array $content): array
+    {
+        $sorted = static function (mixed $v) use (&$sorted): mixed {
+            if (! is_array($v)) {
+                return $v;
+            }
+            $v = array_map($sorted, $v);
+            if (! array_is_list($v)) {
+                ksort($v);
+            }
+
+            return $v;
+        };
+        $out = [];
+        foreach ((array) ($content['sections'] ?? []) as $section => $data) {
+            foreach ((array) ($data['findings'] ?? []) as $f) {
+                $refs = array_values(array_unique(array_map('strval', (array) ($f['evidence_refs'] ?? []))));
+                $sites = array_values(array_unique(array_map('intval', (array) ($f['site_ids'] ?? []))));
+                sort($refs);
+                sort($sites);
+                $out[$section.'/'.$f['key']] = (string) json_encode([
+                    $f['statement'] ?? null, $f['claim_type'] ?? null, $f['evidence_basis'] ?? null, $f['confidence'] ?? null, $refs, $sites, $sorted($f['missing'] ?? null), $sorted($f['data'] ?? null),
+                ], JSON_UNESCAPED_UNICODE | JSON_PARTIAL_OUTPUT_ON_ERROR);
+            }
+        }
+
+        return $out;
     }
 
     /** Fingerprint of the exact draft version the Owner reviews: attempt, draft revision and every finding's revision. */
@@ -1855,6 +1942,7 @@ final class MarketResearchService
                 $comparison = $this->comparator->compare($this->decode($current->content) ?: [], $content, ['base' => ['snapshot_ref' => $current->ref, 'version' => (int) $current->version], 'target' => ['session_ref' => $row->ref]]);
             }
         }
+        $change = $content !== null && $row->status === MarketResearchContract::STATUS_REVIEW ? $this->draftChange($row, $content) : null;
         $siteIds = $this->decode($row->site_ids) ?: [];
         $fullScope = $scope === [] || array_diff($siteIds, $scope) === [];
         $deciding = $content !== null && in_array($row->status, self::REVIEW_STATUSES, true);
@@ -1894,7 +1982,7 @@ final class MarketResearchService
                 ->map(static fn ($i): array => ['import_ref' => $i->ref, 'source_ref' => self::importSourceRef((string) $i->ref), 'dataset_id' => $i->dataset_id, 'vendor' => $i->vendor, 'dataset_type' => $i->dataset_type, 'subject' => $i->subject, 'tool' => $i->tool, 'label' => $i->label, 'row_count' => (int) $i->row_count, 'rows_stored' => (int) $i->rows_stored, 'collected_at' => $i->research_date])->all(),
             'gaps' => $gaps,
             'unresolved_gaps' => $content !== null ? self::unresolvedSummary($gaps) : null,
-            'draft' => $content !== null ? ['draft_revision' => (int) ($row->draft_revision ?? 0), 'draft_hash' => $this->draftHash($row), 'derived_from_snapshot_ref' => ($row->derived_from_snapshot_id ?? null) !== null ? $this->db()->table('seo_market_research_snapshots')->where('id', $row->derived_from_snapshot_id)->value('ref') : null, 'revised_findings' => count(array_filter($content['finding_revisions'], static fn (array $r): bool => $r['revision'] > 1)), 'withdrawn_findings' => count($content['withdrawn'])] : null,
+            'draft' => $content !== null ? ['draft_revision' => (int) ($row->draft_revision ?? 0), 'draft_hash' => $this->draftHash($row), 'derived_from_snapshot_ref' => ($row->derived_from_snapshot_id ?? null) !== null ? $this->db()->table('seo_market_research_snapshots')->where('id', $row->derived_from_snapshot_id)->value('ref') : null, 'revised_findings' => count(array_filter($content['finding_revisions'], static fn (array $r): bool => $r['revision'] > 1)), 'withdrawn_findings' => count($content['withdrawn'])] + ($change ?? []) : null,
             'validation' => $this->decode($row->validation),
             'review_decisions' => $content !== null ? $this->reviewDecisions((int) $row->id) : [],
             // Warning only: figures the cited sources do not carry (or the Agent worked out itself).
@@ -1908,7 +1996,7 @@ final class MarketResearchService
             'actions' => [
                 'can_claim' => in_array($row->status, [MarketResearchContract::STATUS_AWAITING_AGENT, MarketResearchContract::STATUS_RESEARCHING], true),
                 'can_import' => in_array($row->status, MarketResearchContract::OPEN_STATUSES, true),
-                'can_approve' => $row->status === MarketResearchContract::STATUS_REVIEW && $fullScope,
+                'can_approve' => $change !== null && $change['has_changes'] && $fullScope,
                 'approval_mode' => 'single_version',
                 'draft_hash' => $content !== null ? $this->draftHash($row) : null,
                 'can_apply_audit' => $row->status === MarketResearchContract::STATUS_REVIEW && $fullScope,

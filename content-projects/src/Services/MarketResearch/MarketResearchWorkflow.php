@@ -245,16 +245,18 @@ final class MarketResearchWorkflow
             $key = (string) $sites[0]['industry_context_key'];
             $current = $this->research->currentSnapshotRow($owner, $key);
             $open = $this->research->openSessionRow($owner, $key);
+            // Only a report with something new waits for approval; a revision nobody changed yet is being edited.
+            $change = $open !== null && $open->status === MarketResearchContract::STATUS_REVIEW ? $this->research->draftChange($open) : null;
             $clusters[] = [
                 'industry_context_key' => $key,
                 'name' => $sites[0]['industry_name'] ?? $key,
                 'sites' => array_map(fn (array $s): array => ['site_id' => $s['site_id'], 'domain' => $s['domain'], 'industry_ready' => $s['step0_ready'], 'readiness' => $this->safeReadiness($owner, $s['site_id'])], $sites),
                 'current_snapshot' => $current !== null ? $this->research->presentSnapshot($current, false) : null,
-                'open_session' => $open !== null ? ['session_ref' => $open->ref, 'status' => $open->status, 'trigger' => $open->trigger] : null,
+                'open_session' => $open !== null ? ['session_ref' => $open->ref, 'status' => $open->status, 'trigger' => $open->trigger, 'has_changes' => $change['has_changes'] ?? null, 'changed_findings' => $change['changed_findings'] ?? null] : null,
                 // Lets a client tell "no research yet" from "the last research was rejected / cancelled".
                 'latest_session' => $open === null ? $this->research->latestClosedSession($owner, $key) : null,
                 'next_action' => $open !== null
-                    ? ($open->status === MarketResearchContract::STATUS_REVIEW ? 'review' : 'wait_agent')
+                    ? ($change === null ? 'wait_agent' : ($change['has_changes'] ? 'review' : 'edit'))
                     : ($current === null ? 'start' : 'refresh_optional'),
             ];
         }

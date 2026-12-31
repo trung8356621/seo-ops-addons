@@ -6,6 +6,9 @@ import { Pager, dayLabel, errText, fmtTime, num, siteLabel } from './shared';
 const CLAIM = { verified_fact: ['Dữ kiện', 'pill-ok'], inference: ['Nhận định', ''], assumption: ['Giả định', 'pill-partial'], missing_evidence: ['Thiếu bằng chứng', 'pill-danger'] };
 const STATUS = { review: ['Chờ duyệt', 'pill-partial'], approved: ['Đã duyệt', 'pill-ok'], rejected: ['Đã từ chối', 'pill-danger'], cancelled: ['Đã hủy', ''], superseded: ['Đã thay thế', ''] };
 const statusOf = (s) => STATUS[s] || ['Đang chờ Native', 'pill-partial'];
+/** A revision that is open but still says what the report in use says: being edited, nothing to approve. */
+const EDITING = ['Đang chỉnh sửa', ''];
+const isEditing = (session) => !!session && session.status === 'review' && session.has_changes === false;
 const DECISION = { skip: 'Đã bỏ qua', keep: 'Đã giữ nguyên', reopen: 'Đã mở lại' };
 const PER_PAGE = 20;
 
@@ -34,12 +37,12 @@ export function ResearchTab(ctx) {
         const first = c.sites[0] && c.sites[0].site_id;
         return (
           <section key={key} className="card stack" data-cluster={key}>
-            <div className="row between"><h3>{c.name}</h3><span className="row">{snap && <span className="pill pill-ok">Đang dùng báo cáo v{snap.version}, {dayLabel(snap.approved_at)}</span>}{session && c.open_session && <span className={'pill ' + statusOf(session.status)[1]}>{statusOf(session.status)[0]}</span>}</span></div>
+            <div className="row between"><h3>{c.name}</h3><span className="row">{snap && <span className="pill pill-ok">Đang dùng báo cáo v{snap.version}, {dayLabel(snap.approved_at)}</span>}{session && c.open_session && <span className={'pill ' + (isEditing(session) ? EDITING : statusOf(session.status))[1]}>{(isEditing(session) ? EDITING : statusOf(session.status))[0]}</span>}</span></div>
             <div className="muted small">{c.sites.map((s) => s.domain || siteLabel(sites, s.site_id)).join(', ')}</div>
             {!snap && !session && <div className="banner info" data-state="waiting-native">Chưa có nghiên cứu. Chạy Nghiên cứu thị trường trong Native Desktop.</div>}
             {c.open_session && c.open_session.status !== 'review' && <div className="banner info" data-state="waiting-native">Phiên nghiên cứu đang chờ Agent trong Native. Báo cáo hiện ở đây khi có kết quả.</div>}
             <div className="row">
-              {session && <button className={session.status === 'review' ? 'primary' : ''} data-act="report-open" onClick={() => setOpen({ key, ref: session.session_ref })}>{session.status === 'review' ? 'Xem và duyệt báo cáo' : 'Xem phiên gần nhất'}</button>}
+              {session && <button className={session.status === 'review' && !isEditing(session) ? 'primary' : ''} data-act="report-open" onClick={() => setOpen({ key, ref: session.session_ref })}>{isEditing(session) ? 'Xem bản đang sửa' : session.status === 'review' ? 'Xem và duyệt báo cáo' : 'Xem phiên gần nhất'}</button>}
               {snap && <button data-act="snapshot-open" onClick={() => setOpen({ key, snapshot: snap.snapshot_ref })}>Xem báo cáo đang dùng</button>}
               {(snap || session) && <button className="link" data-act="research-history" onClick={() => setOpen({ key, history: first })}>Lịch sử</button>}
               {open && open.key === key && <button className="link" onClick={() => setOpen(null)}>Đóng</button>}
@@ -91,6 +94,7 @@ function Report({ transport, sites, target, run, busy, onChanged, reload }) {
   const s = d.session;
   if (!d.result) return <div className="banner info" data-state="waiting-native">Phiên này chưa có kết quả. Agent gửi kết quả từ Native.</div>;
   const reviewing = s && s.status === 'review';
+  const unchanged = reviewing && !!d.draft && d.draft.has_changes === false;
   const deciding = s && ['review', 'rejected'].includes(s.status);
   const skipped = (x) => { const c = decisions.get(x.uid); return !!(c && c.skip && c.skip.decision === 'skip'); };
   const kept = (x) => { const c = decisions.get(x.uid); return !!(c && c.keep); };
@@ -146,8 +150,9 @@ function Report({ transport, sites, target, run, busy, onChanged, reload }) {
       <Pager page={Math.min(page, pages)} pages={pages} total={shown.length} unit="phát hiện" onPage={setPage} />
       {reviewing && (
         <div className="stack tight" data-section="report-decision">
-          {missing > 0 && <div className="banner warn">{num(missing)} phát hiện còn thiếu bằng chứng. Khi duyệt, các phát hiện này vẫn giữ nhãn thiếu bằng chứng và không dùng làm dữ kiện.</div>}
-          {!ask ? <div className="row"><button className="primary" data-act="report-approve" disabled={!!busy} onClick={() => setAsk('approve')}>Duyệt báo cáo</button><button data-act="report-changes" disabled={!!busy} onClick={() => setAsk('changes')}>Yêu cầu sửa</button></div> : (
+          {unchanged && <div className="banner info" data-state="nothing-to-approve">Bản sửa này chưa có gì khác báo cáo đang dùng nên chưa cần duyệt. Các quyết định trên từng phát hiện vẫn được giữ.</div>}
+          {missing > 0 && !unchanged && <div className="banner warn">{num(missing)} phát hiện còn thiếu bằng chứng. Khi duyệt, các phát hiện này vẫn giữ nhãn thiếu bằng chứng và không dùng làm dữ kiện.</div>}
+          {!ask ? <div className="row">{!unchanged && <button className="primary" data-act="report-approve" disabled={!!busy} onClick={() => setAsk('approve')}>Duyệt báo cáo</button>}<button data-act="report-changes" disabled={!!busy} onClick={() => setAsk('changes')}>Yêu cầu sửa</button></div> : (
             <div className="row banner"><input style={{ maxWidth: 420 }} aria-label="Ghi chú" placeholder={ask === 'changes' ? 'Nội dung cần sửa' : 'Ghi chú (không bắt buộc)'} value={note} onChange={(e) => setNote(e.target.value)} />
               {ask === 'approve' ? <button className="primary" data-act="report-approve-yes" disabled={!!busy} onClick={() => act('approve', { draft_hash: (d.draft || {}).draft_hash, ...(note.trim() ? { note: note.trim() } : {}) }, 'Đã duyệt báo cáo. Định hướng đang dùng giữ nguyên cho đến khi bạn đổi.')}>Duyệt báo cáo</button> : <button className="primary" disabled={!!busy || !note.trim()} onClick={() => act('request-changes', { note: note.trim() }, 'Đã gửi yêu cầu sửa. Agent xử lý trong Native.')}>Gửi yêu cầu</button>}
               <button className="link" onClick={() => setAsk('')}>Đóng</button></div>

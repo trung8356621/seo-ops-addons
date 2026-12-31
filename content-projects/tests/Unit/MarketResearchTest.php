@@ -983,7 +983,7 @@ class MarketResearchTest extends TestCase
         $this->assertCount(2, $svc->findingHistory($ref, self::OWNER, $scope, $gapId)['revisions']);
         $this->assertSame(['gaps_acknowledged', 'rejected', 'reopened'], array_values(array_filter(array_column($reopened['decisions'], 'decision'), static fn ($d): bool => in_array($d, ['gaps_acknowledged', 'rejected', 'reopened'], true))));
         $ov = $this->workflow()->handle('overview', 'GET', [], $actor)['body']['clusters'][0];
-        $this->assertSame(['session_ref' => $ref, 'status' => 'review', 'trigger' => 'start'], $ov['open_session']);
+        $this->assertSame(['session_ref' => $ref, 'status' => 'review', 'trigger' => 'start', 'has_changes' => true, 'changed_findings' => null], $ov['open_session']);
         $this->assertNull($ov['latest_session']);
 
         // Reopen twice is refused; a second open session in the cluster blocks reopening another rejected one.
@@ -1171,6 +1171,63 @@ class MarketResearchTest extends TestCase
         $this->assertSame(409, $provider->handle('market-research', 'apply-audit', 'POST', ['session_ref' => $ref, 'finding_id' => $gapId, 'expected_revision' => 2, 'verdict' => 'upheld'], $actor)['status']);
         $this->assertSame(422, $provider->handle('market-research', 'apply-audit', 'POST', ['session_ref' => $ref, 'finding_id' => $gapId, 'verdict' => 'upheld'], $actor)['status'], 'expected_revision is required');
         $this->assertSame(409, $provider->handle('market-research', 'revise', 'POST', ['snapshot_ref' => $snapRow->ref], $actor)['status'], 'only the current snapshot can be revised');
+    }
+
+    /** Owner rule 2026-12-31: opening a revision asks nobody for an approval; only a changed report does. */
+    public function test_a_revision_waits_for_approval_only_once_the_report_differs(): void
+    {
+        $svc = $this->svc();
+        $db = DB::connection('omi_seo_ai');
+        $scope = [9101, 9102];
+        $provider = $this->app->make(ContentPlanningWorkflowProvider::class);
+        $overview = fn (): array => $provider->handle('market-research', 'overview', 'GET', [], $this->actor($scope))['body']['clusters'][0];
+        $refusal = function (string $ref, ?string $hash = null) use ($svc, $scope): string {
+            try {
+                $svc->approve($ref, self::OWNER, $scope, self::OWNER, [], null, $hash);
+            } catch (MarketResearchException $e) {
+                return $e->errorCode();
+            }
+
+            return 'approved';
+        };
+
+        // A report an Agent researched waits for approval, also when there is nothing to compare it with.
+        $start = $svc->start(self::OWNER, self::OWNER, $scope, 9101, null);
+        $ref = $start['session']['session_ref'];
+        $token = $this->claimProbed($svc, $ref, $scope);
+        $this->assertSame([null, 'wait_agent'], [$overview()['open_session']['has_changes'], $overview()['next_action']]);
+        $first = $svc->submit($ref, self::OWNER, $scope, $this->agentOutput($ref, $token), self::OWNER);
+        $this->assertSame([true, null, true], [$first['draft']['has_changes'], $first['draft']['changed_findings'], $first['actions']['can_approve']]);
+        $this->assertSame('review', $overview()['next_action']);
+        $snap = $svc->approve($ref, self::OWNER, $scope, self::OWNER)['snapshot']['snapshot_ref'];
+
+        // Opened and untouched: a draft being edited. No approval, no new version, and nothing closes it.
+        $draft = $svc->openRevision($snap, self::OWNER, $scope, self::OWNER);
+        $ref = $draft['session']['session_ref'];
+        $this->assertSame([false, 0, false, false], [$draft['draft']['has_changes'], $draft['draft']['changed_findings'], $draft['draft']['summary_changed'], $draft['actions']['can_approve']]);
+        $this->assertSame([false, 0, 'edit'], [$overview()['open_session']['has_changes'], $overview()['open_session']['changed_findings'], $overview()['next_action']]);
+        $this->assertSame('market_research_no_changes', $refusal($ref, $draft['actions']['draft_hash']));
+        $db->table('seo_market_research_sessions')->where('ref', $ref)->update(['submitted_at' => now()->subDays(30)]);
+        $pending = fn (): bool => in_array('review_pending', $this->kinds($this->scan($this->app->make(MarketResearchNoticeService::class), $scope)), true);
+        $this->assertFalse($pending(), 'no reminder for a draft with nothing to approve');
+
+        // Decisions, an upheld objection and new evidence stay in the draft without asking for an approval.
+        $f = $draft['result']['sections']['market_trends']['findings'][0];
+        $svc->reviewDecision($ref, self::OWNER, $scope, self::OWNER, ['decision' => 'keep', 'items' => [['finding_id' => $f['id'], 'expected_revision' => 1, 'reason' => 'Giữ nguyên.']]]);
+        $svc->applyAudit($ref, self::OWNER, $scope, self::OWNER, ['finding_id' => $f['id'], 'expected_revision' => 1, 'verdict' => 'upheld', 'objection' => 'Có chắc không?', 'reasoning' => 'Nguồn vẫn đúng.']);
+        $svc->import($ref, self::OWNER, $scope, $this->dataset(), self::OWNER);
+        $kept = $svc->show($ref, self::OWNER, $scope);
+        $this->assertSame([false, ['decisions' => 1, 'upheld' => 1, 'evidence' => 1]], [$kept['draft']['has_changes'], $kept['draft']['kept']]);
+        $this->assertSame('market_research_no_changes', $refusal($ref));
+        $this->assertSame('review', $db->table('seo_market_research_sessions')->where('ref', $ref)->value('status'), 'the draft stays open');
+        $this->assertSame(1, $db->table('seo_market_research_snapshots')->count());
+
+        // One finding really changes: that one is counted, and the approval makes one new version with everything kept.
+        $edit = $svc->applyAudit($ref, self::OWNER, $scope, self::OWNER, ['finding_id' => $f['id'], 'expected_revision' => 1, 'verdict' => 'withdrawn']);
+        $this->assertSame([true, 1, true], [$edit['draft']['has_changes'], $edit['draft']['changed_findings'], $edit['actions']['can_approve']]);
+        $this->assertSame([true, 1, 'review'], [$overview()['open_session']['has_changes'], $overview()['open_session']['changed_findings'], $overview()['next_action']]);
+        $this->assertTrue($pending());
+        $this->assertSame(2, $svc->approve($ref, self::OWNER, $scope, self::OWNER, [], null, $edit['actions']['draft_hash'])['snapshot']['version']);
     }
 
     public function test_review_decisions_are_shared_belong_to_one_version_and_change_nothing_else(): void

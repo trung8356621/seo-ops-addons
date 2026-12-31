@@ -213,7 +213,8 @@ final class MarketResearchNoticeService
         $snapshot = $this->research->currentSnapshotRow($owner, $key);
         $open = $this->research->openSessionRow($owner, $key);
         if ($open !== null && $open->status === MarketResearchContract::STATUS_REVIEW && $open->submitted_at !== null
-            && Carbon::parse((string) $open->submitted_at)->addDays(self::REVIEW_PENDING_DAYS)->isPast()) {
+            && Carbon::parse((string) $open->submitted_at)->addDays(self::REVIEW_PENDING_DAYS)->isPast()
+            && $this->research->draftChange($open)['has_changes']) {
             $add('review_pending', 'info', ['session_ref' => $open->ref, 'submitted_at' => (string) $open->submitted_at], (string) $open->ref);
         }
         if ($snapshot === null) {
