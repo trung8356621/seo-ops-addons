@@ -35,6 +35,12 @@ final class MasterStrategyService
     /** Drafts older Desktop versions saved by themselves after a keyword survey (a copy of the active revision + a summary). */
     private const SURVEY_SUMMARY_SOURCE = 'agent_post_audit_twostage';
 
+    /** Drafts of the earlier keyword-survey methods: history only, never offered for approval. */
+    private const LEGACY_SOURCES = ['agent_initialization', 'agent_post_survey_rc2', 'reopen_review'];
+
+    /** Exchanges approved together; far above what one screen holds. */
+    public const MAX_SWAPS = 50;
+
     public const DIRECTION_FIELDS = ['name', 'goal', 'audience', 'content_scope', 'limits', 'keywords_hint', 'focus', 'objective', 'reason', 'content_ideas'];
 
     /** Content Ideas a topic is asked for. Fewer is allowed and reported; the missing ones are never made up. */
@@ -337,6 +343,7 @@ final class MasterStrategyService
             if (trim((string) ($body['business_profile'] ?? '')) === '' || array_filter($body['directions'] ?? [], static fn ($d) => ($d['status'] ?? 'active') === 'active') === []) {
                 throw new InvalidArgumentException('STRATEGY_INCOMPLETE: Business Profile and at least one active Strategy Direction are required.');
             }
+            $this->assertTopicsNotMoved($siteId, $body);
             $db->table('seo_master_strategies')->where('site_id', $siteId)->where('status', 'active')->update(['status' => 'superseded', 'updated_at' => now()]);
             $db->table('seo_master_strategies')->where('id', $row->id)->update(['status' => 'active', 'approved_by' => $actorId, 'approved_at' => now(), 'updated_at' => now()]);
 
@@ -423,6 +430,193 @@ final class MasterStrategyService
 
             return $this->present($db->table('seo_master_strategies')->where('id', $id)->first());
         });
+    }
+
+    /**
+     * Topics that exchange websites, approved in one go: every website gets one new active revision, or none does (one
+     * transaction, all websites locked first). A topic keeps its id and content and takes the place of the one it is
+     * exchanged for, so no topic is copied and every website keeps its number of topics. Earlier revisions, articles,
+     * Content Projects and keyword links are not touched: they are not written here.
+     *
+     * @param  list<array{site_a: int, topic_a: string, site_b: int, topic_b: string}>  $swaps  in the order they were made
+     * @param  array<int, int>  $versions  site id → active version the Manager decided on
+     * @return array{unchanged: bool, ref: ?string, moves: list<array<string, mixed>>, strategies: array<int, array<string, mixed>>}
+     */
+    public function swapTopics(array $swaps, array $versions, int $actorId): array
+    {
+        $siteIds = self::swapSites($swaps);
+
+        return DB::connection(self::C)->transaction(function () use ($siteIds, $swaps, $versions, $actorId): array {
+            // All locks before the first read, always in the same order: no deadlock and no decision on an old revision.
+            foreach ($siteIds as $siteId) {
+                $this->lockSite($siteId);
+            }
+            $plan = $this->planSwaps($swaps, $versions);
+            if ($plan['moves'] === []) {
+                return ['unchanged' => true, 'ref' => null, 'moves' => [], 'strategies' => []];
+            }
+            $ref = 'swap_'.Str::lower((string) Str::ulid());
+            $db = DB::connection(self::C);
+            $out = [];
+            foreach ($plan['after'] as $siteId => $body) {
+                $active = $plan['before'][$siteId];
+                $in = array_values(array_filter($plan['moves'], static fn (array $m): bool => $m['to'] === $siteId));
+                $left = array_values(array_filter($plan['moves'], static fn (array $m): bool => $m['from'] === $siteId));
+                $version = (int) $db->table('seo_master_strategies')->where('site_id', $siteId)->max('version') + 1;
+                foreach ($body['directions'] as &$d) {
+                    if (in_array($d['id'], array_column($in, 'topic_id'), true)) {
+                        $d['created_in'] = $version;
+                    }
+                }
+                unset($d);
+                $note = 'Hoán đổi chủ đề: nhận '.implode(', ', array_map(static fn (array $m): string => '“'.$m['name'].'”', $in)).'; chuyển đi '.implode(', ', array_map(static fn (array $m): string => '“'.$m['name'].'”', $left));
+                $db->table('seo_master_strategies')->where('site_id', $siteId)->where('status', 'active')->update(['status' => 'superseded', 'updated_at' => now()]);
+                $id = $db->table('seo_master_strategies')->insertGetId([
+                    'site_id' => $siteId, 'version' => $version, 'status' => 'active',
+                    'body' => json_encode($body, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES),
+                    'new_article_ratio' => $active['new_article_ratio'],
+                    'provenance' => json_encode(['source' => 'topic_swap', 'swap' => ['ref' => $ref, 'from_version' => $active['version'], 'in' => array_map(static fn (array $m): array => ['id' => $m['topic_id'], 'site_id' => $m['from']], $in), 'out' => array_map(static fn (array $m): array => ['id' => $m['topic_id'], 'site_id' => $m['to']], $left)]], JSON_UNESCAPED_UNICODE),
+                    'change_note' => mb_substr($note, 0, 500), 'created_by' => $actorId, 'approved_by' => $actorId, 'approved_at' => now(), 'created_at' => now(), 'updated_at' => now(),
+                ]);
+                $out[$siteId] = $this->present($db->table('seo_master_strategies')->where('id', $id)->first());
+            }
+
+            return ['unchanged' => false, 'ref' => $ref, 'moves' => $plan['moves'], 'strategies' => $out];
+        });
+    }
+
+    /**
+     * The result of the exchanges without writing anything. Refuses what cannot be done: another version in effect than
+     * the one shown, a draft that would bring the old topics back when approved, two topics with one name on a website.
+     *
+     * @param  list<array{site_a: int, topic_a: string, site_b: int, topic_b: string}>  $swaps
+     * @param  array<int, int>  $versions
+     * @return array{moves: list<array{topic_id: string, name: string, from: int, to: int}>, before: array<int, array<string, mixed>>, after: array<int, array<string, mixed>>} after: only the websites that change
+     */
+    public function planSwaps(array $swaps, array $versions): array
+    {
+        $before = [];
+        $topics = [];
+        $home = [];
+        foreach (self::swapSites($swaps) as $siteId) {
+            $active = $this->active($siteId);
+            if ($active === null) {
+                throw new InvalidArgumentException('STRATEGY_NOT_ACTIVE: '.$this->domain($siteId).' chưa có chiến lược đang dùng.');
+            }
+            if (($versions[$siteId] ?? null) !== $active['version']) {
+                throw new \RuntimeException('STRATEGY_CHANGED: Chiến lược của '.$this->domain($siteId).' vừa được thay đổi (đang dùng v'.$active['version'].'). Chưa website nào được lưu. Hãy tải lại rồi xem lại các lượt hoán đổi.', 409);
+            }
+            $draft = $this->draft($siteId);
+            if ($draft !== null && ! in_array($draft['provenance']['source'] ?? null, self::LEGACY_SOURCES, true)) {
+                throw new \RuntimeException('STRATEGY_SWAP_DRAFT_OPEN: '.$this->domain($siteId).' có bản nháp v'.$draft['version'].' chưa xử lý. Duyệt hoặc đóng bản nháp trước, nếu không khi duyệt sau này nó sẽ đưa chủ đề cũ trở lại.', 409);
+            }
+            $before[$siteId] = $active;
+            $topics[$siteId] = array_values($active['body']['directions']);
+            foreach ($topics[$siteId] as $d) {
+                $home[$siteId][$d['id']] = true;
+            }
+        }
+        $at = function (int $siteId, string $id) use (&$topics): int {
+            foreach ($topics[$siteId] as $i => $d) {
+                if ($d['id'] === $id && $d['status'] === 'active') {
+                    return $i;
+                }
+            }
+            throw new InvalidArgumentException('DIRECTION_NOT_FOUND: không còn chủ đề này trong các chủ đề đang dùng của '.$this->domain($siteId).'.');
+        };
+        foreach ($swaps as $s) {
+            $i = $at($s['site_a'], $s['topic_a']);
+            $j = $at($s['site_b'], $s['topic_b']);
+            [$topics[$s['site_a']][$i], $topics[$s['site_b']][$j]] = [$topics[$s['site_b']][$j], $topics[$s['site_a']][$i]];
+        }
+        $from = [];
+        foreach ($home as $siteId => $ids) {
+            foreach (array_keys($ids) as $id) {
+                $from[$id] = $siteId;
+            }
+        }
+        $moves = [];
+        $after = [];
+        foreach ($topics as $siteId => $list) {
+            $in = array_values(array_filter($list, static fn (array $d): bool => ! isset($home[$siteId][$d['id']])));
+            if ($in === []) {
+                continue; // exchanged back: nothing to write for this website
+            }
+            $names = [];
+            foreach ($list as $d) {
+                $key = self::nameKey($d['name']);
+                if (isset($names[$key])) {
+                    throw new InvalidArgumentException('DIRECTION_DUPLICATE: '.$this->domain($siteId).' sẽ có hai chủ đề cùng tên “'.$d['name'].'”.');
+                }
+                $names[$key] = true;
+            }
+            foreach ($in as $d) {
+                $moves[] = ['topic_id' => $d['id'], 'name' => $d['name'], 'from' => $from[$d['id']], 'to' => $siteId];
+            }
+            $body = $before[$siteId]['body'];
+            $body['skill_node_ids'] = $this->swappedScope($body, $list, $in);
+            $body['directions'] = $list;
+            $after[$siteId] = $body;
+        }
+
+        return ['moves' => $moves, 'before' => $before, 'after' => $after];
+    }
+
+    /**
+     * Knowledge groups of the website after an exchange: those of the topics that came are added, those only the topics
+     * that left had are removed. An empty scope means "not limited" and stays so.
+     *
+     * @param  array<string, mixed>  $body
+     * @param  list<array<string, mixed>>  $list
+     * @param  list<array<string, mixed>>  $in
+     * @return list<string>
+     */
+    private function swappedScope(array $body, array $list, array $in): array
+    {
+        $scope = $body['skill_node_ids'];
+        if ($scope === []) {
+            return [];
+        }
+        $nodes = static fn (array $topics): array => array_merge([], ...array_column($topics, 'skill_node_ids'));
+        $gone = array_diff($nodes($body['directions']), $nodes($list));
+        $next = array_values(array_unique(array_merge(array_diff($scope, $gone), $nodes($in))));
+
+        return $next === [] ? $scope : $next;
+    }
+
+    /** @param  list<array{site_a: int, topic_a: string, site_b: int, topic_b: string}>  $swaps @return list<int> ascending */
+    public static function swapSites(array $swaps): array
+    {
+        $ids = array_values(array_unique(array_merge(array_column($swaps, 'site_a'), array_column($swaps, 'site_b'))));
+        sort($ids);
+
+        return $ids;
+    }
+
+    /**
+     * A topic exchanged away belongs to another website now. A draft written before that would put it back here while it
+     * stays there: the same topic twice.
+     *
+     * @param  array<string, mixed>  $body
+     */
+    private function assertTopicsNotMoved(int $siteId, array $body): void
+    {
+        $here = array_column($this->active($siteId)['body']['directions'] ?? [], 'id');
+        foreach ((array) ($body['directions'] ?? []) as $d) {
+            $id = (string) ($d['id'] ?? '');
+            if (preg_match('/^dir_[a-z0-9]{6,26}$/', $id) !== 1 || in_array($id, $here, true)) {
+                continue;
+            }
+            $other = DB::connection(self::C)->table('seo_master_strategies')->where('status', 'active')->where('site_id', '!=', $siteId)->where('body', 'like', '%"id":"'.$id.'"%')->value('site_id');
+            if ($other !== null) {
+                throw new InvalidArgumentException('STRATEGY_TOPIC_MOVED: chủ đề “'.($d['name'] ?? '').'” đã được chuyển sang '.$this->domain((int) $other).'. Bỏ chủ đề này khỏi bản nháp rồi duyệt lại.');
+            }
+        }
+    }
+
+    private function domain(int $siteId): string
+    {
+        return (string) (\App\Models\Site::query()->whereKey($siteId)->value('domain') ?? 'website '.$siteId);
     }
 
     /** Ratio change = new active revision (Manager setting; null clears it). @return array<string, mixed> */

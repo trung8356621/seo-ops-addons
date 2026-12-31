@@ -54,7 +54,7 @@ final class PlanningCandidatePoolService
     ];
 
     /** Folded words every production page carries: a run made only of these never ties a phrase to one direction. */
-    private const GENERIC_WORDS = [
+    public const GENERIC_WORDS = [
         'dat', 'may', 'xuong', 'cong', 'ty', 'in', 'logo', 'san', 'xuat', 'gia', 'bao', 'bang', 're', 'theo', 'yeu', 'cau', 'cho',
         'va', 'cac', 'loai', 'mau', 'balo', 'ba', 'lo', 'tui', 'xach', 'cap', 'dich', 'vu', 'tai', 'tphcm', 'hcm', 'tp', 'doanh',
         'nghiep', 'nhu', 'san', 'pham', 'dong', 'quy', 'trinh', 'chuan', 'toi', 'uu', 'chat', 'luong', 'cao', 'hop', 'phat', 'uy', 'tin',

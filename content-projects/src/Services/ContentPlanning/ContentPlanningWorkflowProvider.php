@@ -98,6 +98,8 @@ final class ContentPlanningWorkflowProvider implements ExternalAgentManagerWorkf
             'foundation.semantic-groups' => true, 'foundation.tag-index' => false,
             // B1 V5.1 production wiring: Generate Tags plan/save + Tag Review (website-scoped, ownership re-checked).
             'foundation.tags-status' => false, 'foundation.tags-plan' => false, 'foundation.tags-scan' => true, 'foundation.tags-save' => true, 'foundation.tags-review' => false, 'foundation.tags-resolve' => true, 'foundation.tags-resolve-batch' => true, 'foundation.strategy-save' => true, 'foundation.strategy-activate' => true, 'foundation.strategy-close-draft' => true,
+            // Topics that exchange websites: names its websites itself, all of them checked against the connection scope.
+            'foundation.strategy-swap-preview' => true, 'foundation.strategy-swap' => true,
             'foundation.direction' => true, 'foundation.ratio' => true, 'foundation.link-apply' => true, 'foundation.link-sync' => true,
             'foundation.site-context' => false, 'foundation.topic-proposals' => false, 'foundation.synthesize' => true,
             // KF V5.2 Manager Review: Skill Map structure (read only) + manual Nghi vấn handling.
@@ -130,7 +132,7 @@ final class ContentPlanningWorkflowProvider implements ExternalAgentManagerWorkf
         $siteId = $this->siteId($input);
         $needsSite = ! isset($facts[$action]) && ! in_array($key, [
             'content-plans.list', 'content-plans.show', 'content-plans.ideas', 'content-plans.edit', 'content-plans.exclude', 'content-plans.include', 'content-plans.quarantine', 'content-plans.cancel', 'content-plans.publish', 'content-plans.writers',
-            'quarantine.list', 'link-pool.match-plan',
+            'quarantine.list', 'link-pool.match-plan', 'foundation.strategy-swap-preview', 'foundation.strategy-swap',
             'seo-audit.overview', 'seo-audit.drafts', 'seo-audit.edit', 'seo-audit.review', 'seo-audit.remove', 'seo-audit.publish', 'seo-audit.publish-preview',
             'plan-v2.quick-fix-status', 'plan-v2.quick-fix-retry', 'plan-v2.quick-fix-cancel',
             'industry.overview', 'industry.site-summaries', 'industry.workspace', 'industry.group-proposal',
@@ -397,6 +399,7 @@ final class ContentPlanningWorkflowProvider implements ExternalAgentManagerWorkf
                 ]),
                 'strategy-save' => $this->ok($st->saveDraftIfChanged($siteId, $input, $uid)),
                 'strategy-close-draft' => $this->ok(['closed' => $st->closeEmptyDraft($siteId, (int) ($input['version'] ?? 0), $uid)]),
+                'strategy-swap-preview', 'strategy-swap' => $this->strategySwap($action === 'strategy-swap', $input, $actor, $st),
                 'strategy-activate' => $this->ok((static function () use ($st, $f, $siteId, $input, $uid): array {
                     $version = (int) ($input['version'] ?? 0);
                     if ($f->strategyAddsTopics($siteId, $version)) {
@@ -452,6 +455,39 @@ final class ContentPlanningWorkflowProvider implements ExternalAgentManagerWorkf
 
             return $this->error(in_array($code, [403, 404, 409, 422, 423], true) ? $code : 409, preg_match('/^([A-Z_]{6,}):/', $msg, $m) === 1 ? strtolower($m[1]) : 'foundation_refused', $msg);
         }
+    }
+
+    /**
+     * {swaps: [{site_a, topic_a, site_b, topic_b}], versions: [{site_id, version}]} for both the check and the save.
+     *
+     * @param  array<string, mixed>  $input
+     * @return array{status: int, body: array<string, mixed>}
+     */
+    private function strategySwap(bool $save, array $input, ExternalAgentManagerActor $actor, \Omnichannel\Addons\ContentProjects\Services\Foundation\MasterStrategyService $st): array
+    {
+        $swaps = [];
+        foreach (is_array($input['swaps'] ?? null) ? $input['swaps'] : [] as $s) {
+            $x = is_array($s) ? ['site_a' => (int) ($s['site_a'] ?? 0), 'topic_a' => (string) ($s['topic_a'] ?? ''), 'site_b' => (int) ($s['site_b'] ?? 0), 'topic_b' => (string) ($s['topic_b'] ?? '')] : null;
+            if ($x === null || $x['site_a'] <= 0 || $x['site_b'] <= 0 || $x['site_a'] === $x['site_b'] || $x['topic_a'] === '' || $x['topic_b'] === '') {
+                return $this->error(422, 'strategy_swap_invalid', 'Mỗi lượt hoán đổi cần hai chủ đề của hai website khác nhau.');
+            }
+            $swaps[] = $x;
+        }
+        if ($swaps === [] || count($swaps) > $st::MAX_SWAPS) {
+            return $this->error(422, 'strategy_swap_invalid', 'Cần từ 1 đến '.$st::MAX_SWAPS.' lượt hoán đổi.');
+        }
+        if (array_diff($st::swapSites($swaps), array_map('intval', $actor->siteIds)) !== []) {
+            return $this->error(403, 'external_agent_site_scope_denied', 'Requested site is outside this connection scope.');
+        }
+        $versions = [];
+        foreach (is_array($input['versions'] ?? null) ? $input['versions'] : [] as $v) {
+            if (is_array($v)) {
+                $versions[(int) ($v['site_id'] ?? 0)] = (int) ($v['version'] ?? 0);
+            }
+        }
+
+        return $this->ok($save ? $st->swapTopics($swaps, $versions, $actor->userId)
+            : app(\Omnichannel\Addons\ContentProjects\Services\Foundation\TopicSwapChecks::class)->forPlan($st->planSwaps($swaps, $versions)));
     }
 
     /**
