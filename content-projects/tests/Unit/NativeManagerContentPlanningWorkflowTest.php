@@ -882,6 +882,7 @@ final class NativeManagerContentPlanningWorkflowTest extends TestCase
     private function runMigration(): void
     {
         (require dirname(__DIR__, 2).'/database/migrations/2026_12_07_100000_create_native_manager_content_planning_tables.php')->up();
+        Schema::connection('omi_seo_ai')->hasColumn('seo_content_plan_items', 'evidence') || Schema::connection('omi_seo_ai')->table('seo_content_plan_items', fn (Blueprint $t) => $t->json('evidence')->nullable()); // Planning V2 migration
     }
 
     private function bootCoreSchema(): void

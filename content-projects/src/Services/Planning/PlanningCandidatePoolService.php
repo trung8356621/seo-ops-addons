@@ -13,6 +13,9 @@ use Omnichannel\Addons\ContentProjects\Models\SeoContentPlan;
 use Omnichannel\Addons\ContentProjects\Services\ContentPlanning\ContentPlanCandidateService;
 use Omnichannel\Addons\ContentProjects\Services\Foundation\FoundationCaseStudyDetector;
 use Omnichannel\Addons\ContentProjects\Services\Foundation\MasterStrategyService;
+use Omnichannel\Addons\ContentProjects\Services\Keywords\KeywordPlanReasons;
+use Omnichannel\Addons\ContentProjects\Services\Keywords\KeywordStrategyReader;
+use Omnichannel\Addons\ContentProjects\Services\Keywords\KeywordTopicLinker;
 use Omnichannel\Addons\WordPress\Services\SitePrimaryLanguageService;
 
 /**
@@ -24,7 +27,7 @@ use Omnichannel\Addons\WordPress\Services\SitePrimaryLanguageService;
  */
 final class PlanningCandidatePoolService
 {
-    public const VERSION = 'planning-candidate-pool.v1';
+    public const VERSION = 'planning-candidate-pool.v2';
 
     /** Hard stop per site and kind so one huge inventory cannot stall a request; reported as truncated. */
     public const MAX_SCAN = 20000;
@@ -123,10 +126,30 @@ final class PlanningCandidatePoolService
      */
     public function pool(int $siteId, string $kind, ?string $domain = null): array
     {
-        $kind = $kind === 'rewrite' ? 'rewrite' : 'new';
-        [$raw, $truncated] = $this->scan($siteId, $kind);
+        return array_diff_key($this->read($siteId, $kind === 'rewrite' ? 'rewrite' : 'new', $domain), ['dropped' => 0, 'facts' => 0]);
+    }
+
+    /**
+     * The pool for new articles with every keyword it left out and why (`dropped`) and what is known about each (`facts`):
+     * the keyword store shows these, so it cannot count differently from Planning.
+     *
+     * @return array<string, mixed>
+     */
+    public function classify(int $siteId, ?string $domain = null): array
+    {
+        return $this->read($siteId, 'new', $domain);
+    }
+
+    /** @return array<string, mixed> */
+    private function read(int $siteId, string $kind, ?string $domain): array
+    {
+        [$raw, $truncated, $readFailed] = $this->scan($siteId, $kind);
         $ids = array_values(array_filter(array_map(static fn (array $r): int => (int) ($r['object_id'] ?? 0), $raw)));
+        // What the survey and the strategy in effect say about each keyword: the same reading the keyword store shows.
+        $facts = $kind === 'new' ? app(KeywordStrategyReader::class)->read($siteId, array_column($raw, 'phrase', 'object_id')) : null;
         $context = [
+            'facts' => $facts,
+            'held' => $facts === null ? [] : app(KeywordPlanReasons::class)->holding($siteId, $facts),
             'strategy' => $this->strategy($siteId),
             'brand' => $this->brandTokens($domain),
             'kf' => $this->assessments($siteId, $kind === 'new' ? 'keyword' : 'article', $ids),
@@ -137,14 +160,15 @@ final class PlanningCandidatePoolService
             'pages' => $kind === 'new' && $this->inventory === null ? $this->existingPages($siteId) : null,
         ];
 
-        return $this->rank($siteId, $kind, $raw, $context) + ['truncated' => $truncated];
+        // read_failed: a page of the inventory could not be read, so the numbers are not the whole inventory.
+        return ['truncated' => $truncated] + $this->rank($siteId, $kind, $raw, $context) + ['read_failed' => $readFailed, 'facts' => $facts ?? []];
     }
 
     /**
      * Pure ranking and filtering of already-read candidates (no database).
      *
      * @param  list<array<string, mixed>>  $raw
-     * @param  array{strategy?: array<string, mixed>, brand?: list<string>, kf?: array<int, array<string, mixed>>, cls?: array<int, array<string, mixed>>, topics?: array<int, string>, gsc?: array<string, array<string, mixed>>, pages?: ?PlanningExistingPageMatcher}  $context
+     * @param  array{facts?: ?array<int, array<string, mixed>>, held?: array<int, array{code: string, evidence: string}>, strategy?: array<string, mixed>, brand?: list<string>, kf?: array<int, array<string, mixed>>, cls?: array<int, array<string, mixed>>, topics?: array<int, string>, gsc?: array<string, array<string, mixed>>, pages?: ?PlanningExistingPageMatcher}  $context
      * @return array<string, mixed>
      */
     public function rank(int $siteId, string $kind, array $raw, array $context): array
@@ -160,27 +184,32 @@ final class PlanningCandidatePoolService
         $out = [];
         $excluded = [];
         $samples = [];
+        $dropped = [];
 
         $detector = $this->caseStudy ?? app(FoundationCaseStudyDetector::class);
         if ($kind === 'new') {
+            $linker = new KeywordTopicLinker($strategy['topics'] ?? [], $strategy['core_topics']);
             foreach ($raw as $r) {
                 $id = (int) $r['object_id'];
                 $phrase = trim((string) ($r['phrase'] ?? ''));
-                $reason = $this->newExclusion($phrase, $kf[$id] ?? [], $cls[$id] ?? [], $brand)
-                    ?? $this->customerPage($phrase, $kf[$id] ?? [], $detector);
+                $fact = $context['facts'][$id] ?? self::factFrom($phrase, $kf[$id] ?? [], $linker, $strategy);
+                $kfRow = ['relevance' => $fact['relevance']] + ($kf[$id] ?? []);
+                $reason = $this->newExclusion($phrase, $kfRow, $cls[$id] ?? [], $brand, $fact['state'])
+                    ?? $this->customerPage($phrase, $kfRow, $detector) ?? $context['held'][$id] ?? null;
                 $page = $reason === null ? $pages?->match($phrase) : null;
                 if ($page !== null && $page['level'] === PlanningExistingPageMatcher::BLOCK) {
-                    $reason = ['code' => $page['code'] === 'product_page' ? 'product_page' : 'existing_article', 'evidence' => 'Website đã có bài #'.$page['article_id'].' "'.$page['title'].'" ('.$page['reason'].')'];
+                    $reason = ['code' => $page['code'] === 'product_page' ? 'product_page' : 'existing_article', 'evidence' => 'Website đã có bài #'.$page['article_id'].' "'.$page['title'].'" ('.$page['reason'].')', 'article' => ['id' => (int) $page['article_id'], 'title' => (string) $page['title']]];
                 }
                 if ($reason !== null) {
                     $excluded[$reason['code']] = ($excluded[$reason['code']] ?? 0) + 1;
+                    $dropped[$id] = $reason;
                     if (count($samples) < 40) {
                         $samples[] = ['ref' => 'keyword:'.$id, 'phrase' => $phrase, 'reason' => $reason['code'], 'evidence' => $reason['evidence']];
                     }
 
                     continue;
                 }
-                $signals = $this->newSignals($phrase, $r, $kf[$id] ?? [], $cls[$id] ?? [], $gsc, $strategy, $topics[$id] ?? null);
+                $signals = $this->newSignals($phrase, $r, $fact, $cls[$id] ?? [], $gsc, $strategy, $topics[$id] ?? null);
                 if ($page !== null) {
                     // Probably the same search: a person decides. It is taken only after everything without a doubt.
                     $signals['existing_page'] = $page;
@@ -229,6 +258,7 @@ final class PlanningCandidatePoolService
             'eligible' => count($out),
             'excluded' => $excluded,
             'excluded_samples' => $samples,
+            'dropped' => $dropped,
             'signals' => [
                 'master_strategy_version' => $strategy['version'],
                 'master_strategy_directions' => count($strategy['directions']),
@@ -242,13 +272,13 @@ final class PlanningCandidatePoolService
         ];
     }
 
-    /** @return array{0: list<array<string, mixed>>, 1: bool} */
+    /** @return array{0: list<array<string, mixed>>, 1: bool, 2: bool} rows, more than can be scanned, a read failed */
     private function scan(int $siteId, string $kind): array
     {
         if ($this->inventory !== null) {
             $rows = array_values(($this->inventory)($siteId, $kind));
 
-            return [array_slice($rows, 0, self::MAX_SCAN), count($rows) > self::MAX_SCAN];
+            return [array_slice($rows, 0, self::MAX_SCAN), count($rows) > self::MAX_SCAN, false];
         }
         $service = app(ContentPlanCandidateService::class);
         // New articles are written in the website's primary language; the other languages are its translations.
@@ -264,15 +294,17 @@ final class PlanningCandidatePoolService
                     $rows[] = $item;
                 }
                 if ($page['next_after'] === null) {
-                    return [$rows, false];
+                    return [$rows, false, false];
                 }
                 $after = (int) $page['next_after'];
             }
         } catch (\Throwable $e) {
             Log::warning('planning.candidate_pool.scan_failed', ['site_id' => $siteId, 'kind' => $kind, 'error' => $e->getMessage()]);
+
+            return [$rows, false, true];
         }
 
-        return [$rows, count($rows) >= self::MAX_SCAN];
+        return [$rows, true, false];
     }
 
     /**
@@ -281,7 +313,7 @@ final class PlanningCandidatePoolService
      * @param  list<string>  $brand
      * @return array{code: string, evidence: string}|null
      */
-    private function newExclusion(string $phrase, array $kf, array $cls, array $brand): ?array
+    private function newExclusion(string $phrase, array $kf, array $cls, array $brand, string $state): ?array
     {
         $folded = self::fold($phrase);
         if ($folded === '' || count(explode(' ', $folded)) < 2) {
@@ -292,7 +324,9 @@ final class PlanningCandidatePoolService
         }
         $relevance = is_string($kf['relevance'] ?? null) ? $kf['relevance'] : null;
         if ($relevance !== null && in_array($relevance, self::EXCLUDE_RELEVANCE, true)) {
-            return ['code' => $relevance === 'junk' ? 'kf_junk' : 'kf_off_strategy', 'evidence' => 'Keyword Foundation: relevance = '.$relevance];
+            // The strategy changed since: neither taken nor given up, the Agent has to look at it again first.
+            return $state === KeywordStrategyReader::RECHECK ? ['code' => 'kf_recheck', 'evidence' => 'Agent từng xếp ngoài chiến lược, chiến lược đã đổi: chờ đánh giá lại']
+                : ['code' => $relevance === 'junk' ? 'kf_junk' : 'kf_off_strategy', 'evidence' => 'Keyword Foundation: relevance = '.$relevance];
         }
         if (($kf['decision'] ?? null) === 'quarantine') {
             return ['code' => 'kf_quarantine', 'evidence' => 'Keyword Foundation: decision = quarantine'];
@@ -387,7 +421,7 @@ final class PlanningCandidatePoolService
             }
             $type = ($row['content_type'] ?? null) === 'product' ? 'product' : 'article';
             $out[$type]['candidates']++;
-            $out[$type]['in_strategy'] += ($row['signals']['strategy_match'] ?? null) !== null ? 1 : 0;
+            $out[$type]['in_strategy'] += ($row['signals']['in_strategy'] ?? ($row['signals']['strategy_match'] ?? null) !== null) ? 1 : 0;
             $out[$type]['impressions'] += (int) ($row['signals']['gsc_impressions'] ?? 0);
         }
 
@@ -514,12 +548,19 @@ final class PlanningCandidatePoolService
             $text = (string) ($row['phrase'] ?? $row['title'] ?? '');
             $new = isset($row['phrase']);
             $sense = $new ? self::intentKey($text) : self::fold($text);
-            if (isset($seen[$sense]) || isset($row['signals']['existing_page']) || ($new && (self::tooGeneral($text, $sense) || self::namesSomebody($text)))) {
-                $repeats[] = $row + ['last' => true];
+            $why = match (true) {
+                isset($row['signals']['existing_page']) => 'near_page',
+                isset($seen[$sense]) => 'same_search',
+                $new && self::tooGeneral($text, $sense) => 'too_general',
+                $new && self::namesSomebody($text) => 'names_somebody',
+                default => null,
+            };
+            if ($why !== null) {
+                $repeats[] = $row + ['last' => true, 'last_reason' => $why] + ($why === 'same_search' ? ['same_as' => $seen[$sense]] : []);
 
                 continue;
             }
-            $seen[$sense] = true;
+            $seen[$sense] = (int) ($row['object_id'] ?? 0);
             $topic = self::fold((string) ($row['topic'] ?? ''));
             $queues[$topic === '' ? '#'.$i : $topic][] = $row;
         }
@@ -581,41 +622,49 @@ final class PlanningCandidatePoolService
     }
 
     /**
-     * @param  array<string, mixed>  $r
+     * The reading of a keyword when only its approved values are at hand (no survey, no earlier strategy).
+     *
      * @param  array<string, mixed>  $kf
+     * @param  array<string, mixed>  $strategy
+     * @return array<string, mixed>
+     */
+    private static function factFrom(string $phrase, array $kf, KeywordTopicLinker $linker, array $strategy): array
+    {
+        $relevance = is_string($kf['relevance'] ?? null) ? $kf['relevance'] : null;
+
+        return KeywordStrategyReader::evaluate(['phrase' => $phrase, 'surveyed' => $relevance !== null, 'relevance' => $relevance, 'relevance_from' => 'approved', 'version' => $strategy['version'],
+            'group' => is_array($kf['skill_mapping'] ?? null) ? ($kf['skill_mapping']['skill_node_id'] ?? null) : null, 'stored' => array_values(array_filter((array) ($kf['strategy_directions'] ?? []), 'is_string'))],
+            $linker, $strategy['directions'] === []);
+    }
+
+    /**
+     * @param  array<string, mixed>  $r
+     * @param  array<string, mixed>  $fact  KeywordStrategyReader row
      * @param  array<string, mixed>  $cls
      * @param  array<string, array{impressions: int, clicks: int, position: ?float}>  $gsc
      * @param  array<string, mixed>  $strategy
      * @return array<string, mixed>
      */
-    private function newSignals(string $phrase, array $r, array $kf, array $cls, array $gsc, array $strategy, ?string $topic): array
+    private function newSignals(string $phrase, array $r, array $fact, array $cls, array $gsc, array $strategy, ?string $topic): array
     {
         $score = 0.0;
         $why = [];
-        $relevance = is_string($kf['relevance'] ?? null) ? $kf['relevance'] : null;
+        $relevance = $fact['relevance'];
         if ($relevance !== null && isset(self::RELEVANCE_SCORE[$relevance])) {
             $score += self::RELEVANCE_SCORE[$relevance];
             $why[] = 'KF '.$relevance;
         }
-        $dirIds = array_values(array_filter((array) ($kf['strategy_directions'] ?? []), 'is_string'));
         $match = null;
-        foreach ($dirIds as $id) {
-            if (isset($strategy['directions'][$id])) {
-                $match = ['direction_id' => $id, 'name' => $strategy['directions'][$id]['name'], 'audience' => $strategy['directions'][$id]['audience'], 'by' => 'keyword_foundation'];
-                break;
-            }
+        if ($fact['topic_id'] !== null) {
+            $match = ['direction_id' => $fact['topic_id'], 'name' => $fact['topic_name'], 'audience' => $strategy['directions'][$fact['topic_id']]['audience'] ?? null, 'by' => $fact['basis']]
+                + ($fact['match'] !== null ? ['hint' => $fact['match']] : []);
+            $score += $fact['basis'] === 'stored' ? 25 : 15;
+            $why[] = 'Master Strategy: '.$match['name'];
+        } elseif ($fact['in_strategy'] && $strategy['directions'] !== []) {
+            $score += 10;
+            $why[] = $fact['basis'] === 'several_topics' ? 'Master Strategy: hợp với '.count($fact['candidates']).' chủ đề' : 'Master Strategy: chủ đề lõi';
         }
         $folded = self::fold($phrase);
-        if ($match === null) {
-            $match = $this->hintMatch($folded, $strategy);
-        }
-        if ($match !== null) {
-            $score += $match['by'] === 'keyword_foundation' ? 25 : 15;
-            $why[] = 'Master Strategy: '.$match['name'];
-        } elseif ($core = $this->coreTopicMatch($folded, $strategy)) {
-            $score += 10;
-            $why[] = 'Master Strategy: chủ đề lõi';
-        }
         $g = $gsc[$folded] ?? null;
         if ($g !== null && $g['impressions'] > 0) {
             $score += min(25.0, 5.0 * log10(1 + $g['impressions']));
@@ -641,9 +690,10 @@ final class PlanningCandidatePoolService
         return [
             'score' => round($score, 2),
             'kf_relevance' => $relevance,
-            'kf_directions' => $dirIds,
+            'strategy_state' => $fact['state'],
             'strategy_match' => $match,
-            'in_strategy' => $match !== null || ($core ?? false) || $strategy['directions'] === [],
+            'strategy_topics' => $fact['candidates'],
+            'in_strategy' => $fact['in_strategy'],
             'gsc_impressions' => $g['impressions'] ?? 0,
             'gsc_clicks' => $g['clicks'] ?? 0,
             'gsc_position' => $g['position'] ?? null,
@@ -837,20 +887,22 @@ final class PlanningCandidatePoolService
     }
 
     /**
-     * Normalise an active Master Strategy (MasterStrategyService::active shape) for ranking.
+     * Normalise an active Master Strategy (MasterStrategyService::active shape) for ranking. `topics` keeps the approved
+     * topics as they are written, for KeywordTopicLinker.
      *
      * @param  array<string, mixed>|null  $active
      * @return array<string, mixed>
      */
     public function strategyFrom(?array $active): array
     {
-        $out = ['version' => null, 'directions' => [], 'core_topics' => []];
+        $out = ['version' => null, 'directions' => [], 'core_topics' => [], 'topics' => []];
         if (! is_array($active)) {
             return $out;
         }
         $out['version'] = isset($active['version']) ? (int) $active['version'] : null;
         $body = (array) ($active['body'] ?? []);
-        foreach ((array) ($body['directions'] ?? []) as $dir) {
+        $out['topics'] = array_values((array) ($body['directions'] ?? []));
+        foreach ($out['topics'] as $dir) {
             if (! is_array($dir) || ($dir['status'] ?? 'active') !== 'active' || ! is_string($dir['id'] ?? null)) {
                 continue;
             }

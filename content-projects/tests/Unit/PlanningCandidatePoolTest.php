@@ -84,7 +84,7 @@ final class PlanningCandidatePoolTest extends TestCase
         $res = $this->pool()->rank(3, 'new', [$this->kw(1, 'đặt may balo giá rẻ'), $this->kw(2, 'xưởng may túi vải canvas')], ['strategy' => $strategy]);
 
         $this->assertSame([2, 1], array_column($res['items'], 'object_id'));
-        $this->assertSame('direction_name', $res['items'][0]['signals']['strategy_match']['by']);
+        $this->assertSame('topic_name', $res['items'][0]['signals']['strategy_match']['by']);
         $this->assertNull($res['items'][1]['signals']['strategy_match'], 'generic production words tie to no direction');
     }
 

@@ -11,6 +11,7 @@ use InvalidArgumentException;
 use Omnichannel\Addons\ContentProjects\Models\SeoContentPlan;
 use Omnichannel\Addons\ContentProjects\Models\SeoContentPlanItem;
 use Omnichannel\Addons\ContentProjects\Models\SeoContentQuarantine;
+use Omnichannel\Addons\ContentProjects\Services\Keywords\KeywordPlanReasons;
 use Omnichannel\Addons\ContentProjects\Models\SeoInternalLinkRequirement;
 
 /**
@@ -268,7 +269,14 @@ final class ContentPlanService
                     'urgency' => max(1, min(5, (int) ($idea['urgency'] ?? 3))),
                     'state' => $state,
                     'regen_count' => $regen ? $item->regen_count + 1 : $item->regen_count,
-                ] + ($regen ? $this->unapproved($item) : []))->save(); // a new Idea needs a new approval
+                ] + ($regen ? $this->unapproved($item) : [])); // a new Idea needs a new approval
+                if ($state === SeoContentPlanItem::STATE_EXCLUDED && $recommendation === 'skip' && $item->isDirty('state')) {
+                    // The Agent may say why; junk and a block are for a person to decide.
+                    $code = (string) ($idea['skip_code'] ?? '');
+                    $item->evidence = app(KeywordPlanReasons::class)->added($item, ['code' => in_array($code, KeywordPlanReasons::AGENT_CODES, true) ? $code : null,
+                        'article_id' => (int) ($idea['skip_article_id'] ?? 0), 'note' => (string) ($idea['reason'] ?? '')], 'agent', $actorId);
+                }
+                $item->save();
                 if ($state === SeoContentPlanItem::STATE_EXCLUDED) {
                     $this->releaseLinkMatches([$item->id]);
                 } elseif (is_array($idea['internal_links'] ?? null)) {
@@ -385,34 +393,49 @@ final class ContentPlanService
 
     /**
      * @param  list<string>  $refs
+     * @param  array{code?: ?string, article_id?: ?int, note?: ?string}|null  $reason  why (KeywordPlanReasons::CODES); none = not for this period
      * @return array{status: int, body: array<string, mixed>}
      */
-    public function setExcluded(SeoContentPlan $plan, array $refs, bool $excluded, ?int $onlySite = null): array
+    public function setExcluded(SeoContentPlan $plan, array $refs, bool $excluded, ?int $onlySite = null, ?array $reason = null, ?int $actorId = null): array
     {
         if (! $plan->acceptsEdits()) {
             return $this->error(409, 'plan_not_editable', self::CLOSED);
         }
-        $n = DB::connection('omi_seo_ai')->transaction(fn (): int => $this->applyExcluded($plan, $refs, $excluded, $onlySite));
+        if ($excluded && ($reason['code'] ?? null) !== null && ! in_array($reason['code'], KeywordPlanReasons::CODES, true)) {
+            return $this->error(422, 'invalid_reason', 'Lý do loại không hợp lệ.');
+        }
+        $n = DB::connection('omi_seo_ai')->transaction(fn (): int => $this->applyExcluded($plan, $refs, $excluded, $onlySite, $reason, $actorId));
 
         return ['status' => 200, 'body' => ['changed' => $n, 'plan' => $this->present($plan->fresh())]];
     }
 
-    /** @param  list<string>  $refs */
-    private function applyExcluded(SeoContentPlan $plan, array $refs, bool $excluded, ?int $onlySite): int
+    /** @param  list<string>  $refs @param  array<string, mixed>|null  $reason */
+    private function applyExcluded(SeoContentPlan $plan, array $refs, bool $excluded, ?int $onlySite, ?array $reason = null, ?int $actorId = null): int
     {
         // A hand-over holds this row until its tasks exist: an article it just gave out is then no longer open here.
         SeoContentPlan::query()->whereKey($plan->id)->lockForUpdate()->first();
         $n = 0;
+        $reasons = app(KeywordPlanReasons::class);
+        $code = $reason['code'] ?? null;
         foreach ($this->items($plan, $refs, $onlySite) as $item) {
-            if ($excluded && in_array($item->state, [SeoContentPlanItem::STATE_IDEA, SeoContentPlanItem::STATE_CANDIDATE], true)) {
-                $item->forceFill(['state' => SeoContentPlanItem::STATE_EXCLUDED] + $this->unapproved($item))->save();
+            $open = in_array($item->state, [SeoContentPlanItem::STATE_IDEA, SeoContentPlanItem::STATE_CANDIDATE], true);
+            if ($excluded && ($open || ($code !== null && $item->state === SeoContentPlanItem::STATE_EXCLUDED))) {
+                $item->evidence = $reasons->added($item, $reason, 'manager', $actorId);
+                if (in_array($code, [KeywordPlanReasons::JUNK, KeywordPlanReasons::BLOCK], true) && $item->object_type === SeoContentQuarantine::TYPE_KEYWORD) {
+                    // Outlasts the plan: the one persistent store, reopened from there by a person.
+                    $this->quarantine->quarantine((int) $item->site_id, SeoContentQuarantine::TYPE_KEYWORD, [(int) $item->object_id], ($reason['note'] ?? null) ?: ($item->proposal['reason'] ?? null), $actorId,
+                        $code === KeywordPlanReasons::BLOCK ? SeoContentQuarantine::SOURCE_MANAGER_BLOCK : SeoContentQuarantine::SOURCE_CONTENT_PLAN, (int) $plan->id);
+                    $item->forceFill(['state' => SeoContentPlanItem::STATE_QUARANTINED, 'reservation_key' => null] + $this->unapproved($item))->save();
+                } else {
+                    $item->forceFill(['state' => SeoContentPlanItem::STATE_EXCLUDED] + $this->unapproved($item))->save();
+                }
                 $this->releaseLinkMatches([$item->id]);
                 $n++;
             } elseif (! $excluded && $item->state === SeoContentPlanItem::STATE_EXCLUDED) {
                 $proposal = (array) ($item->proposal ?? []);
                 // A child plan item starts with a prefilled title and keyword: that is not an Idea yet.
                 $isIdea = $proposal !== [] && (! $plan->planning_session_id || isset($proposal['recommendation']) || ! empty($proposal['manually_edited']));
-                $item->forceFill(['state' => $isIdea ? SeoContentPlanItem::STATE_IDEA : SeoContentPlanItem::STATE_CANDIDATE])->save();
+                $item->forceFill(['state' => $isIdea ? SeoContentPlanItem::STATE_IDEA : SeoContentPlanItem::STATE_CANDIDATE, 'evidence' => $reasons->reopened($item, $actorId)])->save();
                 $n++;
             }
         }
@@ -602,6 +625,7 @@ final class ContentPlanService
             'original' => $i->original ?? [],
             'proposal' => $i->proposal,
             'instruction' => $i->instruction,
+            'exclusion' => $i->state === SeoContentPlanItem::STATE_CANDIDATE || $i->state === SeoContentPlanItem::STATE_IDEA ? null : KeywordPlanReasons::latest($i->evidence),
             'urgency' => $i->urgency,
             'embed_links' => $i->embed_links ?? [],
             'regen_count' => $i->regen_count,

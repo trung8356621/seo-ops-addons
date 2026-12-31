@@ -70,6 +70,8 @@ final class ContentPlanningWorkflowProvider implements ExternalAgentManagerWorkf
             'content-plans.create' => true, 'content-plans.ideas' => true, 'content-plans.edit' => true, 'content-plans.exclude' => true, 'content-plans.include' => true,
             'content-plans.quarantine' => true, 'content-plans.cancel' => true, 'content-plans.publish' => true,
             'quarantine.list' => false, 'quarantine.add' => true, 'quarantine.restore' => true,
+            // The keyword store as the Manager reads it (KeywordStoreService): numbers first, lists by page.
+            'keyword-store.overview' => false, 'keyword-store.site' => false, 'keyword-store.search' => false, 'keyword-store.show' => false,
             'link-pool.list' => false, 'link-pool.candidates' => false, 'link-pool.replenish' => true, 'link-pool.match-plan' => true,
             'link-pool.match-tasks' => true, 'link-pool.unmatch' => true, 'link-pool.verify' => true,
             'link-pool.targets' => false, 'link-pool.needs' => false, 'link-pool.set-links' => true,
@@ -132,7 +134,7 @@ final class ContentPlanningWorkflowProvider implements ExternalAgentManagerWorkf
         $siteId = $this->siteId($input);
         $needsSite = ! isset($facts[$action]) && ! in_array($key, [
             'content-plans.list', 'content-plans.show', 'content-plans.ideas', 'content-plans.edit', 'content-plans.exclude', 'content-plans.include', 'content-plans.quarantine', 'content-plans.cancel', 'content-plans.publish', 'content-plans.writers',
-            'quarantine.list', 'link-pool.match-plan', 'foundation.strategy-swap-preview', 'foundation.strategy-swap',
+            'quarantine.list', 'keyword-store.overview', 'keyword-store.search', 'link-pool.match-plan', 'foundation.strategy-swap-preview', 'foundation.strategy-swap',
             'seo-audit.overview', 'seo-audit.drafts', 'seo-audit.edit', 'seo-audit.review', 'seo-audit.remove', 'seo-audit.publish', 'seo-audit.publish-preview',
             'plan-v2.quick-fix-status', 'plan-v2.quick-fix-retry', 'plan-v2.quick-fix-cancel',
             'industry.overview', 'industry.site-summaries', 'industry.workspace', 'industry.group-proposal',
@@ -162,6 +164,9 @@ final class ContentPlanningWorkflowProvider implements ExternalAgentManagerWorkf
 
         if (str_starts_with($key, 'foundation.')) {
             return $this->foundation($action, $input, $actor, (int) $siteId);
+        }
+        if (str_starts_with($key, 'keyword-store.')) {
+            return $this->keywordStore($action, $input, array_values(array_map('intval', $siteIds)), $siteId);
         }
         if (str_starts_with($key, 'industry.')) {
             return $this->industry($action, $input, $actor, $siteId);
@@ -199,14 +204,15 @@ final class ContentPlanningWorkflowProvider implements ExternalAgentManagerWorkf
             'content-plans.create' => $this->plans->create($siteId, $input, $uid),
             'content-plans.ideas' => $this->plans->saveIdeas($plan, array_values((array) ($input['ideas'] ?? [])), ($input['regen'] ?? false) === true, array_values((array) ($input['skill_versions'] ?? [])), $siteId, $uid),
             'content-plans.edit' => $this->plans->editItem($plan, (string) ($input['ref'] ?? ''), (array) ($input['fields'] ?? []), $siteId),
-            'content-plans.exclude' => $this->plans->setExcluded($plan, array_values((array) ($input['refs'] ?? [])), true, $siteId),
-            'content-plans.include' => $this->plans->setExcluded($plan, array_values((array) ($input['refs'] ?? [])), false, $siteId),
+            'content-plans.exclude' => $this->plans->setExcluded($plan, array_values((array) ($input['refs'] ?? [])), true, $siteId, is_array($input['reason'] ?? null) ? $input['reason'] : null, $uid),
+            'content-plans.include' => $this->plans->setExcluded($plan, array_values((array) ($input['refs'] ?? [])), false, $siteId, null, $uid),
             'content-plans.quarantine' => $this->plans->quarantineItems($plan, array_values((array) ($input['refs'] ?? [])), isset($input['reason']) ? (string) $input['reason'] : null, $uid),
             'content-plans.cancel' => $this->plans->cancel($plan),
             'content-plans.publish' => $this->publisher->publish($plan, (string) ($input['month'] ?? ''), array_values((array) ($input['writer_ids'] ?? [])), $uid),
 
             'quarantine.list' => $this->ok($this->quarantine->list($siteId !== null ? [$siteId] : $siteIds, isset($input['object_type']) ? (string) $input['object_type'] : null, (int) ($input['page'] ?? 1), (int) ($input['per_page'] ?? 50))),
-            'quarantine.add' => $this->ok($this->quarantine->quarantine($siteId, (string) ($input['object_type'] ?? 'article'), array_values((array) ($input['ids'] ?? [])), isset($input['reason']) ? (string) $input['reason'] : null, $uid)),
+            'quarantine.add' => $this->ok($this->quarantine->quarantine($siteId, (string) ($input['object_type'] ?? 'article'), array_values((array) ($input['ids'] ?? [])), isset($input['reason']) ? (string) $input['reason'] : null, $uid,
+                ($input['block'] ?? false) === true ? \Omnichannel\Addons\ContentProjects\Models\SeoContentQuarantine::SOURCE_MANAGER_BLOCK : \Omnichannel\Addons\ContentProjects\Models\SeoContentQuarantine::SOURCE_CONTENT_PLAN)),
             'quarantine.restore' => $this->ok($this->quarantine->restore($siteId, (string) ($input['object_type'] ?? 'article'), array_values((array) ($input['ids'] ?? [])), $uid)),
 
             'link-pool.list' => $this->ok($this->pool->list($siteId, isset($input['status']) ? (string) $input['status'] : null)),
@@ -455,6 +461,25 @@ final class ContentPlanningWorkflowProvider implements ExternalAgentManagerWorkf
 
             return $this->error(in_array($code, [403, 404, 409, 422, 423], true) ? $code : 409, preg_match('/^([A-Z_]{6,}):/', $msg, $m) === 1 ? strtolower($m[1]) : 'foundation_refused', $msg);
         }
+    }
+
+    /**
+     * @param  array<string, mixed>  $input
+     * @param  list<int>  $siteIds  websites of the connection
+     * @return array{status: int, body: array<string, mixed>}
+     */
+    private function keywordStore(string $action, array $input, array $siteIds, ?int $siteId): array
+    {
+        $store = app(\Omnichannel\Addons\ContentProjects\Services\Keywords\KeywordStoreService::class);
+        $sites = \Illuminate\Support\Facades\DB::connection(config('database.default'))->table('sites')->whereIn('id', $siteIds)->orderBy('id')->pluck('domain', 'id')
+            ->mapWithKeys(static fn ($d, $id): array => [(int) $id => (string) $d])->all();
+
+        return match ($action) {
+            'overview' => $this->ok($store->overview($sites)),
+            'site' => $this->ok($store->site((int) $siteId, $sites[$siteId] ?? '')),
+            'search' => $this->ok($store->search($siteId !== null ? [$siteId => $sites[$siteId] ?? ''] : $sites, $input)),
+            'show' => ($row = $store->show((int) $siteId, (int) ($input['keyword_id'] ?? 0), $sites)) !== null ? $this->ok($row) : $this->error(404, 'keyword_not_found', 'Từ khóa không có trong kho của website này.'),
+        };
     }
 
     /**

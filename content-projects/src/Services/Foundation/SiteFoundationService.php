@@ -2269,7 +2269,7 @@ final class SiteFoundationService
     }
 
     /** @return array{owner: int, agent: int} open proposals of the run, by who has to act */
-    private function openProposalCounts(string $runRef): array
+    public function openProposalCounts(string $runRef): array
     {
         $n = ['owner' => 0, 'agent' => 0];
         $rows = DB::connection(self::C)->table('seo_foundation_ledger')
@@ -2751,6 +2751,12 @@ final class SiteFoundationService
     }
 
     private function hash(string $phrase): string
+    {
+        return self::phraseHash($phrase);
+    }
+
+    /** The wording an answer on the ledger is about: a keyword that was reworded since has no answer yet. */
+    public static function phraseHash(string $phrase): string
     {
         return hash('sha256', mb_strtolower(trim($phrase)));
     }
@@ -3454,11 +3460,20 @@ final class SiteFoundationService
         $q = app(FoundationInventoryQuery::class)->baseQuery($siteId, null)
             ->whereNotIn('keywords.id', $this->quarantine->idSubquery($siteId, SeoContentQuarantine::TYPE_KEYWORD));
         if ($scope === self::AUDIT_PENDING) {
-            $this->acceptance()->whereAccepted($q, $siteId, 'keywords.id', false);
+            // Keywords surveyed against topics that changed since are asked again; the rest of the inventory is not.
+            $affected = [];
+            foreach ((clone $q)->toBase()->pluck('keywords.phrase', 'keywords.id')->map(static fn ($p): string => (string) $p)->chunk(2000) as $phrases) {
+                foreach (app(\Omnichannel\Addons\ContentProjects\Services\Keywords\KeywordStrategyReader::class)->read($siteId, $phrases->all()) as $id => $fact) {
+                    if ($fact['state'] === \Omnichannel\Addons\ContentProjects\Services\Keywords\KeywordStrategyReader::RECHECK) {
+                        $affected[] = $id;
+                    }
+                }
+            }
+            $q->where(fn ($w) => $this->acceptance()->whereAccepted($w, $siteId, 'keywords.id', false)->orWhereIn('keywords.id', $affected));
         }
         $rows = $q->orderBy('keywords.id')->get(['keywords.id', 'keywords.phrase']);
         if ($scope === self::AUDIT_PENDING && $rows->isEmpty()) {
-            throw new \RuntimeException('NO_PENDING_KEYWORDS: không có Keyword mới sau mốc Verify.', 409);
+            throw new \RuntimeException('NO_PENDING_KEYWORDS: không có Keyword mới sau mốc Verify hoặc cần đánh giá lại theo chiến lược mới.', 409);
         }
         $now = now();
         foreach ($rows->chunk(500) as $chunk) {

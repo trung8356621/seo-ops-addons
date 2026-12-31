@@ -25,6 +25,9 @@ class SeoContentQuarantine extends Model
     /** V0.6: keyword isolated by the Manager-approved Keyword Foundation (Initialization / Foundation Review). */
     public const SOURCE_FOUNDATION = 'foundation';
 
+    /** The Manager forbids the keyword on this website: out of every plan until somebody reopens it. */
+    public const SOURCE_MANAGER_BLOCK = 'manager_block';
+
     protected $connection = 'omi_seo_ai';
 
     protected $table = 'seo_content_quarantines';
