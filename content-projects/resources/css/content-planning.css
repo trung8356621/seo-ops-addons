@@ -45,6 +45,12 @@
   table.dt { width: 100%; border-collapse: collapse; font-size: 12.5px; }
   table.dt th { text-align: left; font-weight: 600; color: var(--muted); border-bottom: 1px solid var(--line); padding: 6px 8px; background: var(--hover); position: sticky; top: 0; }
   table.dt td { border-bottom: 1px solid var(--line2); padding: 6px 8px; vertical-align: top; }
+  /* Agent text shown from Markdown. The panel resets list marks, so they are set again here. */
+  .rt > * { margin: 0 0 6px; } .rt > :last-child { margin-bottom: 0; }
+  .rt .rt-p { white-space: pre-line; }
+  .rt ul.rt-list, .rt ol.rt-list { padding-left: 20px; list-style: disc outside; } .rt ol.rt-list { list-style-type: decimal; }
+  .rt .rt-list li { margin: 2px 0; }
+  .rt-table { border-collapse: collapse; } .rt-table th, .rt-table td { border: 1px solid var(--line); padding: 4px 8px; text-align: left; }
   table.dt th.num, table.dt td.num { text-align: right; font-variant-numeric: tabular-nums; }
   table.dt td.up { color: var(--ok); } table.dt td.down { color: var(--err); }
   table.dt tr.active-row td { background: var(--brand-soft); }

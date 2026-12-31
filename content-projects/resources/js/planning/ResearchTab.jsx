@@ -1,4 +1,6 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import { Readable } from './Readable';
+import { plainText } from './readable-text.mjs';
 import { Pager, dayLabel, errText, fmtTime, num, siteLabel } from './shared';
 
 const CLAIM = { verified_fact: ['Dữ kiện', 'pill-ok'], inference: ['Nhận định', ''], assumption: ['Giả định', 'pill-partial'], missing_evidence: ['Thiếu bằng chứng', 'pill-danger'] };
@@ -92,7 +94,7 @@ function Report({ transport, sites, target, run, busy, onChanged, reload }) {
   const deciding = s && ['review', 'rejected'].includes(s.status);
   const skipped = (x) => { const c = decisions.get(x.uid); return !!(c && c.skip && c.skip.decision === 'skip'); };
   const kept = (x) => { const c = decisions.get(x.uid); return !!(c && c.keep); };
-  const shown = findings.filter((x) => (!f.claim || x.claim_type === f.claim) && (!f.q || x.statement.toLowerCase().includes(f.q.toLowerCase())) && (!f.decision || (f.decision === 'skip' ? skipped(x) : f.decision === 'keep' ? kept(x) : !skipped(x) && !kept(x))));
+  const shown = findings.filter((x) => (!f.claim || x.claim_type === f.claim) && (!f.q || plainText(x.statement).toLowerCase().includes(f.q.toLowerCase())) && (!f.decision || (f.decision === 'skip' ? skipped(x) : f.decision === 'keep' ? kept(x) : !skipped(x) && !kept(x))));
   const pages = Math.max(1, Math.ceil(shown.length / PER_PAGE));
   const sources = new Map((d.result.sources || []).map((x) => [x.ref, x]));
   const count = (k) => findings.filter((x) => x.claim_type === k).length;
@@ -109,7 +111,7 @@ function Report({ transport, sites, target, run, busy, onChanged, reload }) {
   return (
     <div className="stack" data-section="report" data-status={s ? s.status : 'snapshot'}>
       {error && <div className="banner danger">{error}</div>}
-      <div>{d.result.summary}</div>
+      <Readable text={d.result.summary} />
       <div className="row small muted"><span>Ngày nghiên cứu {dayLabel(d.result.research_date)}</span><span>· {num(findings.length)} phát hiện</span><span>· {num(sources.size)} nguồn</span>{(d.number_warnings || []).length > 0 && <span className="danger-text">· {num(d.number_warnings.length)} số liệu chưa khớp nguồn</span>}</div>
       <div className="cp-filters">
         <label>Tìm<input type="search" value={f.q} onChange={(e) => setF({ ...f, q: e.target.value })} /></label>
@@ -125,7 +127,7 @@ function Report({ transport, sites, target, run, busy, onChanged, reload }) {
             const c = decisions.get(x.uid) || {};
             return (
               <React.Fragment key={x.uid}>
-                <tr data-finding={x.uid}><td>{x.statement}<div className="small muted">{x.section}{(x.site_ids || []).length ? ' · ' + x.site_ids.map((id) => siteLabel(sites, id)).join(', ') : ''}</div></td><td><span className={'pill ' + cls}>{label}</span></td><td className="num">{num((x.evidence_refs || []).length)}</td><td className="small">{skipped(x) ? 'Đã bỏ qua' : kept(x) ? 'Giữ nguyên' : '—'}</td><td><button className="link" data-act="finding-open" aria-expanded={isOpen} onClick={() => { setOpen(isOpen ? null : x.uid); setNote(''); }}>{isOpen ? 'Đóng' : 'Xem'}</button></td></tr>
+                <tr data-finding={x.uid}><td><Readable text={x.statement} /><div className="small muted">{x.section}{(x.site_ids || []).length ? ' · ' + x.site_ids.map((id) => siteLabel(sites, id)).join(', ') : ''}</div></td><td><span className={'pill ' + cls}>{label}</span></td><td className="num">{num((x.evidence_refs || []).length)}</td><td className="small">{skipped(x) ? 'Đã bỏ qua' : kept(x) ? 'Giữ nguyên' : '—'}</td><td><button className="link" data-act="finding-open" aria-expanded={isOpen} onClick={() => { setOpen(isOpen ? null : x.uid); setNote(''); }}>{isOpen ? 'Đóng' : 'Xem'}</button></td></tr>
                 {isOpen && <tr data-panel="finding"><td colSpan={5}><div className="stack tight">
                   {x.missing && <div className="small"><b>Còn thiếu:</b> {x.missing.reason || x.missing.what || x.missing.note || [].concat(x.missing.capability || []).join(', ')}</div>}
                   {(x.evidence_refs || []).length > 0 ? <ul className="small">{x.evidence_refs.map((r) => { const v = sources.get(typeof r === 'string' ? r : r.ref) || {}; return <li key={typeof r === 'string' ? r : r.ref}>{/^https?:\/\//.test(v.url || '') ? <a className="text" href={v.url} target="_blank" rel="noreferrer noopener">{v.title || v.url}</a> : v.title || v.publisher || 'Dữ liệu nội bộ'}{v.excerpt ? <div className="muted">{v.excerpt}</div> : null}</li>; })}</ul> : <div className="small muted">Không có nguồn kèm theo.</div>}
