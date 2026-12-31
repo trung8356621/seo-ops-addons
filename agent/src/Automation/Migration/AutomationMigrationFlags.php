@@ -24,6 +24,9 @@ final class AutomationMigrationFlags
 
     public const PROJECT_ARTICLE_CONTENT_UPDATE = 'project_article_content_update';
 
+    /** Origin of a text written by an AI, from Native or from the Web: both go through PromptTestPublishService::publishArticle. */
+    public const AI_ARTICLE_CONTENT_ORIGIN = 'migration.project_article_content_update';
+
     public const PROJECT_ARTICLE_SEO_META_UPDATE = 'project_article_seo_meta_update';
 
     /** @var list<string> */

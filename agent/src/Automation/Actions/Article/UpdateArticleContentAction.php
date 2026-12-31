@@ -11,11 +11,13 @@ use Omnichannel\Addons\Agent\Automation\Data\ActionResult;
 use Omnichannel\Addons\Agent\Automation\Enums\ActionRiskLevel;
 use Omnichannel\Addons\Agent\Automation\Enums\ActionSelectability;
 use Omnichannel\Addons\Agent\Automation\Enums\ActionSideEffect;
+use Omnichannel\Addons\Agent\Automation\Migration\AutomationMigrationFlags;
 use Omnichannel\Addons\Agent\Automation\Support\ActionSupport;
 use Omnichannel\Addons\Agent\Automation\Support\ArticleContentConflictGuard;
 use Omnichannel\Addons\Content\Models\SeoArticle;
 use Omnichannel\Addons\Content\Services\ArticleEditorPersistService;
 use Omnichannel\Addons\Content\Services\ArticleLastSavedTimestampService;
+use Omnichannel\Addons\Content\Services\ArticleReviewService;
 use Omnichannel\Addons\ContentProjects\Services\ContentProject\ContentProjectContentManagerHandoffService;
 use Omnichannel\Addons\Content\Support\ArticleEditorSaveContext;
 use Omnichannel\Addons\Content\Support\ArticleWordPressPostType;
@@ -132,8 +134,8 @@ final class UpdateArticleContentAction implements BusinessAction
         $saveContext = ArticleEditorSaveContext::fromBundle($article, $this->buildEditorBundle($article, $title, $slugInput, $input));
 
         try {
-            $result = ActionSupport::withArticleLock($articleId, function () use ($article, $saveContext, $content, $input, $forceOverwrite) {
-                return $this->persistUnderShortRowLock($article, $saveContext, $content, $input, $forceOverwrite);
+            $result = ActionSupport::withArticleLock($articleId, function () use ($article, $saveContext, $content, $input, $forceOverwrite, $context) {
+                return $this->persistUnderShortRowLock($article, $saveContext, $content, $input, $forceOverwrite, $context->origin === AutomationMigrationFlags::AI_ARTICLE_CONTENT_ORIGIN);
             });
         } catch (ArticleContentConflictException $exception) {
             return $exception->result;
@@ -210,13 +212,14 @@ final class UpdateArticleContentAction implements BusinessAction
         string $content,
         array $input,
         bool $forceOverwrite,
+        bool $writtenByAi,
     ): array {
         $maxAttempts = 3;
 
         for ($attempt = 1; $attempt <= $maxAttempts; $attempt++) {
             try {
-                $written = LocalArticleSaveTimer::measure((int) $article->getKey(), 'dbTransaction/persist', function () use ($article, $saveContext, $content, $input, $forceOverwrite): array {
-                    return DB::connection('omi_seo_ai')->transaction(function () use ($article, $saveContext, $content, $input, $forceOverwrite): array {
+                $written = LocalArticleSaveTimer::measure((int) $article->getKey(), 'dbTransaction/persist', function () use ($article, $saveContext, $content, $input, $forceOverwrite, $writtenByAi): array {
+                    return DB::connection('omi_seo_ai')->transaction(function () use ($article, $saveContext, $content, $input, $forceOverwrite, $writtenByAi): array {
                     $fresh = $article->fresh();
                     if ($fresh === null) {
                         throw new \RuntimeException('Article disappeared during lock.');
@@ -231,6 +234,7 @@ final class UpdateArticleContentAction implements BusinessAction
                     $expectedDocHash = isset($input['expected_editor_document_hash'])
                         ? (string) $input['expected_editor_document_hash']
                         : null;
+                    $before = [$this->conflictGuard->contentHash((string) ($fresh->body ?? '')), trim((string) $fresh->title)];
                     $html = $this->persistService->writeArticleRow(
                         $fresh,
                         $saveContext,
@@ -239,8 +243,14 @@ final class UpdateArticleContentAction implements BusinessAction
                         $expectedDocHash !== '' ? $expectedDocHash : null,
                     );
 
+                    $now = $fresh->fresh() ?? $fresh;
+                    // In this transaction: a text and an approval of another text are never there together.
+                    if ($writtenByAi && $before !== [$this->conflictGuard->contentHash((string) ($now->body ?? '')), trim((string) $now->title)]) {
+                        app(ArticleReviewService::class)->endApprovalAfterRewrite($now);
+                    }
+
                     return [
-                        'article' => $fresh->fresh() ?? $fresh,
+                        'article' => $now,
                         'html' => $html,
                     ];
                     });

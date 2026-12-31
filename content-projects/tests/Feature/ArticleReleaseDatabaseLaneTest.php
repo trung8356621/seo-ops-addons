@@ -543,6 +543,83 @@ final class ArticleReleaseDatabaseLaneTest extends TestCase
         $this->assertNoAutomation();
     }
 
+    /** @return list<array{0: ?string, 1: string, 2: int, 3: ?string}> */
+    private function decisions(SeoArticle $article): array
+    {
+        return SeoArticleReview::query()->where('article_id', $article->id)->orderBy('id')->get()
+            ->map(static fn (SeoArticleReview $r): array => [$r->from_status, $r->to_status, $r->reviewer_id, $r->reviewer_role === 'system' ? 'system' : null])->all();
+    }
+
+    public function test_a_native_rewrite_ends_the_approval_of_the_old_text_and_a_repeat_keeps_a_new_one(): void
+    {
+        (new \App\Addons\SeoContentAi\SeoContentAiServiceProvider($this->app))->register();
+        [$site, $task, $article, $user] = $this->article();
+        $this->approve($article, $user);
+        $task->update(['status' => 'pending', 'type' => 'rewrite']);
+        WpOption::set(SeoCreateArticleSettingsService::OPTION_KEY, [SeoCreateArticleSettingsService::KEY_PROMPT_HOOK_BINDINGS => ['article.content.generate' => $this->prompt($user)]]);
+        $connection = ExternalAgentConnection::query()->create(['user_id' => $user->id, 'account_owner_id' => $user->id, 'name' => 'Lane', 'status' => 'active', 'audience' => 'external', 'site_mode' => 'include', 'site_id' => $site]);
+        $body = "## Chọn vải\n\n".trim(str_repeat('Vải bố dày và bền nên hợp làm túi canvas in logo cho doanh nghiệp. ', 160));
+        $send = ['request_id' => 'nm-rel-0002', 'result_target' => ['task_id' => $task->id], 'outline' => '## Chọn vải', 'vocabulary' => 'vải bố', 'article_body' => $body];
+        $write = fn (): array => app(ExternalAgentResultWriteService::class)->writeResult(new ExternalAgentContext($connection, $site), $send);
+
+        // The approval cannot be ended: then the new text is not there either.
+        SeoArticleReview::creating(static function (SeoArticleReview $r): void {
+            if ($r->reviewer_role === 'system') {
+                throw new LogicException('history is down');
+            }
+        });
+        try {
+            $write();
+            $this->fail('A text must not arrive without its status.');
+        } catch (\RuntimeException $e) {
+            $this->assertStringContainsString('history is down', $e->getMessage());
+        }
+        $this->assertSame([self::BODY, 'approved'], [$article->fresh()->body, $article->fresh()->review_status]);
+        SeoArticleReview::flushEventListeners();
+        SeoArticleReview::clearBootedModels();
+
+        $write();
+        $now = $article->fresh();
+        $this->assertStringContainsString('hợp làm túi canvas', (string) $now->body);
+        $this->assertSame(['pending_review', null], [$now->review_status, $now->reviewed_at]);
+        $this->assertSame([['draft', 'approved', $user->id, null], ['approved', 'pending_review', 0, 'system']], $this->decisions($article));
+        $payload = app(ArticleReviewService::class)->toApiPayload($now, $user)['data']['latest_review'];
+        $this->assertSame('Hệ thống', $payload['reviewer_name']);
+        $this->assertStringContainsString('AI đã viết lại bài', $payload['note']);
+        $this->assertSame(1, (int) SeoArticleRelease::query()->findOrFail(SeoArticleReview::query()->where('article_id', $article->id)->max('release_id'))->number, 'the decision that ended was about the old text');
+
+        // A person approves the new text; the same request sent again changes nothing.
+        $this->approve($article, $user);
+        $this->assertSame('already_saved', $write()['status']);
+        $this->assertSame('approved', $article->fresh()->review_status);
+        $this->assertSame(ArticleReleaseState::VALID, $this->state($article)['approval']);
+        $this->assertNoAutomation();
+    }
+
+    public function test_every_way_an_ai_writes_ends_the_approval_and_nothing_else_does(): void
+    {
+        (new \App\Addons\SeoContentAi\SeoContentAiServiceProvider($this->app))->register();
+        [, , $article, $user] = $this->article();
+        $new = "## Chọn vải\n\nVải bố dày, may túi rất bền.";
+        // The Web run, the article editor and the repair of a section all write through this service.
+        $publish = static fn (string $text): array => app(\Omnichannel\Addons\AiPrompt\Services\PromptTestPublishService::class)->publishArticle($article->fresh(), $text);
+        $this->approve($article, $user);
+        $this->assertTrue($publish($new)['success']);
+        $this->assertSame('pending_review', $article->fresh()->review_status);
+        // The same text again is no rewrite.
+        $this->approve($article, $user);
+        $this->assertTrue($publish($new)['success']);
+        $this->assertSame('approved', $article->fresh()->review_status);
+        app(ArticleReviewService::class)->performAction($article->fresh(), $user, ArticleReviewActionType::Archive);
+        $this->assertTrue($publish($new.' Thêm.')['success']);
+        $this->assertSame('pending_review', $article->fresh()->review_status, 'completed is approved too');
+        // A draft stays a draft and gets no decision nobody made.
+        [, , $draft] = $this->article();
+        $this->assertTrue(app(\Omnichannel\Addons\AiPrompt\Services\PromptTestPublishService::class)->publishArticle($draft->fresh(), $new)['success']);
+        $this->assertSame(['draft', []], [$draft->fresh()->review_status ?: 'draft', $this->decisions($draft)]);
+        $this->assertNoAutomation();
+    }
+
     public function test_the_editor_records_a_save_but_not_an_autosave(): void
     {
         (new \App\Addons\SeoContentAi\SeoContentAiServiceProvider($this->app))->register();

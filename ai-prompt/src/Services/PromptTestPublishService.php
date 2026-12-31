@@ -394,7 +394,7 @@ final class PromptTestPublishService implements ArticleBodyPublishPort
                 fn (): ActionResult => $this->actionRunner->run(
                     'article.content.update',
                     ActionContext::fromArray([
-                        'origin' => 'migration.project_article_content_update',
+                        'origin' => AutomationMigrationFlags::AI_ARTICLE_CONTENT_ORIGIN,
                         'actor_id' => auth()->id() !== null ? (int) auth()->id() : null,
                         'site_id' => $siteId > 0 ? $siteId : null,
                         'correlation_id' => $correlationId,

@@ -62,6 +62,10 @@ final class ArticleReviewService
         ],
     ];
 
+    private const SYSTEM_ROLE = 'system';
+
+    private const REWRITTEN_NOTE = 'AI đã viết lại bài, lần duyệt trước là của bản cũ. Cần duyệt bản hiện tại.';
+
     /**
      * Metadata phụ của lần `performAction()` gần nhất (vd. project_id liên kết).
      * Reset mỗi lần gọi `performAction()`, đọc lại qua
@@ -308,6 +312,31 @@ final class ArticleReviewService
 
             throw $exception;
         }
+    }
+
+    /**
+     * An AI wrote a new text over this article: a decision about the old text does not hold for the new one. An approved
+     * (or completed) article waits for review again; a draft or a waiting article stays as it is. Call it in the
+     * transaction that writes the text, and only when the text really changed. Nobody took the approval back, so the
+     * history names no person (reviewer 0, role system).
+     */
+    public function endApprovalAfterRewrite(SeoArticle $article): bool
+    {
+        $from = $this->resolveStatus(SeoArticle::query()->whereKey($article->getKey())->lockForUpdate()->firstOrFail(['id', 'review_status']));
+        if (! in_array($from, [ArticleReviewStatus::Approved, ArticleReviewStatus::Archived], true)) {
+            return false;
+        }
+        $id = (int) $article->getKey();
+        $article->forceFill(['review_status' => ArticleReviewStatus::PendingReview->value, 'reviewed_at' => null])->save();
+        SeoArticleReview::query()->create([
+            'article_id' => $id, 'action_type' => ArticleReviewActionType::Unapprove->value,
+            'from_status' => $from->value, 'to_status' => ArticleReviewStatus::PendingReview->value,
+            'reviewer_id' => 0, 'reviewer_role' => self::SYSTEM_ROLE, 'note' => self::REWRITTEN_NOTE,
+        ] + (SeoArticleReview::hasCycles() ? ['release_id' => Releases\ArticleReleaseRecorder::latest($id)?->id] : []));
+        app(\Omnichannel\Addons\WordPress\Services\PublishingGate\PublishingGate::class)->cancelConfirmations([$id], 'rewritten');
+        RuntimeLogger::info('seo.article_review.ended_by_rewrite', ['article_id' => $id, 'from' => $from->value]);
+
+        return true;
     }
 
     /**
@@ -690,7 +719,7 @@ final class ArticleReviewService
             'to_status' => (string) $review->to_status,
             'reviewer_id' => (int) $review->reviewer_id,
             'reviewer_role' => $review->reviewer_role,
-            'reviewer_name' => $reviewer?->name,
+            'reviewer_name' => $reviewer?->name ?? ($review->reviewer_role === self::SYSTEM_ROLE ? 'Hệ thống' : null),
             'note' => $review->note,
             'created_at' => $review->created_at?->toIso8601String(),
         ];
