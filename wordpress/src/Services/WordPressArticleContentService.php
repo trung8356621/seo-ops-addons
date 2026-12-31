@@ -746,7 +746,8 @@ class WordPressArticleContentService
             }
         }
 
-        if ($importFaqs && is_array($post['faqs'] ?? null) && $article->faqs()->count() === 0) {
+        // The import also replaces the text with the one of WordPress: never while SEO-OPS holds a text of its own.
+        if ($importFaqs && is_array($post['faqs'] ?? null) && trim((string) $article->body) === '' && $article->faqs()->count() === 0) {
             app(ArticleFaqWordPressImportService::class)->importFromWordPressSyncItem($article, $post);
         }
 
