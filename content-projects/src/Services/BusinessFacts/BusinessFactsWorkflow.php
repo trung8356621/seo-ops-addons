@@ -29,14 +29,15 @@ final class BusinessFactsWorkflow
         $owner = (int) ($actor->accountOwnerId ?? 0);
         $mine = array_values(array_map('intval', $actor->siteIds));
         $sites = $this->sites($input, $mine);
+        $month = preg_match('/^\d{4}-(?:0[1-9]|1[0-2])$/', (string) ($input['month'] ?? '')) === 1 ? (string) $input['month'] : '';
 
         return match ($action) {
             'facts' => $this->overview($owner, $mine),
             'facts-history' => ['versions' => $this->people($this->versions->history($owner, (string) ($input['key'] ?? ''), $mine))],
-            'facts-articles' => $this->check->articles($sites, in_array($input['level'] ?? '', ['red', 'yellow'], true) ? $input['level'] : '', isset(BusinessFacts::KINDS[$input['kind'] ?? '']) ? $input['kind'] : '', max(1, (int) ($input['page'] ?? 1))),
+            'facts-articles' => $this->check->articles($sites, in_array($input['level'] ?? '', ['red', 'yellow'], true) ? $input['level'] : '', isset(BusinessFacts::KINDS[$input['kind'] ?? '']) ? $input['kind'] : '', max(1, (int) ($input['page'] ?? 1)), $month),
             'facts-seen' => ['seen' => $this->check->seen($sites) ?: new \stdClass, 'checked' => $this->check->summary($sites, null)['checked']],
             'facts-save' => ['business' => $this->people([$this->versions->save($owner, $input, $actor->userId, $mine)])[0]],
-            'facts-scan' => $this->check->scan($sites, max(0, (int) ($input['after'] ?? 0)), 40, array_slice(array_values(array_filter(array_map('intval', (array) ($input['article_ids'] ?? [])))), 0, 1000)),
+            'facts-scan' => $this->check->scan($sites, max(0, (int) ($input['after'] ?? 0)), 100, array_slice(array_values(array_filter(array_map('intval', (array) ($input['article_ids'] ?? [])))), 0, 1000), $month),
             default => throw new RuntimeException('UNKNOWN_ACTION: Unknown business facts action.', 404),
         };
     }

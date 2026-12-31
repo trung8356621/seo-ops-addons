@@ -230,6 +230,11 @@ final class BusinessFactsWorkflowDatabaseLaneTest extends TestCase
         $this->assertSame('Mô tả website', $seen['experience'][0]['samples'][0]['title']);
         $this->assertSame('Xưởng nhận đặt tối thiểu 300 sản phẩm.', $seen['moq'][0]['samples'][0]['quote']);
 
+        // Only the articles of one month's plan; $clean was moved here and its task belongs to another website.
+        $month = now()->format('Y-m');
+        $this->assertSame([1, 0], [$data($this->api($owner, $sites, 'facts-scan', ['month' => $month], 'POST'))['total'], $data($this->api($owner, $sites, 'facts-scan', ['month' => '2001-01'], 'POST'))['total']]);
+        $this->assertSame([1, 0], [$data($this->api($owner, $sites, 'facts-articles', ['month' => $month]))['total'], $data($this->api($owner, $sites, 'facts-articles', ['month' => '2001-01']))['total']]);
+
         // New facts: the stored results are from an older version until somebody checks again.
         $this->bind($owner, $sites, ['experience' => 'hơn 10 năm'], 1);
         $this->assertSame(2, $data($this->api($owner, $sites, 'facts'))['businesses'][0]['check']['old']);

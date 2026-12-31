@@ -83,15 +83,17 @@ final class ArticleFactCheck
     }
 
     /**
-     * One step of a scan somebody started: the next articles after $after. $ids limits it to those articles.
+     * One step of a scan somebody started: the next articles after $after. $ids limits it to those articles, $month
+     * ("2027-01") to those of that month's content plan.
      *
      * @param  list<int>  $siteIds
      * @param  list<int>  $ids
      * @return array{checked: int, unread: int, red: int, yellow: int, total: int, next: ?int}
      */
-    public function scan(array $siteIds, int $after = 0, int $limit = 40, array $ids = []): array
+    public function scan(array $siteIds, int $after = 0, int $limit = 100, array $ids = [], string $month = ''): array
     {
-        $query = SeoArticle::query()->whereIn('site_id', $siteIds)->when($ids !== [], static fn ($q) => $q->whereIn('id', $ids));
+        $query = SeoArticle::query()->whereIn('site_id', $siteIds)->when($ids !== [], static fn ($q) => $q->whereIn('id', $ids))
+            ->when($month !== '', fn ($q) => $q->whereIn('id', $this->ofMonth($siteIds, $month)));
         $out = ['checked' => 0, 'unread' => 0, 'red' => 0, 'yellow' => 0, 'total' => (clone $query)->count(), 'next' => null];
         $articles = $query->with(['site', 'faqs'])->where('id', '>', $after)->orderBy('id')->limit($limit)->get();
         foreach ($articles as $article) {
@@ -132,9 +134,11 @@ final class ArticleFactCheck
      * @param  list<int>  $siteIds
      * @return array{items: list<array<string, mixed>>, total: int, page: int, per_page: int}
      */
-    public function articles(array $siteIds, string $level = '', string $kind = '', int $page = 1, int $per = 20): array
+    public function articles(array $siteIds, string $level = '', string $kind = '', int $page = 1, string $month = '', int $per = 20): array
     {
-        $states = array_filter($this->states($siteIds), static fn (array $s): bool => $level === 'red' ? $s['red'] > 0 : ($level === 'yellow' ? $s['yellow'] > 0 : $s['red'] + $s['yellow'] > 0));
+        $only = $month === '' ? null : array_flip($this->ofMonth($siteIds, $month));
+        $states = array_filter($this->states($siteIds), static fn (array $s): bool => $only === null || isset($only[$s['id']]));
+        $states = array_filter($states, static fn (array $s): bool => $level === 'red' ? $s['red'] > 0 : ($level === 'yellow' ? $s['yellow'] > 0 : $s['red'] + $s['yellow'] > 0));
         if ($kind !== '') {
             $has = $this->rowsOf(array_column($states, 'id'));
             $states = array_filter($states, static fn (array $s): bool => array_filter($has[$s['id']] ?? [], static fn (array $r): bool => $r['kind'] === $kind && $r['level'] !== 'ok' && ($level === '' || $r['level'] === $level)) !== []);
@@ -197,6 +201,20 @@ final class ArticleFactCheck
 
             return array_slice($list, 0, 30);
         }, $found);
+    }
+
+    /**
+     * Articles of the content plan of one month.
+     *
+     * @param  list<int>  $siteIds
+     * @return list<int>
+     */
+    private function ofMonth(array $siteIds, string $month): array
+    {
+        return DB::connection(self::C)->table('seo_project_tasks as t')->join('seo_projects as p', 'p.id', '=', 't.project_id')
+            ->whereIn('t.site_id', $siteIds)->whereNull('t.deleted_at')->whereNotNull('t.article_id')
+            ->whereBetween('p.month', [$month.'-01', \Illuminate\Support\Carbon::parse($month.'-01')->endOfMonth()->format('Y-m-d')])
+            ->distinct()->pluck('t.article_id')->map(static fn ($id): int => (int) $id)->all();
     }
 
     /**
