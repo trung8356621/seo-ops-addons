@@ -227,7 +227,7 @@ final class BusinessFactsWorkflowDatabaseLaneTest extends TestCase
 
         $seen = $data($this->api($owner, $sites, 'facts-seen'))['seen'];
         $this->assertSame(['hơn 10 năm', 2], [$seen['experience'][0]['value'], $seen['experience'][0]['articles']], 'the article and the website description');
-        $this->assertSame('Mô tả website', $seen['experience'][0]['samples'][0]['title']);
+        $this->assertSame(['Mô tả website', 'Xưởng may túi hơn 10 năm kinh nghiệm.'], [$seen['experience'][0]['samples'][0]['title'], $seen['experience'][0]['samples'][0]['quote']]);
         $this->assertSame('Xưởng nhận đặt tối thiểu 300 sản phẩm.', $seen['moq'][0]['samples'][0]['quote']);
 
         // Only the articles of one month's plan; $clean was moved here and its task belongs to another website.

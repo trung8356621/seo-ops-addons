@@ -181,7 +181,7 @@ final class ArticleFactCheck
             $site = \App\Models\Site::query()->find($siteId);
             $text = $site === null ? '' : (string) ($this->knowledge->getForSite($site)['short_description'] ?? '');
             foreach (BusinessClaims::find('<p>'.htmlspecialchars('Chúng tôi: '.$text).'</p>') as $c) {
-                $add(['place' => 'site', 'heading' => ''] + $c, ['article_id' => null, 'site_id' => $siteId, 'title' => 'Mô tả website']);
+                $add(['place' => 'site', 'heading' => '', 'quote' => preg_replace('/^Chúng tôi: /u', '', $c['quote'])] + $c, ['article_id' => null, 'site_id' => $siteId, 'title' => 'Mô tả website']);
             }
         }
         $states = $this->states($siteIds);
