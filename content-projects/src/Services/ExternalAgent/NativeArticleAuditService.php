@@ -14,6 +14,7 @@ use Omnichannel\Addons\Content\Services\ArticleFaqEditorService;
 use Omnichannel\Addons\Content\Services\ArticleFaqResultNormalizer;
 use Omnichannel\Addons\Content\Services\SeoArticleRevisionService;
 use Omnichannel\Addons\ContentProjects\Models\SeoProjectTask;
+use Omnichannel\Addons\ContentProjects\Services\BusinessFacts\ArticleFactCheck;
 use Omnichannel\Addons\Seo\Services\SeoAnalyzerService;
 use Omnichannel\Addons\Seo\Services\SeoOverviewSettingsService;
 use Omnichannel\Addons\Seo\Support\ArticleHtmlStructure;
@@ -39,6 +40,7 @@ final class NativeArticleAuditService
 
     public function __construct(
         private readonly SeoAnalyzerService $analyzer,
+        private readonly ArticleFactCheck $facts,
     ) {}
 
     /** @return array<string, mixed> */
@@ -69,6 +71,7 @@ final class NativeArticleAuditService
             'faq_count' => count($article->resolveFaqs()),
             'planned_links' => $this->plannedLinks($task),
             'last' => $this->last($article),
+            'business_facts' => $this->facts->ref($article),
         ];
     }
 
@@ -125,6 +128,7 @@ final class NativeArticleAuditService
                 'channel' => 'native', 'request_id' => $requestId, 'mode' => $mode, 'parts' => $parts,
             ] + \Omnichannel\Addons\Content\Services\Releases\ArticleReleaseRecorder::origin($input));
             $this->analyzer->analyzeSubmittedContent($now, (string) $now->body);
+            $this->facts->refresh((int) $now->id);
 
             return ['replayed' => false, 'applied' => $parts, 'score_before' => $before] + $this->read($task->fresh() ?? $task);
         });
@@ -361,7 +365,34 @@ final class NativeArticleAuditService
             $rows[] = $row;
         }
 
-        return $rows;
+        return [...$rows, ...$this->factProblems($article, $html)];
+    }
+
+    /**
+     * What the article says about the company against the confirmed facts of its website. No points and no gate: a clear
+     * contradiction in the text can be corrected by the Agent, because the right value is known; the rest is for a person.
+     *
+     * @return list<array<string, mixed>>
+     */
+    private function factProblems(SeoArticle $article, string $html): array
+    {
+        if ($this->facts->ref($article) === null) {
+            return [];
+        }
+        $rows = [];
+        foreach ($this->facts->rows($article, $html) as $r) {
+            if ($r['level'] === 'ok') {
+                continue;
+            }
+            $where = $r['place'] === 'faq' ? 'FAQ' : ($r['heading'] !== '' ? $r['heading'] : 'Mở bài');
+            $rows[] = [
+                'key' => 'business_fact:'.substr(sha1($r['kind'].'|'.$r['value'].'|'.$r['quote']), 0, 10), 'points' => 0,
+                'message' => "{$r['label']}: {$r['message']} Bài viết: “{$r['quote']}” ({$where}).".($r['approved'] !== null ? " Dữ kiện được duyệt: {$r['approved']}." : ''),
+                'fix' => $r['level'] === 'red' && $r['place'] === 'body' ? 'ai' : 'human', 'section' => $r['section'], 'fact' => $r,
+            ];
+        }
+
+        return array_slice($rows, 0, 20);
     }
 
     /** @param  list<array<string, mixed>>  $sections */

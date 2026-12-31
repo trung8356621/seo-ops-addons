@@ -11,9 +11,11 @@ use App\Models\Site;
 use App\Models\User;
 use Illuminate\Support\Facades\DB;
 use InvalidArgumentException;
+use Omnichannel\Addons\AiPrompt\Services\BusinessFacts\BusinessFactVersions;
 use Omnichannel\Addons\ContentProjects\Enums\SeoProjectTaskStatus;
 use Omnichannel\Addons\ContentProjects\Models\SeoProjectTask;
 use Omnichannel\Addons\Content\Models\SeoArticle;
+use Omnichannel\Addons\ContentProjects\Services\BusinessFacts\ArticleFactCheck;
 use Omnichannel\Addons\ContentProjects\Services\ContentPlanning\PlanItemContentType;
 use Omnichannel\Addons\ContentProjects\Services\ContentPlanning\PlanItemContext;
 use Omnichannel\Addons\ContentProjects\Services\Foundation\MasterStrategyService;
@@ -247,6 +249,8 @@ final class NativeManagerGenerationService
             'article_id' => $article instanceof SeoArticle ? (int) $article->id : null,
             'document_version' => $article instanceof SeoArticle ? (int) ($article->document_version ?? 0) : null,
             'eligibility' => $el, 'specialized_features' => $specialized, 'website' => $this->website($siteId),
+            // null: no confirmed facts, everything works as before. The prompts of the steps carry the facts themselves.
+            'business_facts' => app(BusinessFactVersions::class)->promptVariables(Site::query()->find($siteId))['business_facts_ref'] ?? null,
             'rewrite_source' => $source, 'content_type' => $type['content_type'], 'post_type' => $type['post_type'],
             'staff' => $this->staff([$task->project?->user_id])[(int) $task->project?->user_id] ?? null, 'links' => self::links($task->embed_links),
             'planned_links' => self::plannedLinks($task->embed_links),
@@ -336,13 +340,14 @@ final class NativeManagerGenerationService
             // The Meta Description of a rewritten article belongs to the live page and stays protected.
             'replace_generated_meta' => $regenerate && ! in_array(SeoProjectTask::normalizeType((string) $task->type), SeoProjectTask::typesRequiringExistingArticle(), true),
         ];
-        foreach (['specialized', 'specialized_features_fingerprint', 'prompt_bundle_sha256', 'prompt_bundle_version', 'expected_document_version', 'provider', 'model', 'prompt_sha256', 'steps', 'source_prompt'] as $k) {
+        foreach (['specialized', 'specialized_features_fingerprint', 'prompt_bundle_sha256', 'prompt_bundle_version', 'expected_document_version', 'provider', 'model', 'prompt_sha256', 'steps', 'source_prompt', 'business_facts'] as $k) {
             if (array_key_exists($k, $input)) {
                 $payload[$k] = $input[$k];
             }
         }
 
         $result = $this->writer()->writeResult($context, $payload);
+        app(ArticleFactCheck::class)->refresh((int) ($result['article_id'] ?? 0));
 
         return $result + ['native_manager' => ['actor_id' => $userId, 'task_id' => (int) $task->id, 'delivery' => 'content_project_review']];
     }

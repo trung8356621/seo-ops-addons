@@ -115,6 +115,10 @@ final class ContentPlanningWorkflowProvider implements ExternalAgentManagerWorkf
             'industry.summary' => false, 'industry.direction-context' => false, 'industry.direction-draft-save' => true, 'industry.direction-confirm' => true, 'industry.direction-keep' => true, 'industry.direction-history' => false,
             'plan-v2.quick-fix-start' => true, 'plan-v2.quick-fix-status' => false, 'plan-v2.quick-fix-retry' => true, 'plan-v2.quick-fix-cancel' => true,
         ];
+        $facts = $workflow === 'industry' ? \Omnichannel\Addons\ContentProjects\Services\BusinessFacts\BusinessFactsWorkflow::ACTIONS : [];
+        if (isset($facts[$action])) {
+            $routes[$key] = $facts[$action];
+        }
         if (! array_key_exists($key, $routes)) {
             return $this->error(404, 'unknown_action', 'Unknown workflow action.');
         }
@@ -124,7 +128,7 @@ final class ContentPlanningWorkflowProvider implements ExternalAgentManagerWorkf
 
         $siteIds = $actor->siteIds;
         $siteId = $this->siteId($input);
-        $needsSite = ! in_array($key, [
+        $needsSite = ! isset($facts[$action]) && ! in_array($key, [
             'content-plans.list', 'content-plans.show', 'content-plans.ideas', 'content-plans.edit', 'content-plans.exclude', 'content-plans.include', 'content-plans.quarantine', 'content-plans.cancel', 'content-plans.publish', 'content-plans.writers',
             'quarantine.list', 'link-pool.match-plan',
             'seo-audit.overview', 'seo-audit.drafts', 'seo-audit.edit', 'seo-audit.review', 'seo-audit.remove', 'seo-audit.publish', 'seo-audit.publish-preview',
@@ -456,6 +460,10 @@ final class ContentPlanningWorkflowProvider implements ExternalAgentManagerWorkf
         $scopeSites = array_map('intval', $actor->siteIds);
         $ownerId = $actor->accountOwnerId;
         try {
+            if (isset(\Omnichannel\Addons\ContentProjects\Services\BusinessFacts\BusinessFactsWorkflow::ACTIONS[$action])) {
+                return $this->ok(app(\Omnichannel\Addons\ContentProjects\Services\BusinessFacts\BusinessFactsWorkflow::class)->handle($action, $input, $actor));
+            }
+
             return match ($action) {
                 'overview' => $this->ok($svc->overview($scopeSites, $ownerId)),
                 'site-summaries' => $this->ok($svc->siteSummaries(
