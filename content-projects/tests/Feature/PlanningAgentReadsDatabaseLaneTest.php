@@ -500,6 +500,67 @@ final class PlanningAgentReadsDatabaseLaneTest extends TestCase
         }
     }
 
+    /**
+     * P17A, design section 11 test 10: the 13 reads answer the same with the Manager key and with the token of a run on
+     * the same websites. On fewer websites they still answer, and nothing of the left-out website comes back.
+     */
+    public function test_the_thirteen_reads_answer_the_same_with_the_token_of_a_run(): void
+    {
+        $fakes = [PlanningPrepareGate::class, PrepareLayerReader::class, PlanningCandidatePoolService::class];
+        $kept = array_map(fn (string $c): object => $this->app->make($c), array_combine($fakes, $fakes));
+        $this->app->register(\Omnichannel\Addons\ContentProjects\ContentProjectsServiceProvider::class, true);
+        array_walk($kept, fn (object $o, string $c) => $this->app->instance($c, $o));
+        Config::set(['external_agent.agent_runs.enabled' => true, 'external_agent.agent_runs.max_level' => 0]);
+        $key = app(\App\Api\ExternalAgent\ExternalAgentConnectionManager::class)->createDesktopManager('Desk', $this->owner)['raw_key'];
+        $call = fn (string $method, string $path, array $input, string $token): \Illuminate\Testing\TestResponse => $this->json($method, '/api/v1/external-agent/manager/'.$path.($method === 'GET' && $input !== [] ? '?'.http_build_query($input) : ''), $method === 'GET' ? [] : $input, ['Authorization' => 'Bearer '.$token]);
+        $start = function (string $id, array $sites) use ($call, $key): string {
+            $res = $call('POST', 'runs', ['client_run_id' => $id, 'site_ids' => $sites, 'constraints' => ['simulate_only', 'no_assign']], $key);
+            $this->assertSame(200, $res->getStatusCode(), (string) $res->getContent());
+
+            return $res->json('token');
+        };
+        // Data of every website, and one plan that covers all three.
+        $session = $this->planSession('2027-01', 'draft', ['gate' => self::SITES, 'weights' => [self::A => 40, self::B => 30, self::D => 30], 'target' => 10, 'workflow' => true]);
+        foreach (self::SITES as $i => $site) {
+            $this->item($this->plan($session['id'], $site), $site, 700001 + $i, ['phrase' => 'balo số '.$i]);
+            app(\Omnichannel\Addons\ContentProjects\Services\Planning\PlanningIdeaBridge::class)->addManual($site, [['seed_text' => 'Idea của '.$site]], $this->owner);
+            DB::connection(self::SEO)->table('seo_project_tasks')->where('id', $this->task($this->project($this->writers[0], '2027-01'), $site, 'bài của '.$site))->update(['status' => 'pending']);
+        }
+        $asks = [
+            'planning/prepare-audit' => ['site_ids' => [self::A, self::B]], 'planning/prepare-readiness' => [], 'planning/prepare-impact' => ['site_id' => self::A, 'layer' => 'master_strategy', 'change' => ['kind' => 'topic', 'topic_ids' => ['dir_topic01']]],
+            'planning/plan-simulate' => ['month' => '2027-02', 'articles_per_writer' => 30, 'site_ids' => [self::A, self::B]], 'planning/ideas' => [], 'planning/session-board' => [], 'planning/settings' => ['month' => '2027-01'],
+            'keyword-store/overview' => [], 'keyword-store/site' => ['site_id' => self::A], 'keyword-store/search' => ['page' => 1, 'per_page' => 50], 'foundation/strategy' => ['site_id' => self::A], 'seo-audit/drafts' => ['per_page' => 50], 'generation/queue' => ['site_id' => self::A],
+        ];
+        $policy = \Omnichannel\Addons\ContentProjects\Services\AgentRun\AgentRunPolicy::READS;
+        $this->assertEqualsCanonicalizing(array_keys($policy), array_map(static fn (string $p): string => str_replace('/', '.', $p), array_keys($asks)));
+        $same = $start('run_same000001', self::SITES);
+        $less = $start('run_less000001', [self::A, self::B]);
+        $held = [];
+        foreach ($asks as $path => $input) {
+            $method = $policy[str_replace('/', '.', $path)];
+            $byKey = $call($method, 'workflows/'.$path, $input, $key);
+            $this->assertSame(200, $byKey->getStatusCode(), $path.' '.mb_substr((string) $byKey->getContent(), 0, 400));
+            $byRun = $call($method, 'workflows/'.$path, $input, $same);
+            $this->assertSame(200, $byRun->getStatusCode(), $path.' '.$byRun->getContent());
+            $want = $byKey->json();
+            if ($path === 'planning/settings') {
+                $this->assertSame(array_column($want['capacity']['writers'], 'remaining', 'id'), array_column($byRun->json('capacity.writers'), 'remaining', 'id'));
+                $this->assertSame($want['capacity']['team_remaining'], $byRun->json('capacity.team_remaining'));
+            } else {
+                $this->assertSame($want, $byRun->json(), $path);
+            }
+            $narrow = $call($method, 'workflows/'.$path, $input, $less);
+            if ($narrow->getStatusCode() !== 200) {
+                $held[] = $path.' '.$narrow->json('error.code');
+            }
+            foreach (['lane-d.test', (string) self::D, 'Idea của '.self::D, 'bài của '.self::D] as $secret) {
+                $this->assertStringNotContainsString($secret, (string) json_encode($narrow->json(), JSON_UNESCAPED_UNICODE), $path);
+            }
+        }
+        // The month plan is one record for its three websites: half of it cannot be shown, so nothing of it is.
+        $this->assertSame(['planning/session-board run_scope'], $held);
+    }
+
     /** @return array{status: int, body: array<string, mixed>} */
     private function door(string $action, array $input, string $workflow = 'planning'): array
     {

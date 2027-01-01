@@ -64,6 +64,9 @@ final class ContentProjectsServiceProvider extends ServiceProvider
                 \Omnichannel\Addons\ContentProjects\Services\AgentRun\ManagerActionEffects::class,
             );
         }
+        if (interface_exists(\App\Api\ExternalAgent\Contracts\ExternalAgentRunPolicy::class)) {
+            $this->app->bind(\App\Api\ExternalAgent\Contracts\ExternalAgentRunPolicy::class, \Omnichannel\Addons\ContentProjects\Services\AgentRun\AgentRunPolicy::class);
+        }
     }
 
     private function registerLegacyAliases(): void
