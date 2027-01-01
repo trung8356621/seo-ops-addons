@@ -209,7 +209,7 @@ final class PlanningWorkflow
                 'execution-cancel' => $this->execution->cancelUnstartedProject($ownerId, (int) ($input['project_id'] ?? 0), $siteIds),
                 'archive-progress' => $this->archive->progress($ownerId, isset($input['session_id']) ? (int) $input['session_id'] : null),
                 'link-attach' => $this->attachLink($ownerId, $siteIds, $input),
-                'link-validate' => $this->links->validateTaskLinks((int) ($input['task_id'] ?? 0)),
+                'link-validate' => $this->links->validateTaskLinks($ownerId, $siteIds, (int) ($input['task_id'] ?? 0)),
                 'rank-preview' => $this->links->rankPreview((int) ($input['group_id'] ?? 0), false, $uid),
                 'rank-dispatch' => $this->rankDispatch($input, $uid),
                 'history' => ['sessions' => $this->sessions->list($ownerId, $siteIds, $filter), 'progress' => $this->archive->progress($ownerId)],

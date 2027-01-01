@@ -64,10 +64,22 @@ final class PlanningLinkKeywordService
         return ['item_id' => (int) $item->id, 'required_links' => $links];
     }
 
-    /** @return array<string, mixed> */
-    public function validateTaskLinks(int $taskId): array
+    /**
+     * Only for work of this Owner on the websites of the caller. Anything else gets one answer, whether it exists or not.
+     *
+     * @param  list<int>  $siteIds
+     * @return array<string, mixed>
+     */
+    public function validateTaskLinks(int $ownerId, array $siteIds, int $taskId): array
     {
-        $record = DB::connection('omi_seo_ai')->table('seo_planning_execution_records')->where('task_id', $taskId)->first();
+        $task = $taskId > 0 ? DB::connection('omi_seo_ai')->table('seo_project_tasks')->where('id', $taskId)->first() : null;
+        $record = $task !== null ? DB::connection('omi_seo_ai')->table('seo_planning_execution_records')->where('task_id', $taskId)->first() : null;
+        // An old task may carry no website of its own: then the one it was handed over for, or the one of its project.
+        $site = (int) ($task->site_id ?? $record->site_id ?? ($task !== null ? DB::connection('omi_seo_ai')->table('seo_projects')->where('id', $task->project_id)->value('site_id') : 0));
+        $mine = in_array($site, $siteIds, true) && ($record === null || ((int) $record->owner_user_id === $ownerId && in_array((int) $record->site_id, $siteIds, true)));
+        if (! $mine) {
+            throw new \InvalidArgumentException('Không tìm thấy bài này trong phạm vi của bạn.');
+        }
         if ($record === null) {
             return ['ok' => true, 'skipped' => true];
         }
@@ -76,7 +88,6 @@ final class PlanningLinkKeywordService
         if ($required === []) {
             return ['ok' => true, 'required' => 0];
         }
-        $task = DB::connection('omi_seo_ai')->table('seo_project_tasks')->where('id', $taskId)->first();
         $articleId = (int) ($task->article_id ?? $record->article_id ?? 0);
         $missing = [];
         foreach ($required as $link) {

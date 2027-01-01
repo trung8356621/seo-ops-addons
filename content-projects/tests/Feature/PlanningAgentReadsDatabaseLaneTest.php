@@ -516,6 +516,39 @@ final class PlanningAgentReadsDatabaseLaneTest extends TestCase
         return ['status' => $res->getStatusCode(), 'body' => (array) $res->getData(true)];
     }
 
+    public function test_link_validate_answers_only_for_work_of_this_owner_on_the_websites_of_the_caller(): void
+    {
+        $project = $this->project($this->writers[0], '2027-01');
+        $work = function (int $site, int $owner) use ($project): int {
+            $task = $this->task($project, $site, 'bài có link '.(++$this->seq));
+            $plan = $this->plan(null, $site);
+            $item = $this->item($plan, $site, 800000 + $this->seq, ['phrase' => 'balo'], $task);
+            DB::connection(self::SEO)->table('seo_content_plan_items')->where('id', $item)->update(['required_links' => json_encode([['target_url' => 'https://bi-mat.test/'.$site, 'required' => true]])]);
+            DB::connection(self::SEO)->table('seo_planning_execution_records')->insert(['owner_user_id' => $owner, 'plan_id' => $plan, 'plan_item_id' => $item, 'task_id' => $task, 'project_id' => $project, 'site_id' => $site, 'kind' => 'new', 'month' => '2027-01', 'created_at' => now(), 'updated_at' => now()]);
+
+            return $task;
+        };
+        $ask = fn (int $task, array $sites): array => app(\Omnichannel\Addons\ContentProjects\Services\Planning\PlanningWorkflow::class)
+            ->handle('link-validate', 'GET', ['task_id' => $task], new \App\Api\ExternalAgent\Contracts\ExternalAgentManagerActor($this->owner, 1, $sites, 'manager', $this->owner));
+        $mine = $work(self::A, $this->owner);
+        $other = $work(self::B, $this->owner);
+        $foreign = $work(self::A, $this->owner + 1);
+
+        $ok = $ask($mine, [self::A]);
+        $this->assertSame([200, 1, false], [$ok['status'], $ok['body']['required'], $ok['body']['ok']]);
+        $this->assertSame(200, $ask($this->task($project, self::A, 'bài không qua Planning'), [self::A])['status'], 'work handed over outside Planning has nothing to check');
+        $answers = [];
+        foreach (['website ngoài phạm vi' => $other, 'của Owner khác' => $foreign, 'không có' => 999999999] as $case => $task) {
+            $r = $ask($task, [self::A]);
+            $this->assertSame(422, $r['status'], $case);
+            $this->assertStringNotContainsString('bi-mat', (string) json_encode($r));
+            $answers[] = $r;
+        }
+        $this->assertSame($answers[0], $answers[1]);
+        $this->assertSame($answers[1], $answers[2], 'the answer does not tell whether the work exists');
+        $this->assertSame(200, $ask($other, [self::A, self::B])['status']);
+    }
+
     // ---------------------------------------------------------------- helpers
 
     private function simulate(array $input = []): array

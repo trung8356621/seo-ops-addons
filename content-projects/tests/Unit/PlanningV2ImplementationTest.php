@@ -967,8 +967,12 @@ class PlanningV2ImplementationTest extends TestCase // extended by the database 
         }
         $ok = $links->attachRequiredLink($linkItem->fresh(), ['target_url' => 'https://example.test/growth', 'reason' => 'growth']);
         $this->assertNotEmpty($ok['required_links']);
-        $missing = $links->validateTaskLinks(999999);
-        $this->assertTrue($missing['ok']);
+        try {
+            $links->validateTaskLinks(1, [1], 999999);
+            $this->fail('A task nobody knows is not "ok".');
+        } catch (\InvalidArgumentException $e) {
+            $this->assertStringContainsString('Không tìm thấy bài này', $e->getMessage());
+        }
 
         config(['seo-content-ai.planning_v2.enabled' => true, 'seo-content-ai.planning_v2.legacy_nav' => false]);
         $this->assertTrue(\Omnichannel\Addons\ContentProjects\Services\Planning\PlanningLegacyModules::hideProjectPlanner());
