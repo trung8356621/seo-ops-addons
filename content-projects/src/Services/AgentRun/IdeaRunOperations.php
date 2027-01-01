@@ -188,11 +188,11 @@ final class IdeaRunOperations implements ExternalAgentRunOperations
             $chosen = in_array($i['key'], $input['selected'], true);
             [$verdict, $why] = match (true) {
                 isset($known[$key]) => ['duplicate', 'Đã có trong Kho Idea của website này'],
-                isset($mine[$key]) => ['duplicate', 'Trùng với một Idea khác trong chính đề xuất này'],
+                isset($mine[$key]) => ['repeated', 'Trùng với một Idea khác trong chính đề xuất này'],
                 $chosen && $count >= $room => ['store_full', 'Kho Idea của website đã đủ '.Store::MAX_NOTE_ITEMS.' mục'],
                 default => ['new', null],
             };
-            $duplicates += $verdict === 'duplicate' ? 1 : 0;
+            $duplicates += in_array($verdict, ['duplicate', 'repeated'], true) ? 1 : 0;
             $writes = $chosen && $verdict === 'new';
             if ($writes) {
                 $mine[$key] = $i['name'];

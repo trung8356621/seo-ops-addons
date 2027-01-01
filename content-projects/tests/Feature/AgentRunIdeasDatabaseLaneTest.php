@@ -97,7 +97,7 @@ final class AgentRunIdeasDatabaseLaneTest extends TestCase
         $p = $this->propose([
             ['name' => 'Tui vai khong det gia re'], ['name' => 'túi vải không dệt giá rẻ đẹp'], ['name' => 'balo học sinh Tiểu học'], ['name' => 'Cặp laptop nam'], ['name' => 'Áo mưa bộ'], ['name' => 'áo  mưa BỘ'],
         ])->json('preview');
-        $this->assertSame(['new', 'new', 'new', 'new', 'new', 'duplicate'], array_column($p['items'], 'verdict'));
+        $this->assertSame(['new', 'new', 'new', 'new', 'new', 'repeated'], array_column($p['items'], 'verdict'));
         $this->assertSame([5, 1], [$p['count'], $p['duplicates']]);
         $said = array_column($p['items'], 'notes');
         $this->assertSame(['Gần giống Idea “Túi vải không dệt giá rẻ”'], $said[0]);
