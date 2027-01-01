@@ -251,10 +251,10 @@ final class MarketResearchGscIntelligence
     private function queryIntelligence(int $siteId, Carbon $end): array
     {
         $empty = ['available' => false, 'distinct_queries' => 0, 'lists' => [], 'coverage' => ['pool_truncated' => false]];
-        if (! $this->hasQueryTable()) {
-            return $empty;
-        }
         try {
+            if (! $this->hasQueryTable()) {
+                return $empty;
+            }
             $start90 = $end->copy()->subDays(89)->toDateString();
             $cur28 = $end->copy()->subDays(27)->toDateString();
             $prev28s = $end->copy()->subDays(55)->toDateString();
@@ -333,12 +333,9 @@ final class MarketResearchGscIntelligence
         return ['query' => (string) $r->query, 'clicks' => (int) $r->clicks, 'impressions' => $i, 'ctr' => $i > 0 ? round((int) $r->clicks / $i, 4) : null, 'position' => $i > 0 ? round((float) $r->pos_w / $i, 1) : null];
     }
 
+    /** Throws when the database cannot be asked: that is not "there is no such table". */
     private function hasQueryTable(): bool
     {
-        try {
-            return Schema::connection(self::C)->hasTable('seo_gsc_daily_metrics') && Schema::connection(self::C)->hasColumn('seo_gsc_daily_metrics', 'query');
-        } catch (\Throwable) {
-            return false;
-        }
+        return Schema::connection(self::C)->hasTable('seo_gsc_daily_metrics') && Schema::connection(self::C)->hasColumn('seo_gsc_daily_metrics', 'query');
     }
 }

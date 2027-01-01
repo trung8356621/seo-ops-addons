@@ -6,6 +6,7 @@ namespace Omnichannel\Addons\ContentProjects\Tests\Feature;
 
 use Illuminate\Support\Facades\Config;
 use Illuminate\Support\Facades\DB;
+use Omnichannel\Addons\ContentProjects\Services\MarketResearch\MarketResearchGscIntelligence;
 use Omnichannel\Addons\ContentProjects\Services\MarketResearch\MarketResearchInputCollector;
 use Omnichannel\Addons\ContentProjects\Services\Planning\PlanningAgentContextService;
 use Omnichannel\Addons\ContentProjects\Services\Planning\PlanningCandidatePoolService;
@@ -119,6 +120,17 @@ final class PrepareReadFailureDatabaseLaneTest extends TestCase
         $this->breakSeoDatabase();
         $this->expectExceptionMessage('Chưa đọc được danh sách bài đã đăng của website #'.self::SITE);
         app(PlanningAgentContextService::class)->cluster(1, [self::SITE]);
+    }
+
+    public function test_queries_of_search_console_that_could_not_be_read_are_not_an_empty_list(): void
+    {
+        $gsc = app(MarketResearchGscIntelligence::class);
+        $this->assertTrue($gsc->queries(self::SITE, ['balo'])['available']);
+        $this->breakSeoDatabase();
+        $site = $gsc->forSites([self::SITE])['sites'][self::SITE];
+        $this->assertSame('read_failed', $site['queries']['error'] ?? null);
+        $this->expectException(\Illuminate\Database\QueryException::class);
+        $gsc->queries(self::SITE, ['balo']);
     }
 
     public function test_candidates_that_could_not_be_read_are_named(): void
