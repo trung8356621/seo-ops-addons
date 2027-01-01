@@ -50,6 +50,15 @@ final class ManagerActionEffectsTest extends TestCase
         self::assertSame(count(ManagerActionEffects::declared()), count(array_unique(ManagerActionEffects::declared())));
     }
 
+    public function test_the_provider_serves_every_workflow_it_has_routes_for(): void
+    {
+        $served = (new \ReflectionClass(ContentPlanningWorkflowProvider::class))->newInstanceWithoutConstructor()->workflows();
+        $routed = array_values(array_unique(array_map(static fn (string $key): string => explode('.', $key, 2)[0], array_keys(self::routes()))));
+        sort($served);
+        sort($routed);
+        self::assertSame($routed, $served, 'the Manager API answers 404 for a workflow that is not in this list');
+    }
+
     public function test_reads_write_nothing_and_a_post_without_effects_is_a_known_read(): void
     {
         $table = new ManagerActionEffects;
