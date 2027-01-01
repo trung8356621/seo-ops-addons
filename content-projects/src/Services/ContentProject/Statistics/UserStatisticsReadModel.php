@@ -358,7 +358,8 @@ final class UserStatisticsReadModel
             ->whereNull('t.archived_at')
             ->where('p.status', '!=', SeoProject::STATUS_DRAFT)
             ->where('t.status', '!=', SeoProjectTask::STATUS_CANCELLED)
-            ->whereIn('p.site_id', $siteIds);
+            // The website is on the task; a monthly project has none (SeoProjectTask::scopeOnSites).
+            ->whereRaw('COALESCE(NULLIF(t.site_id, 0), p.site_id) IN ('.implode(',', array_map('intval', $siteIds ?: [0])).')');
 
         if (Schema::connection('omi_seo_ai')->hasColumn('seo_project_tasks', 'deleted_at')) {
             $query->whereNull('t.deleted_at');

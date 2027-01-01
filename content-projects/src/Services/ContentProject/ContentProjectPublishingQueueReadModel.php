@@ -77,18 +77,9 @@ final class ContentProjectPublishingQueueReadModel
         }
 
         $siteIds = SeoAccessControl::accessibleSiteIds();
-        $projectQuery = SeoProject::query();
-        if ($siteIds !== []) {
-            $projectQuery->whereIn('site_id', $siteIds);
-        }
-        $projectIds = $projectQuery->pluck('id')->map(static fn (mixed $id): int => (int) $id)->all();
-
-        if ($projectIds === []) {
-            return ['stats' => PublishingQueueStateClassifier::countSummary([]), 'rows' => []];
-        }
-
         $tasks = SeoProjectTask::query()
-            ->whereIn('project_id', $projectIds)
+            ->whereHas('project')
+            ->when($siteIds !== [], static fn ($q) => $q->onSites($siteIds))
             ->inPublishingQueue()
             ->with([
                 'article.articleMetas' => static fn ($q) => $q->whereIn('meta_key', [

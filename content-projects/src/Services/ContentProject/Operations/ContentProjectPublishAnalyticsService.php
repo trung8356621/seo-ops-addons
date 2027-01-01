@@ -6,6 +6,7 @@ namespace Omnichannel\Addons\ContentProjects\Services\ContentProject\Operations;
 
 use App\Support\Database\SqlExpressions;
 use Omnichannel\Addons\ContentProjects\Enums\ContentProjectPublishQueueStatus;
+use Omnichannel\Addons\ContentProjects\Models\SeoProject;
 use Omnichannel\Addons\ContentProjects\Models\SeoProjectTask;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Schema;
@@ -33,11 +34,8 @@ final class ContentProjectPublishAnalyticsService
         $hasRetryCount = Schema::connection(self::CONNECTION)->hasColumn('seo_project_tasks', 'publish_retry_count');
 
         $taskQuery = SeoProjectTask::query()
-            ->whereHas('project', static function ($q) use ($siteIds): void {
-                if (is_array($siteIds) && $siteIds !== []) {
-                    $q->whereIn('site_id', $siteIds);
-                }
-            });
+            ->whereHas('project')
+            ->when(is_array($siteIds) && $siteIds !== [], static fn ($q) => $q->onSites($siteIds));
 
         if (Schema::connection(self::CONNECTION)->hasColumn('seo_project_tasks', 'publish_queue_status')) {
             $taskQuery->whereIn('publish_queue_status', [
@@ -105,11 +103,7 @@ final class ContentProjectPublishAnalyticsService
             ->whereNotNull('last_error');
 
         if (is_array($siteIds) && $siteIds !== []) {
-            $query->whereIn('project_id', function ($sub) use ($siteIds): void {
-                $sub->select('id')
-                    ->from('seo_projects')
-                    ->whereIn('site_id', $siteIds);
-            });
+            $query->whereIn('project_id', SeoProject::query()->workingOnSites($siteIds)->pluck('id')->all());
         }
 
         $rows = $query->pluck('last_error');

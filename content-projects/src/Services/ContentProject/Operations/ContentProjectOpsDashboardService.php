@@ -52,12 +52,8 @@ final class ContentProjectOpsDashboardService
 
         $taskQuery = SeoProjectTask::query()
             ->active()
-            ->whereHas('project', static function ($q) use ($siteIds): void {
-                $q->whereNull('archived_at');
-                if (is_array($siteIds) && $siteIds !== []) {
-                    $q->whereIn('site_id', $siteIds);
-                }
-            });
+            ->whereHas('project', static fn ($q) => $q->whereNull('archived_at'))
+            ->when(is_array($siteIds) && $siteIds !== [], static fn ($q) => $q->onSites($siteIds));
 
         $waiting = (int) (clone $taskQuery)->where('status', SeoProjectTask::STATUS_PENDING)->count();
         $staleMinutes = max(1, (int) config('seo-content-ai.content_project.generation_task_stale_minutes', 0));
@@ -77,7 +73,7 @@ final class ContentProjectOpsDashboardService
             ->whereHas('project', static function ($q) use ($siteIds): void {
                 $q->whereNull('archived_at');
                 if (is_array($siteIds) && $siteIds !== []) {
-                    $q->whereIn('site_id', $siteIds);
+                    $q->workingOnSites($siteIds);
                 }
             });
 
@@ -136,7 +132,7 @@ final class ContentProjectOpsDashboardService
 
         $projectQuery = SeoProject::query()->whereNotNull('archived_at');
         if (is_array($siteIds) && $siteIds !== []) {
-            $projectQuery->whereIn('site_id', $siteIds);
+            $projectQuery->workingOnSites($siteIds);
         }
 
         $success = (int) (clone $projectQuery)

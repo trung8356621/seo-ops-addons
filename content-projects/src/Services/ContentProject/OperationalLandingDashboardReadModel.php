@@ -118,7 +118,7 @@ final class OperationalLandingDashboardReadModel
     public function managerPlanner(?User $user = null): array
     {
         $siteIds = $this->scopedSiteIds();
-        $projectIds = $this->projectIdsForSites($siteIds);
+        $projectIds = null;
         $monthStart = now()->startOfMonth()->toDateString();
 
         $ops = $this->opsDashboard->snapshot($siteIds === [] ? null : $siteIds);
@@ -171,11 +171,11 @@ final class OperationalLandingDashboardReadModel
     }
 
     /**
-     * @param  list<int>  $projectIds
+     * @param  list<int>|null  $projectIds
      * @param  list<int>|null  $siteIds
      * @return Builder<SeoProjectTask>
      */
-    private function pendingReviewBaseQuery(array $projectIds, ?array $siteIds): Builder
+    private function pendingReviewBaseQuery(?array $projectIds, ?array $siteIds): Builder
     {
         $query = $this->scopedTasks($projectIds, $siteIds)
             ->inContentProjectWorkingSet()
@@ -216,11 +216,11 @@ final class OperationalLandingDashboardReadModel
     }
 
     /**
-     * @param  list<int>  $projectIds
+     * @param  list<int>|null  $projectIds
      * @param  list<int>|null  $siteIds
      * @return Builder<SeoProjectTask>
      */
-    private function inReviewBaseQuery(array $projectIds, ?array $siteIds): Builder
+    private function inReviewBaseQuery(?array $projectIds, ?array $siteIds): Builder
     {
         $query = $this->scopedTasks($projectIds, $siteIds)->inContentProjectWorkingSet();
 
@@ -249,11 +249,11 @@ final class OperationalLandingDashboardReadModel
     }
 
     /**
-     * @param  list<int>  $projectIds
+     * @param  list<int>|null  $projectIds
      * @param  list<int>|null  $siteIds
      * @return Builder<SeoProjectTask>
      */
-    private function approvedBaseQuery(array $projectIds, ?array $siteIds): Builder
+    private function approvedBaseQuery(?array $projectIds, ?array $siteIds): Builder
     {
         return $this->scopedTasks($projectIds, $siteIds)
             ->inContentProjectWorkingSet()
@@ -264,29 +264,23 @@ final class OperationalLandingDashboardReadModel
     }
 
     /**
-     * @param  list<int>  $projectIds
+     * Tasks of open projects within both limits. null = no such limit, [] = nothing; no limit at all also gives nothing.
+     *
+     * @param  list<int>|null  $projectIds
      * @param  list<int>|null  $siteIds
      * @return Builder<SeoProjectTask>
      */
-    private function scopedTasks(array $projectIds, ?array $siteIds): Builder
+    private function scopedTasks(?array $projectIds, ?array $siteIds): Builder
     {
         $query = SeoProjectTask::query()->active();
-
-        if ($projectIds !== []) {
-            $query->whereIn('seo_project_tasks.project_id', $projectIds);
-        } elseif ($siteIds !== null) {
-            if ($siteIds === []) {
-                $query->whereRaw('0 = 1');
-            } else {
-                $query->whereHas('project', static function (Builder $project) use ($siteIds): void {
-                    $project->whereNull('archived_at')->whereIn('site_id', $siteIds);
-                });
-            }
-        } else {
-            $query->whereRaw('0 = 1');
+        if ($projectIds === null && $siteIds === null) {
+            return $query->whereRaw('0 = 1');
         }
 
-        return $query;
+        return $query
+            ->whereHas('project', static fn (Builder $project) => $project->whereNull('archived_at'))
+            ->when($projectIds !== null, static fn (Builder $q) => $q->whereIn('seo_project_tasks.project_id', $projectIds))
+            ->when($siteIds !== null, static fn (Builder $q) => $q->onSites($siteIds));
     }
 
     /**
@@ -318,25 +312,7 @@ final class OperationalLandingDashboardReadModel
     }
 
     /**
-     * @param  list<int>  $siteIds
-     * @return list<int>
-     */
-    private function projectIdsForSites(array $siteIds): array
-    {
-        if ($siteIds === []) {
-            return [];
-        }
-
-        return SeoProject::query()
-            ->whereNull('archived_at')
-            ->whereIn('site_id', $siteIds)
-            ->pluck('id')
-            ->map(static fn (mixed $id): int => (int) $id)
-            ->all();
-    }
-
-    /**
-     * @param  list<int>  $projectIds
+     * @param  list<int>|null  $projectIds
      * @param  list<int>|null  $siteIds
      * @return array{
      *     total: int,
@@ -349,21 +325,21 @@ final class OperationalLandingDashboardReadModel
      *     rows: list<array{key: string, label: string, value: int, total: int, pct: int, tone: string}>
      * }
      */
-    private function monthProgressCounts(array $projectIds, ?array $siteIds, string $monthStart): array
+    private function monthProgressCounts(?array $projectIds, ?array $siteIds, string $monthStart): array
     {
         $month = Carbon::parse($monthStart)->startOfMonth();
         $monthProjectQuery = SeoProject::query()
             ->whereNull('archived_at')
+            ->where('status', '!=', SeoProject::STATUS_DRAFT) // the draft pool has a month only for compatibility
             ->whereYear('month', (int) $month->year)
             ->whereMonth('month', (int) $month->month);
 
-        if ($projectIds !== []) {
-            $monthProjectQuery->whereIn('id', $projectIds);
-        } elseif (is_array($siteIds) && $siteIds !== []) {
-            $monthProjectQuery->whereIn('site_id', $siteIds);
-        } else {
+        if ($projectIds === null && $siteIds === null) {
             $monthProjectQuery->whereRaw('0 = 1');
         }
+        $monthProjectQuery
+            ->when($projectIds !== null, static fn (Builder $q) => $q->whereIn('id', $projectIds))
+            ->when($siteIds !== null, static fn (Builder $q) => $q->workingOnSites($siteIds));
 
         $monthProjectIds = $monthProjectQuery
             ->pluck('id')
@@ -383,22 +359,19 @@ final class OperationalLandingDashboardReadModel
             ];
         }
 
-        $base = SeoProjectTask::query()->active()->whereIn('project_id', $monthProjectIds);
-        $total = (int) (clone $base)->count();
-        $written = (int) SeoProjectTask::query()
-            ->active()
-            ->whereIn('project_id', $monthProjectIds)
+        $total = (int) $this->scopedTasks($monthProjectIds, $siteIds)->count();
+        $written = (int) $this->scopedTasks($monthProjectIds, $siteIds)
             ->whereIn('status', [
                 SeoProjectTask::STATUS_COMPLETED,
                 SeoProjectTask::STATUS_REVIEWING,
             ])
             ->count();
 
-        $pending = (int) $this->pendingReviewBaseQuery($monthProjectIds, null)->count();
-        $reviewed = (int) $this->inReviewBaseQuery($monthProjectIds, null)->count();
-        $approved = (int) $this->approvedBaseQuery($monthProjectIds, null)->count();
+        $pending = (int) $this->pendingReviewBaseQuery($monthProjectIds, $siteIds)->count();
+        $reviewed = (int) $this->inReviewBaseQuery($monthProjectIds, $siteIds)->count();
+        $approved = (int) $this->approvedBaseQuery($monthProjectIds, $siteIds)->count();
 
-        $publishedQuery = SeoProjectTask::query()->active()->whereIn('project_id', $monthProjectIds);
+        $publishedQuery = $this->scopedTasks($monthProjectIds, $siteIds);
         if ($this->hasPublishPublishedAtColumn()) {
             $publishedQuery->where(static function (Builder $inner): void {
                 $inner->whereNotNull('publish_published_at');
@@ -595,11 +568,11 @@ final class OperationalLandingDashboardReadModel
     }
 
     /**
-     * @param  list<int>  $projectIds
+     * @param  list<int>|null  $projectIds
      * @param  list<int>|null  $siteIds
      * @return list<array<string, mixed>>
      */
-    private function publishQueuePreview(array $projectIds, ?array $siteIds): array
+    private function publishQueuePreview(?array $projectIds, ?array $siteIds): array
     {
         if (! $this->hasPublishingQueuedAtColumn()) {
             return [];

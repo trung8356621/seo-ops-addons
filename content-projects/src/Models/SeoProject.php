@@ -169,6 +169,19 @@ class SeoProject extends Model
         return $query->whereNotNull('archived_at');
     }
 
+    /**
+     * Projects of these websites: their own, or with a task for one of them (a monthly project has no site_id).
+     *
+     * @param  Builder<SeoProject>  $query
+     * @param  list<int>  $siteIds
+     * @return Builder<SeoProject>
+     */
+    public function scopeWorkingOnSites(Builder $query, array $siteIds): Builder
+    {
+        return $query->where(static fn (Builder $q) => $q->whereIn($q->qualifyColumn('site_id'), $siteIds)
+            ->orWhereHas('tasks', static fn (Builder $t) => $t->whereIn('site_id', $siteIds)));
+    }
+
     public function isProjectArchived(): bool
     {
         return $this->archived_at !== null;

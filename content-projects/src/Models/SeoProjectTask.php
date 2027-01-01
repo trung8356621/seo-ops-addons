@@ -326,6 +326,25 @@ class SeoProjectTask extends Model
             ->where('status', '!=', self::STATUS_CANCELLED);
     }
 
+    /**
+     * Tasks of these websites. The website is on the task: a monthly project covers several websites and has no site_id of
+     * its own, so never filter the project for this. An old task without a website takes the one of its project.
+     *
+     * @param  Builder<SeoProjectTask>  $query
+     * @param  list<int>  $siteIds
+     * @return Builder<SeoProjectTask>
+     */
+    public function scopeOnSites(Builder $query, array $siteIds): Builder
+    {
+        return $query->where(static function (Builder $q) use ($siteIds): void {
+            $q->whereIn($q->qualifyColumn('site_id'), $siteIds)
+                ->orWhere(static function (Builder $old) use ($siteIds): void {
+                    $old->where(static fn (Builder $none) => $none->whereNull($none->qualifyColumn('site_id'))->orWhere($none->qualifyColumn('site_id'), 0))
+                        ->whereHas('project', static fn (Builder $p) => $p->whereIn('site_id', $siteIds));
+                });
+        });
+    }
+
     public function site(): BelongsTo
     {
         return $this->belongsToOnDefaultConnection(Site::class, 'site_id');

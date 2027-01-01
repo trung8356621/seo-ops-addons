@@ -84,21 +84,15 @@ final class ContentProjectQueueHealthService
 
                 $base = \Omnichannel\Addons\ContentProjects\Models\SeoProjectTask::query()
                     ->active()
-                    ->whereHas('project', static function ($q) use ($normalizedSiteIds, $scopedProjectId): void {
+                    ->whereHas('project', static function ($q) use ($scopedProjectId): void {
                         $q->whereNull('archived_at');
                         if ($scopedProjectId !== null) {
                             $q->whereKey($scopedProjectId);
-
-                            return;
-                        }
-                        if ($normalizedSiteIds !== []) {
-                            $q->whereIn('site_id', $normalizedSiteIds);
                         }
                     });
 
-                // Domain-neutral project health: optionally narrow to item site_ids (never 0).
-                if ($scopedProjectId !== null && $normalizedSiteIds !== []) {
-                    $base->whereIn('site_id', $normalizedSiteIds);
+                if ($normalizedSiteIds !== []) {
+                    $base->onSites($normalizedSiteIds);
                 }
 
                 $waiting = (int) (clone $base)->where('publish_queue_status', \Omnichannel\Addons\ContentProjects\Enums\ContentProjectPublishQueueStatus::Waiting->value)->count();
