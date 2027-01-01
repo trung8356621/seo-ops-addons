@@ -1253,10 +1253,13 @@ final class MarketResearchService
             throw new MarketResearchException('market_research_finding_not_found', 'Không tìm thấy phát hiện trong phiên.', 404);
         }
 
+        $revisions = $this->db()->table('seo_market_research_finding_revisions')->where('finding_id', $finding->id)->orderBy('id')->get();
+        $names = $this->opinionAuthors($revisions->map(static fn ($r): array => ['actor_id' => $r->actor_id])->all());
+
         return [
             'session_ref' => $row->ref,
             'finding' => ['id' => (int) $finding->id, 'section' => $finding->section, 'key' => $finding->finding_key, 'revision' => (int) $finding->revision, 'status' => $finding->status],
-            'revisions' => $this->db()->table('seo_market_research_finding_revisions')->where('finding_id', $finding->id)->orderBy('id')->get()
+            'revisions' => $revisions
                 ->map(fn ($r): array => [
                     'revision' => (int) $r->revision,
                     'event' => $r->event,
@@ -1270,6 +1273,7 @@ final class MarketResearchService
                     'evidence_refs' => $this->decode($r->evidence_refs) ?: [],
                     'audit' => $this->decode($r->audit),
                     'actor_id' => $r->actor_id !== null ? (int) $r->actor_id : null,
+                    'actor_name' => $names[(int) $r->actor_id] ?? null,
                     'at' => (string) $r->created_at,
                 ])->all(),
         ];

@@ -1435,12 +1435,16 @@ class MarketResearchTest extends TestCase
         $svc = $this->svc();
         $scope = [9101, 9102];
         $start = $svc->show($ref, self::OWNER, $scope);
+        // Who decided is shown by name on every computer.
+        Schema::create('users', static function ($t): void { $t->unsignedBigInteger('id'); $t->string('name'); });
+        DB::table('users')->insert(['id' => self::OWNER, 'name' => 'Người duyệt (giả)']);
         $uid = 'customer_segments/teen-self-buyers';
         $of = static fn (array $w): ?array => collect($w['result']['sections']['customer_segments']['findings'])->firstWhere('key', 'teen-self-buyers');
         $text = static fn (?array $f): array => array_diff_key((array) $f, array_flip(['revision', 'last_event', 'revised_at']));
         $out = $call('apply-audit', ['finding' => $uid, 'expected_revision' => 1, 'verdict' => 'withdrawn', 'decision_source' => 'owner', 'reasoning' => 'Không thấy khách nhóm này.'])['body'];
         $this->assertNull($of($out));
         $this->assertSame(['person', 'Không thấy khách nhóm này.', true], [$out['result']['withdrawn'][0]['withdrawn_by'], $out['result']['withdrawn'][0]['reason'], $out['result']['withdrawn'][0]['restorable']]);
+        $this->assertSame('Người duyệt (giả)', $out['result']['withdrawn'][0]['withdrawn_by_name']);
 
         $back = ['finding' => $uid, 'expected_revision' => 2, 'reason' => 'Bác bỏ nhầm phát hiện này.'];
         $this->assertSame(422, $call('restore-finding', ['reason' => 'nhầm'] + $back)['status'], 'a reason is required');
@@ -1456,6 +1460,7 @@ class MarketResearchTest extends TestCase
         $history = $svc->findingHistory($ref, self::OWNER, $scope, $of($start)['id'])['revisions'];
         $this->assertSame([[1, 'created', 'active'], [2, 'reaudit_withdrawn', 'withdrawn'], [3, 'finding_restored', 'active']], array_map(static fn (array $r): array => [$r['revision'], $r['event'], $r['status']], $history));
         $this->assertSame('Bác bỏ nhầm phát hiện này.', $history[2]['audit']['reason']);
+        $this->assertSame(['Người duyệt (giả)', 'Người duyệt (giả)'], [$history[1]['actor_name'], $history[2]['actor_name']]);
 
         // Its basis left the report meanwhile: refused, with what is missing.
         $db = DB::connection('omi_seo_ai');

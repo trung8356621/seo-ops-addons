@@ -425,9 +425,11 @@ trait MarketResearchOpinionLog
             return [];
         }
         $why = [];
-        foreach ($this->db()->table('seo_market_research_finding_revisions')->whereIn('finding_id', array_column($withdrawn, 'id'))->where('status', 'withdrawn')->orderBy('id')->get(['finding_id', 'event', 'audit']) as $r) {
+        $rows = $this->db()->table('seo_market_research_finding_revisions')->whereIn('finding_id', array_column($withdrawn, 'id'))->where('status', 'withdrawn')->orderBy('id')->get(['finding_id', 'event', 'audit', 'actor_id']);
+        $names = $this->opinionAuthors($rows->map(static fn ($r): array => ['actor_id' => $r->actor_id])->all());
+        foreach ($rows as $r) {
             $a = $this->decode($r->audit) ?: [];
-            $why[(int) $r->finding_id] = ['withdrawn_by' => $r->event === 'agent_dropped' ? 'agent_resubmit' : (isset($a['provider']) ? 'verification' : 'person'), 'reason' => $a['reasoning'] ?? null, 'restorable' => $r->event === 'reaudit_withdrawn'];
+            $why[(int) $r->finding_id] = ['withdrawn_by' => $r->event === 'agent_dropped' ? 'agent_resubmit' : (isset($a['provider']) ? 'verification' : 'person'), 'reason' => $a['reasoning'] ?? null, 'restorable' => $r->event === 'reaudit_withdrawn', 'withdrawn_by_name' => $names[(int) $r->actor_id] ?? null];
         }
 
         return array_map(static fn (array $w): array => $w + ($why[$w['id']] ?? ['withdrawn_by' => null, 'reason' => null, 'restorable' => false]), $withdrawn);
