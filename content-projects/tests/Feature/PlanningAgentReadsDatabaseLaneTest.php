@@ -253,7 +253,8 @@ final class PlanningAgentReadsDatabaseLaneTest extends TestCase
 
     public function test_prepare_check_tells_missing_unreadable_and_mismatch_apart(): void
     {
-        $this->status[self::A] = ['strategy' => ['active_version' => 3]]; // confirmed and audited on version 2
+        $this->status[self::A] = ['strategy' => ['active_version' => 3]]; // confirmed and audited on version 2, and nothing says who put version 3 in effect
+        $this->layer['master_strategy:'.self::A] = ['version' => 3];
         $this->status[self::B] = ['unlocked' => false, 'unlocked_at' => null];
         $this->layer['keyword_foundation:'.self::B] = ['unlocked' => false];
         $this->status[self::D] = ['industry_init' => ['website_direction_confirmed' => false]]; // the gate read nothing
@@ -279,6 +280,28 @@ final class PlanningAgentReadsDatabaseLaneTest extends TestCase
         $this->assertArrayNotHasKey('data', $a['layers']['master_strategy']);
         $this->assertSame(['total' => 3, 'ready' => 1, 'incomplete' => 1, 'unreadable' => 1], array_diff_key($res['summary'], ['issues' => 1, 'message' => 1]));
         $this->assertSame([self::D], array_column($audit->audit($this->owner, self::SITES, ['site_ids' => [self::D]])['sites'], 'site_id'));
+    }
+
+    public function test_a_newer_strategy_asks_for_a_survey_only_when_its_topics_changed(): void
+    {
+        $audit = app(PrepareAuditService::class);
+        $audit->setFactsProvider(static fn (): array => []);
+        $next = function (int $site, array $topics): void {
+            DB::connection(self::SEO)->table('seo_master_strategies')->where('site_id', $site)->update(['status' => 'superseded']);
+            $this->strategy($site, 3, 'active', $topics);
+            $this->status[$site] = ['strategy' => ['active_version' => 3]]; // confirmed and audited on version 2
+        };
+        $next(self::A, [['dir_topic01', 'Balo quà tặng', 'a'], ['dir_topic02', 'Túi vải canvas', 'b']]);
+        DB::connection(self::SEO)->table('seo_master_strategies')->where('site_id', self::A)->where('version', 3)->update(['body' => str_replace('"goal":"a"', '"goal":"a","skill_node_ids":["node-1"]', self::body([['dir_topic01', 'Balo quà tặng', 'a'], ['dir_topic02', 'Túi vải canvas', 'b']]))]);
+        $next(self::B, [['dir_topic01', 'Balo quà tặng', 'mục tiêu khác'], ['dir_topic03', 'Balo chào mừng nhân sự', 'c']]);
+        [$a, $b] = $this->unchanged(fn (): array => $audit->audit($this->owner, self::SITES, []))['sites'];
+        $codes = static fn (array $site): array => array_column($site['issues'], 'message', 'code');
+
+        $this->assertArrayNotHasKey('strategy_version_mismatch', $codes($a), 'the Manager approved version 3 when it came into effect');
+        $this->assertArrayNotHasKey('foundation_strategy_mismatch', $codes($a), 'a knowledge group added to a topic asks for no new survey');
+        $this->assertArrayNotHasKey('strategy_version_mismatch', $codes($b));
+        $this->assertStringContainsString('1 chủ đề mới, 1 chủ đề đổi nội dung, 1 chủ đề không còn dùng', $codes($b)['foundation_strategy_mismatch']);
+        $this->assertSame(['ready', 'ready'], [$a['state'], $b['state']], 'never blocks a plan');
     }
 
     public function test_the_three_reads_on_the_real_services_write_nothing(): void

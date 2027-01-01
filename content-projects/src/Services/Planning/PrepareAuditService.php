@@ -7,6 +7,8 @@ namespace Omnichannel\Addons\ContentProjects\Services\Planning;
 use Illuminate\Support\Facades\Log;
 use Omnichannel\Addons\AiPrompt\Services\BusinessFacts\BusinessFacts;
 use Omnichannel\Addons\AiPrompt\Services\BusinessFacts\BusinessFactVersions;
+use Omnichannel\Addons\ContentProjects\Services\Foundation\MasterStrategyService;
+use Omnichannel\Addons\ContentProjects\Services\Keywords\StrategyDifference;
 
 /**
  * State of the approved Prepare of each website: what is in effect, what is missing, what does not fit together, and
@@ -39,6 +41,7 @@ final class PrepareAuditService
         private readonly PlanningPrepareGate $gate,
         private readonly PrepareLayerReader $layers,
         private readonly PlanningAutomationService $automation,
+        private readonly MasterStrategyService $strategies,
     ) {}
 
     /** Tests replace BusinessFactVersions::all(). */
@@ -113,7 +116,7 @@ final class PrepareAuditService
         foreach ((array) ($gate['warnings'] ?? []) as $w) {
             $add((string) $w['step'], (string) $w['reason'], 'warning', (string) $w['message']);
         }
-        $this->versions((array) ($gate['provenance'] ?? []), $read['read_errors'], $issues, $add);
+        $this->versions($id, (array) ($gate['provenance'] ?? []), $read, $issues, $add);
         foreach ($read['missing'] as $layer) {
             if ($layer !== 'business_facts' && array_filter($issues, static fn (array $i): bool => $i['layer'] === $layer) === []) {
                 $add($layer, 'missing', 'warning', 'Chưa có '.self::LAYERS[$layer]['label'].' đã duyệt.');
@@ -136,21 +139,53 @@ final class PrepareAuditService
         ];
     }
 
-    /** Parts that rest on different versions of the same thing. Said once: not when the gate already says it. */
-    private function versions(array $p, array $unread, array $issues, callable $add): void
+    /**
+     * Parts that rest on different versions of the same thing. Said once: not when the gate already says it.
+     *
+     * @param  array<string, mixed>  $p  provenance of the gate
+     * @param  array<string, mixed>  $read
+     */
+    private function versions(int $id, array $p, array $read, array $issues, callable $add): void
     {
         $active = $p['strategy_active_version'] ?? null;
         $confirmed = $p['strategy_confirmed_version'] ?? null;
         $audited = $p['audit_strategy_version'] ?? null;
-        if (in_array('master_strategy', $unread, true) || $active === null) {
+        if (in_array('master_strategy', $read['read_errors'], true) || $active === null) {
             return;
         }
-        if ($confirmed !== null && (int) $confirmed !== (int) $active) {
+        // The confirmed version is the one Prepare began with. A later one is put in effect by the Manager and carries that approval itself.
+        if ($confirmed !== null && (int) $confirmed !== (int) $active && ($read['layers']['master_strategy']['approved_at'] ?? null) === null) {
             $add('master_strategy', 'strategy_version_mismatch', 'warning', 'Chiến lược đang dùng là bản '.$active.' nhưng bản đã xác nhận là bản '.$confirmed.'.');
         }
         if ($audited !== null && (int) $audited !== (int) $active && ! isset($issues['master_strategy:strategy_revision_mismatch'])) {
-            $add('keyword_foundation', 'foundation_strategy_mismatch', 'warning', 'Kho từ khóa được đánh giá theo chiến lược bản '.$audited.', chiến lược đang dùng là bản '.$active.'. Nên xem lại các từ khóa liên quan.');
+            $changed = $this->topicsChanged($id, (int) $audited, (int) $active);
+            if ($changed !== '') {
+                $add('keyword_foundation', 'foundation_strategy_mismatch', 'warning', $changed === null
+                    ? 'Kho từ khóa được đánh giá theo chiến lược bản '.$audited.', chiến lược đang dùng là bản '.$active.'. Nên xem lại các từ khóa liên quan.'
+                    : 'Từ lần đánh giá từ khóa gần nhất, chiến lược có '.$changed.'. Nên khảo sát lại các từ khóa liên quan.');
+            }
         }
+    }
+
+    /** What changed in the topics, by the rule of the keyword store. '' = nothing that matters for keywords, null = cannot be compared. */
+    private function topicsChanged(int $id, int $from, int $to): ?string
+    {
+        try {
+            $old = $this->strategies->version($id, $from)['body']['directions'] ?? null;
+            $new = $this->strategies->version($id, $to)['body']['directions'] ?? null;
+        } catch (\Throwable $e) {
+            Log::warning('planning.prepare_audit.strategy_versions_failed', ['site_id' => $id, 'error' => $e->getMessage()]);
+
+            return null;
+        }
+        if (! is_array($old) || ! is_array($new)) {
+            return null;
+        }
+        $topics = (new StrategyDifference($old, $new))->topics;
+        $words = ['added' => 'chủ đề mới', 'changed' => 'chủ đề đổi nội dung', 'removed' => 'chủ đề không còn dùng'];
+        $parts = array_filter(array_map(static fn (string $k): string => $topics[$k] === [] ? '' : count($topics[$k]).' '.$words[$k], array_keys($words)));
+
+        return implode(', ', $parts);
     }
 
     /**
