@@ -122,14 +122,14 @@ final class AgentSkillInputResolver
             ];
         }
 
-        if ($skill->key === ) {
+        if ($skill->key === 'keyword.import') {
             return [
                 'workspace_ref' => (string) ($input['workspace_ref'] ?? ''),
                 'keywords' => $this->linesToKeywords((string) ($input['keywords_text'] ?? '')),
             ];
         }
 
-        if ($skill->key === ) {
+        if ($skill->key === 'keyword.analyze') {
             $useSiteMcp = $input['use_site_mcp'] ?? $input['use-site-mcp'] ?? 'yes';
             if (is_bool($useSiteMcp)) {
                 $useSiteMcpFlag = $useSiteMcp;
@@ -151,7 +151,7 @@ final class AgentSkillInputResolver
             ];
         }
 
-        if ($skill->key === ) {
+        if ($skill->key === 'keyword.build_topical_map') {
             return [
                 'workspace_ref' => (string) ($input['workspace_ref'] ?? ''),
                 'mode' => (string) ($input['mode'] ?? 'balanced'),
