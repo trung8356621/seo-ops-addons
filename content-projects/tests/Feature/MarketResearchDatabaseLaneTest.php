@@ -7,6 +7,7 @@ namespace Omnichannel\Addons\ContentProjects\Tests\Feature;
 use Illuminate\Database\QueryException;
 use Illuminate\Support\Facades\Config;
 use Illuminate\Support\Facades\DB;
+use Omnichannel\Addons\ContentProjects\Services\MarketResearch\MarketResearchException;
 use Omnichannel\Addons\ContentProjects\Services\MarketResearch\MarketResearchService;
 use Omnichannel\Addons\ContentProjects\Tests\Unit\MarketResearchTest;
 use PHPUnit\Framework\Attributes\Group;
@@ -97,6 +98,41 @@ final class MarketResearchDatabaseLaneTest extends MarketResearchTest
         $b->rollBack();
         $claim = $svc->claim($ref, self::OWNER, $scope, 'agent-a', $this->probe());
         $this->assertNotEmpty($claim['lease_token'], 'claim succeeds once the other session released the lock');
+    }
+
+    public function test_lane_two_computers_cannot_write_an_opinion_at_the_same_time(): void
+    {
+        $svc = $this->svc();
+        $scope = [9101, 9102];
+        $ref = $svc->start(self::OWNER, self::OWNER, $scope, 9101, null)['session']['session_ref'];
+        $svc->submit($ref, self::OWNER, $scope, $this->agentOutput($ref, $this->claimProbed($svc, $ref, $scope)), self::OWNER);
+        $input = ['op' => 'save', 'finding' => 'products_pricing/mid-price-band', 'expected_revision' => 1];
+        $events = static fn (): int => DB::connection(self::SEO)->table('seo_market_research_finding_revisions')->where('event', 'opinion_saved')->count();
+
+        // The other computer is writing to this report.
+        $b = DB::connection(self::OTHER);
+        $b->beginTransaction();
+        $b->table('seo_market_research_sessions')->where('ref', $ref)->lockForUpdate()->first();
+        $this->shortLockTimeout();
+        try {
+            $svc->opinion($ref, self::OWNER, $scope, self::OWNER, $input + ['text' => 'Giá tham khảo đã cũ, cần xem lại.']);
+            $this->fail('an opinion must wait for the row lock held by the other session');
+        } catch (QueryException) {
+            // lock wait timeout
+        }
+        $this->assertSame([0, 0], [DB::connection(self::SEO)->transactionLevel(), $events()], 'nothing of the waiting write is left');
+        $b->rollBack();
+
+        $first = $svc->opinion($ref, self::OWNER, $scope, self::OWNER, $input + ['text' => 'Giá tham khảo đã cũ, cần xem lại.'])['opinion'];
+        try {
+            $svc->opinion($ref, self::OWNER, $scope, self::OWNER, $input + ['text' => 'Ý kiến của máy thứ hai, chưa đọc ý kiến kia.']);
+            $this->fail('the second computer has not seen the first opinion');
+        } catch (MarketResearchException $e) {
+            $this->assertSame('market_research_opinion_stale', $e->errorCode());
+        }
+        $this->assertSame(1, $events());
+        $second = $svc->opinion($ref, self::OWNER, $scope, self::OWNER, $input + ['opinion_ref' => $first['opinion_ref'], 'expected_version' => 1, 'text' => 'Ý kiến của máy thứ hai, sau khi đã đọc.'])['opinion'];
+        $this->assertSame([$first['opinion_ref'], 2], [$second['opinion_ref'], $second['version']]);
     }
 
     public function test_lane_committed_competing_start_from_another_connection_is_reused(): void

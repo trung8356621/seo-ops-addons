@@ -112,6 +112,7 @@ function Report({ transport, sites, target, run, busy, onChanged, reload }) {
   }, DECISION[decision] + ' phát hiện.');
   const act = (action, body, ok) => run('research', async () => { await transport.researchAct(action, { session_ref: s.session_ref, ...body }); setAsk(''); setNote(''); await load(); await onChanged(); await reload(); return true; }, ok);
   const missing = count('missing_evidence');
+  const opinions = (d.opinions || []).filter((o) => o.state === 'open').length;
   return (
     <div className="stack" data-section="report" data-status={s ? s.status : 'snapshot'}>
       {error && <div className="banner danger">{error}</div>}
@@ -152,6 +153,7 @@ function Report({ transport, sites, target, run, busy, onChanged, reload }) {
         <div className="stack tight" data-section="report-decision">
           {unchanged && <div className="banner info" data-state="nothing-to-approve">Bản sửa này chưa có gì khác báo cáo đang dùng nên chưa cần duyệt. Các quyết định trên từng phát hiện vẫn được giữ. Muốn bỏ bản sửa, chọn Đóng bản sửa trong Native.</div>}
           {missing > 0 && !unchanged && <div className="banner warn">{num(missing)} phát hiện còn thiếu bằng chứng. Khi duyệt, các phát hiện này vẫn giữ nhãn thiếu bằng chứng và không dùng làm dữ kiện.</div>}
+          {opinions > 0 && !unchanged && <div className="banner warn" data-state="open-opinions">{num(opinions)} phát hiện đang có ý kiến chưa xử lý. Bạn vẫn duyệt được: báo cáo dùng nội dung hiện tại, các ý kiến vẫn được giữ. Xem và xử lý ý kiến trong Native.</div>}
           {!ask ? <div className="row">{!unchanged && <button className="primary" data-act="report-approve" disabled={!!busy} onClick={() => setAsk('approve')}>Duyệt báo cáo</button>}<button data-act="report-changes" disabled={!!busy} onClick={() => setAsk('changes')}>Yêu cầu sửa</button></div> : (
             <div className="row banner"><input style={{ maxWidth: 420 }} aria-label="Ghi chú" placeholder={ask === 'changes' ? 'Nội dung cần sửa' : 'Ghi chú (không bắt buộc)'} value={note} onChange={(e) => setNote(e.target.value)} />
               {ask === 'approve' ? <button className="primary" data-act="report-approve-yes" disabled={!!busy} onClick={() => act('approve', { draft_hash: (d.draft || {}).draft_hash, ...(note.trim() ? { note: note.trim() } : {}) }, 'Đã duyệt báo cáo. Định hướng đang dùng giữ nguyên cho đến khi bạn đổi.')}>Duyệt báo cáo</button> : <button className="primary" disabled={!!busy || !note.trim()} onClick={() => act('request-changes', { note: note.trim() }, 'Đã gửi yêu cầu sửa. Agent xử lý trong Native.')}>Gửi yêu cầu</button>}

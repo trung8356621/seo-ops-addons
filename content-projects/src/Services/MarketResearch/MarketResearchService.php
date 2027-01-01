@@ -26,9 +26,12 @@ use Omnichannel\Addons\ContentProjects\Jobs\MarketResearchDriveExportJob;
  * resubmission updates the finding in place (revision + 1) and appends the previous content to
  * seo_market_research_finding_revisions. Withdrawn findings leave the active report but stay in history.
  * Approved snapshots are immutable; changing approved research means opening a new draft (openRevision).
+ * Objections of people and the agent's answers to them: MarketResearchOpinionLog.
  */
 final class MarketResearchService
 {
+    use MarketResearchOpinionLog;
+
     public const C = 'omi_seo_ai';
 
     /** What people decided about a finding, as events of its revision log (nothing in the finding changes). */
@@ -843,9 +846,14 @@ final class MarketResearchService
             if ($finding->status !== 'active') {
                 throw new MarketResearchException('market_research_finding_withdrawn', 'Phát hiện đã bị rút khỏi báo cáo.', 409, ['finding_id' => (int) $finding->id]);
             }
+            // The Agent narrows its own claims by itself, never one a person objected to or decided to keep.
+            if (($audit['decision_source'] ?? null) === 'auto' && $this->personDecided($finding)) {
+                throw new MarketResearchException('market_research_opinion_open', 'Phát hiện này đang có ý kiến của người dùng nên Agent không tự thay đổi.', 409, ['finding_id' => (int) $finding->id]);
+            }
             $draft = (int) ($row->draft_revision ?? 0);
             if ($verdict === 'upheld') {
                 $this->appendRevision($finding, 'reaudit_upheld', false, $draft, $actorId, $audit);
+                $this->settleOpinion($row, $finding, $audit['audit_ref'] ?? null, $actorId);
                 $this->decision((int) $row->id, null, 'audit_upheld', $actorId, null, null, ['finding_id' => (int) $finding->id, 'finding' => $finding->section.'/'.$finding->finding_key, 'revision' => (int) $finding->revision, 'audit_ref' => $audit['audit_ref'] ?? null]);
 
                 return (int) $row->id;
@@ -940,6 +948,9 @@ final class MarketResearchService
                     : ($old !== null && ($import || ($old['decision'] === $decision && $old['evidence_refs'] === $records[$i]['evidence_refs'] && $old['audit_ref'] === ($records[$i]['audit_ref'] ?? null))));
                 if (! $same) {
                     $this->appendRevision($finding, self::REVIEW_EVENTS[$decision], false, (int) ($row->draft_revision ?? 0), $actorId, $records[$i]);
+                    if ($decision === 'keep') {
+                        $this->settleOpinion($row, $finding, $records[$i]['audit_ref'] ?? null, $actorId);
+                    }
                     $current[(int) $finding->id][$kind] = ['decision' => $decision, 'evidence_refs' => $records[$i]['evidence_refs'], 'audit_ref' => $records[$i]['audit_ref'] ?? null];
                 }
                 $results[] = ['finding' => $name, 'ok' => true, 'recorded' => ! $same, 'revision' => (int) $finding->revision];
@@ -1352,6 +1363,7 @@ final class MarketResearchService
                         $this->appendRevision($this->db()->table('seo_market_research_findings')->where('id', $fid)->first(), 'derived', true, 0, $actorId, null);
                     }
                 }
+                $this->carryOpinions($source, $id);
                 // The draft starts from the approved text, its summaries included; one that was already outdated is dropped.
                 $output = $this->decode($source->agent_output) ?: [];
                 $state = self::documentSummaryState($doc);
@@ -1973,7 +1985,7 @@ final class MarketResearchService
                 'summary_state' => $content['summary_state'],
                 'claim_counts' => $content['claim_counts'],
                 'sections' => $content['sections'],
-                'withdrawn' => $content['withdrawn'],
+                'withdrawn' => $this->withdrawnDetail($content['withdrawn']),
                 'sources' => $content['sources'],
                 'capabilities_used' => $content['capabilities_used'],
                 'capabilities_missing' => $content['capabilities_missing'],
@@ -1985,6 +1997,7 @@ final class MarketResearchService
             'draft' => $content !== null ? ['draft_revision' => (int) ($row->draft_revision ?? 0), 'draft_hash' => $this->draftHash($row), 'derived_from_snapshot_ref' => ($row->derived_from_snapshot_id ?? null) !== null ? $this->db()->table('seo_market_research_snapshots')->where('id', $row->derived_from_snapshot_id)->value('ref') : null, 'revised_findings' => count(array_filter($content['finding_revisions'], static fn (array $r): bool => $r['revision'] > 1)), 'withdrawn_findings' => count($content['withdrawn'])] + ($change ?? []) : null,
             'validation' => $this->decode($row->validation),
             'review_decisions' => $content !== null ? $this->reviewDecisions((int) $row->id) : [],
+            'opinions' => $content !== null ? $this->opinions($row) : [],
             // Warning only: figures the cited sources do not carry (or the Agent worked out itself).
             'number_warnings' => $deciding ? MarketResearchNumberTrace::check($content['sections'], $this->sourceEvidence($row)) : [],
             'comparison' => $comparison,
@@ -2001,6 +2014,9 @@ final class MarketResearchService
                 'draft_hash' => $content !== null ? $this->draftHash($row) : null,
                 'can_apply_audit' => $row->status === MarketResearchContract::STATUS_REVIEW && $fullScope,
                 'can_record_decisions' => $deciding && $fullScope,
+                // Also on the approved report in use: an opinion changes nothing in it.
+                'can_save_opinions' => $content !== null && $fullScope && $this->takesOpinions($row),
+                'can_restore_findings' => $row->status === MarketResearchContract::STATUS_REVIEW && $fullScope,
                 // Legacy (deployed Desktop): no longer required; an empty list lets the old approval path proceed.
                 'approve_requires_ack' => [],
                 'gaps_hash' => $content !== null ? self::gapsHash(array_map(static fn (array $g): string => $g['id'], $gaps), (int) $row->attempt) : null,

@@ -48,6 +48,10 @@ final class MarketResearchWorkflow
         'finding-history' => false,
         // Skip / reopen / keep decisions of people, stored with the finding version they were made on.
         'review-decision' => true,
+        // Objections of people and the agent's answers, shared by every computer; never a change of the report.
+        'opinion' => true,
+        // A finding taken out of the report under review comes back as a new version.
+        'restore-finding' => true,
         // Summaries rewritten from the current findings after a re-audit changed them.
         'sync-summary' => true,
         // A new draft from the current approved snapshot (the snapshot itself is never edited).
@@ -151,6 +155,8 @@ final class MarketResearchWorkflow
                 'approve' => $this->research->approve($ref, $ownerId, $scope, $uid, array_values(array_map('strval', (array) ($input['acknowledge_gaps'] ?? []))), isset($input['note']) ? (string) $input['note'] : null, isset($input['draft_hash']) ? (string) $input['draft_hash'] : null),
                 'apply-audit' => $this->research->applyAudit($ref, $ownerId, $scope, $uid, $input),
                 'review-decision' => $this->research->reviewDecision($ref, $ownerId, $scope, $uid, $input),
+                'opinion' => $this->research->opinion($ref, $ownerId, $scope, $uid, $input),
+                'restore-finding' => $this->research->restoreFinding($ref, $ownerId, $scope, $uid, $input),
                 'sync-summary' => $this->research->syncSummary($ref, $ownerId, $scope, $uid, $input),
                 'finding-history' => $this->research->findingHistory($ref, $ownerId, $scope, (int) ($input['finding_id'] ?? 0)),
                 'revise' => $this->research->openRevision((string) ($input['snapshot_ref'] ?? ''), $ownerId, $scope, $uid, isset($input['note']) ? (string) $input['note'] : null),

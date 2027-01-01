@@ -110,7 +110,7 @@ final class ManagerActionEffects implements ExternalAgentManagerActionEffects
             'submit' => ['creates_draft', 'changes_prepare'], 'import' => ['creates_draft', 'changes_prepare'], 'acknowledge-gaps' => ['approves', 'changes_prepare'], 'apply-audit' => ['approves', 'changes_prepare'],
             'review-decision' => ['approves', 'changes_prepare'], 'sync-summary' => ['changes_prepare'], 'revise' => ['creates_draft', 'changes_prepare'], 'approve' => ['approves', 'changes_prepare'],
             'request-changes' => ['changes_prepare'], 'reject' => ['approves', 'changes_prepare'], 'reopen' => ['changes_prepare'], 'cancel' => ['changes_prepare', 'deletes'], 'export' => ['changes_prepare'],
-            'notice-dismiss' => ['changes_settings'],
+            'notice-dismiss' => ['changes_settings'], 'opinion' => ['changes_prepare'], 'restore-finding' => ['approves', 'changes_prepare'],
         ],
         'api-evidence' => [
             'capability-propose' => ['creates_draft', 'changes_prepare'], 'serp' => ['changes_prepare', 'spends_quota'], 'engine' => ['changes_prepare', 'spends_quota'], 'recover' => ['changes_prepare', 'spends_quota'],

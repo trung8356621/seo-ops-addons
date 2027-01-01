@@ -1285,6 +1285,195 @@ class MarketResearchTest extends TestCase
         $this->assertFalse($svc->show($ref, self::OWNER, $scope)['actions']['can_record_decisions']);
     }
 
+    /** @return array{0: string, 1: \Closure, 2: \Closure} session ref, call(action, input), opinion seen by any computer */
+    private function opinionSession(): array
+    {
+        $svc = $this->svc();
+        $scope = [9101, 9102];
+        $provider = $this->app->make(ContentPlanningWorkflowProvider::class);
+        $ref = $svc->start(self::OWNER, self::OWNER, $scope, 9101, null)['session']['session_ref'];
+        $svc->submit($ref, self::OWNER, $scope, $this->agentOutput($ref, $this->claimProbed($svc, $ref, $scope)), self::OWNER);
+        $call = fn (string $action, array $input, ?array $sites = null): array => $provider->handle('market-research', $action, 'POST', $input + ['session_ref' => $ref], $this->actor($sites ?? $scope));
+        $see = fn (?string $session = null): array => array_map(static fn (array $o): array => [$o['finding'], $o['state'], $o['version'], $o['text'], $o['result']['verdict'] ?? null], $svc->show($session ?? $ref, self::OWNER, $scope)['opinions']);
+
+        return [$ref, $call, $see];
+    }
+
+    public function test_an_opinion_is_shared_and_an_edit_of_an_older_one_is_refused(): void
+    {
+        [$ref, $call, $see] = $this->opinionSession();
+        $svc = $this->svc();
+        $scope = [9101, 9102];
+        $before = $svc->show($ref, self::OWNER, $scope);
+        $this->assertSame([[], true, true], [$before['opinions'], $before['actions']['can_save_opinions'], $before['actions']['can_restore_findings']]);
+        $price = 'products_pricing/mid-price-band';
+        $base = ['finding' => $price, 'expected_revision' => 1];
+        $long = trim(str_repeat('Giá tham khảo đã cũ. ', 571));
+
+        $one = $call('opinion', $base + ['op' => 'save', 'text' => $long, 'contexts' => [['id' => 'ctx_1', 'name' => 'Bảng giá.pdf']]]);
+        $this->assertSame([200, true, 1, 'open'], [$one['status'], $one['body']['recorded'], $one['body']['opinion']['version'], $one['body']['opinion']['state']]);
+        $this->assertSame([$long, [['id' => 'ctx_1', 'name' => 'Bảng giá.pdf']], self::OWNER], [$one['body']['opinion']['text'], $one['body']['opinion']['contexts'], $one['body']['opinion']['actor_id']], 'about 12,000 characters are kept whole');
+        $op = $one['body']['opinion']['opinion_ref'];
+
+        // Two computers saw version 1; the first edit wins, the second is refused and told what is there now.
+        $v1 = $base + ['op' => 'save', 'opinion_ref' => $op, 'expected_version' => 1];
+        $this->assertSame(2, $call('opinion', $v1 + ['text' => 'Máy A sửa ý kiến này.'])['body']['opinion']['version']);
+        $late = $call('opinion', $v1 + ['text' => 'Máy B sửa ý kiến này.']);
+        $this->assertSame([409, 'market_research_opinion_stale', 'Máy A sửa ý kiến này.', 2], [$late['status'], $late['body']['error']['code'], $late['body']['error']['details']['opinion']['text'], $late['body']['error']['details']['opinion']['version']]);
+        $this->assertSame(409, $call('opinion', $base + ['op' => 'save', 'text' => 'Máy C chưa thấy ý kiến nào.'])['status'], 'a second opinion never hides the first');
+        $this->assertFalse($call('opinion', $base + ['op' => 'save', 'text' => 'Máy A sửa ý kiến này.'])['body']['recorded'], 'sent twice, stored once');
+        $this->assertSame([[$price, 'open', 2, 'Máy A sửa ý kiến này.', null]], $see());
+
+        // The report is untouched and may be approved with the opinion still open.
+        $now = $svc->show($ref, self::OWNER, $scope);
+        $this->assertSame([$before['result'], $before['draft'], $before['actions']['draft_hash']], [$now['result'], $now['draft'], $now['actions']['draft_hash']]);
+
+        // Refusals.
+        $this->assertSame(422, $call('opinion', $base + ['op' => 'save', 'text' => 'ngắn'])['status']);
+        $this->assertSame(422, $call('opinion', $base + ['op' => 'save', 'text' => str_repeat('a', 12001)])['status'], 'never cut in silence');
+        $this->assertSame('market_research_secret_detected', $call('opinion', ['finding' => 'market_trends/'.$now['result']['sections']['market_trends']['findings'][0]['key'], 'expected_revision' => 1, 'op' => 'save', 'text' => 'password: hunter2hunter2 sk-abcdefghijklmnopqrstuvwxyz123456'])['body']['error']['code']);
+        $this->assertSame('market_research_finding_stale', $call('opinion', ['expected_revision' => 3] + $base + ['op' => 'save', 'text' => 'Trên bản không còn nữa.'])['body']['error']['code']);
+        $this->assertSame(403, $call('opinion', $base + ['op' => 'save', 'text' => 'Chỉ có một website.'], [9101])['status']);
+        $this->assertSame(422, $call('opinion', $base + ['op' => 'later'])['status']);
+
+        // Closed by its writer; a new one starts again at version 1.
+        $this->assertSame(409, $call('opinion', $base + ['op' => 'close', 'opinion_ref' => $op, 'expected_version' => 1])['status']);
+        $this->assertSame('closed', $call('opinion', $base + ['op' => 'close', 'opinion_ref' => $op, 'expected_version' => 2])['body']['opinion']['state']);
+        $this->assertFalse($call('opinion', $base + ['op' => 'close', 'opinion_ref' => $op, 'expected_version' => 2])['body']['recorded']);
+        $this->assertSame(409, $call('opinion', $base + ['op' => 'save', 'text' => 'Sửa ý kiến đã đóng.', 'opinion_ref' => $op, 'expected_version' => 2])['status']);
+        $up = $call('opinion', $base + ['op' => 'save', 'text' => 'Ý kiến đưa lên từ máy cũ.', 'source' => 'import', 'written_at' => '2026-12-28T03:00:00Z'])['body']['opinion'];
+        $this->assertSame([1, true, '2026-12-28'], [$up['version'], $up['imported'], substr($up['updated_at'], 0, 10)]);
+        $history = array_column($svc->findingHistory($ref, self::OWNER, $scope, $up['finding_id'])['revisions'], 'event');
+        $this->assertSame(['created', 'opinion_saved', 'opinion_saved', 'opinion_closed', 'opinion_saved'], $history);
+    }
+
+    public function test_the_agent_never_applies_its_own_change_over_an_opinion_and_its_answer_is_shared(): void
+    {
+        [$ref, $call, $see] = $this->opinionSession();
+        $price = 'products_pricing/mid-price-band';
+        $gap = 'competitors/competitor-traffic-share';
+        $base = ['finding' => $price, 'expected_revision' => 1];
+        $revised = ['statement' => 'Chưa đủ căn cứ để nêu một khoảng giá chung.', 'claim_type' => 'assumption', 'confidence' => 'low', 'evidence_refs' => []];
+        $auto = $base + ['verdict' => 'revised', 'decision_source' => 'auto', 'audit_ref' => 'aud_auto', 'provider' => 'claude', 'revised' => $revised];
+
+        $o = $call('opinion', $base + ['op' => 'save', 'text' => 'Khoảng giá này không đúng với hàng đặt may.'])['body']['opinion'];
+        $refused = $call('apply-audit', $auto);
+        $this->assertSame([409, 'market_research_opinion_open'], [$refused['status'], $refused['body']['error']['code']]);
+        $this->assertSame(200, $call('review-decision', ['decision' => 'keep', 'items' => [['finding' => $gap, 'expected_revision' => 1]]])['status']);
+        $this->assertSame('market_research_opinion_open', $call('apply-audit', ['finding' => $gap] + $auto)['body']['error']['code'], 'a finding a person decided to keep is left alone as well');
+
+        // The answer is stored with the opinion and changes nothing; an edited opinion waits for a new answer.
+        $result = ['audit_ref' => 'aud_1', 'verdict' => 'revised', 'revised' => $revised, 'original' => ['statement' => 'x'], 'reasoning' => 'Nguồn chỉ nói về hàng bán lẻ.', 'provider' => 'claude', 'evidence' => [['ref' => 'SYS-GSC-9101', 'title' => 'GSC']]];
+        $send = $base + ['op' => 'result', 'opinion_ref' => $o['opinion_ref'], 'expected_version' => 1, 'result' => $result];
+        $this->assertSame(['aud_1', 'revised', $revised['statement']], [($r = $call('opinion', $send)['body']['opinion']['result'])['audit_ref'], $r['verdict'], $r['revised']['statement']]);
+        $this->assertFalse($call('opinion', $send)['body']['recorded']);
+        $this->assertSame('market_research_opinion_open', $call('apply-audit', $auto)['body']['error']['code'], 'still waiting for the person to choose');
+        $this->assertSame(422, $call('opinion', ['result' => ['verdict' => 'sure', 'audit_ref' => 'a']] + $send)['status']);
+        $this->assertSame([[$price, 'open', 1, 'Khoảng giá này không đúng với hàng đặt may.', 'revised']], $see());
+        $call('opinion', $base + ['op' => 'save', 'text' => 'Khoảng giá này sai cho đơn từ 100 cái.', 'opinion_ref' => $o['opinion_ref'], 'expected_version' => 1]);
+        $this->assertSame([[$price, 'open', 2, 'Khoảng giá này sai cho đơn từ 100 cái.', null]], $see());
+        $this->assertSame(409, $call('opinion', $send)['status'], 'an answer to the older text is not an answer to this one');
+
+        // Keeping the finding against the answer settles the opinion; applying one moves it to the history.
+        $call('opinion', ['expected_version' => 2, 'result' => ['audit_ref' => 'aud_2'] + $result] + $send);
+        $call('review-decision', ['decision' => 'keep', 'items' => [$base + ['audit_ref' => 'aud_2']]]);
+        $this->assertSame([[$price, 'closed', 2, 'Khoảng giá này sai cho đơn từ 100 cái.', 'revised']], $see());
+        $this->assertSame(200, $call('apply-audit', ['decision_source' => 'owner', 'audit_ref' => 'aud_2'] + $auto)['status'], 'a person may still change it');
+        $this->assertSame([], $see());
+    }
+
+    public function test_an_opinion_on_the_approved_report_follows_its_finding_into_the_revision_only_while_the_text_is_the_same(): void
+    {
+        [$ref, $call, $see] = $this->opinionSession();
+        $svc = $this->svc();
+        $scope = [9101, 9102];
+        $price = 'products_pricing/mid-price-band';
+        $gap = 'competitors/competitor-traffic-share';
+        $call('opinion', ['finding' => $gap, 'expected_revision' => 1, 'op' => 'save', 'text' => 'Có thể lấy số này từ Ahrefs.']);
+        $approved = $svc->approve($ref, self::OWNER, $scope, self::OWNER, [], null, $svc->show($ref, self::OWNER, $scope)['actions']['draft_hash']);
+        $this->assertSame('approved', $approved['session']['status'], 'an open opinion does not block the approval');
+        $db = DB::connection('omi_seo_ai');
+        $snap = fn (): array => (array) $db->table('seo_market_research_snapshots')->where('ref', $approved['snapshot']['snapshot_ref'])->first(['content', 'content_hash', 'superseded_at']);
+        $frozen = $snap();
+
+        // Written on the approved report: the report, its hash and its validity stay as they are.
+        $o = $call('opinion', ['finding' => $price, 'expected_revision' => 1, 'op' => 'save', 'text' => 'Khoảng giá này không đúng với hàng đặt may.']);
+        $this->assertSame([200, true], [$o['status'], $svc->show($ref, self::OWNER, $scope)['actions']['can_save_opinions']]);
+        $this->assertSame([$frozen, 'ok', $approved['result']['sections']], [$snap(), $svc->show($ref, self::OWNER, $scope)['snapshot']['integrity'], $svc->show($ref, self::OWNER, $scope)['result']['sections']]);
+
+        // The revision takes both along, and both reports show the same opinion afterwards.
+        $draft = $svc->openRevision($approved['snapshot']['snapshot_ref'], self::OWNER, $scope, self::OWNER);
+        $dref = $draft['session']['session_ref'];
+        $this->assertSame([false, 0], [$draft['draft']['has_changes'], $draft['draft']['changed_findings']], 'an opinion is not a change of the report');
+        $this->assertEqualsCanonicalizing($see(), $see($dref));
+        $id = $o['body']['opinion']['opinion_ref'];
+        $edit = ['finding' => $price, 'expected_revision' => 1, 'op' => 'save', 'opinion_ref' => $id];
+        $this->assertSame(200, $call('opinion', ['session_ref' => $dref, 'expected_version' => 1, 'text' => 'Sửa trong bản nháp, báo cáo đang dùng cũng thấy.'] + $edit)['status']);
+        $this->assertEqualsCanonicalizing($see(), $see($dref));
+        $this->assertSame(200, $call('opinion', ['expected_version' => 2, 'text' => 'Sửa trên báo cáo đang dùng, bản nháp cũng thấy.'] + $edit)['status']);
+        $this->assertEqualsCanonicalizing($see(), $see($dref));
+
+        // The finding changes in the revision: there the opinion is history, on the report in use it is marked as decided.
+        $revised = ['statement' => 'Chưa đủ căn cứ để nêu một khoảng giá chung.', 'claim_type' => 'assumption', 'confidence' => 'low', 'evidence_refs' => []];
+        $this->assertSame(200, $call('apply-audit', ['session_ref' => $dref, 'finding' => $price, 'expected_revision' => 1, 'verdict' => 'revised', 'decision_source' => 'owner', 'revised' => $revised])['status']);
+        $this->assertSame([$gap], array_column($see($dref), 0));
+        $this->assertSame([$gap => false, $price => true], collect($svc->show($ref, self::OWNER, $scope)['opinions'])->sortBy('finding')->pluck('decided_in_draft', 'finding')->all());
+        $this->assertSame(200, $call('opinion', ['expected_version' => 3, 'text' => 'Chỉ còn đúng trên báo cáo đang dùng.'] + $edit)['status']);
+        $this->assertSame([$gap], array_column($see($dref), 0), 'never carried over to another text');
+        $this->assertSame($frozen, $snap());
+
+        // The revision is approved: the older report only reads.
+        $next = $svc->approve($dref, self::OWNER, $scope, self::OWNER, [], null, $svc->show($dref, self::OWNER, $scope)['actions']['draft_hash']);
+        $this->assertSame(2, $next['snapshot']['version']);
+        $this->assertSame([409, false], [$call('opinion', ['expected_version' => 4, 'text' => 'Trên báo cáo đã được thay.'] + $edit)['status'], $svc->show($ref, self::OWNER, $scope)['actions']['can_save_opinions']]);
+        $this->assertSame([$gap], array_column($see($dref), 0), 'the open opinion stays with the report now in use');
+    }
+
+    public function test_a_finding_taken_out_comes_back_with_its_text_sources_and_version_order(): void
+    {
+        [$ref, $call] = $this->opinionSession();
+        $svc = $this->svc();
+        $scope = [9101, 9102];
+        $start = $svc->show($ref, self::OWNER, $scope);
+        $uid = 'customer_segments/teen-self-buyers';
+        $of = static fn (array $w): ?array => collect($w['result']['sections']['customer_segments']['findings'])->firstWhere('key', 'teen-self-buyers');
+        $text = static fn (?array $f): array => array_diff_key((array) $f, array_flip(['revision', 'last_event', 'revised_at']));
+        $out = $call('apply-audit', ['finding' => $uid, 'expected_revision' => 1, 'verdict' => 'withdrawn', 'decision_source' => 'owner', 'reasoning' => 'Không thấy khách nhóm này.'])['body'];
+        $this->assertNull($of($out));
+        $this->assertSame(['person', 'Không thấy khách nhóm này.', true], [$out['result']['withdrawn'][0]['withdrawn_by'], $out['result']['withdrawn'][0]['reason'], $out['result']['withdrawn'][0]['restorable']]);
+
+        $back = ['finding' => $uid, 'expected_revision' => 2, 'reason' => 'Bác bỏ nhầm phát hiện này.'];
+        $this->assertSame(422, $call('restore-finding', ['reason' => 'nhầm'] + $back)['status'], 'a reason is required');
+        $this->assertSame('market_research_finding_stale', $call('restore-finding', ['expected_revision' => 1] + $back)['body']['error']['code']);
+        $this->assertSame(403, $call('restore-finding', $back, [9101])['status']);
+        $this->assertSame('market_research_not_restorable', $call('restore-finding', ['finding' => 'products_pricing/mid-price-band', 'expected_revision' => 1] + $back)['body']['error']['code']);
+
+        $done = $call('restore-finding', $back);
+        $this->assertSame([200, 3, 'active'], [$done['status'], $done['body']['restored']['revision'], $done['body']['restored']['status']]);
+        $this->assertSame($text($of($start)), $text($of($done['body'])), 'same id, text, confidence, sources and websites');
+        $this->assertSame([[], $start['result']['claim_counts']], [$done['body']['result']['withdrawn'], $done['body']['result']['claim_counts']]);
+        $this->assertNotSame($start['actions']['draft_hash'], $done['body']['actions']['draft_hash'], 'an approval on screen must be looked at again');
+        $history = $svc->findingHistory($ref, self::OWNER, $scope, $of($start)['id'])['revisions'];
+        $this->assertSame([[1, 'created', 'active'], [2, 'reaudit_withdrawn', 'withdrawn'], [3, 'finding_restored', 'active']], array_map(static fn (array $r): array => [$r['revision'], $r['event'], $r['status']], $history));
+        $this->assertSame('Bác bỏ nhầm phát hiện này.', $history[2]['audit']['reason']);
+
+        // Its basis left the report meanwhile: refused, with what is missing.
+        $db = DB::connection('omi_seo_ai');
+        $db->table('seo_market_research_findings')->where('id', $of($start)['id'])->update(['evidence_refs' => json_encode(['products_pricing/mid-price-band'])]);
+        $db->table('seo_market_research_finding_revisions')->where('finding_id', $of($start)['id'])->update(['evidence_refs' => json_encode(['products_pricing/mid-price-band'])]);
+        $call('apply-audit', ['finding' => $uid, 'expected_revision' => 3, 'verdict' => 'withdrawn', 'decision_source' => 'auto', 'provider' => 'claude', 'reasoning' => 'Chưa đủ căn cứ.']);
+        $call('apply-audit', ['finding' => 'products_pricing/mid-price-band', 'expected_revision' => 1, 'verdict' => 'withdrawn', 'decision_source' => 'owner', 'reasoning' => 'Giá không đúng.']);
+        $refused = $call('restore-finding', ['expected_revision' => 4] + $back);
+        $this->assertSame([409, 'market_research_evidence_missing', ['products_pricing/mid-price-band']], [$refused['status'], $refused['body']['error']['code'], $refused['body']['error']['details']['missing_refs']]);
+        $this->assertEqualsCanonicalizing(['verification', 'person'], array_column($svc->show($ref, self::OWNER, $scope)['result']['withdrawn'], 'withdrawn_by'));
+        $this->assertSame(200, $call('restore-finding', ['finding' => 'products_pricing/mid-price-band', 'expected_revision' => 2] + $back)['status']);
+        $this->assertSame(200, $call('restore-finding', ['expected_revision' => 4] + $back)['status'], 'once its basis is back it comes back too');
+
+        // Never on an approved report.
+        $svc->approve($ref, self::OWNER, $scope, self::OWNER, [], null, $svc->show($ref, self::OWNER, $scope)['actions']['draft_hash']);
+        $this->assertSame('market_research_not_reviewable', $call('restore-finding', ['expected_revision' => 5] + $back)['body']['error']['code']);
+    }
+
     public function test_numbers_the_cited_sources_do_not_carry_are_a_warning_and_never_a_refusal(): void
     {
         $svc = $this->svc();
