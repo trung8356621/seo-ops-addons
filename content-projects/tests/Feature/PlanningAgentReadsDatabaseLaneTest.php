@@ -501,10 +501,10 @@ final class PlanningAgentReadsDatabaseLaneTest extends TestCase
     }
 
     /**
-     * P17A, design section 11 test 10: the 13 reads answer the same with the Manager key and with the token of a run on
+     * P17A, design section 11 test 10: the reads open to a run (13, with P11 14) answer the same with the Manager key and with the token of a run on
      * the same websites. On fewer websites they still answer, and nothing of the left-out website comes back.
      */
-    public function test_the_thirteen_reads_answer_the_same_with_the_token_of_a_run(): void
+    public function test_the_reads_of_a_run_answer_the_same_with_the_token_of_a_run(): void
     {
         $fakes = [PlanningPrepareGate::class, PrepareLayerReader::class, PlanningCandidatePoolService::class];
         $kept = array_map(fn (string $c): object => $this->app->make($c), array_combine($fakes, $fakes));
@@ -528,7 +528,7 @@ final class PlanningAgentReadsDatabaseLaneTest extends TestCase
         }
         $asks = [
             'planning/prepare-audit' => ['site_ids' => [self::A, self::B]], 'planning/prepare-readiness' => [], 'planning/prepare-impact' => ['site_id' => self::A, 'layer' => 'master_strategy', 'change' => ['kind' => 'topic', 'topic_ids' => ['dir_topic01']]],
-            'planning/plan-simulate' => ['month' => '2027-02', 'articles_per_writer' => 30, 'site_ids' => [self::A, self::B]], 'planning/ideas' => [], 'planning/session-board' => [], 'planning/settings' => ['month' => '2027-01'],
+            'planning/plan-simulate' => ['month' => '2027-02', 'articles_per_writer' => 30, 'site_ids' => [self::A, self::B]], 'planning/ideas' => [], 'planning/idea-basis' => ['site_id' => self::A], 'planning/session-board' => [], 'planning/settings' => ['month' => '2027-01'],
             'keyword-store/overview' => [], 'keyword-store/site' => ['site_id' => self::A], 'keyword-store/search' => ['page' => 1, 'per_page' => 50], 'foundation/strategy' => ['site_id' => self::A], 'seo-audit/drafts' => ['per_page' => 50], 'generation/queue' => ['site_id' => self::A],
         ];
         $policy = \Omnichannel\Addons\ContentProjects\Services\AgentRun\AgentRunPolicy::READS;

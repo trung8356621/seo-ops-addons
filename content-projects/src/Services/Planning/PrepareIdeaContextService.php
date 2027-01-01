@@ -90,6 +90,51 @@ final class PrepareIdeaContextService
     }
 
     /**
+     * The approved Prepare of one website for somebody looking for new Ideas (AG-02 P11): the same layers, refs and
+     * basis_ref as forItems(), without plan items to cut them down to.
+     *
+     * @param  list<int>  $siteIds  websites of the connection
+     * @return array<string, mixed>
+     */
+    public function forSite(array $siteIds, int $siteId): array
+    {
+        if (! in_array($siteId, $siteIds, true)) {
+            throw new \InvalidArgumentException('Website ngoài phạm vi.');
+        }
+        $read = $this->read($siteId);
+        $layers = $this->compact($read, array_slice(array_column($read['topics'], 'ref'), 0, self::LIMITS['topics']), []);
+
+        return [
+            'version' => self::VERSION, 'site_id' => $siteId, 'layers' => $layers, 'cite' => self::citable($layers), 'basis_ref' => $read['read_errors'] === [] ? $read['basis_ref'] : null,
+            'missing' => $read['missing'], 'read_errors' => array_values(array_unique($read['read_errors'])), 'limits' => self::LIMITS,
+        ];
+    }
+
+    /**
+     * The cited refs that are approved right now, with their names. Anything else the Agent cites is left out.
+     *
+     * @param  array<string, list<string>>  $cited  key => refs
+     * @return array{state: string, basis_ref: ?string, missing: list<string>, items: array<string, list<array{ref: string, label: string}>>}
+     */
+    public function sourcesOf(int $siteId, ?string $claimed, array $cited): array
+    {
+        $read = $this->read($siteId);
+        $labels = $read['read_errors'] === [] ? self::labels($read) : [];
+
+        return [
+            'state' => match (true) {
+                $read['read_errors'] !== [] => PlanItemContext::PREPARE_UNREADABLE,
+                $claimed === null => 'not_given',
+                $claimed === $read['basis_ref'] => PlanItemContext::PREPARE_CURRENT,
+                default => PlanItemContext::PREPARE_CHANGED,
+            },
+            'basis_ref' => $read['basis_ref'],
+            'missing' => array_values(array_unique($read['missing'])),
+            'items' => array_map(static fn (array $refs): array => array_values(array_map(static fn (string $r): array => ['ref' => $r, 'label' => $labels[$r]], array_filter($refs, static fn (string $r): bool => isset($labels[$r])))), $cited),
+        ];
+    }
+
+    /**
      * What is kept with each Idea. The Agent worked on `$claimed`; only when that is still the Prepare in effect are
      * the versions of now the versions it used. Otherwise the Idea is kept and the version is said to be unknown.
      *

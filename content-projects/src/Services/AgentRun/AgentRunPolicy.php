@@ -13,7 +13,7 @@ use App\Api\ExternalAgent\Contracts\ExternalAgentRunPolicy;
 final class AgentRunPolicy implements ExternalAgentRunPolicy
 {
     public const READS = [
-        'planning.prepare-audit' => 'POST', 'planning.prepare-readiness' => 'GET', 'planning.prepare-impact' => 'POST', 'planning.plan-simulate' => 'POST', 'planning.ideas' => 'GET', 'planning.session-board' => 'GET',
+        'planning.prepare-audit' => 'POST', 'planning.prepare-readiness' => 'GET', 'planning.prepare-impact' => 'POST', 'planning.plan-simulate' => 'POST', 'planning.ideas' => 'GET', 'planning.idea-basis' => 'GET', 'planning.session-board' => 'GET',
         // Shared by the whole account: only what the writers can still take, see SETTINGS.
         'planning.settings' => 'GET',
         'keyword-store.overview' => 'GET', 'keyword-store.site' => 'GET', 'keyword-store.search' => 'GET',

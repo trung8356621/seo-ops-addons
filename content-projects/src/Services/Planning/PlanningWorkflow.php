@@ -110,6 +110,7 @@ final class PlanningWorkflow
             'prepare-audit' => true,
             'prepare-impact' => true,
             'idea-context' => true,
+            'idea-basis' => false,
             'session-export' => false,
         ];
     }
@@ -153,7 +154,7 @@ final class PlanningWorkflow
 
         $month = (string) ($input['month'] ?? now()->format('Y-m'));
         $uid = $actor->userId;
-        if (in_array($action, ['gsc-sync', 'gsc-retry', 'gsc-blank', 'ideas-add', 'ideas-intake', 'keyword-search', 'article-search'], true) && $filter === null) {
+        if (in_array($action, ['gsc-sync', 'gsc-retry', 'gsc-blank', 'ideas-add', 'ideas-intake', 'idea-basis', 'keyword-search', 'article-search'], true) && $filter === null) {
             return $this->error(422, 'site_required', 'Cần chọn website.');
         }
 
@@ -240,6 +241,7 @@ final class PlanningWorkflow
                 'prepare-audit' => app(PrepareAuditService::class)->audit($ownerId, $siteIds, $input),
                 'prepare-impact' => app(PrepareImpactService::class)->analyze($ownerId, $siteIds, $input),
                 'idea-context' => app(PrepareIdeaContextService::class)->forItems($ownerId, $siteIds, $input),
+                'idea-basis' => app(PrepareIdeaContextService::class)->forSite($siteIds, (int) $filter),
                 'session-export' => app(PlanningExportService::class)->export($ownerId, $siteIds, (string) ($input['session_ref'] ?? '')),
             };
         } catch (PlanningPrepareBlockedException $e) {

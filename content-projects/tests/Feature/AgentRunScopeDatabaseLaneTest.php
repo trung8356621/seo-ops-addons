@@ -65,7 +65,7 @@ final class AgentRunScopeDatabaseLaneTest extends TestCase
         // A listed read answers only to its own method, and an action nobody declared is not open either.
         $this->refusedWith('run_action_not_allowed', 403, $this->api('POST', 'manager/workflows/planning/ideas', ['site_id' => self::A], $run['token']));
         $this->refusedWith('run_action_not_allowed', 403, $this->api('GET', 'manager/workflows/planning/not-an-action', [], $run['token']));
-        $this->assertCount(13, AgentRunPolicy::READS);
+        $this->assertCount(14, AgentRunPolicy::READS);
         foreach (array_keys(AgentRunPolicy::READS) as $key) {
             $this->assertSame([], (new ManagerActionEffects)->effects(...explode('.', $key, 2)), $key.' changes nothing');
         }

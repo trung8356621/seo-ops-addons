@@ -45,7 +45,7 @@ final class ManagerActionEffects implements ExternalAgentManagerActionEffects
         'planning' => ['bootstrap', 'overview', 'gsc-status', 'gsc-mapping-preview', 'gsc-run-status', 'settings', 'sessions', 'session-show', 'agent-context', 'agent-manual', 'agent-validate', 'agent-validate-ideas',
             'catalog', 'keyword-search', 'article-search', 'plans', 'plan-show', 'plan-candidates', 'ideas', 'ideas-history', 'execution-preview', 'archive-progress', 'link-validate', 'rank-preview', 'history',
             'history-compare', 'compatibility', 'session-board', 'session-agent-context', 'session-work-plan', 'session-handoff-preview', 'schedule', 'history-sessions', 'prepare-readiness', 'session-export',
-            'plan-simulate', 'prepare-audit', 'prepare-impact', 'idea-context'],
+            'plan-simulate', 'prepare-audit', 'prepare-impact', 'idea-context', 'idea-basis'],
         'market-research' => ['status', 'overview', 'queue', 'session', 'agent-input', 'history', 'snapshot', 'compare', 'export-preview', 'contract', 'gsc-queries', 'notices', 'tools', 'finding-history'],
         'api-evidence' => ['capabilities', 'discovery-task', 'evidence', 'aggregate', 'quota'],
     ];

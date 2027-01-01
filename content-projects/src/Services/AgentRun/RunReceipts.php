@@ -47,6 +47,13 @@ final class RunReceipts
         return $row !== null && $row->state === self::WRITTEN ? (array) json_decode((string) $row->result, true) : null;
     }
 
+    /** @return list<array<string, mixed>> results of the finished actions that took (parts of) this one back */
+    public function following(string $actionRef): array
+    {
+        return $this->db()->table(self::TABLE)->where('of_action_ref', $actionRef)->where('state', self::WRITTEN)->whereNotNull('result')->orderBy('id')->pluck('result')
+            ->map(static fn ($r): array => (array) json_decode((string) $r, true))->all();
+    }
+
     /** @return array<string, mixed>|null the result, or null once it is certain that nothing was and will be written */
     public function seal(string $actionRef, string $operation, ExternalAgentManagerActor $actor): ?array
     {
