@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace Omnichannel\Addons\ContentProjects\Tests\Feature;
 
 use App\Api\ExternalAgent\Contracts\ExternalAgentManagerActor;
+use App\Models\Site;
 use Illuminate\Support\Facades\Config;
 use Illuminate\Support\Facades\DB;
 use Omnichannel\Addons\ContentProjects\Models\SeoContentPlan;
@@ -306,8 +307,15 @@ final class PrepareIdeaContextDatabaseLaneTest extends TestCase
         $state = fn (): array => array_intersect_key(app(NativeManagerGenerationService::class)->item($a, (int) $task->id), ['business_facts' => 1, 'business_facts_state' => 1, 'prepare' => 1]);
         $this->layers(['business_facts' => null] + $this->prepare($a));
         $this->assertEquals(['business_facts' => null, 'business_facts_state' => 'none', 'prepare' => null], $state());
-        $this->layers($this->prepare($a), 'business_facts');
-        $this->assertSame('unreadable', $state()['business_facts_state']);
+        // The state and the version come from the one read that the prompts use, not from a second reader.
+        $owner = (int) Site::query()->findOrFail($a)->user_id;
+        $seo = DB::connection(self::SEO);
+        $seo->table('seo_business_fact_sites')->insert(['site_id' => $a, 'account_owner_id' => $owner, 'business_key' => 'bf_lane']);
+        $seo->table('seo_business_fact_versions')->insert(['account_owner_id' => $owner, 'business_key' => 'bf_lane', 'name' => 'Lane', 'version' => 3, 'status' => 'active', 'site_ids' => json_encode([$a]), 'confirmed_by' => 1, 'confirmed_at' => now(),
+            'facts' => json_encode([['id' => 'f1', 'kind' => 'forbidden', 'value' => 'rẻ nhất', 'condition' => '', 'site_ids' => [], 'status' => 'confirmed']])]);
+        $this->assertSame(['bf_lane@3', 'ok'], [$state()['business_facts'], $state()['business_facts_state']]);
+        $seo->table('seo_business_fact_versions')->where('business_key', 'bf_lane')->update(['facts' => '["hỏng"]']);
+        $this->assertSame([null, 'unreadable'], [$state()['business_facts'], $state()['business_facts_state']]);
     }
 
     /** @return array<string, array<string, mixed>|null> the raw layers of a website whose Prepare is complete */

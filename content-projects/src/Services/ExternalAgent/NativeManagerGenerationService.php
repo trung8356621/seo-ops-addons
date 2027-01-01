@@ -20,7 +20,6 @@ use Omnichannel\Addons\ContentProjects\Services\ContentPlanning\PlanItemContentT
 use Omnichannel\Addons\ContentProjects\Services\ContentPlanning\PlanItemContext;
 use Omnichannel\Addons\ContentProjects\Services\Foundation\MasterStrategyService;
 use Omnichannel\Addons\ContentProjects\Services\Foundation\WebsiteDirectionVersions;
-use Omnichannel\Addons\ContentProjects\Services\Planning\PrepareLayerReader;
 use RuntimeException;
 
 /**
@@ -244,7 +243,8 @@ final class NativeManagerGenerationService
             throw new RuntimeException('REGENERATE_KEEPS_OLD_FAQ: bài đang có FAQ của lần viết trước và FAQ này sẽ được giữ lại. Xóa FAQ trong trình soạn thảo rồi viết lại.', 409);
         }
 
-        $facts = app(BusinessFactVersions::class)->promptVariables(Site::query()->find($siteId))['business_facts_ref'] ?? null;
+        $read = app(BusinessFactVersions::class)->read(Site::query()->find($siteId));
+        $facts = ($read['facts']['facts'] ?? []) === [] ? null : $read['facts']['ref'];
 
         return [
             'task_id' => (int) $task->id, 'project_id' => (int) $task->project_id, 'type' => (string) $task->type,
@@ -255,7 +255,7 @@ final class NativeManagerGenerationService
             // null: no confirmed facts, everything works as before. The prompts of the steps carry the facts themselves.
             'business_facts' => $facts,
             // The same null can mean “nobody confirmed any” or “could not be read”: the Manager is told which one.
-            'business_facts_state' => $facts !== null ? 'ok' : (app(PrepareLayerReader::class)->layer($siteId, 'business_facts')['status'] === PrepareLayerReader::UNREADABLE ? 'unreadable' : 'none'),
+            'business_facts_state' => $read['status'] === 'unreadable' ? 'unreadable' : ($facts !== null ? 'ok' : 'none'),
             'rewrite_source' => $source, 'content_type' => $type['content_type'], 'post_type' => $type['post_type'],
             'staff' => $this->staff([$task->project?->user_id])[(int) $task->project?->user_id] ?? null, 'links' => self::links($task->embed_links),
             'planned_links' => self::plannedLinks($task->embed_links),
