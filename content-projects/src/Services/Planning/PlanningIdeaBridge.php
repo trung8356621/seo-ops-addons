@@ -8,6 +8,7 @@ use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Log;
 use Illuminate\Support\Facades\Schema;
 use Illuminate\Support\Str;
+use Omnichannel\Addons\ContentProjects\Services\AgentRun\IdeaUseGate;
 use Omnichannel\Addons\ContentProjects\Services\ContentProject\AuditNotes\AuditNoteDnaNormalizer;
 use Omnichannel\Addons\ContentProjects\Services\ContentProject\AuditNotes\AuditNoteTargetAllocator;
 use Omnichannel\Addons\ContentProjects\Services\ContentProject\IdeaManager\IdeaManagerDistributionService;
@@ -264,7 +265,7 @@ final class PlanningIdeaBridge
         $proposals = $this->proposalsFromIdeas($normalized, $siteId);
         $runRef = 'ir_'.Str::lower(Str::ulid()->toBase32());
         if (Schema::connection('omi_seo_ai')->hasTable('seo_planning_idea_runs')) {
-            DB::connection('omi_seo_ai')->table('seo_planning_idea_runs')->insert([
+            app(IdeaUseGate::class)->use(array_column($normalized, 'cluster_ref'), static fn (): bool => DB::connection('omi_seo_ai')->table('seo_planning_idea_runs')->insert([
                 'run_ref' => $runRef,
                 'owner_user_id' => $ownerId,
                 'site_id' => $siteId,
@@ -276,7 +277,7 @@ final class PlanningIdeaBridge
                 'created_by' => $actorId,
                 'created_at' => now(),
                 'updated_at' => now(),
-            ]);
+            ]));
         }
 
         return [

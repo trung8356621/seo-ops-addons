@@ -11,6 +11,8 @@ use Omnichannel\Addons\ContentProjects\Models\SeoContentPlan;
 use Omnichannel\Addons\ContentProjects\Models\SeoContentPlanItem;
 use Omnichannel\Addons\ContentProjects\Models\SeoProject;
 use Omnichannel\Addons\ContentProjects\Models\SeoProjectTask;
+use Omnichannel\Addons\ContentProjects\Services\AgentRun\IdeaTakenBack;
+use Omnichannel\Addons\ContentProjects\Services\AgentRun\IdeaUseGate;
 use Omnichannel\Addons\ContentProjects\Services\ContentPlanning\ContentPlanCandidateService;
 use Omnichannel\Addons\ContentProjects\Services\ContentPlanning\PlanItemContentType;
 use Omnichannel\Addons\ContentProjects\Services\ContentPlanning\PlanItemContext;
@@ -219,8 +221,9 @@ final class PlanningContentService
                 continue;
             }
             $key = SeoContentPlanItem::reservationKey($siteId, $objectType, $objectId);
+            $from = [$item['evidence']['idea_cluster_ref'] ?? null, $item['original']['cluster_ref'] ?? null];
             try {
-                SeoContentPlanItem::query()->create([
+                app(IdeaUseGate::class)->use($from, static fn () => SeoContentPlanItem::query()->create([
                     'plan_id' => $plan->id,
                     'site_id' => $siteId,
                     'kind' => $kind,
@@ -234,9 +237,11 @@ final class PlanningContentService
                     'instruction' => $item['brief'] ?? null,
                     'evidence' => $item['evidence'] ?? null,
                     'required_links' => $item['required_links'] ?? null,
-                ]);
+                ]));
                 $added++;
                 $this->bumpReserved($plan, $siteId, $kind, 1);
+            } catch (IdeaTakenBack $e) {
+                $rejected[] = ['reason' => 'idea_taken_back', 'message' => $e->getMessage(), 'item' => $item];
             } catch (\Throwable $e) {
                 $rejected[] = ['reason' => 'reservation_conflict', 'message' => $e->getMessage(), 'item' => $item];
             }

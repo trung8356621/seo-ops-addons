@@ -36,14 +36,18 @@ final class IdeaUsage
         // The timestamps have whole seconds: one second of overlap, so nothing of the same second is missed.
         $from = $since->copy()->subSecond();
 
-        foreach ($this->rows('seo_content_plan_items', static fn ($q) => $q->where('site_id', $siteId)->where('created_at', '>=', $from), ['id', 'original', 'proposal', 'evidence']) as $row) {
-            $this->match($row, $ideas, $keys, static fn (string $ref) => $mark($ref, 'đã vào kế hoạch nội dung'));
+        // An Idea can be used for another website too: there its reference counts, its name does not.
+        foreach ($this->rows('seo_content_plan_items', static fn ($q) => $q->where('created_at', '>=', $from), ['id', 'site_id', 'original', 'proposal', 'evidence']) as $row) {
+            $this->match($row, $ideas, (int) $row->site_id === $siteId ? $keys : [], static fn (string $ref) => $mark($ref, 'đã vào kế hoạch nội dung'));
         }
-        foreach ($this->rows('seo_planning_idea_runs', static fn ($q) => $q->where('site_id', $siteId)->where('created_at', '>=', $from), ['id', 'source_ideas', 'proposals']) as $row) {
-            $this->match($row, $ideas, $keys, static fn (string $ref) => $mark($ref, 'đã dùng để lập đề xuất kế hoạch'));
+        foreach ($this->rows('seo_planning_idea_runs', static fn ($q) => $q->where('created_at', '>=', $from), ['id', 'site_id', 'source_ideas', 'proposals']) as $row) {
+            $this->match($row, $ideas, (int) $row->site_id === $siteId ? $keys : [], static fn (string $ref) => $mark($ref, 'đã dùng để lập đề xuất kế hoạch'));
         }
         foreach ($this->rows('seo_content_project_planner_runs', static fn ($q) => $q->where('created_at', '>=', $from), ['id', 'configuration_snapshot', 'result_summary']) as $row) {
             $this->match($row, $ideas, [], static fn (string $ref) => $mark($ref, 'đã dùng trong một lần phân bổ trên Web'));
+        }
+        foreach ($this->rows('seo_content_project_idea_workspaces', static fn ($q) => $q->where('site_id', '<>', $siteId), ['id', 'note_items']) as $row) {
+            $this->match($row, $ideas, [], static fn (string $ref) => $mark($ref, 'đã được chuyển sang Kho Idea của website khác'));
         }
         foreach ($this->rows('seo_content_project_task_planning_attributions', static fn ($q) => $q->whereIn('cluster_ref', array_map('strval', array_keys($ideas))), ['id', 'cluster_ref']) as $row) {
             $mark((string) $row->cluster_ref, 'đã có bài được giao từ Idea này');
@@ -73,7 +77,7 @@ final class IdeaUsage
     {
         $values = [];
         foreach ((array) $row as $column => $json) {
-            if ($column !== 'id' && is_string($json) && is_array($decoded = json_decode($json, true))) {
+            if (! in_array($column, ['id', 'site_id'], true) && is_string($json) && is_array($decoded = json_decode($json, true))) {
                 array_walk_recursive($decoded, static function ($v) use (&$values): void {
                     if (is_string($v)) {
                         $values[$v] = true;

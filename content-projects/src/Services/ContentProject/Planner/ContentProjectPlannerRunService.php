@@ -6,6 +6,7 @@ namespace Omnichannel\Addons\ContentProjects\Services\ContentProject\Planner;
 
 use Omnichannel\Addons\ContentProjects\Models\SeoContentProjectPlannerRun;
 use Omnichannel\Addons\ContentProjects\Models\SeoProject;
+use Omnichannel\Addons\ContentProjects\Services\AgentRun\IdeaUseGate;
 use Illuminate\Support\Collection;
 
 /**
@@ -57,7 +58,10 @@ final class ContentProjectPlannerRunService
         array $configurationSnapshot,
         ?int $actorId = null,
     ): SeoContentProjectPlannerRun {
-        return SeoContentProjectPlannerRun::query()->create([
+        $ideas = array_filter((array) ($configurationSnapshot['note_items'] ?? []), 'is_array');
+
+        // Throws when one of these Ideas was just taken back from the store: nothing is queued on it.
+        return app(IdeaUseGate::class)->use(array_column($ideas, 'cluster_ref'), fn (): SeoContentProjectPlannerRun => SeoContentProjectPlannerRun::query()->create([
             'project_id' => (int) $project->getKey(),
             'site_id' => $this->resolveRunSiteId($project, $configurationSnapshot),
             'source_type' => $sourceType,
@@ -70,7 +74,7 @@ final class ContentProjectPlannerRunService
                 'added' => 0,
             ],
             'created_by' => $actorId,
-        ]);
+        ]));
     }
 
     public function markStatus(SeoContentProjectPlannerRun $run, string $status): SeoContentProjectPlannerRun

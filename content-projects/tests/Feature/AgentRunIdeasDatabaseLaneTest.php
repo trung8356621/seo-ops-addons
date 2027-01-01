@@ -8,8 +8,12 @@ use Illuminate\Support\Facades\DB;
 use Illuminate\Testing\TestResponse;
 use Omnichannel\Addons\ContentProjects\Models\SeoContentPlan;
 use Omnichannel\Addons\ContentProjects\Models\SeoContentPlanItem;
+use Omnichannel\Addons\ContentProjects\Models\SeoProject;
+use Omnichannel\Addons\ContentProjects\Services\AgentRun\IdeaTakenBack;
 use Omnichannel\Addons\ContentProjects\Services\ContentProject\AuditNotes\AuditNoteDnaNormalizer;
 use Omnichannel\Addons\ContentProjects\Services\ContentProject\IdeaManager\IdeaWorkspacePersistenceService;
+use Omnichannel\Addons\ContentProjects\Services\ContentProject\Planner\ContentProjectPlannerRunService;
+use Omnichannel\Addons\ContentProjects\Services\Planning\PlanningContentService;
 use Omnichannel\Addons\ContentProjects\Services\Planning\PlanningIdeaBridge;
 use Omnichannel\Addons\ContentProjects\Services\Planning\PrepareLayerReader;
 use Omnichannel\Addons\ContentProjects\Tests\Support\AgentRunLane;
@@ -190,6 +194,46 @@ final class AgentRunIdeasDatabaseLaneTest extends TestCase
         $this->assertCount(7, $this->act($p, '', [], 'GET')->json('result.written'));
     }
 
+    public function test_an_idea_taken_back_cannot_be_used_from_an_old_screen(): void
+    {
+        $p = $this->saved(['Một', 'Hai']);
+        [$one, $two] = array_column($p['result']['written'], 'ref');
+        $this->confirm($this->act($p, 'undo')->json());
+        $this->assertSame([], $this->names(self::A));
+        $plan = $this->plan();
+        $selected = [['cluster_ref' => $one, 'seed_text' => 'Một', 'source_type' => 'manual_seed']];
+        $before = $this->digest();
+        foreach ([
+            'ideas-generate' => fn () => app(PlanningIdeaBridge::class)->generatePlanProposals($this->owner, self::A, $selected, null, $this->owner),
+            'for another website' => fn () => app(PlanningIdeaBridge::class)->generatePlanProposals($this->owner, self::B, $selected, null, $this->owner),
+            'Web distribution' => fn () => app(ContentProjectPlannerRunService::class)->recordQueued(SeoProject::query()->findOrFail(990311), 'ai_new_content', 1, ['site_id' => self::A, 'note_items' => $selected]),
+        ] as $case => $use) {
+            try {
+                $use();
+                $this->fail($case.' used an Idea that is gone');
+            } catch (IdeaTakenBack $e) {
+                $this->assertSame('Idea “Một” vừa được thu hồi khỏi Kho Idea. Tải lại Kho Idea rồi chọn lại.', $e->getMessage(), $case);
+            }
+        }
+        $items = app(PlanningIdeaBridge::class)->proposalsFromIdeas([['cluster_ref' => $two, 'seed_text' => 'Hai'], ['seed_text' => 'Gõ tay'], ['cluster_ref' => 'manual:typed', 'seed_text' => 'Gõ tay khác']], self::A);
+        $this->assertSame($before, $this->digest(), 'nothing was written by the refused uses');
+        $added = app(PlanningContentService::class)->addItems($this->owner, $plan->plan_ref, [self::A], $items, $this->owner);
+        $this->assertSame([2, ['idea_taken_back']], [$added['added'], array_column($added['rejected'], 'reason')], 'Ideas typed by hand were never in the store and stay usable');
+    }
+
+    public function test_a_use_for_another_website_counts(): void
+    {
+        $p = $this->saved(['Một', 'Hai', 'Ba']);
+        $refs = array_column($p['result']['written'], 'ref', 'name');
+        app(PlanningIdeaBridge::class)->generatePlanProposals($this->owner, self::B, [['cluster_ref' => $refs['Một'], 'seed_text' => 'Một', 'source_type' => 'manual_seed']], null, $this->owner);
+        $this->webIdeas(self::B, ['x']);
+        $this->putStore(self::B, [array_column($this->store(self::A), null, 'seed_text')['Hai']]);
+        // The same words on another website are another Idea.
+        app(PlanningIdeaBridge::class)->generatePlanProposals($this->owner, self::B, [['seed_text' => 'Ba']], null, $this->owner);
+        $u = $this->act($p, 'undo')->json('preview');
+        $this->assertSame([['Một', 'used', 'Đã dùng để lập đề xuất kế hoạch'], ['Hai', 'used', 'Đã được chuyển sang Kho Idea của website khác'], ['Ba', 'removable', null]], array_map(static fn (array $i): array => [$i['name'], $i['verdict'], $i['why']], $u['items']));
+    }
+
     public function test_a_model_cannot_ask_for_a_removal_or_choose_references(): void
     {
         $this->webIdeas(self::A, ['Có trước']);
@@ -265,6 +309,14 @@ final class AgentRunIdeasDatabaseLaneTest extends TestCase
     private function webIdeas(int $site, array $names): void
     {
         app(PlanningIdeaBridge::class)->addManual($site, array_map(static fn (string $n): array => ['seed_text' => $n], $names), $this->owner);
+    }
+
+    private function plan(): SeoContentPlan
+    {
+        DB::connection('omi_seo_ai')->table('seo_projects')->insert(['id' => 990311, 'site_id' => self::A, 'user_id' => $this->owner, 'name' => 'Lane', 'status' => 'draft', 'month' => '2027-01-01', 'created_at' => now(), 'updated_at' => now()]);
+
+        return SeoContentPlan::query()->create(['plan_ref' => 'cp_lane_gate', 'site_id' => self::A, 'status' => SeoContentPlan::STATUS_CANDIDATES, 'source' => 'planning_v2', 'title' => 'Lane', 'plan_group' => 'new', 'requested_count' => 3, 'rewrite_percent' => 0,
+            'article_scope' => SeoContentPlan::SCOPE_OUTSIDE, 'created_by' => $this->owner, 'owner_user_id' => $this->owner, 'meta' => []]);
     }
 
     private function task(string $keyword, \DateTimeInterface $at): void

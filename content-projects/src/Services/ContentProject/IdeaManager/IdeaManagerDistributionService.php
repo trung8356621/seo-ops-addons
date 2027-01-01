@@ -17,6 +17,8 @@ use Omnichannel\Addons\Content\Models\SeoArticle;
 use Omnichannel\Addons\ContentProjects\Filament\Pages\ContentProjectPlannerRunDetail;
 use Omnichannel\Addons\ContentProjects\Models\SeoContentProjectPlannerRun;
 use Omnichannel\Addons\ContentProjects\Models\SeoProject;
+use Omnichannel\Addons\ContentProjects\Services\AgentRun\IdeaTakenBack;
+use Omnichannel\Addons\ContentProjects\Services\AgentRun\IdeaUseGate;
 use Omnichannel\Addons\ContentProjects\Services\ContentProject\Application\ActorContext;
 use Omnichannel\Addons\ContentProjects\Services\ContentProject\Application\Commands\GenerateNewContentSuggestionsCommand;
 use Omnichannel\Addons\ContentProjects\Services\ContentProject\Application\ContentProjectCommandBus;
@@ -159,7 +161,11 @@ final class IdeaManagerDistributionService
         }
 
         // Exact collisions become already_present per-Idea — never abort the whole confirm.
-        return $this->mergeIntoDestination($targetSiteId, $domain, $month, $selected, $actorId);
+        try {
+            return app(IdeaUseGate::class)->use(array_column($selected, 'cluster_ref'), fn (): array => $this->mergeIntoDestination($targetSiteId, $domain, $month, $selected, $actorId), $targetSiteId);
+        } catch (IdeaTakenBack $e) {
+            return $empty($e->getMessage(), count($selectedItems));
+        }
     }
 
     /**
