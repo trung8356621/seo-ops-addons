@@ -39,14 +39,40 @@ final class BusinessFactVersions
         }
     }
 
+    /** ready() answers false for a table that is not there and for a broken connection alike: ask again, loudly. */
+    private static function stored(): bool
+    {
+        return self::ready() || Schema::connection(self::C)->hasTable(self::SITES);
+    }
+
+    /**
+     * forSite() for a caller that must go on whatever happens: one read, and it says which of the three it was. Nobody
+     * may show `unreadable` as "this website has no confirmed facts".
+     *
+     * @return array{status: 'ok'|'missing'|'unreadable', facts: ?array{ref: string, key: string, name: string, version: int, facts: list<array<string, mixed>>}}
+     */
+    public function read(?Site $site): array
+    {
+        try {
+            $facts = $this->forSite($site);
+        } catch (\Throwable $e) {
+            Log::error('business_facts.read_failed', ['site_id' => $site?->id, 'error' => $e->getMessage()]);
+
+            return ['status' => 'unreadable', 'facts' => null];
+        }
+
+        return ['status' => $facts === null ? 'missing' : 'ok', 'facts' => $facts];
+    }
+
     /**
      * The facts a website uses now, or null: no business chosen, or the website changed its account since.
+     * Throws when they could not be read.
      *
      * @return array{ref: string, key: string, name: string, version: int, facts: list<array<string, mixed>>}|null
      */
     public function forSite(?Site $site): ?array
     {
-        if ($site === null || ! self::ready()) {
+        if ($site === null || ! self::stored()) {
             return null;
         }
         $db = DB::connection(self::C);
@@ -67,19 +93,13 @@ final class BusinessFactVersions
 
     /**
      * Prompt variables of a website; empty when it has no confirmed facts, so its prompts stay exactly as they were.
-     * A broken read must not stop a writer from working, but it is logged.
+     * A broken read must not stop a writer from working: it is logged, and {@see read()} tells it from "no facts".
      *
      * @return array{business_facts?: string, business_facts_ref?: string}
      */
     public function promptVariables(?Site $site): array
     {
-        try {
-            $mine = $this->forSite($site);
-        } catch (\Throwable $e) {
-            Log::error('business_facts.read_failed', ['site_id' => $site?->id, 'error' => $e->getMessage()]);
-
-            return [];
-        }
+        $mine = $this->read($site)['facts'];
         $text = $mine === null ? '' : BusinessFacts::promptText($mine['ref'], $mine['facts']);
 
         return $text === '' ? [] : ['business_facts' => $text, 'business_facts_ref' => $mine['ref']];
@@ -91,7 +111,7 @@ final class BusinessFactVersions
      */
     public function all(int $ownerId, array $siteIds): array
     {
-        if (! self::ready() || $ownerId <= 0) {
+        if ($ownerId <= 0 || ! self::stored()) {
             return [];
         }
         $rows = DB::connection(self::C)->table(self::VERSIONS)->where('account_owner_id', $ownerId)->where('status', 'active')->orderBy('name')->get();
@@ -105,7 +125,7 @@ final class BusinessFactVersions
      */
     public function history(int $ownerId, string $key, array $siteIds): array
     {
-        if (! self::ready() || ! $this->visible($ownerId, $key, $siteIds)) {
+        if (! self::stored() || ! $this->visible($ownerId, $key, $siteIds)) {
             throw new RuntimeException('BUSINESS_NOT_FOUND: Không có doanh nghiệp này.', 404);
         }
 
@@ -122,7 +142,7 @@ final class BusinessFactVersions
      */
     public function save(int $ownerId, array $input, int $actorId, array $actorSites): array
     {
-        if (! self::ready()) {
+        if (! self::stored()) {
             throw new RuntimeException('BUSINESS_FACTS_NOT_READY: Máy chủ chưa có bảng dữ kiện doanh nghiệp.', 409);
         }
         if ($ownerId <= 0) {

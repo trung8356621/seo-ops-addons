@@ -4,15 +4,11 @@ declare(strict_types=1);
 
 namespace Omnichannel\Addons\ContentProjects\Services\Planning;
 
+use App\Models\Site;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Log;
 use Omnichannel\Addons\Content\Models\SeoArticle;
-use Omnichannel\Addons\ContentProjects\Services\Foundation\IndustryContextNativeService;
-use Omnichannel\Addons\ContentProjects\Services\Foundation\MasterStrategyService;
-use Omnichannel\Addons\ContentProjects\Services\Foundation\SiteFoundationService;
-use Omnichannel\Addons\ContentProjects\Services\Foundation\WebsiteDirectionVersions;
 use Omnichannel\Addons\ContentProjects\Services\MarketResearch\MarketResearchContract;
-use Omnichannel\Addons\ContentProjects\Services\MarketResearch\MarketResearchReadiness;
 
 /**
  * What the Planning Agent reads, by EFFECTIVE version only (never a draft):
@@ -25,6 +21,8 @@ use Omnichannel\Addons\ContentProjects\Services\MarketResearch\MarketResearchRea
  *   for that site, ranked candidates and inventory. The Agent asks for it per site / topic / task.
  * - context_ref: hash of every version ref. Child plans store the ref they were built from, so the cluster plan
  *   and its child plans provably used the same context.
+ * - a layer, or the published articles, that could not be READ stop the whole answer: context_ref would change, and an
+ *   approved layer would look as if nobody had approved it. Candidates that could not be read are named in read_errors.
  *
  * Read only.
  */
@@ -51,6 +49,38 @@ final class PlanningAgentContextService
         $all = ($this->sources)($siteId);
 
         return is_array($all) && array_key_exists($key, $all) ? [true, $all[$key]] : [false, null];
+    }
+
+    /**
+     * The approved record of one Prepare layer; null when there is none.
+     *
+     * @return array<string, mixed>|null
+     *
+     * @throws \RuntimeException when it could not be read: that is never the same as "there is none"
+     */
+    private function prepared(int $siteId, string $key, string $layer): ?array
+    {
+        [$overridden, $value] = $this->source($siteId, $key);
+        if ($overridden) {
+            return is_array($value) ? $value : null;
+        }
+        $read = app(PrepareLayerReader::class)->layer($siteId, $layer);
+        if ($read['status'] === PrepareLayerReader::UNREADABLE) {
+            throw self::unreadable($siteId, PrepareAuditService::LAYERS[$layer]['label']);
+        }
+
+        return $read['data'];
+    }
+
+    private static function unreadable(int $siteId, string $what, ?\Throwable $previous = null): \RuntimeException
+    {
+        try {
+            $domain = Site::query()->whereKey($siteId)->value('domain');
+        } catch (\Throwable) {
+            $domain = null;
+        }
+
+        return new \RuntimeException('Chưa đọc được '.$what.' của website '.($domain ?: '#'.$siteId).'. Đây là lỗi đọc dữ liệu, không phải website thiếu phần này. Bạn thử lại sau ít phút.', 0, $previous);
     }
 
     /** @param list<int> $siteIds @return array<string, mixed> */
@@ -129,14 +159,19 @@ final class PlanningAgentContextService
             $mr['findings'] = $this->filterFindings($mr['findings'], $topicFold);
         }
         $pools = [];
+        $readErrors = [];
         foreach (['new', 'rewrite'] as $kind) {
             try {
                 $pool = app(PlanningCandidatePoolService::class)->pool($siteId, $kind, $domain);
             } catch (\Throwable $e) {
                 Log::warning('planning.agent_context.pool_failed', ['site_id' => $siteId, 'kind' => $kind, 'error' => $e->getMessage()]);
-                $pools[$kind] = ['available' => false];
+                $pools[$kind] = ['available' => false, 'status' => PrepareLayerReader::UNREADABLE, 'reason' => 'read_failed'];
+                $readErrors[] = 'candidates.'.$kind;
 
                 continue;
+            }
+            if ($pool['read_failed'] ?? false) {
+                $readErrors[] = 'candidates.'.$kind; // some of them are there, the counts below are too low
             }
             $items = $pool['items'];
             $byType = PlanningCandidatePoolService::typeEvidence($items);
@@ -195,6 +230,8 @@ final class PlanningAgentContextService
             'keyword_foundation' => $foundation,
             'inventory' => $inventory,
             'candidates' => $pools,
+            // Read in part or not at all: a low or missing number there says nothing about the website.
+            'read_errors' => $readErrors,
             // Refs the Agent cites as basis (duplicate assessment). The backend accepts only refs it returned here.
             'cite' => $cite,
         ];
@@ -266,9 +303,9 @@ final class PlanningAgentContextService
     /**
      * Published articles of the website whose title holds every topic word (3+ letters), newest first.
      *
-     * @return list<array{id: int, title: string, ref: string}>|null null when the inventory cannot be read
+     * @return list<array{id: int, title: string, ref: string}>
      */
-    private function matchingArticles(int $siteId, string $topicFold, int $limit = 20): ?array
+    private function matchingArticles(int $siteId, string $topicFold, int $limit = 20): array
     {
         $words = array_values(array_filter(explode(' ', $topicFold), static fn (string $w): bool => strlen($w) >= 3));
         if ($words === []) {
@@ -277,8 +314,8 @@ final class PlanningAgentContextService
         try {
             $rows = DB::connection('omi_seo_ai')->table('articles')->where('site_id', $siteId)
                 ->whereIn('status', SeoArticle::PUBLISHED_STATUSES)->orderByDesc('id')->limit(20000)->get(['id', 'title']);
-        } catch (\Throwable) {
-            return null;
+        } catch (\Throwable $e) {
+            throw $this->inventoryUnreadable($siteId, $e);
         }
         $out = [];
         foreach ($rows as $row) {
@@ -333,12 +370,8 @@ final class PlanningAgentContextService
     /** @return array<string, mixed> */
     private function industry(int $siteId): array
     {
-        try {
-            $p = app(IndustryContextNativeService::class)->payloadForSite($siteId, true);
-        } catch (\Throwable) {
-            return [];
-        }
-        if (! is_array($p) || ($p['available'] ?? false) !== true) {
+        $p = $this->prepared($siteId, 'industry', 'industry_context');
+        if (($p['available'] ?? false) !== true) {
             return [];
         }
 
@@ -353,17 +386,8 @@ final class PlanningAgentContextService
     /** @return array<string, mixed> eligible findings only (compactContent analysis consumer) */
     private function marketResearch(int $siteId, bool $full = false): array
     {
-        [$overridden, $value] = $this->source($siteId, 'market_research');
-        if ($overridden) {
-            $mr = is_array($value) ? $value + ['available' => true] : ['available' => false];
-        } else {
-            try {
-                $mr = app(MarketResearchReadiness::class)->compactForSite($siteId);
-            } catch (\Throwable) {
-                return [];
-            }
-        }
-        if (($mr['available'] ?? false) !== true) {
+        $mr = $this->prepared($siteId, 'market_research', 'market_research');
+        if ($mr === null || ($mr['available'] ?? true) !== true) {
             return $full ? ['available' => false, 'reason' => $mr['reason'] ?? null] : [];
         }
         $findings = [];
@@ -433,14 +457,8 @@ final class PlanningAgentContextService
     /** @return array{version_ref: ?array<string, mixed>, summary: ?array<string, mixed>}|array<string, mixed> */
     private function direction(int $siteId, bool $full = false): array
     {
-        $active = null;
-        [$overridden, $value] = $this->source($siteId, 'direction');
-        try {
-            $active = $overridden ? $value : (WebsiteDirectionVersions::ready() ? app(WebsiteDirectionVersions::class)->active($siteId) : null);
-        } catch (\Throwable) {
-            $active = null;
-        }
-        if (! is_array($active)) {
+        $active = $this->prepared($siteId, 'direction', 'website_direction');
+        if ($active === null) {
             return $full ? ['available' => false] : ['version_ref' => null, 'summary' => null];
         }
         $text = (string) ($active['direction'] ?? '');
@@ -460,13 +478,8 @@ final class PlanningAgentContextService
     /** @return array<string, mixed> */
     private function strategy(int $siteId, bool $full): array
     {
-        [$overridden, $value] = $this->source($siteId, 'strategy');
-        try {
-            $active = $overridden ? $value : app(MasterStrategyService::class)->active($siteId);
-        } catch (\Throwable) {
-            $active = null;
-        }
-        if (! is_array($active)) {
+        $active = $this->prepared($siteId, 'strategy', 'master_strategy');
+        if ($active === null) {
             return $full ? ['available' => false] : ['version_ref' => null, 'summary' => null];
         }
         $body = (array) ($active['body'] ?? []);
@@ -504,13 +517,8 @@ final class PlanningAgentContextService
     /** @return array<string, mixed>|null */
     private function foundation(int $siteId): ?array
     {
-        [$overridden, $value] = $this->source($siteId, 'foundation');
-        try {
-            $s = $overridden ? $value : app(SiteFoundationService::class)->status($siteId, false);
-        } catch (\Throwable) {
-            return null;
-        }
-        if (! is_array($s)) {
+        $s = $this->prepared($siteId, 'foundation', 'keyword_foundation');
+        if ($s === null) {
             return null;
         }
 
@@ -532,8 +540,15 @@ final class PlanningAgentContextService
             $reserved = $db->table('seo_content_plan_items')->where('site_id', $siteId)->whereNotNull('reservation_key')->count();
 
             return ['published_articles' => $published, 'reserved_plan_items' => $reserved];
-        } catch (\Throwable) {
-            return ['available' => false];
+        } catch (\Throwable $e) {
+            throw $this->inventoryUnreadable($siteId, $e);
         }
+    }
+
+    private function inventoryUnreadable(int $siteId, \Throwable $e): \RuntimeException
+    {
+        Log::warning('planning.agent_context.inventory_failed', ['site_id' => $siteId, 'error' => $e->getMessage()]);
+
+        return self::unreadable($siteId, 'danh sách bài đã đăng', $e);
     }
 }

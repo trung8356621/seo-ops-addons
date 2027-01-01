@@ -67,7 +67,8 @@ final class MarketResearchInputCollector
         $sites = [];
         foreach ($cluster['sites'] as $site) {
             $sid = (int) $site['site_id'];
-            $siteGsc = $gsc['sites'][$sid] ?? ['available' => false];
+            $siteGsc = self::gscState($gsc['sites'][$sid] ?? ['available' => false], ($gsc['read_failed'] ?? false) === true);
+            $gsc['sites'][$sid] = $siteGsc;
             $sites[] = [
                 'site_id' => $sid,
                 'domain' => $site['domain'],
@@ -179,8 +180,30 @@ final class MarketResearchInputCollector
         } catch (\Throwable $e) {
             Log::warning('market_research.input.gsc_failed', ['error' => $e->getMessage()]);
 
-            return ['window' => null, 'sites' => []];
+            return ['window' => null, 'sites' => [], 'read_failed' => true];
         }
+    }
+
+    /**
+     * A website whose Search Console data could not be read says so, in words the Agent reads too. It is not a website
+     * without Search Console. MarketResearchGscIntelligence reports a failed part as source `error` / error `read_failed`.
+     *
+     * @param  array<string, mixed>  $site
+     * @return array<string, mixed>
+     */
+    private static function gscState(array $site, bool $allFailed): array
+    {
+        $daily = $allFailed || ($site['performance']['source'] ?? null) === 'error';
+        $queries = $allFailed || ($site['queries']['error'] ?? null) === 'read_failed';
+        if (! $daily && ! $queries) {
+            return $site;
+        }
+        $what = $daily && $queries ? 'dữ liệu Search Console' : ($daily ? 'số liệu theo ngày của Search Console' : 'danh sách truy vấn của Search Console');
+        $say = 'Chưa đọc được '.$what.' của website này khi mở phiên. Đây là lỗi đọc dữ liệu: không kết luận website không có Search Console hoặc không có lượt tìm kiếm.';
+        // forSites() counts an unread year as 0 days of data; that sentence would contradict this one.
+        $other = $daily ? array_filter((array) ($site['limitations'] ?? []), static fn ($l): bool => ! str_starts_with((string) $l, 'Dữ liệu hiệu suất có 0/')) : (array) ($site['limitations'] ?? []);
+
+        return ['status' => 'unreadable', 'reason' => 'read_failed', 'limitations' => [$say, ...array_values($other)]] + $site;
     }
 
     /**
@@ -234,13 +257,15 @@ final class MarketResearchInputCollector
         $drive = $this->driveStatus($ownerId);
         $statuses['google_drive'] = ['status' => ($drive['available'] ?? false) === true ? 'verified' : 'unavailable', 'verified_by' => 'server', 'checked_at' => $now, 'detail' => $drive['status'] ?? null];
         $gscOk = false;
-        foreach ((array) ($gsc['sites'] ?? []) as $row) {
-            if (($row['available'] ?? false) === true) {
-                $gscOk = true;
-                break;
+        $unread = [];
+        foreach ((array) ($gsc['sites'] ?? []) as $sid => $row) {
+            $gscOk = $gscOk || ($row['available'] ?? false) === true;
+            if (($row['reason'] ?? null) === 'read_failed') {
+                $unread[] = (int) $sid;
             }
         }
-        $statuses['gsc'] = ['status' => $gscOk ? 'verified' : 'unavailable', 'verified_by' => 'server', 'checked_at' => $now];
+        $statuses['gsc'] = ['status' => $gscOk ? 'verified' : 'unavailable', 'verified_by' => 'server', 'checked_at' => $now]
+            + ($unread !== [] ? ['detail' => 'read_failed', 'unreadable_site_ids' => $unread] : []);
         $statuses['imported_research'] = ['status' => 'unavailable', 'verified_by' => 'server', 'checked_at' => $now, 'detail' => 'no dataset imported yet'];
 
         return MarketResearchCapabilities::summarize($statuses, $drive);

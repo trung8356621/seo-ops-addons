@@ -48,6 +48,7 @@ class PlanningV2ImplementationTest extends TestCase // extended by the database 
     protected function setUp(): void
     {
         parent::setUp();
+        \Illuminate\Support\Carbon::setTestNow('2026-12-30 10:00:00'); // the plans below are those of December 2026
         config(['seo-content-ai.planning_v2.enabled' => true]);
         $this->bootSchema();
         $this->owner = User::query()->create([
@@ -1815,6 +1816,7 @@ class PlanningV2ImplementationTest extends TestCase // extended by the database 
     private function prepareSources(int $siteId, array $override = []): array
     {
         return $override + [
+            'industry' => null, // none here; the tables of this test do not have it
             'direction' => ['version' => 3, 'direction' => 'Hướng website '.$siteId, 'confirmed_at' => '2026-12-10'],
             'strategy' => ['version' => 2, 'approved_at' => '2026-12-12', 'body' => ['directions' => [['id' => 'd'.$siteId, 'name' => 'Chủ đề '.$siteId, 'audience' => 'văn phòng', 'status' => 'active']]]],
             'foundation' => ['unlocked' => true, 'run_ref' => 'fr_'.$siteId, 'verified_at' => '2026-12-15'],

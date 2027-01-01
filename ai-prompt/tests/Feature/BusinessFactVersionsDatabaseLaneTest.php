@@ -217,4 +217,37 @@ final class BusinessFactVersionsDatabaseLaneTest extends TestCase
         $this->assertSame('hai', self::store()->forSite(Site::query()->find($site))['key']);
         $this->assertSame(['Hai', 'Một'], array_column(self::store()->all($owner, [$site]), 'name'));
     }
+
+    public function test_facts_that_could_not_be_read_are_not_a_website_without_facts(): void
+    {
+        $owner = $this->user();
+        $with = Site::query()->findOrFail($this->site($owner));
+        $without = Site::query()->findOrFail($this->site($owner));
+        self::store()->save($owner, ['name' => 'Xưởng Lane Đọc', 'site_ids' => [(int) $with->id], 'facts' => [self::fact('address', '12 Đường Mẫu')]], $owner, [(int) $with->id]);
+        $this->assertSame('ok', self::store()->read($with)['status']);
+        $this->assertSame(['status' => 'missing', 'facts' => null], self::store()->read($without));
+        $this->assertSame(['status' => 'missing', 'facts' => null], self::store()->read(null));
+
+        DB::connection(self::SEO)->rollBack();
+        $port = config('database.connections.'.self::SEO.'.port');
+        $ready = new \ReflectionProperty(BusinessFactVersions::class, 'ready');
+        try {
+            Config::set('database.connections.'.self::SEO.'.port', 1); // nothing listens there
+            DB::purge(self::SEO);
+            foreach ([true, false] as $known) { // a process that has seen the table before, and a new one
+                $ready->setValue(null, $known);
+                $this->assertSame(['status' => 'unreadable', 'facts' => null], self::store()->read($with));
+                $this->assertSame([], self::store()->promptVariables($with), 'writing goes on');
+                try {
+                    self::store()->all($owner, [(int) $with->id]);
+                    $this->fail('The list must not come back empty.');
+                } catch (\Illuminate\Database\QueryException) {
+                }
+            }
+        } finally {
+            Config::set('database.connections.'.self::SEO.'.port', $port);
+            DB::purge(self::SEO);
+            $ready->setValue(null, false);
+        }
+    }
 }
