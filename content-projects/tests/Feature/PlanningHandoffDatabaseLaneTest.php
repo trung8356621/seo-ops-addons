@@ -11,6 +11,8 @@ use Omnichannel\Addons\ContentProjects\Tests\Unit\PlanningV2ImplementationTest;
 use PHPUnit\Framework\Attributes\Group;
 use Tests\Support\TestDatabaseGuard;
 
+require_once dirname(__DIR__).'/Unit/PlanningV2ImplementationTest.php';
+
 /**
  * The hand-over scenarios of {@see PlanningV2ImplementationTest} on the real schema of both engines (PostgreSQL =
  * production, MySQL = local). Lane databases are *_test (TestDatabaseGuard); every row written here is rolled back.

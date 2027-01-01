@@ -185,7 +185,7 @@ final class KeywordStoreDatabaseLaneTest extends TestCase
         $late = $this->ask('overview')['body'];
         $this->assertContains($this->site, $late['pending']);
         $this->assertSame([true, 7], [$late['sites'][0]['stale'], $late['sites'][0]['counts']['total']], 'the last numbers stay on screen, marked as old');
-        $this->assertSame(404, $this->ask('show', ['site_id' => $this->site, 'keyword_id' => 1])['status']);
+        $this->assertSame(404, $this->ask('show', ['site_id' => $this->site, 'keyword_id' => 2000000000])['status']);
         $this->assertSame(403, app(ContentPlanningWorkflowProvider::class)->handle('keyword-store', 'site', 'GET', ['site_id' => $this->site], new ExternalAgentManagerActor($this->owner, 1, [$this->other], 'manager', $this->owner))['status']);
     }
 
