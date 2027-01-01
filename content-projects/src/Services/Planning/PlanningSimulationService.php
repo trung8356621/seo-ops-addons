@@ -50,7 +50,8 @@ final class PlanningSimulationService
 
     /**
      * @param  list<int>  $siteIds  websites the caller may see, in the order they are shown
-     * @param  array{month?: ?string, articles_per_writer?: ?int, site_ids?: ?list<int>, site_weights?: ?array<int|string, float>, basis?: ?array<int|string, ?string>}  $input
+     * @param  array{month?: ?string, articles_per_writer?: ?int, site_ids?: ?list<int>, site_weights?: ?array<int|string, float>, share_scope?: ?string, basis?: ?array<int|string, ?string>}  $input
+     *         share_scope: 'cluster' = the websites asked for keep the share they have among all websites; else they get all free places
      *         basis: basis_ref per website of an earlier trial, to tell whether Prepare changed since
      * @return array<string, mixed>
      */
@@ -65,8 +66,13 @@ final class PlanningSimulationService
         // Used articles unknown: the real plan refuses too. Nobody is ever counted as completely free by mistake.
         $this->capacity->assertUsageAvailable($snap);
         $total = PlanningMonthRules::capacity($snap);
-        [$weights, $source] = $this->weights($ownerId, $sites, $input['site_weights'] ?? null, (array) $settings['site_weights']);
+        $all = array_values(array_unique(array_map('intval', $siteIds)));
+        $cluster = ($input['share_scope'] ?? null) === 'cluster' && count($sites) < count($all);
+        [$weights, $source] = $this->weights($ownerId, $cluster ? $all : $sites, $input['site_weights'] ?? null, (array) $settings['site_weights']);
         $targets = PlanningMonthRules::split($total, (int) $settings['new_percent'], $weights);
+        if ($cluster) {
+            $targets = array_map(static fn (array $of): array => array_intersect_key($of, array_flip($sites)), $targets);
+        }
 
         $gate = $this->gate->evaluate($ownerId, $sites);
         $gateSites = array_column($gate['sites'], null, 'site_id');
@@ -111,7 +117,7 @@ final class PlanningSimulationService
             'duplicates' => array_slice($duplicates, 0, self::DUPLICATES),
             'duplicate_count' => count($duplicates),
             'unplaced' => (int) $built['totals']['unplaced'],
-            'notes' => $this->notes($month, $gate, $rows, $snap, $perWriter, $reserved, $source, $holds, count($sites) < count(array_unique($siteIds))),
+            'notes' => $this->notes($month, $gate, $rows, $snap, $perWriter, $reserved, $source, $holds, count($sites) < count($all), $cluster),
         ];
     }
 
@@ -513,7 +519,7 @@ final class PlanningSimulationService
     }
 
     /** @return list<string> */
-    private function notes(string $month, array $gate, array $rows, array $snap, ?int $perWriter, int $reserved, array $weights, ?array $holds, bool $partial): array
+    private function notes(string $month, array $gate, array $rows, array $snap, ?int $perWriter, int $reserved, array $weights, ?array $holds, bool $partial, bool $cluster): array
     {
         $label = PlanningMonthRules::label($month);
         $out = [
@@ -552,7 +558,7 @@ final class PlanningSimulationService
             }
         }
         if ($partial) {
-            $out[] = 'Chỉ tính '.count($rows).' website đã chọn: toàn bộ chỗ còn lại của nhân viên được chia cho các website này.';
+            $out[] = 'Chỉ tính '.count($rows).' website đã chọn: '.($cluster ? 'số bài là phần chia của các website này trong cả cụm.' : 'toàn bộ chỗ còn lại của nhân viên được chia cho các website này.');
         }
 
         return $out;

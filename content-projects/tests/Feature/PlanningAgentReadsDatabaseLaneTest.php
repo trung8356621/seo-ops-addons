@@ -223,6 +223,14 @@ final class PlanningAgentReadsDatabaseLaneTest extends TestCase
         $part = $this->simulate(['site_ids' => [self::D, self::A]]);
         $this->assertSame([self::D, self::A], array_column($part['sites'], 'site_id'), 'the order the caller shows');
         $this->assertEqualsWithDelta(33.33, $part['sites'][0]['weight'], 0.01);
+
+        // A8: one website again after the whole cluster gets the number it had there, not every free place of the writers.
+        $whole = array_column($this->simulate()['sites'], null, 'site_id')[self::D];
+        $again = $this->unchanged(fn (): array => $this->simulate(['site_ids' => [self::D], 'share_scope' => 'cluster']));
+        $this->assertSame([[self::D, 25.0, $whole['target']]], array_map(static fn (array $s): array => [$s['site_id'], $s['weight'], $s['target']], $again['sites']));
+        $this->assertSame($whole['target'], array_sum($again['mix']['target']));
+        $this->assertStringContainsString('phần chia của các website này trong cả cụm', implode(' ', $again['notes']));
+        $this->assertGreaterThan($whole['target'], $this->simulate(['site_ids' => [self::D]])['sites'][0]['target']);
     }
 
     public function test_an_approved_plan_of_the_month_and_a_single_plan_are_respected_and_explained(): void
@@ -478,6 +486,11 @@ final class PlanningAgentReadsDatabaseLaneTest extends TestCase
 
         $refused = $this->unchanged(fn (): array => $this->door('session-handoff', ['session_ref' => $draft['ref'], 'month' => '2027-01', 'selection' => [], 'batch_hash' => str_repeat('a', 64)]));
         $this->assertSame([409, 'run_constraint'], [$refused['status'], $refused['body']['error']['code']]);
+        // A9: the same refusal for every way to hand over or publish, for a caller that skips the checks of the Desktop.
+        foreach ([['planning', 'standalone-deploy'], ['seo-audit', 'publish']] as [$workflow, $action]) {
+            $res = $this->unchanged(fn (): array => $this->door($action, [], $workflow));
+            $this->assertSame([409, 'run_constraint'], [$res['status'], $res['body']['error']['code']], $workflow.'.'.$action);
+        }
         $outside = $this->door('plan-simulate', ['month' => '2027-02', 'site_ids' => [self::A, 999]]);
         $this->assertSame(403, $outside['status'], (string) json_encode($outside['body']));
 
@@ -488,17 +501,17 @@ final class PlanningAgentReadsDatabaseLaneTest extends TestCase
     }
 
     /** @return array{status: int, body: array<string, mixed>} */
-    private function door(string $action, array $input): array
+    private function door(string $action, array $input, string $workflow = 'planning'): array
     {
         $connection = (new \App\Models\ExternalAgentConnection)->forceFill([
             'id' => 1, 'name' => 'Desk', 'user_id' => $this->owner, 'account_owner_id' => $this->owner, 'scopes' => [],
             'audience' => \App\Models\ExternalAgentConnection::AUDIENCE_DESKTOP_MANAGER, 'site_mode' => \App\Models\ExternalAgentConnection::SITE_MODE_EXCLUDE,
         ]);
-        $request = \Illuminate\Http\Request::create('/api/v1/external-agent/manager/workflows/planning/'.$action, 'POST', [], [], [], ['CONTENT_TYPE' => 'application/json'], (string) json_encode($input));
+        $request = \Illuminate\Http\Request::create('/api/v1/external-agent/manager/workflows/'.$workflow.'/'.$action, 'POST', [], [], [], ['CONTENT_TYPE' => 'application/json'], (string) json_encode($input));
         $request->headers->set('X-Agent-Run', 'run_lane00000001');
         $request->headers->set('X-Agent-Constraints', 'simulate_only,no_assign');
         $request->attributes->set(\App\Api\ExternalAgent\Middleware\AuthenticateExternalAgent::REQUEST_CONTEXT_KEY, new \App\Api\ExternalAgent\ExternalAgentContext($connection));
-        $res = app(\App\Api\ExternalAgent\ExternalAgentManagerController::class)->workflow($request, 'planning', $action);
+        $res = app(\App\Api\ExternalAgent\ExternalAgentManagerController::class)->workflow($request, $workflow, $action);
 
         return ['status' => $res->getStatusCode(), 'body' => (array) $res->getData(true)];
     }
